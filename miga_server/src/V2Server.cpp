@@ -33,6 +33,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -460,6 +461,8 @@ class V2Server::Impl
     struct Socket
     {
         int fd = -1;
+        int sharedInput = -1;
+        int sharedUdp = -1;
         uint16_t port = 0;
         uint32_t diagnosticIdentity = 0;
         Key challenge{};
@@ -477,6 +480,10 @@ class V2Server::Impl
         {
             if (fd >= 0)
                 close(fd);
+            if (sharedInput >= 0)
+                close(sharedInput);
+            if (sharedUdp >= 0)
+                close(sharedUdp);
         }
     };
     struct Session
@@ -530,6 +537,13 @@ class V2Server::Impl
     uint16_t diagnosticFirewallPort = 0;
     InterfaceIpCache interfaceIp;
     std::map<uint16_t, int> controls;
+    bool oneUdpPort = false;
+    using SharedPeer = std::tuple<uint16_t, uint32_t, uint16_t>;
+    std::map<SharedPeer, Socket *> sharedPeers;
+    static SharedPeer SharedKey(uint16_t port, const sockaddr_in &peer)
+    {
+        return {port, peer.sin_addr.s_addr, peer.sin_port};
+    }
     bool pingPortCarriesControl = false;
     Bucket pingBucket, bootstrapBucket;
     struct Challenge {
@@ -723,7 +737,13 @@ class V2Server::Impl
         socket->enabled.store(false);
         while (socket->inFlight.load())
             std::this_thread::yield();
-        quarantine.push_back({socket, Clock::now() + std::chrono::minutes(2)});
+        if (socket->sharedUdp >= 0)
+        {
+            if (socket->bound)
+                sharedPeers.erase(SharedKey(socket->port, socket->peer));
+        }
+        else
+            quarantine.push_back({socket, Clock::now() + std::chrono::minutes(2)});
         socket.reset();
     }
     void Close(Session &session)
@@ -741,7 +761,7 @@ class V2Server::Impl
         }
         session.addresses.clear();
     }
-    std::shared_ptr<Socket> Reserve()
+    std::shared_ptr<Socket> Reserve(uint16_t sharedPort = 0, int listener = -1)
     {
         size_t pending = 0, sockets = quarantine.size();
         for (const auto &session : sessions)
@@ -758,6 +778,19 @@ class V2Server::Impl
             return {};
         if (pending >= static_cast<size_t>(maxSessions) * 2)
             return {};
+        if (sharedPort)
+        {
+            auto socket = std::make_shared<Socket>();
+            socket->sharedUdp = fcntl(listener, F_DUPFD_CLOEXEC, 0);
+            int pair[2];
+            if (socket->sharedUdp < 0 || socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) < 0)
+                return {};
+            socket->fd = pair[0];
+            socket->sharedInput = pair[1];
+            socket->port = sharedPort;
+            Random(socket->challenge.data(), socket->challenge.size());
+            return socket;
+        }
         uint32_t random = 0;
         Random(reinterpret_cast<uint8_t *>(&random), sizeof(random));
         for (uint32_t attempt = 0; attempt < 64512; ++attempt)
@@ -796,6 +829,7 @@ class V2Server::Impl
     bool Initialize(const std::string &path);
     void Maintain();
     void Control(int fd, const sockaddr_in &peer, const uint8_t *data, size_t length);
+    bool ForwardSharedData(int fd, const sockaddr_in &peer, const uint8_t *data, size_t length);
     uint16_t AdmissionPort(int fd) const;
     void Bootstrap(int fd, const sockaddr_in &peer, const Message &message);
     void HelloRequest(int fd, const sockaddr_in &peer, const Message &message);
@@ -808,7 +842,7 @@ class V2Server::Impl
     void DataLoop();
     bool SendDataToClient(Socket &socket, const Bytes &bytes)
     {
-        if (Send(socket.fd, socket.peer, bytes))
+        if (Send(socket.sharedUdp >= 0 ? socket.sharedUdp : socket.fd, socket.peer, bytes))
             return true;
         lastUdpSendError.store(errno, std::memory_order_relaxed);
         udpSendErrors.fetch_add(1, std::memory_order_relaxed);
@@ -880,6 +914,7 @@ bool V2Server::Impl::Initialize(const std::string &path)
         interface = settings.at("interface").get<std::string>();
         cidr = settings.at("virtual_subnet").get<std::string>();
         maxSessions = settings.value("max_sessions", 64u);
+        oneUdpPort = settings.value("one_udp_port", false);
         const auto ports = settings.value("control_ports", Json::array({10000, 15000}));
         if (!ports.is_array() || ports.size() != 2 || !ports[0].is_number_integer() || !ports[1].is_number_integer())
             return false;
@@ -1055,6 +1090,11 @@ void V2Server::Impl::Maintain()
         addDay(day + 1);
     pingPortCarriesControl = required.count(portStart) != 0;
     required.insert(portStart);
+    if (oneUdpPort)
+        for (const auto &entry : sessions)
+            for (const auto &socket : {entry.second->active, entry.second->pending})
+                if (socket && socket->sharedUdp >= 0)
+                    required.insert(socket->port);
     for (const auto port : required)
         if (controls.count(port) == 0)
         {
@@ -1312,7 +1352,7 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
     session->bindReplyPort = bootstrapPort;
     session->controlPeer = peer;
     session->controlFd = fd;
-    session->pending = Reserve();
+    session->pending = oneUdpPort && bootstrapPort && bootstrapPort != portStart ? Reserve(bootstrapPort, fd) : Reserve();
     if (!session->pending)
         return;
     bool valid = true;
@@ -1383,6 +1423,25 @@ void V2Server::Impl::Control(int fd, const sockaddr_in &peer, const uint8_t *dat
     SessionControl(fd, peer, data, length);
 }
 
+bool V2Server::Impl::ForwardSharedData(int fd, const sockaddr_in &peer, const uint8_t *data, size_t length)
+{
+    if (sharedPeers.empty())
+        return false;
+    const auto target = sharedPeers.find(SharedKey(AdmissionPort(fd), peer));
+    if (target == sharedPeers.end())
+        return false;
+    // BIND retransmits and rekey BIND can come from an already bound tuple.
+    Bytes control;
+    if (length <= MaxControl && Unseal(envelope, data, length, control))
+        return false;
+    if (send(target->second->sharedInput, data, length, MSG_DONTWAIT | MSG_NOSIGNAL) < 0)
+    {
+        lastUdpReceiveError.store(errno, std::memory_order_relaxed);
+        udpReceiveErrors.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+}
+
 void V2Server::Impl::SessionControl(int fd, const sockaddr_in &peer, const uint8_t *data, size_t length,
                                     Socket *binding)
 {
@@ -1448,9 +1507,20 @@ void V2Server::Impl::SessionControl(int fd, const sockaddr_in &peer, const uint8
     switch (message.operation)
     {
     case Operation::Bind: {
-        if (!binding || message.body.size() != 32 ||
+        const bool sharedBinding = socket->sharedUdp >= 0;
+        if (!session.pending || socket != session.pending ||
+            (!binding && (!sharedBinding || AdmissionPort(fd) != socket->port)) ||
+            message.body.size() != 32 ||
             !std::equal(message.body.begin(), message.body.end(), socket->challenge.begin()))
             return;
+        const auto sharedKey = SharedKey(socket->port, peer);
+        if (sharedBinding)
+        {
+            const auto owner = sharedPeers.find(sharedKey);
+            if (SamePeer(session.controlPeer, peer) ||
+                (owner != sharedPeers.end() && owner->second != session.active.get()))
+                return;
+        }
         const auto daily = controls.find(
             session.bindReplyPort ? session.bindReplyPort : DailyPort(schedule, static_cast<uint64_t>(std::time(nullptr)) / 86400, portStart, portEnd));
         if (daily == controls.end())
@@ -1460,6 +1530,8 @@ void V2Server::Impl::SessionControl(int fd, const sockaddr_in &peer, const uint8
         Retire(session.active);
         session.active = session.pending;
         session.pending.reset();
+        if (sharedBinding)
+            sharedPeers.emplace(sharedKey, session.active.get());
         if (!session.diagnosticIdentity && !session.addresses.empty()) session.diagnosticIdentity = session.addresses.begin()->second;
         session.active->diagnosticIdentity = session.diagnosticIdentity;
         session.active->enabled.store(true);
@@ -1499,7 +1571,9 @@ void V2Server::Impl::SessionControl(int fd, const sockaddr_in &peer, const uint8
             return;
         if (session.pending)
             return;
-        session.pending = Reserve();
+        if (socket->sharedUdp >= 0 && AdmissionPort(fd) != socket->port)
+            return;
+        session.pending = socket->sharedUdp >= 0 ? Reserve(socket->port, fd) : Reserve();
         if (!session.pending)
             break;
         OpenReply parameters;
@@ -1691,7 +1765,7 @@ void V2Server::Impl::DataLoop()
                         continue;
                     const auto &peer = peers[batch];
                     const auto length = messages[batch].msg_len;
-                    if (!SamePeer(socket.peer, peer) || !DecryptData(socket.keys.dataC2S, socket.keys.prefixC2S,
+                    if ((socket.sharedUdp < 0 && !SamePeer(socket.peer, peer)) || !DecryptData(socket.keys.dataC2S, socket.keys.prefixC2S,
                                                                      receiveBuffers[batch].data(), length, plaintext))
                         continue;
                     size_t actual = 0;
@@ -1951,7 +2025,7 @@ void V2Server::Impl::Run(const std::atomic<bool> &running)
         const auto pingListener = controls.find(portStart);
         const int pingFd = pingListener != controls.end() ? pingListener->second : -1;
         for (const auto &entry : sessions)
-            if (entry.second->pending)
+            if (entry.second->pending && entry.second->pending->sharedUdp < 0)
             {
                 pending.push_back(entry.second->pending);
                 descriptors.push_back({entry.second->pending->fd, POLLIN, 0});
@@ -1985,7 +2059,7 @@ void V2Server::Impl::Run(const std::atomic<bool> &running)
                                        reinterpret_cast<const sockaddr *>(&peer), sizeof(peer));
                             }
                         }
-                        else
+                        else if (!ForwardSharedData(fd, peer, buffer.data(), static_cast<size_t>(length)))
                             Control(fd, peer, buffer.data(), static_cast<size_t>(length));
                     }
                     else

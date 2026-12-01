@@ -191,7 +191,7 @@ struct V2ServerTests {
         }
         frozenUtc = 0;
     }
-    static void Run(const std::string& deviceDirectory = {}) {
+    static void Run(const std::string& deviceDirectory = {}, bool oneUdp = false) {
         assert(Initialize());
         char pattern[] = "/tmp/miga-clock-XXXXXX";
         const std::string directory = mkdtemp(pattern);
@@ -223,6 +223,7 @@ struct V2ServerTests {
             impl.firewall = true;
             impl.portStart = invite.portStart;
             impl.portEnd = invite.portEnd;
+            impl.oneUdpPort = oneUdp;
             impl.subnet = 0x0a400000;
             impl.tun = tun[0];
             impl.publicKey = invite.serverKey;
@@ -236,7 +237,7 @@ struct V2ServerTests {
                 record.id = invite.clientId;
                 record.secret = invite.clientSecret;
                 record.name = "clock-qa";
-                record.maxConnections = 1;
+                record.maxConnections = oneUdp ? 2 : 1;
                 assert(impl.store.Add(record));
             }
             std::vector<uint32_t> reserved;
@@ -281,8 +282,12 @@ struct V2ServerTests {
             ProtocolV2Session client(invite, htonl(INADDR_LOOPBACK), data);
             assert(client.Start(local));
             Await([&] { return bool(client.Snapshot()); });
-            const auto sendData = [&] {
-                const auto snapshot = client.Snapshot();
+            const auto entry = DailyChallengePort(impl.schedule, uint64_t(std::time(nullptr)) / 86400,
+                                                  invite.portStart, invite.portEnd);
+            assert(client.Snapshot()->sharedUdpPort == oneUdp);
+            assert((client.Snapshot()->port == entry) == oneUdp);
+            const auto sendData = [&](int dataSocket, const ProtocolV2Session& connection) {
+                const auto snapshot = connection.Snapshot();
                 Bytes packet(28, 0);
                 packet[0] = 0x45; packet[3] = 28; packet[8] = 64; packet[9] = 17;
                 const uint32_t address = htonl(snapshot->addresses.at(local));
@@ -294,20 +299,49 @@ struct V2ServerTests {
                 destination.sin_family = AF_INET;
                 destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
                 destination.sin_port = htons(snapshot->port);
-                assert(Send(data, destination, encrypted));
+                assert(Send(dataSocket, destination, encrypted));
                 pollfd pending{tun[1], POLLIN, 0};
                 assert(poll(&pending, 1, 2000) == 1);
-                uint8_t input[64];
-                assert(read(tun[1], input, sizeof(input)) == 28);
+                std::array<uint8_t, 28> input{};
+                assert(read(tun[1], input.data(), input.size()) == ssize_t(input.size()));
+                assert(std::equal(input.begin(), input.end(), packet.begin()));
+                std::swap_ranges(input.begin() + 12, input.begin() + 16, input.begin() + 16);
+                std::swap_ranges(input.begin() + 20, input.begin() + 22, input.begin() + 22);
+                assert(write(tun[1], input.data(), input.size()) == ssize_t(input.size()));
+                pollfd incoming{dataSocket, POLLIN, 0};
+                assert(poll(&incoming, 1, 2000) == 1);
+                sockaddr_in replyPeer{};
+                socklen_t peerSize = sizeof(replyPeer);
+                std::array<uint8_t, 256> wire{};
+                const auto size = recvfrom(dataSocket, wire.data(), wire.size(), 0,
+                                           reinterpret_cast<sockaddr*>(&replyPeer), &peerSize);
+                assert(size > 0 && ntohs(replyPeer.sin_port) == snapshot->port);
+                Bytes decoded;
+                assert(DecryptData(snapshot->keys.dataS2C, snapshot->keys.prefixS2C, wire.data(), size, decoded));
+                assert(std::equal(decoded.begin(), decoded.end(), input.begin(), input.end()));
             };
-            sendData();
+            sendData(data, client);
+            if (oneUdp) {
+                const int secondData = BindPort(0);
+                assert(secondData >= 0);
+                ProtocolV2Session second(invite, htonl(INADDR_LOOPBACK), secondData);
+                assert(second.Start(local));
+                Await([&] { return bool(second.Snapshot()); });
+                assert(second.Snapshot()->port == entry);
+                assert(second.Snapshot()->addresses.at(local) != client.Snapshot()->addresses.at(local));
+                sendData(secondData, second);
+                sendData(data, client);
+                second.Stop();
+                close(secondData);
+            }
             const auto previous = client.Snapshot();
             offset += 23 * 86400;
             std::this_thread::sleep_for(std::chrono::milliseconds(1300));
             client.RequestResume();
             Await([&] { auto next = client.Snapshot(); return next && next->generation > previous->generation; });
             assert(client.Snapshot()->session == previous->session);
-            sendData();
+            assert((client.Snapshot()->port == previous->port) == oneUdp);
+            sendData(data, client);
             client.Stop();
             running = false;
             thread.join();
@@ -315,12 +349,15 @@ struct V2ServerTests {
             close(tun[1]);
         }
         std::filesystem::remove_all(directory);
-        puts("clock_admission_restart_resume_data_passed");
+        puts(oneUdp ? "one_udp_port_restart_resume_bidirectional_data_passed" : "clock_admission_restart_resume_data_passed");
     }
 };
 }
 int main(int argc, char** argv) {
-    if (argc == 1) miga::v2::V2ServerTests::Run();
+    if (argc == 1) {
+        miga::v2::V2ServerTests::Run();
+        miga::v2::V2ServerTests::Run({}, true);
+    }
     else if (argc == 3 && std::string(argv[1]) == "--device-fixture") miga::v2::V2ServerTests::Run(argv[2]);
     else return 2;
 }

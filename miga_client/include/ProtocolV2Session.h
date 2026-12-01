@@ -39,6 +39,7 @@ struct SessionSnapshot {
     uint16_t port = 0;
     uint64_t generation = 0;
     bool dataProbeSupported = false;
+    bool sharedUdpPort = false;
 #ifdef __ANDROID__
     std::shared_ptr<AndroidSendActivity> sendActivity;
 #endif

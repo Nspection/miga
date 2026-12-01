@@ -207,11 +207,12 @@ void ProtocolV2Session::RequestResume() {
 void ProtocolV2Session::SetMaximumPayload(size_t payload) { maximumPayload_.store((std::min)(size_t(65507), payload), std::memory_order_relaxed); }
 bool ProtocolV2Session::IsControlTuple(uint32_t remoteIp, uint16_t remotePort, uint16_t localPort, bool outbound) const {
     if (remoteIp != ntohl(serverIp_)) return false;
+    const auto current = Snapshot();
     if (localPort == controlLocal_.load() && localPort != 0)
-        return (loginMode_ == LoginMode::Challenge && (
+        return (current && current->sharedUdpPort && remotePort == current->port) ||
+            (loginMode_ == LoginMode::Challenge && (
             remotePort == entryPort_.load() || (remotePort == SntpPort && readingTime_.load()))) ||
             remotePort == dailyPrevious_.load() || remotePort == dailyCurrent_.load() || remotePort == dailyNext_.load();
-    const auto current = Snapshot();
     return (outbound || binding_.load()) && localPort == dataLocal_.load() &&
         (remotePort == pendingPort_.load() || (outbound && current && remotePort == current->port));
 }
@@ -310,6 +311,10 @@ bool ProtocolV2Session::Exchange(const Bytes& packet, SOCKET socket, uint16_t po
 }
 bool ProtocolV2Session::Control(const SessionSnapshot& session, Operation operation, const Bytes& body, Operation expected, Message& response, SOCKET socket, uint16_t port, Clock::time_point deadline, uint16_t sourcePort) {
     UpdatePorts();
+    if (session.sharedUdpPort) {
+        if (!port) port = session.port;
+        if (!sourcePort) sourcePort = session.port;
+    }
     Message request{operation, NewRequest(), body};
     auto packet = SealControl(envelope_, session.keys.controlC2S, session.session, ++counter_, request);
     const bool result = Exchange(packet, socket == INVALID_SOCKET ? control_ : socket, port ? port : dailyCurrent_.load(), request.request, expected, &session, response, (std::min)(deadline, Clock::now() + std::chrono::seconds(30)), sourcePort);
@@ -473,11 +478,14 @@ bool ProtocolV2Session::Connect(uint32_t localAddress) {
     return Activate(reply, hash, deadline, sourcePort);
 }
 bool ProtocolV2Session::Activate(const OpenReply& reply, const Key& hash, Clock::time_point deadline, uint16_t readyPort) {
-    if (reply.port < 1024 || (reply.port >= invitation_.portStart && reply.port <= invitation_.portEnd) || reply.addresses.empty() || reply.addresses.size() > 16) return false;
+    const bool reservedPort = reply.port >= invitation_.portStart && reply.port <= invitation_.portEnd;
+    const bool shared = reservedPort && loginMode_ == LoginMode::Challenge && readyPort && reply.port == readyPort;
+    if (reply.port < 1024 || (reservedPort && !shared) || reply.addresses.empty() || reply.addresses.size() > 16) return false;
     auto pending = std::make_shared<SessionSnapshot>();
     pending->session = reply.session;
     pending->keys = DeriveSession(reply.secret, hash, invitation_.clientId, reply.session);
     pending->port = reply.port;
+    pending->sharedUdpPort = shared;
     for (const auto& address : reply.addresses) {
         if (!address.first || !address.second || std::any_of(pending->addresses.begin(), pending->addresses.end(), [&address](const auto& item) { return item.second == address.second; }) || !pending->addresses.emplace(address).second) return false;
     }
@@ -534,7 +542,7 @@ bool ProtocolV2Session::Activate(const OpenReply& reply, const Key& hash, Clock:
 bool ProtocolV2Session::Resume(const SessionSnapshot& session) {
     state_.store(State::Recovering);
     const auto deadline = Clock::now() + std::chrono::seconds(30);
-    if (loginMode_ == LoginMode::Challenge) {
+    if (loginMode_ == LoginMode::Challenge && !session.sharedUdpPort) {
         Bytes challenge;
         Id request{};
         uint16_t port = 0;
@@ -548,16 +556,17 @@ bool ProtocolV2Session::Resume(const SessionSnapshot& session) {
     Message response;
     OpenReply reply;
     if (!Control(session, Operation::Resume, body, Operation::OpenReply, response, INVALID_SOCKET, 0, deadline) || !DecodeOpenReply(response.body, reply)) return false;
-    if (reply.session != session.session || reply.port == session.port || reply.addresses.size() != session.addresses.size()) return false;
+    if (reply.session != session.session || (reply.port == session.port) != session.sharedUdpPort || reply.addresses.size() != session.addresses.size()) return false;
     for (const auto& address : reply.addresses) {
         const auto existing = session.addresses.find(address.first);
         if (existing == session.addresses.end() || existing->second != address.second) return false;
     }
-    return Activate(reply, hash_, deadline);
+    return Activate(reply, hash_, deadline, session.sharedUdpPort ? session.port : 0);
 }
 void ProtocolV2Session::CloseSession(const SessionSnapshot& session) {
     Message close{Operation::Close, NewRequest(), {}};
-    Send(control_, serverIp_, dailyCurrent_.load(), SealControl(envelope_, session.keys.controlC2S, session.session, ++counter_, close));
+    Send(control_, serverIp_, session.sharedUdpPort ? session.port : dailyCurrent_.load(),
+         SealControl(envelope_, session.keys.controlC2S, session.session, ++counter_, close));
 }
 #ifdef _WIN32
 int64_t ProtocolV2Session::SuspendedMillis() {
