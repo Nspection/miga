@@ -18,8 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -111,9 +110,11 @@ internal fun AdminVpsList(onAdd: () -> Unit,
                     val detail = if (profile.name == null) "Доступ к управлению" else profile.endpoint.host
                     VariantRow(profile.displayName, detail, onClick = { onOpen(profile) })
                 }
-                TextButton(onClick = { renaming = profile },
-                    modifier = Modifier.semantics { contentDescription = "Переименовать VPS ${profile.displayName}" }) {
-                    Text("Переименовать")
+                IconButton(onClick = { renaming = profile }) {
+                    Icon(
+                        painterResource(R.drawable.ic_edit),
+                        contentDescription = "Переименовать VPS ${profile.displayName}"
+                    )
                 }
             }
         }
