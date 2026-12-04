@@ -6,6 +6,7 @@ import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -176,17 +177,12 @@ internal object VpsAccess {
         }
     }
 
-    suspend fun connect(host: String, port: Int, user: String, pin: String, password: String, onAuthenticated: suspend () -> Unit): Connection = withContext(Dispatchers.IO) {
-        val digest = pin.trim().removePrefix("SHA256:")
-        require(digest.matches(Regex("[A-Za-z0-9+/]{43}"))) { "Введите отпечаток SSH-хоста в формате SHA256" }
-        require(user.isNotBlank() && password.isNotEmpty()) { "Введите пользователя и пароль SSH" }
+    private fun sshSession(host: String, port: Int, user: String, acceptsKey: (String) -> Boolean): Session {
         val client = JSch()
-        var mismatch = false
         client.hostKeyRepository = object : HostKeyRepository {
             override fun check(hostname: String, key: ByteArray): Int {
-                val actual = Base64.getEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
-                mismatch = actual != digest
-                return if (mismatch) HostKeyRepository.CHANGED else HostKeyRepository.OK
+                val digest = Base64.getEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
+                return if (acceptsKey(digest)) HostKeyRepository.OK else HostKeyRepository.CHANGED
             }
             override fun add(hostkey: HostKey, ui: UserInfo?) = Unit
             override fun remove(host: String?, type: String?) = Unit
@@ -195,12 +191,53 @@ internal object VpsAccess {
             override fun getHostKey() = emptyArray<HostKey>()
             override fun getHostKey(host: String?, type: String?) = emptyArray<HostKey>()
         }
-        val session = client.getSession(user, host, port)
+        return client.getSession(user, host, port).apply {
+            setConfig("StrictHostKeyChecking", "yes")
+            timeout = 8000
+        }
+    }
+
+    suspend fun discoverHostKey(host: String, port: Int, user: String): String = withContext(Dispatchers.IO) {
+        var observed: String? = null
+        val session = sshSession(host, port, user) { digest ->
+            // Reject every key on this connection. Discovery ends before authentication.
+            observed = "SHA256:$digest"
+            false
+        }
         try {
-            session.setConfig("StrictHostKeyChecking", "yes")
+            session.connect(8000)
+            error("Не удалось безопасно получить SSH-ключ")
+        } catch (e: JSchException) {
+            observed ?: error(sshError(e))
+        } finally {
+            session.disconnect()
+        }
+    }
+
+    private fun sshError(e: JSchException): String {
+        val message = e.message.orEmpty()
+        return when {
+            message.contains("Auth fail", ignoreCase = true) -> "Сервер отклонил вход по паролю"
+            message.contains("Algorithm negotiation", ignoreCase = true) -> "Не удалось согласовать алгоритмы SSH с VPS"
+            e.cause is java.net.ConnectException -> "SSH-порт недоступен"
+            e.cause is java.net.SocketTimeoutException || message.contains("timeout", ignoreCase = true) ->
+                "Истекло время ожидания ответа SSH"
+            else -> "Не удалось установить SSH-соединение. Проверьте адрес VPS и настройки SSH."
+        }
+    }
+
+    suspend fun connect(host: String, port: Int, user: String, pin: String, password: String, onAuthenticated: suspend () -> Unit): Connection = withContext(Dispatchers.IO) {
+        val digest = pin.trim().removePrefix("SHA256:")
+        require(digest.matches(Regex("[A-Za-z0-9+/]{43}"))) { "Подтвердите SSH-ключ сервера" }
+        require(user.isNotBlank() && password.isNotEmpty()) { "Введите пользователя и пароль SSH" }
+        var mismatch = false
+        val session = sshSession(host, port, user) { actual ->
+            mismatch = actual != digest
+            !mismatch
+        }
+        try {
             session.setConfig("PreferredAuthentications", "password")
             session.setPassword(password)
-            session.timeout = 8000
             session.connect(8000)
             withContext(Dispatchers.Main.immediate) { onAuthenticated() }
             try {
@@ -235,17 +272,9 @@ internal object VpsAccess {
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { Connection(session, null, false, "SSH подключён · Не удалось проверить права MIGA") }
-        } catch (e: com.jcraft.jsch.JSchException) {
+        } catch (e: JSchException) {
             session.disconnect()
-            val message = e.message.orEmpty()
-            error(when {
-                mismatch -> "Отпечаток SSH-хоста не совпал"
-                message.contains("Auth fail", ignoreCase = true) -> "Сервер отклонил вход по паролю"
-                message.contains("Algorithm negotiation", ignoreCase = true) -> "Не удалось согласовать алгоритмы SSH с VPS"
-                e.cause is java.net.ConnectException -> "SSH-порт недоступен"
-                e.cause is java.net.SocketTimeoutException -> "Истекло время ожидания SSH"
-                else -> "Не удалось установить SSH-соединение. Проверьте адрес VPS и настройки SSH."
-            })
+            error(if (mismatch) "SSH-ключ сервера изменился. Проверьте сервер через панель хостинга." else sshError(e))
         } catch (ex: Throwable) { session.disconnect(); throw ex }
     }
     private suspend fun execute(session: Session, script: String, probeRights: Boolean = false, timeoutMillis: Long = 10_000): JSONObject {

@@ -246,6 +246,23 @@ public partial class AdminPanel : UserControl, IDisposable
         var edit = new MenuItem { Header = "Открыть управление" };
         edit.Click += (_, _) => ShowDetails(server);
         menu.Items.Add(edit);
+        var rename = new MenuItem { Header = "Переименовать VPS", IsEnabled = server.IsNotBusy };
+        rename.Click += async (_, _) =>
+        {
+            if (!ready || !servers.Contains(server)) return;
+            var name = dialogs.ShowInputDialog("Название VPS в списке на этом ПК. Пустое поле покажет адрес.",
+                "Переименовать VPS", server.ConnectionName)?.Trim();
+            if (name is null || name == server.ConnectionName) return;
+            if (name.Length > 80)
+            {
+                dialogs.ShowError("Название VPS должно содержать не более 80 символов.");
+                return;
+            }
+            server.ConnectionName = name;
+            try { await SaveAsync(); }
+            catch { dialogs.ShowError("Не удалось сохранить название VPS."); }
+        };
+        menu.Items.Add(rename);
         if (server.ShowConnectThisDevice)
             menu.Items.Add(new MenuItem { Header = server.QuickDeviceActionText, Command = server.ConnectThisDeviceCommand,
                 IsEnabled = server.IsNotBusy });

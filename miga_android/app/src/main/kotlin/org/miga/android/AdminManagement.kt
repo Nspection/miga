@@ -18,6 +18,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -33,23 +35,39 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class AdminProfile(val endpoint: AdminEndpoint, val grant: String)
+internal data class AdminProfile(val endpoint: AdminEndpoint, val grant: String, val name: String? = null) {
+    val displayName: String get() = name ?: endpoint.host
+}
 
 internal class AdminProfiles(context: Context) {
+    private companion object { val writeLock = Any() }
     private val prefs = context.getSharedPreferences("miga_admin_profiles", 0)
 
     fun list(): List<AdminProfile> = prefs.all.values.mapNotNull {
         runCatching {
             val json = JSONObject(it as String)
-            AdminProfile(AdminEndpoint.parse(json), json.getString("grant"))
+            AdminProfile(AdminEndpoint.parse(json), json.getString("grant"), json.optString("name").takeIf { it.isNotBlank() })
         }.getOrNull()
     }.sortedBy { it.endpoint.host }
 
     fun observe() = prefs.observeValues(::list)
 
-    fun save(endpoint: AdminEndpoint, grant: String) {
+    fun save(endpoint: AdminEndpoint, grant: String) = synchronized(writeLock) {
         require(grant.matches(Regex("[0-9a-f]{32}")))
-        check(prefs.edit().putString(endpoint.installation, endpoint.json().put("grant", grant).toString()).commit())
+        val json = endpoint.json().put("grant", grant)
+        prefs.getString(endpoint.installation, null)?.let { previous ->
+            runCatching { JSONObject(previous).optString("name") }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?.let { json.put("name", it) }
+        }
+        check(prefs.edit().putString(endpoint.installation, json.toString()).commit())
+    }
+
+    fun rename(installation: String, name: String) = synchronized(writeLock) {
+        val label = name.trim()
+        require(label.length <= 80)
+        val json = JSONObject(checkNotNull(prefs.getString(installation, null)))
+        if (label.isEmpty()) json.remove("name") else json.put("name", label)
+        check(prefs.edit().putString(installation, json.toString()).commit())
     }
 }
 
@@ -63,6 +81,7 @@ internal fun AdminVpsList(onAdd: () -> Unit,
     val profiles by remember(profileStore) { profileStore.observe() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val pending by remember(requestStore) { requestStore.observe() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val sshKeys = remember(context) { VpsAccess.confirmed(context).map { it.publicKey }.toSet() }
+    var renaming by remember { mutableStateOf<AdminProfile?>(null) }
     Text("Админка MIGA", style = MaterialTheme.typography.titleLarge)
     VariantPrimaryButton("Добавить админку", onAdd)
     Text("По приглашению MIGA.", style = MaterialTheme.typography.bodyMedium)
@@ -86,7 +105,35 @@ internal fun AdminVpsList(onAdd: () -> Unit,
         VariantPanel { VariantRow(request.endpoint.host, "Ожидает подтверждения", onClick = { onResume(request) }) }
     }
     profiles.filterNot { it.endpoint.installation in sshKeys }.forEach { profile ->
-        VariantPanel { VariantRow(profile.endpoint.host, "Доступ к управлению", onClick = { onOpen(profile) }) }
+        VariantPanel {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    val detail = if (profile.name == null) "Доступ к управлению" else profile.endpoint.host
+                    VariantRow(profile.displayName, detail, onClick = { onOpen(profile) })
+                }
+                TextButton(onClick = { renaming = profile },
+                    modifier = Modifier.semantics { contentDescription = "Переименовать VPS ${profile.displayName}" }) {
+                    Text("Переименовать")
+                }
+            }
+        }
+    }
+    renaming?.let { profile ->
+        var name by rememberSaveable(profile.endpoint.installation) { mutableStateOf(profile.name.orEmpty()) }
+        var error by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { renaming = null }, title = { Text("Переименовать VPS") },
+            text = { Column {
+                OutlinedTextField(name, { name = it }, label = { Text("Название") },
+                    placeholder = { Text(profile.endpoint.host) }, singleLine = true)
+                if (error) Text("Не удалось сохранить название", color = MaterialTheme.colorScheme.error)
+            } },
+            confirmButton = { TextButton(enabled = name.trim().length <= 80, onClick = {
+                try {
+                    profileStore.rename(profile.endpoint.installation, name)
+                    renaming = null
+                } catch (_: Exception) { error = true }
+            }) { Text("Сохранить") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Отмена") } })
     }
 }
 

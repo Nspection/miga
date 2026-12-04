@@ -440,47 +440,65 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
     }
     verifying?.let { row ->
-        var pin by remember(row.id) { mutableStateOf(row.pin) }
+        var offeredKey by remember(row.id) { mutableStateOf<String?>(null) }
+        var showFingerprint by remember(row.id) { mutableStateOf(false) }
         var password by remember(row.id) { mutableStateOf("") }
         var rememberPassword by remember(row.id) { mutableStateOf(replacePassword) }
         var changingPassword by remember(row.id) { mutableStateOf(replacePassword) }
-        val hasPassword by produceState<Boolean?>(null, row.id, pin) {
+        val hasPassword by produceState<Boolean?>(null, row.id, row.pin) {
             value = null
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                try { passwords.read(row.credentialRef, row.credentialContext(pin)); true }
+                if (row.pin.isBlank()) false
+                else try { passwords.read(row.credentialRef, row.credentialContext(row.pin)); true }
                 catch (_: SecretUnavailable) { false }
             }
         }
-        val useStored = hasPassword == true && !changingPassword && pin == row.pin
+        val useStored = hasPassword == true && !changingPassword
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
+        val proposed = offeredKey
         AlertDialog(onDismissRequest = { if (!busy) { verifying = null; requestedAction = null } },
-            title = { Text("Подключиться по SSH · ${row.name}") },
+            title = { Text(if (proposed == null) "Подключиться по SSH · ${row.name}" else "Доверять SSH-ключу сервера?") },
             text = { Column {
                 requestedAction?.first?.let { Text("После входа: " + it) }
-                Text("Введите отпечаток SSH-хоста из доверенного источника и пароль для ${row.uri().rawAuthority}.")
-                OutlinedTextField(pin, { pin = it }, label = { Text("SHA256 SSH-хоста") }, singleLine = true, enabled = !busy && requestedAction == null)
-                if (useStored) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("••••••••", Modifier.weight(1f))
-                    TextButton(enabled = !busy, onClick = {
-                        password = ""; changingPassword = true; rememberPassword = true
-                    }) { Text("Изменить") }
-                } else {
-                    OutlinedTextField(password, { password = it }, label = { Text("Пароль SSH") },
-                        singleLine = true, enabled = !busy, visualTransformation = PasswordVisualTransformation())
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = rememberPassword, onCheckedChange = { rememberPassword = it }, enabled = !busy)
-                        Text("Сохранить пароль на этом устройстве")
+                Text(row.uri().rawAuthority)
+                val fingerprint = proposed ?: row.pin
+                if (proposed != null) Text("Первое SSH-подключение. Подтвердите ключ, если это ваш сервер.")
+                if (fingerprint.isNotBlank()) {
+                    TextButton(onClick = { showFingerprint = !showFingerprint }) {
+                        Text(if (showFingerprint) "Скрыть отпечаток" else "Показать отпечаток")
+                    }
+                    if (showFingerprint) Text(fingerprint, style = MaterialTheme.typography.bodySmall)
+                }
+                if (proposed == null) {
+                    if (useStored) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("••••••••", Modifier.weight(1f))
+                        TextButton(enabled = !busy, onClick = {
+                            password = ""; changingPassword = true; rememberPassword = true
+                        }) { Text("Изменить") }
+                    } else {
+                        OutlinedTextField(password, { password = it }, label = { Text("Пароль SSH") },
+                            singleLine = true, enabled = !busy, visualTransformation = PasswordVisualTransformation())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = rememberPassword, onCheckedChange = { rememberPassword = it }, enabled = !busy)
+                            Text("Сохранить пароль на этом устройстве")
+                        }
                     }
                 }
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             } },
-            confirmButton = { TextButton(enabled = !busy && pin.isNotBlank() && hasPassword != null && (useStored || password.isNotBlank()), onClick = {
+            confirmButton = { TextButton(enabled = !busy && hasPassword != null && (useStored || password.isNotBlank()), onClick = {
                 busy = true
+                error = ""
                 scope.launch {
                     try {
+                        if (row.pin.isBlank() && proposed == null) {
+                            offeredKey = VpsAccess.discoverHostKey(row.host, row.port, row.user)
+                            return@launch
+                        }
+                        val pin = proposed ?: row.pin
                         val credential = if (useStored) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            passwords.read(row.credentialRef, row.credentialContext(pin))
+                            passwords.read(row.credentialRef, row.credentialContext(row.pin))
                         } else password
                         val session = VpsAccess.connect(row.host, row.port, row.user, pin, credential) {
                             outcomes[row.id] = "SSH подключён · Проверяем права MIGA…"
@@ -499,25 +517,24 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         credentialRevision++
                         services.remove(row.id)
                         outcomes[row.id] = session.status
-                        save(rows.map { if (it.id == row.id) row.copy(identity = session.identity ?: row.identity, pin = pin.trim(), verified = session.identity != null) else it })
+                        save(rows.map { if (it.id == row.id) it.copy(identity = session.identity ?: it.identity, pin = pin, verified = session.identity != null) else it })
                         if (pendingCommand != null) pendingCommand.second(session)
+                        password = ""
                         verifying = null
                         requestedAction = null
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) {
-                        if (changingPassword) {
-                            error = e.message ?: "Не удалось заменить пароль SSH"
-                            return@launch
+                        if (!changingPassword && (row.pin.isNotBlank() || proposed != null)) {
+                            connections.remove(row.id)?.close()
+                            services.remove(row.id)
+                            save(rows.map { if (it.id == row.id) it.copy(verified = false) else it })
+                            outcomes[row.id] = "Не удалось подключиться по SSH · " + (e.message ?: "Ошибка соединения")
                         }
-                        connections.remove(row.id)?.close()
-                        services.remove(row.id)
-                        save(rows.map { if (it.id == row.id) row.copy(verified = false) else it })
-                        outcomes[row.id] = "Не удалось подключиться по SSH · " + (e.message ?: "Ошибка соединения")
-                        verifying = null
-                        requestedAction = null
-                    } finally { password = ""; busy = false }
+                        error = e.message ?: "Не удалось подключиться по SSH"
+                        if (proposed != null) offeredKey = null
+                    } finally { busy = false }
                 }
-            }) { Text("Подключиться") } },
+            }) { Text(if (proposed == null) "Подключиться" else "Доверять и подключиться") } },
             dismissButton = { TextButton({ verifying = null; requestedAction = null }, enabled = !busy) { Text("Отмена") } })
     }
     removing?.let { row ->

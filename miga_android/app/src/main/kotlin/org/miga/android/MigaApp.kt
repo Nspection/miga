@@ -210,7 +210,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 else {
                     val adminScroll = rememberScrollState()
                     PageColumn(base, adminScroll) {
-                        AdminProfileScreen(profile, model, null, null,
+                        AdminProfileScreen(profile, model, null, profile.name,
                             onNavigate = { scope.launch { adminScroll.scrollTo(0) } }, onClose = ::exitAdmin)
                     }
                 }
