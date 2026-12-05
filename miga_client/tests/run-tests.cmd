@@ -5,8 +5,15 @@ if not exist Build\tests mkdir Build\tests
 set V2INCLUDES=/DSODIUM_STATIC /I dependencies\libsodium-1.0.22\src\libsodium\include /I dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include
 set V2SOURCES=Shared\DiagnosticLoad.cpp Shared\ProtocolV2.cpp Shared\ProtocolV2Packets.cpp Shared\InternetChecksum.cpp miga_client\src\ProtocolProfiles.cpp miga_client\src\ProtocolV2Session.cpp
 set V2LIBS=crypt32.lib advapi32.lib shell32.lib Build\protocol-v2\lib\libsodium.lib Build\protocol-v2\lib\noiseprotocol.lib
+if not exist "miga_client\windivert\x64\WinDivert.dll" (
+    echo ERROR: miga_client\windivert\x64\WinDivert.dll is missing. Extract the pinned WinDivert package before running C++ tests.
+    exit /b 1
+)
 copy /y miga_client\windivert\x64\WinDivert.dll Build\tests\WinDivert.dll >nul
-if not "%errorlevel%"=="0" exit /b 1
+if errorlevel 1 (
+    echo ERROR: could not copy miga_client\windivert\x64\WinDivert.dll to Build\tests\WinDivert.dll.
+    exit /b 1
+)
 cl /nologo /MD /EHsc /std:c++20 /W4 /WX /I miga_client\include /I Shared miga_client\tests\RuntimeStateTests.cpp miga_client\src\PacketTypes.cpp miga_client\src\ProcessIdentityCache.cpp miga_client\src\runtime\FlowTable.cpp miga_client\src\runtime\RuntimeTypes.cpp miga_client\src\runtime\SocketDirectory.cpp /FoBuild\tests\ /FeBuild\tests\runtime-state-tests.exe /link ws2_32.lib
 if not "%errorlevel%"=="0" exit /b 1
 Build\tests\runtime-state-tests.exe

@@ -8,14 +8,6 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System.Windows;
 
-namespace MIGA_Agent.Services
-{
-    public sealed record AdminGrantAccess(string Host, int Port, string Installation, string Pin, string Actor)
-    {
-        internal AdminGrantEndpoint Endpoint => new(Host, Port, Installation, Pin);
-    }
-}
-
 namespace MIGA_Agent.ViewModels
 {
     public partial class ManagedServerViewModel

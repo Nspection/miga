@@ -4,7 +4,7 @@ Full public IPv4 mode sends TCP/UDP and system DNS through one selected v2 serve
 
 Standalone Android Studio project. Open this directory, not the repository solution.
 
-The Kotlin/Java compile toolchain is 17. The Gradle daemon uses JDK 25 as specified by `gradle/gradle-daemon-jvm.properties`; these are separate settings. Android SDK 37, Gradle 9.6.0 and Android Gradle Plugin 9.4.1 are pinned. Run `gradlew.bat :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` on Windows.
+The Kotlin/Java compile toolchain is 17. The Gradle daemon uses JDK 25 as specified by `gradle/gradle-daemon-jvm.properties`; these are separate settings. Android SDK 37, Gradle 9.6.0 and Android Gradle Plugin 9.4.1 are pinned. Run `gradlew.bat :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` on Windows after the native libraries are built. For CI use `./ci-tests.ps1 -NdkPath <NDK-r30-path>`: it builds the v2 JNI and HEV libraries first, then runs the same tests without excluding `:app:verifyProtocolV2Libraries`.
 
 ## Release APK
 

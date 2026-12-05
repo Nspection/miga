@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <!-- Configuration is used for the output paths below; the SDK default arrives later. -->
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <MigaBuildRoot>$(MSBuildThisFileDirectory)Build\</MigaBuildRoot>
     <MigaOutputRoot Condition="'$(MigaOutputRoot)' == ''">$(MigaBuildRoot)</MigaOutputRoot>
     <MigaWorkRoot Condition="'$(MigaWorkRoot)' == ''">$(MigaBuildRoot).work\msbuild\</MigaWorkRoot>
