@@ -116,6 +116,14 @@ class MainActivity : ComponentActivity() {
         return model.snapshot(installed, source)
     }
 
+    private suspend fun prepareConfirmedSnapshot(source: SavedSettings, lists: RoutingLists?): SessionSettings {
+        val installed = withContext(Dispatchers.IO) {
+            if (source.full.enabled || source.assignments.isEmpty()) emptySet()
+            else packageManager.getInstalledApplications(0).mapTo(HashSet()) { it.packageName }
+        }
+        return model.snapshotConfirmed(installed, source, lists)
+    }
+
     private fun deleteConnection(id: String, warned: Boolean) {
         if (applying.value) return
         applying.value = true
@@ -153,9 +161,10 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
                 val source = if (mode == null) saved.copy(full = live.full)
-                    else saved.withRoutesFrom(live).copy(full = mode)
+                    else saved.withRoutesFrom(checkNotNull(VpnState.appliedState.value).settings).copy(full = mode)
                 // Check missing apps, credentials and empty split routes before releasing a working TUN.
-                val next = prepareSnapshot(source)
+                val next = if (mode == null) prepareSnapshot(source)
+                    else prepareConfirmedSnapshot(source, checkNotNull(VpnState.appliedState.value).lists)
                 check(VpnState.applied.value === live && tunnelOn(VpnState.status.value.phase)) { "Состояние VPN изменилось" }
                 val service = checkNotNull(MigaVpnService.current) { "Служба VPN недоступна" }
                 val previous = service.replace(live, next)

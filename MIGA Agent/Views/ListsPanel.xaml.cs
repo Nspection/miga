@@ -243,8 +243,24 @@ public partial class ListsPanel : UserControl
         if (choice.Key == row.List.Server) return;
         var conflicts = _model.Lists.SetListServer(row.List.Id, choice.Key, Rows());
         if (conflicts.Count > 0)
-            ListsDialogs.ResolveConflict(Window.GetWindow(this), _model, row.List.Id, conflicts, "server", Rows(),
-                pendingServerKey: choice.Key);
+        {
+            var fixes = new List<RoutingListsViewModel.ServerFix>();
+            while (conflicts.Count > 0)
+            {
+                bool chosen = false;
+                IReadOnlyList<ListConflict>? remaining = null;
+                ListsDialogs.ResolveConflict(Window.GetWindow(this), _model, row.List.Id, conflicts, "server", Rows(),
+                    onServerFix: fix =>
+                    {
+                        fixes.Add(fix);
+                        remaining = _model.Lists.ResolveServerChange(row.List.Id, choice.Key, fixes, Rows());
+                        chosen = true;
+                        return remaining;
+                    });
+                if (!chosen || remaining == null || remaining.Count == 0) break;
+                conflicts = remaining;
+            }
+        }
         Refresh();
     }
 

@@ -81,7 +81,7 @@ public sealed partial class RoutingListsViewModel : ObservableObject
         if (_draft == null || !_draft.Seeded) _draft = RoutingListsCompiler.Seed(applied);
         _draft.Enabled = true;
         _draft.Seeded = true;
-        if (!wasEnabled || _draft.Ordinary.Count == 0)
+        if (!wasEnabled)
             _draft.Ordinary = RoutingListsCompiler.SnapshotOrdinary(applied);
         Raise();
     }
@@ -172,11 +172,11 @@ public sealed partial class RoutingListsViewModel : ObservableObject
         return Array.Empty<ListConflict>();
     }
 
-    /// <summary>Замена состава (A11/W12): адреса и домены одной многострочной формы.</summary>
-    public IReadOnlyList<ListConflict> ReplaceHosts(string id, IEnumerable<string> hosts, IReadOnlyList<ServerEntry> rows,
-        bool skipConflicting = false)
+    public sealed record HostComposition(IReadOnlyList<string> Ipv4, IReadOnlyList<string> Ipv6,
+        IReadOnlyList<string> Domains);
+
+    internal static HostComposition ParseHosts(IEnumerable<string> hosts)
     {
-        var list = Find(id) ?? throw new InvalidOperationException("Список не найден");
         var ipv4 = new List<string>();
         var ipv6 = new List<string>();
         var domains = new List<string>();
@@ -196,6 +196,66 @@ public sealed partial class RoutingListsViewModel : ObservableObject
             }
             else domains.Add(UserPackageCodec.Domain(value) ?? throw new InvalidDataException("неверный формат домена"));
         }
+        return new HostComposition(
+            ipv4.Distinct().OrderBy(value => Ipv4Range.TryParse(value, out var range) ? range.First : 0).ToArray(),
+            ipv6.Distinct().OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+            domains.Distinct().OrderBy(value => value, StringComparer.Ordinal).ToArray());
+    }
+
+    /// <summary>Atomic edit: normalize, replace one value, deduplicate, conflict-check, then publish once.</summary>
+    public IReadOnlyList<ListConflict> ReplaceEntry(string id, RedirectKind kind, string oldValue, string newValue,
+        IReadOnlyList<ServerEntry> rows, bool skipConflicting = false)
+    {
+        var list = Find(id) ?? throw new InvalidOperationException("Список не найден");
+        string oldNormalized = Normalize(kind, new[] { oldValue }).FirstOrDefault() ?? oldValue;
+        string? newNormalized = Normalize(kind, new[] { newValue }).FirstOrDefault();
+        if (newNormalized == null || newNormalized == oldNormalized) return Array.Empty<ListConflict>();
+        var candidate = CopyOf(list);
+        switch (kind)
+        {
+            case RedirectKind.Process:
+                candidate.Apps.RemoveAll(value => string.Equals(value, oldNormalized, StringComparison.OrdinalIgnoreCase));
+                if (!candidate.Apps.Contains(newNormalized, StringComparer.OrdinalIgnoreCase)) candidate.Apps.Add(newNormalized);
+                break;
+            case RedirectKind.Ip:
+                candidate.Ipv4.RemoveAll(value =>
+                    Ipv4Range.TryParse(value, out var range) && Ipv4Range.TryParse(oldNormalized, out var oldRange) && range == oldRange);
+                if (Ipv4Range.TryParse(newNormalized, out var newRange) && !candidate.Ipv4.Any(value =>
+                        Ipv4Range.TryParse(value, out var range) && range == newRange)) candidate.Ipv4.Add(newRange.ToString());
+                break;
+            case RedirectKind.Domain:
+                candidate.Domains.RemoveAll(value => string.Equals(value, oldNormalized, StringComparison.Ordinal));
+                if (!candidate.Domains.Contains(newNormalized, StringComparer.Ordinal)) candidate.Domains.Add(newNormalized);
+                break;
+        }
+        var conflicts = list.Enabled && list.Server != null ? ConflictsForValue(candidate, rows) : Array.Empty<ListConflict>();
+        if (candidate.Apps.Count > RoutingListsCompiler.MaxEntries ||
+            candidate.Ipv4.Count > RoutingListsCompiler.MaxEntries ||
+            candidate.Ipv6.Count > RoutingListsCompiler.MaxEntries ||
+            candidate.Domains.Count > RoutingListsCompiler.MaxEntries)
+            throw EntryLimit(list, rows, kind switch
+            {
+                RedirectKind.Process => "Приложения",
+                RedirectKind.Ip => "Адреса",
+                _ => "Домены",
+            });
+        if (conflicts.Count > 0) return skipConflicting ? Array.Empty<ListConflict>() : conflicts;
+        list.Apps = candidate.Apps;
+        list.Ipv4 = candidate.Ipv4;
+        list.Domains = candidate.Domains;
+        Raise();
+        return Array.Empty<ListConflict>();
+    }
+
+    /// <summary>Замена состава (A11/W12): адреса и домены одной многострочной формы.</summary>
+    public IReadOnlyList<ListConflict> ReplaceHosts(string id, IEnumerable<string> hosts, IReadOnlyList<ServerEntry> rows,
+        bool skipConflicting = false)
+    {
+        var list = Find(id) ?? throw new InvalidOperationException("Список не найден");
+        var parsed = ParseHosts(hosts);
+        var ipv4 = parsed.Ipv4.ToList();
+        var ipv6 = parsed.Ipv6.ToList();
+        var domains = parsed.Domains.ToList();
         var previous = (list.Ipv4, list.Ipv6, list.Domains);
         if (ipv4.Distinct().Count() > RoutingListsCompiler.MaxEntries) throw EntryLimit(list, rows, "Адреса");
         if (ipv6.Distinct().Count() > RoutingListsCompiler.MaxEntries) throw EntryLimit(list, rows, "Адреса");
@@ -327,6 +387,49 @@ public sealed partial class RoutingListsViewModel : ObservableObject
 
     // Каждое разрешение — одно изменение черновика (одна запись в draft.json) и повторная
     // проверка; если остались другие пересечения, список остаётся выключенным.
+
+    public enum ServerFixKind { DisableOther, RemoveCommon, MoveServer }
+
+    public sealed record ServerFix(ServerFixKind Kind, string OtherId);
+
+    /// <summary>One transaction: move to target, apply all accumulated fixes, verify, then publish once.</summary>
+    public IReadOnlyList<ListConflict> ResolveServerChange(string id, string? target,
+        IReadOnlyList<ServerFix> fixes, IReadOnlyList<ServerEntry> rows)
+    {
+        if (_draft == null) return Array.Empty<ListConflict>();
+        var clone = RoutingListsCompiler.Clone(_draft);
+        var list = clone.Lists.FirstOrDefault(item => item.Id == id) ??
+            throw new InvalidOperationException("Список не найден");
+        list.Server = target;
+        foreach (var fix in fixes)
+        {
+            var other = clone.Lists.FirstOrDefault(item => item.Id == fix.OtherId) ??
+                throw new InvalidOperationException("Список не найден");
+            switch (fix.Kind)
+            {
+                case ServerFixKind.DisableOther:
+                    other.Enabled = false;
+                    break;
+                case ServerFixKind.MoveServer:
+                    list.Server = other.Server;
+                    break;
+                case ServerFixKind.RemoveCommon:
+                    var otherApps = new HashSet<string>(other.Apps, StringComparer.OrdinalIgnoreCase);
+                    var otherRanges = other.Ipv4.Select(value => Ipv4Range.TryParse(value, out var range) ? range : default).ToHashSet();
+                    var otherDomains = new HashSet<string>(other.Domains, StringComparer.Ordinal);
+                    list.Apps.RemoveAll(otherApps.Contains);
+                    list.Ipv4.RemoveAll(value => Ipv4Range.TryParse(value, out var range) && otherRanges.Contains(range));
+                    list.Domains.RemoveAll(otherDomains.Contains);
+                    break;
+            }
+        }
+        list.Enabled = true;
+        var remaining = RoutingListsCompiler.ConflictsFor(clone, id, rows);
+        if (remaining.Count > 0) return remaining;
+        _draft = clone;
+        Raise();
+        return Array.Empty<ListConflict>();
+    }
 
     /// <summary>Разрешение «Выключить «X»» из A7/W7.</summary>
     public IReadOnlyList<ListConflict> DisableOther(string id, string otherId, IReadOnlyList<ServerEntry> rows)

@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -102,8 +103,18 @@ namespace MIGA_Agent.Views
                 UpdateListsModeUi();
                 return;
             }
-            if (!model.SetRoutingListsEnabled(desired))
-                _dialogService.ShowError("Сначала загрузите применённую конфигурацию сервера.");
+            try
+            {
+                if (!model.SetRoutingListsEnabled(desired))
+                    _dialogService.ShowError("Сначала загрузите применённую конфигурацию сервера.");
+            }
+            catch (Exception ex)
+            {
+                _dialogService.ShowError(ex.Message);
+                UpdateListsModeUi();
+                UpdateListsTunnel();
+                return;
+            }
             UpdateListsModeUi();
             UpdateListsTunnel();
             if (RoutesPanel.IsVisible || ListsPanel.IsVisible) SetSection("Routes");

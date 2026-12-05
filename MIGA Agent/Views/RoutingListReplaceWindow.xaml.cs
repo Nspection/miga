@@ -12,6 +12,7 @@ public partial class RoutingListReplaceWindow : Window
     private readonly MainViewModel _model;
     private readonly RouteList _list;
     private bool _checked;
+    private string? _previewSignature;
 
     internal RoutingListReplaceWindow(MainViewModel model, RouteList list)
     {
@@ -28,24 +29,48 @@ public partial class RoutingListReplaceWindow : Window
     private string[] Values() => HostsBox.Text
         .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
+    private void HostsBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (!_checked) return;
+        _checked = false;
+        _previewSignature = null;
+        CheckButton.Content = "Проверить замену";
+        PreviewText.Text = "Состав изменился — проверьте замену заново.";
+    }
+
     private void Check_Click(object sender, RoutedEventArgs e)
     {
-        var values = Values();
-        var current = _list.Ipv4.Concat(_list.Ipv6).Concat(_list.Domains).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var next = values.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var added = next.Except(current, StringComparer.OrdinalIgnoreCase).ToArray();
-        var removed = current.Except(next, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (!_checked)
-        {
-            PreviewText.Text = $"Было {current.Count} · станет {next.Count}. Удалить {removed.Length} · добавить {added.Length}." +
-                (added.Length > 0 ? "\n+ " + string.Join(" · ", added.Take(3)) : "") +
-                (removed.Length > 0 ? "\n− " + string.Join(" · ", removed.Take(3)) : "");
-            CheckButton.Content = "Заменить состав";
-            _checked = true;
-            return;
-        }
         try
         {
+            var normalized = RoutingListsViewModel.ParseHosts(Values());
+            string signature = string.Join('\0', normalized.Ipv4) + "\u0001" +
+                string.Join('\0', normalized.Ipv6) + "\u0001" + string.Join('\0', normalized.Domains);
+            var current = _list.Ipv4.Concat(_list.Ipv6).Concat(_list.Domains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var next = normalized.Ipv4.Concat(normalized.Ipv6).Concat(normalized.Domains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (_checked && signature != _previewSignature)
+            {
+                _checked = false;
+                _previewSignature = null;
+                CheckButton.Content = "Проверить замену";
+                PreviewText.Text = "Состав изменился — проверьте замену заново.";
+                return;
+            }
+            if (!_checked)
+            {
+                var added = next.Except(current, StringComparer.OrdinalIgnoreCase).ToArray();
+                var removed = current.Except(next, StringComparer.OrdinalIgnoreCase).ToArray();
+                PreviewText.Text = $"Было {current.Count} · станет {next.Count}. Удалить {removed.Length} · добавить {added.Length}." +
+                    (added.Length > 0 ? "\n+ " + string.Join(" · ", added.Take(3)) : "") +
+                    (removed.Length > 0 ? "\n− " + string.Join(" · ", removed.Take(3)) : "");
+                CheckButton.Content = "Заменить состав";
+                _previewSignature = signature;
+                _checked = true;
+                return;
+            }
+            if (next.Count == 0 && MessageBox.Show(this, "Удалить все адреса и домены из этого списка?",
+                    "Очистить список", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+            var values = normalized.Ipv4.Concat(normalized.Ipv6).Concat(normalized.Domains).ToArray();
             var rows = _model.SavedClientProfiles.Select(tab => tab.ToServerEntry()).ToArray();
             var conflicts = _model.Lists.ReplaceHosts(_list.Id, values, rows);
             if (conflicts.Count > 0)
@@ -54,6 +79,7 @@ public partial class RoutingListReplaceWindow : Window
                 ListsDialogs.ResolveConflict(this, _model, _list.Id, conflicts, "edit", rows,
                     onCompositionRetry: () => Retry(values, rows));
                 _checked = false;
+                _previewSignature = null;
                 CheckButton.Content = "Проверить замену";
                 return;
             }

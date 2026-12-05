@@ -95,8 +95,13 @@ class MigaVpnService : VpnService() {
         check(Looper.myLooper() == Looper.getMainLooper())
         val previous = checkNotNull(installed) { "VPN отключён" }
         check(previous.source === expected && tun != null) { "Сессия уже изменилась" }
+        val previousApplied = VpnState.appliedState.value
         if (mayKeepTransport(previous, next)) {
-            replaceKeepingTransport(previous, next)
+            try { replaceKeepingTransport(previous, next) }
+            catch (ex: Exception) {
+                if (installed === previous && tun != null) VpnState.restoreApplied(previousApplied)
+                throw ex
+            }
             return previous
         }
         try {
@@ -104,7 +109,10 @@ class MigaVpnService : VpnService() {
         } catch (ex: Exception) {
             if (installed !== previous) {
                 release(keepForeground = true)
-                try { install(previous) }
+                try {
+                    install(previous)
+                    if (installed === previous) VpnState.restoreApplied(previousApplied)
+                }
                 catch (rollback: Exception) {
                     release()
                     VpnState.update(Phase.UNAVAILABLE, "Не удалось восстановить VPN")

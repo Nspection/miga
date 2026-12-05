@@ -41,14 +41,16 @@ private val pendingBackground = Color(0xFFFFF7E8)
 private val pendingBorder = Color(0xFFE6D4A9)
 
 @Composable
-internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, applied: RoutingLists?,
-    appliedAt: Long?, connected: Boolean, directAvailable: Boolean, catalog: AppCatalogState, locked: Boolean, applying: Boolean,
+internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, appliedState: AppliedState?,
+    connected: Boolean, directAvailable: Boolean, catalog: AppCatalogState, locked: Boolean, applying: Boolean,
     onApply: () -> Unit, onAddServer: () -> Unit, onReloadApps: () -> Unit,
     model: MigaViewModel) {
+    val applied = appliedState?.lists
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
     var replaceOnOpen by remember { mutableStateOf(false) }
     var conflictTitle by remember { mutableStateOf("Список нельзя включить") }
     var pendingServer by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var serverFixes by remember { mutableStateOf<List<ListConflictFix>>(emptyList()) }
     var add by rememberSaveable { mutableStateOf(false) }
     var rename by remember { mutableStateOf<NamedList?>(null) }
     var delete by remember { mutableStateOf<NamedList?>(null) }
@@ -87,7 +89,9 @@ internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, applied: R
                         Text("DIRECT недоступен на этом устройстве: списки сохранятся, но применить их не получится.",
                             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (library.lists.isNotEmpty()) item { PendingStrip(library, applied, appliedAt, connected, applying, onApply, saved.profiles) }
+                    if (library.lists.isNotEmpty() && appliedState != null) item {
+                        PendingStrip(saved, library, appliedState, connected, applying, onApply, saved.profiles)
+                    }
                     if (saved.profiles.isEmpty()) item {
                         VariantPanel {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -117,6 +121,7 @@ internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, applied: R
                             onEnabled = { enabled ->
                                 conflictTitle = "Список нельзя включить"
                                 pendingServer = null
+                                serverFixes = emptyList()
                                 model.setListEnabled(list.id, enabled)
                             },
                             onRename = { rename = list }, onDelete = { delete = list }, onClear = { clear = list })
@@ -170,6 +175,7 @@ internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, applied: R
             serverFor = null
             conflictTitle = "Список нельзя переключить"
             pendingServer = list.id to serverId
+            serverFixes = emptyList()
             model.setListServer(list.id, serverId)
         })
     }
@@ -177,13 +183,23 @@ internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, applied: R
         // Composition conflicts are shown by the open composition form, which still has the input.
         if (opened == null || items.first().reason != ConflictReason.COMPOSITION) {
             ConflictDialog(items, saved.profiles, title = conflictTitle,
-                onDismiss = { model.clearListConflicts(); pendingServer = null }, onFix = { fix ->
-                    val first = items.first()
+                onDismiss = { model.clearListConflicts(); pendingServer = null; serverFixes = emptyList() },
+                onFix = { fix ->
                     val selected = pendingServer
-                    pendingServer = null
-                    model.clearListConflicts()
-                    if (selected != null) model.setListServer(selected.first, selected.second, fix)
-                    else model.setListEnabled(first.listId, true, fix)
+                    if (selected == null) {
+                        model.clearListConflicts()
+                        model.setListEnabled(items.first().listId, true, fix)
+                    } else {
+                        val fixes = serverFixes + fix
+                        model.setListServer(selected.first, selected.second, fixes) { update ->
+                            if (update.conflicts.isEmpty()) {
+                                pendingServer = null
+                                serverFixes = emptyList()
+                            } else {
+                                serverFixes = fixes
+                            }
+                        }
+                    }
                 })
         }
     }
@@ -205,11 +221,12 @@ private fun ListsHeader(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun PendingStrip(current: RoutingLists, applied: RoutingLists?, appliedAt: Long?, connected: Boolean,
+private fun PendingStrip(saved: SavedSettings, current: RoutingLists, applied: AppliedState?, connected: Boolean,
     applying: Boolean, onApply: () -> Unit, profiles: List<ServerProfile>) {
-    val clean = applied == null || sameRouting(current, applied, profiles)
+    val clean = applied != null && !routesPending(saved, current, applied)
+    val appliedAt = applied?.at
     val label = when {
-        clean -> if (applied == null || appliedAt == null) "Применено" else "Применено в ${clock(appliedAt)}"
+        clean -> if (appliedAt == null) "Применено" else "Применено в ${clock(appliedAt)}"
         !connected -> "Изменения вступят в силу после подключения"
         else -> "Есть неприменённые изменения"
     }

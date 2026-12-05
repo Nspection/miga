@@ -103,10 +103,23 @@ class VpnStateTest {
         assertEquals(library, VpnState.appliedLists.value)
         val appliedAt = VpnState.appliedAt.value
         assertEquals(settings, VpnState.applied.value)
+        assertEquals(AppliedState(settings, library, requireNotNull(appliedAt)), VpnState.appliedState.value)
         VpnState.applied(settings, library, refreshTime = false)
         assertEquals(appliedAt, VpnState.appliedAt.value)
         VpnState.applied(null)
         assertEquals(null, VpnState.appliedLists.value)
         assertEquals(null, VpnState.appliedAt.value)
+        assertEquals(null, VpnState.appliedState.value)
+    }
+
+    @Test fun restoreAppliedKeepsTheOriginalTimestamp() {
+        val settings = SavedSettings()
+        val library = RoutingLists(mode = RoutesMode.LISTS)
+        VpnState.applied(settings, library)
+        val snapshot = VpnState.appliedState.value
+        VpnState.applied(null)
+        VpnState.restoreApplied(snapshot)
+        assertEquals(snapshot, VpnState.appliedState.value)
+        assertEquals(snapshot?.at, VpnState.appliedAt.value)
     }
 }

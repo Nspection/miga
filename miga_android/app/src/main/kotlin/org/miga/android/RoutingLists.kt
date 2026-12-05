@@ -113,6 +113,17 @@ internal fun sameRouting(left: RoutingLists?, right: RoutingLists?, profiles: Li
     return routingContributions(left, profiles) == routingContributions(right, profiles)
 }
 
+/** Pending work is measured only against the last installed snapshot, never against a draft. */
+internal fun routesPending(saved: SavedSettings, library: RoutingLists?, applied: AppliedState?): Boolean {
+    if (applied == null) return false
+    val appliedMode = applied.lists?.mode ?: RoutesMode.ORDINARY
+    val currentMode = library?.mode ?: RoutesMode.ORDINARY
+    if (currentMode != appliedMode) return true
+    return if (currentMode == RoutesMode.LISTS)
+        !sameRouting(library, applied.lists, saved.profiles)
+    else !saved.sameRoutes(applied.settings)
+}
+
 /** Everything that has to be shown to the user because the lists cannot be applied. */
 internal fun ListConflict.describe(serverName: String?, otherServerName: String?): String {
     val mine = serverName ?: "без сервера"

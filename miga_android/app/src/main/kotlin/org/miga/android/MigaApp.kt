@@ -67,6 +67,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val library by model.lists.collectAsStateWithLifecycle()
     val appliedLists by VpnState.appliedLists.collectAsStateWithLifecycle()
     val appliedAt by VpnState.appliedAt.collectAsStateWithLifecycle()
+    val appliedState by VpnState.appliedState.collectAsStateWithLifecycle()
     val listsMode = library?.mode == RoutesMode.LISTS
     val applied by VpnState.applied.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
@@ -298,12 +299,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         if (settings.vpnProfiles.isEmpty()) {
                             Text("Добавьте приглашение MIGA, чтобы подключиться к VPN.")
                         } else {
-                            val activeLists = library?.lists?.count { list ->
+                            val summaryLibrary = if (appliedState != null) appliedState?.lists else library
+                            val activeLists = summaryLibrary?.lists?.count { list ->
                                 list.enabled && list.serverId != null &&
                                     settings.profiles.any { it.id == list.serverId && !it.requiresInvitation }
                             } ?: 0
                             val listsSummary = if (listsMode && !(shownSettings ?: settings).full.enabled)
-                                "$activeLists из ${library?.lists?.size ?: 0} действует" else null
+                                "$activeLists из ${summaryLibrary?.lists?.size ?: 0} действует" else null
                             HomeRouting(shownSettings ?: settings, status.phase, applying, onReconfigure,
                                 onAdd = { addConnection() }, listsSummary = listsSummary,
                                 onLists = { pageName = Page.ROUTES.name })
@@ -312,16 +314,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             }
                         }
                     }
-                    if (tunnelOn(status.phase) && (listsMode || applied?.let { current -> saved?.sameRoutes(current) == false } == true)) {
+                    val currentSaved = saved
+                    if (tunnelOn(status.phase) && currentSaved != null && routesPending(currentSaved, library, appliedState)) {
                         HorizontalDivider()
-                        if (listsMode) {
-                            val listsPending = appliedLists != null &&
-                                !sameRouting(library, appliedLists, (saved ?: applied)?.profiles.orEmpty())
-                            Text(if (listsPending) "Есть неприменённые изменения" else "Применено",
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
-                                color = if (listsPending) MaterialTheme.colorScheme.onSurface
-                                    else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        if (listsMode) Text("Есть неприменённые изменения",
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                            color = MaterialTheme.colorScheme.onSurface)
                         OutlinedButton(onClick = { onReconfigure(null) }, enabled = !applying,
                             modifier = Modifier.align(Alignment.CenterHorizontally)) {
                             Text(if (applying) "Применяем…" else "Применить изменения")
@@ -381,7 +379,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         if (settings == null || lists == null) {
                             Header("Списки")
                             Text(stringResource(R.string.settings_unavailable))
-                        } else ListsScreen(settings, lists, appliedLists, appliedAt, applied != null, directAvailable, catalog, locked, applying,
+                        } else ListsScreen(settings, lists, appliedState, applied != null, directAvailable, catalog, applying, applying,
                             onApply = { onReconfigure(null) }, onAddServer = ::addConnection,
                             onReloadApps = { onRoutesVisible(true) }, model = model)
                     } else {
@@ -394,7 +392,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         val fullMode = (applied ?: saved)?.full?.enabled == true
                         val routeStatus: @Composable () -> Unit = {
                             if (fullMode) Text("Сейчас выбран полный режим. Эти правила действуют при раздельном туннелировании.")
-                            if (tunnelOn(status.phase) && applied?.let { current -> saved?.sameRoutes(current) == false } == true)
+                            if (tunnelOn(status.phase) && routesPending(saved!!, library, appliedState))
                                 Text("Есть изменения. Примените их в Туннеле.", color = MaterialTheme.colorScheme.primary)
                         }
                         if (advanced) TextButton(onClick = { advanced = false }) { Text("Вернуться к простому списку") }

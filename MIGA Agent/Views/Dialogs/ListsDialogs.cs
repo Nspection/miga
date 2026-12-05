@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -88,7 +89,8 @@ internal static class ListsDialogs
 
     internal static bool ResolveConflict(Window? owner, MainViewModel model, string listId,
         IReadOnlyList<ListConflict> conflicts, string operation, IReadOnlyList<ServerEntry> rows,
-        Action? onCompositionRetry = null, string? pendingServerKey = null)
+        Action? onCompositionRetry = null, string? pendingServerKey = null,
+        Func<RoutingListsViewModel.ServerFix, IReadOnlyList<ListConflict>>? onServerFix = null)
     {
         if (conflicts.Count == 0) return true;
         var first = conflicts[0];
@@ -136,17 +138,34 @@ internal static class ListsDialogs
             });
             if (first.OtherServer != null)
                 body.Children.Add(Action($"Сменить сервер на «{Server(first.OtherServer)}» — списки идут на один сервер", () =>
-                    model.Lists.MoveToServer(listId, first.OtherListId, rows)));
+                {
+                    if (onServerFix != null)
+                        onServerFix(new RoutingListsViewModel.ServerFix(RoutingListsViewModel.ServerFixKind.MoveServer,
+                            first.OtherListId));
+                    else model.Lists.MoveToServer(listId, first.OtherListId, rows);
+                }));
             body.Children.Add(Action($"Выключить «{first.OtherName}» — останется, но перестанет действовать", () =>
             {
-                model.Lists.DisableOther(listId, first.OtherListId, rows);
-                if (pendingServerKey != null) model.Lists.SetListServer(listId, pendingServerKey, rows);
+                if (onServerFix != null)
+                    onServerFix(new RoutingListsViewModel.ServerFix(RoutingListsViewModel.ServerFixKind.DisableOther,
+                        first.OtherListId));
+                else
+                {
+                    model.Lists.DisableOther(listId, first.OtherListId, rows);
+                    if (pendingServerKey != null) model.Lists.SetListServer(listId, pendingServerKey, rows);
+                }
             }));
             if (first.Exact)
                 body.Children.Add(Action($"Убрать {first.Count} общих элемента из этого списка — останутся в «{first.OtherName}»", () =>
                 {
-                    model.Lists.RemoveCommon(listId, first.OtherListId, rows);
-                    if (pendingServerKey != null) model.Lists.SetListServer(listId, pendingServerKey, rows);
+                    if (onServerFix != null)
+                        onServerFix(new RoutingListsViewModel.ServerFix(RoutingListsViewModel.ServerFixKind.RemoveCommon,
+                            first.OtherListId));
+                    else
+                    {
+                        model.Lists.RemoveCommon(listId, first.OtherListId, rows);
+                        if (pendingServerKey != null) model.Lists.SetListServer(listId, pendingServerKey, rows);
+                    }
                 }));
             else
                 body.Children.Add(new TextBlock

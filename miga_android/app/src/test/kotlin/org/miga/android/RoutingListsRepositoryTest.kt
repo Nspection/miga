@@ -239,6 +239,126 @@ class RoutingListsRepositoryTest {
         assertEquals(routing, fixture.store.routing)
     }
 
+    @Test fun confirmedSnapshotUsesPassedLibraryAndIgnoresDraft() = runBlocking {
+        val fixture = configured()
+        fixture.enableLists()
+        val confirmed = fixture.repository.library
+        val source = fixture.repository.load()
+        val first = fixture.listFor(fixture.profiles.first())
+        fixture.repository.addListEntries(first.id, RouteTab.APPS, setOf("org.example.extra"))
+        val split = fixture.repository.snapshotConfirmed(source,
+            setOf("org.example.one", "org.example.extra"), true, confirmed)
+        assertEquals(confirmed, split.routingLists)
+        assertEquals(setOf("org.example.one"), split.packages)
+        fixture.repository.setFullMode(true)
+        fixture.repository.setFullProfile(fixture.profiles.first())
+        val fullSource = fixture.repository.load()
+        val full = fixture.repository.snapshotConfirmed(fullSource, emptySet(), false, confirmed)
+        assertEquals(confirmed, full.routingLists)
+        assertEquals(CaptureMode.FULL_PUBLIC_IPV4, full.captureMode)
+        assertTrue(fixture.repository.library.lists.single { it.id == first.id }.entries.apps.contains("org.example.extra"))
+    }
+
+    @Test fun removeListEntriesTouchesOnlyTheSelectedCategory() = runBlocking {
+        val fixture = configured()
+        fixture.enableLists()
+        val list = fixture.listFor(fixture.profiles.first())
+        val before = list.entries
+        val removed = fixture.repository.removeListEntries(list.id, RouteTab.APPS, setOf("org.example.one"))
+        val after = removed.lists.lists.single { it.id == list.id }.entries
+        assertTrue(after.apps.isEmpty())
+        assertEquals(before.ipv4, after.ipv4)
+        assertEquals(before.ipv6, after.ipv6)
+        assertEquals(before.domains, after.domains)
+    }
+
+    @Test fun replaceListEntryCanonicalizesDeduplicatesAndDoesNotWriteOnConflict() = runBlocking {
+        val fixture = configured()
+        fixture.enableLists()
+        val a = fixture.listFor(fixture.profiles.first())
+        val b = fixture.listFor(fixture.profiles.last())
+        fixture.repository.addListEntries(a.id, RouteTab.APPS, setOf("org.example.extra"))
+        val beforeWrites = fixture.store.writes
+        val same = fixture.repository.replaceListEntry(a.id, RouteTab.APPS, "org.example.extra", "org.example.extra")
+        assertTrue(same.conflicts.isEmpty())
+        assertEquals(beforeWrites, fixture.store.writes)
+        val sameDomain = fixture.repository.replaceListEntry(a.id, RouteTab.DOMAINS, "openai.com", "OPENAI.COM")
+        assertTrue(sameDomain.conflicts.isEmpty())
+        assertEquals(beforeWrites, fixture.store.writes)
+        val oldIpv4 = a.entries.ipv4.single()
+        val toIpv6 = fixture.repository.replaceListEntry(a.id, RouteTab.IP, oldIpv4, "2001:db8::/32")
+        assertTrue(toIpv6.conflicts.isEmpty())
+        val v6 = toIpv6.lists.lists.single { it.id == a.id }.entries
+        assertTrue(v6.ipv4.isEmpty())
+        assertEquals(listOf("2001:db8::/32"), v6.ipv6)
+        val toIpv4 = fixture.repository.replaceListEntry(a.id, RouteTab.IP, "2001:db8::/32", "8.8.4.4")
+        assertTrue(toIpv4.conflicts.isEmpty())
+        val v4 = toIpv4.lists.lists.single { it.id == a.id }.entries
+        assertEquals(listOf("8.8.4.4"), v4.ipv4)
+        assertTrue(v4.ipv6.isEmpty())
+        val deduped = fixture.repository.replaceListEntry(a.id, RouteTab.APPS, "org.example.extra", "org.example.one")
+        assertTrue(deduped.conflicts.isEmpty())
+        assertEquals(listOf("org.example.one"), deduped.lists.lists.single { it.id == a.id }.entries.apps)
+
+        fixture.repository.addListEntries(b.id, RouteTab.APPS, setOf("org.example.blocked"))
+        fixture.repository.setListEnabled(b.id, true)
+        val writes = fixture.store.writes
+        val blocked = fixture.repository.replaceListEntry(a.id, RouteTab.APPS, "org.example.one", "org.example.blocked")
+        assertFalse(blocked.conflicts.isEmpty())
+        assertEquals(writes, fixture.store.writes)
+        assertTrue(blocked.lists.lists.single { it.id == a.id }.entries.apps.contains("org.example.one"))
+    }
+
+    @Test fun routesPendingUsesOnlyTheAppliedState() = runBlocking {
+        val fixture = configured()
+        fixture.enableLists()
+        val saved = fixture.repository.load()
+        val lists = fixture.repository.library
+        val applied = AppliedState(saved, lists, 1)
+        assertFalse(routesPending(saved, lists, applied))
+        assertFalse(routesPending(saved, lists, null))
+        val changed = lists.copy(lists = lists.lists.map { it.copy(enabled = false) })
+        assertTrue(routesPending(saved, changed, applied))
+        assertTrue(routesPending(saved, lists.copy(mode = RoutesMode.ORDINARY), applied))
+        val ordinaryApplied = AppliedState(saved, RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY), 1)
+        assertFalse(routesPending(saved, RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY), ordinaryApplied))
+        assertTrue(routesPending(saved.copy(assignments = emptyMap()), RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY),
+            ordinaryApplied))
+    }
+
+    @Test fun serverChangeWithMultipleFixesIsOneTransaction() = runBlocking {
+        val fixture = Fixture()
+        val a = fixture.add("A", "8.8.8.8")
+        val b = fixture.add("B", "9.9.9.9")
+        val c = fixture.add("C", "1.1.1.1")
+        val d = fixture.add("D", "2.2.2.2")
+        fixture.repository.assignPackage("org.example.one", a)
+        fixture.repository.saveDomainRule(null, a, "d.example")
+        fixture.enableLists()
+        val aList = fixture.listFor(a)
+        val bList = fixture.listFor(b)
+        val cList = fixture.listFor(c)
+        fixture.repository.setListEnabled(aList.id, false)
+        fixture.repository.addListEntries(bList.id, RouteTab.APPS, setOf("org.example.one"))
+        fixture.repository.setListEnabled(bList.id, true)
+        fixture.repository.addListEntries(cList.id, RouteTab.DOMAINS, setOf("d.example"))
+        fixture.repository.setListEnabled(cList.id, true)
+        val writes = fixture.store.writes
+        val partial = fixture.repository.setListServer(aList.id, d,
+            listOf(ListConflictFix.DisableOther(bList.id)))
+        assertFalse(partial.conflicts.isEmpty())
+        assertEquals(writes, fixture.store.writes)
+        assertEquals(a, fixture.repository.library.lists.single { it.id == aList.id }.serverId)
+        val completed = fixture.repository.setListServer(aList.id, d,
+            listOf(ListConflictFix.DisableOther(bList.id), ListConflictFix.DisableOther(cList.id)))
+        assertTrue(completed.conflicts.isEmpty())
+        assertEquals(writes + 1, fixture.store.writes)
+        assertEquals(d, completed.lists.lists.single { it.id == aList.id }.serverId)
+        assertTrue(completed.lists.lists.single { it.id == aList.id }.enabled)
+        assertFalse(completed.lists.lists.single { it.id == bList.id }.enabled)
+        assertFalse(completed.lists.lists.single { it.id == cList.id }.enabled)
+    }
+
     @Test fun replaceListHostsSkipKeepsOnlyNonConflictingHosts() = runBlocking {
         val fixture = configured()
         fixture.enableLists()

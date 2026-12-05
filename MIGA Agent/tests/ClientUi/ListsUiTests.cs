@@ -25,8 +25,10 @@ internal static class ListsUiTests
         await CheckSharedIdAsync(directory);
         await CheckFullModeKeepsServerPickerAsync(directory);
         await CheckExchangeAsync(directory);
+        await CheckEnableErrorRollsBackToggleAsync(directory);
         await CheckCompositionSkipAsync(directory);
         await CheckReplaceRetryAsync(directory);
+        await CheckReplacePreviewInvalidatedAsync(directory);
         await CheckEditRetryAsync(directory);
         await CheckServerFixAsync(directory);
         Console.WriteLine("Lists UI: toggle, conflict, per-tab delete-all, SharedId, full mode, exchange, add/replace/edit fixes passed");
@@ -215,6 +217,43 @@ internal static class ListsUiTests
         finally { window.Close(); }
     }
 
+    private static async Task CheckEnableErrorRollsBackToggleAsync(string directory)
+    {
+        var config = new ClientConfigService(Path.Combine(directory, "enable-error.json"));
+        var client = new ClientConfig
+        {
+            PrimaryProfileId = new string('a', 32),
+            Servers =
+            {
+                new ServerEntry { ProfileId = new string('a', 32), ServerIp = "8.8.8.8",
+                    ConnectionName = "Amsterdam", RedirectDomains = { "bad domain" } },
+            },
+        };
+        await config.SaveAsync(client);
+        var model = new MainViewModel(new SilentService(), config, SilentDialog());
+        await model.Initialization;
+        string configBefore = await File.ReadAllTextAsync(config.ConfigFilePath);
+        EnsureResources();
+        var window = new MainWindow(model, new NotificationCenter(), SilentDialog());
+        try
+        {
+            window.Show();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var toggle = (ToggleButton)window.FindName("ListsModeToggle");
+            bool confirmed = RunWithDialog(window, "Включить маршруты по спискам?", "Включить", () =>
+            {
+                toggle.IsChecked = true;
+                toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            });
+            if (!confirmed) throw new InvalidOperationException("lists-mode confirmation did not open");
+            if (toggle.IsChecked == true || model.Lists.IsEnabled)
+                throw new InvalidOperationException("failed seed left the lists toggle enabled");
+            if (await File.ReadAllTextAsync(config.ConfigFilePath) != configBefore)
+                throw new InvalidOperationException("failed seed changed config.json");
+        }
+        finally { window.Close(); }
+    }
+
     private static async Task CheckCompositionSkipAsync(string directory)
     {
         var (main, model) = await OpenAsync(directory, "skip.json", enabledFirst: true, enableDraft: true);
@@ -268,6 +307,31 @@ internal static class ListsUiTests
             if (!clicked) throw new InvalidOperationException("replace conflict dialog did not open");
             if (!list.Domains.SequenceEqual(new[] { "new.example" }))
                 throw new InvalidOperationException("replace retry did not skip only the conflicting host");
+        }
+        finally { window.Close(); main.Close(); }
+    }
+
+    private static async Task CheckReplacePreviewInvalidatedAsync(string directory)
+    {
+        var (main, model) = await OpenAsync(directory, "replace-preview.json", enabledFirst: true);
+        var list = model.Lists.Lists.Single(item => item.Name == "openai-work");
+        var window = new RoutingListReplaceWindow(model, list);
+        try
+        {
+            window.Show();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var hosts = (TextBox)window.FindName("HostsBox");
+            var check = (Button)window.FindName("CheckButton");
+            hosts.Text = "preview.example";
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (!Equals(check.Content, "Заменить состав"))
+                throw new InvalidOperationException("first replace click did not build a preview");
+            hosts.Text = "changed.example";
+            if (!Equals(check.Content, "Проверить замену"))
+                throw new InvalidOperationException("editing the composition did not invalidate the preview");
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (!list.Domains.SequenceEqual(new[] { "openai.com" }))
+                throw new InvalidOperationException("edited composition was applied without a fresh preview");
         }
         finally { window.Close(); main.Close(); }
     }
@@ -333,21 +397,21 @@ internal static class ListsUiTests
     private static async Task CheckServerFixAsync(string directory)
     {
         // Disable the other list: the server chosen in the real ComboBox must survive.
-        await ServerConflictScenarioAsync(directory, "server-disable.json", "Выключить", (a, b, target) =>
+        await ServerConflictScenarioAsync(directory, "server-disable.json", "Выключить", (model, a, b, target) =>
         {
             if (a.Server != target || b.Enabled)
                 throw new InvalidOperationException("disable-other lost the selected server");
         });
 
         // Move to the other list's server: the action's target is the other server.
-        await ServerConflictScenarioAsync(directory, "server-move.json", "Сменить сервер", (a, b, target) =>
+        await ServerConflictScenarioAsync(directory, "server-move.json", "Сменить сервер", (model, a, b, target) =>
         {
             if (a.Server != "vpn:" + new string('b', 32) || !b.Enabled)
                 throw new InvalidOperationException("move-server did not apply the other server");
         });
 
         // Remove exact common entries: the chosen server must survive and the overlap must disappear.
-        await ServerConflictScenarioAsync(directory, "server-remove.json", "Убрать", (a, b, target) =>
+        await ServerConflictScenarioAsync(directory, "server-remove.json", "Убрать", (model, a, b, target) =>
         {
             if (a.Server != target || !b.Enabled || a.Apps.Contains("chatgpt.exe"))
                 throw new InvalidOperationException("remove-common did not keep the chosen server or entries");
@@ -355,7 +419,7 @@ internal static class ListsUiTests
     }
 
     private static async Task ServerConflictScenarioAsync(string directory, string file, string actionButton,
-        Action<MIGA_Agent.Models.RouteList, MIGA_Agent.Models.RouteList, string> assert)
+        Action<MainViewModel, MIGA_Agent.Models.RouteList, MIGA_Agent.Models.RouteList, string> assert)
     {
         var (main, model, panel, combo) = await OpenServerConflictAsync(directory, file);
         try
@@ -366,7 +430,8 @@ internal static class ListsUiTests
             var choice = combo.Items.Cast<ListsPanel.ServerChoice>().Single(item => item.Key == target);
             bool clicked = RunWithDialog(main, "Список нельзя переключить", actionButton, () => combo.SelectedItem = choice);
             if (!clicked) throw new InvalidOperationException($"{file}: server conflict dialog did not open");
-            assert(a, b, target);
+            assert(model, model.Lists.Lists.Single(item => item.Id == a.Id),
+                model.Lists.Lists.Single(item => item.Id == b.Id), target);
         }
         finally { main.Close(); }
     }

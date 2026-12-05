@@ -686,22 +686,24 @@ class SettingsRepository(
     }
 
     /** Gate 2: changing the server of an enabled list checks conflicts. */
-    suspend fun setListServer(id: String, serverId: String?, fix: ListConflictFix? = null): ListUpdate = mutex.withLock {
+    suspend fun setListServer(id: String, serverId: String?, fix: ListConflictFix? = null): ListUpdate =
+        setListServer(id, serverId, listOfNotNull(fix))
+
+    /** All server-change fixes are applied to a clone and written once, or not at all. */
+    suspend fun setListServer(id: String, serverId: String?, fixes: List<ListConflictFix>): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
         val current = RoutingListsCodec.decode(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         val moved = current.copy(lists = current.lists.map { if (it.id == id) it.copy(serverId = serverId) else it })
-        if (!subject.enabled && fix == null) return@withLock saveLists(rewritten(saved, moved), moved)
-        val draft = if (fix != null) applyFix(moved, id, fix) else moved
+        if (!subject.enabled && fixes.isEmpty()) return@withLock saveLists(rewritten(saved, moved), moved)
+        var draft = moved
+        for (fix in fixes) draft = applyFix(draft, id, fix)
         val candidate = draft.lists.first { it.id == id }.copy(enabled = true)
         val remaining = RoutingListsCompiler.conflicts(draft, saved.profiles, candidate)
-        if (remaining.isEmpty()) {
-            val updated = draft.copy(lists = draft.lists.map { if (it.id == id) it.copy(enabled = true) else it })
-            return@withLock saveLists(rewritten(saved, updated), updated)
-        }
-        if (fix == null || draft == current) return@withLock ListUpdate(saved, current, conflicts = remaining)
-        saveLists(rewritten(saved, draft), draft, conflicts = remaining)
+        if (remaining.isNotEmpty()) return@withLock ListUpdate(saved, current, conflicts = remaining)
+        val updated = draft.copy(lists = draft.lists.map { if (it.id == id) it.copy(enabled = true) else it })
+        saveLists(rewritten(saved, updated), updated)
     }
 
     /** Gate 3: saving the content of an enabled list checks conflicts for the new elements. */
@@ -746,14 +748,72 @@ class SettingsRepository(
         val current = RoutingListsCodec.decode(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         val keys = values.mapNotNull { ListInput.key(tab, it) }.toSet()
-        val entries = ListEntries(
-            apps = subject.entries.apps.filterNot { ListInput.key(RouteTab.APPS, it) in keys },
-            ipv4 = subject.entries.ipv4.filterNot { ListInput.key(RouteTab.IP, it) in keys },
-            ipv6 = subject.entries.ipv6.filterNot { ListInput.key(RouteTab.IP, it) in keys },
-            domains = subject.entries.domains.filterNot { ListInput.key(RouteTab.DOMAINS, it) in keys },
-        )
+        val entries = when (tab) {
+            RouteTab.APPS -> subject.entries.copy(
+                apps = subject.entries.apps.filterNot { ListInput.key(RouteTab.APPS, it) in keys })
+            RouteTab.IP -> subject.entries.copy(
+                ipv4 = subject.entries.ipv4.filterNot { ListInput.key(RouteTab.IP, it) in keys },
+                ipv6 = subject.entries.ipv6.filterNot { ListInput.key(RouteTab.IP, it) in keys })
+            RouteTab.DOMAINS -> subject.entries.copy(
+                domains = subject.entries.domains.filterNot { ListInput.key(RouteTab.DOMAINS, it) in keys })
+        }
         if (entries == subject.entries) return@withLock ListUpdate(saved, current)
         val updated = current.copy(lists = current.lists.map { if (it.id == id) it.copy(entries = entries) else it })
+        saveLists(rewritten(saved, updated), updated)
+    }
+
+    /** Atomic canonical replacement: normalize, deduplicate, limit-check and conflict-check before one write. */
+    internal suspend fun replaceListEntry(id: String, tab: RouteTab, old: String, new: String): ListUpdate = mutex.withLock {
+        val stored = settingsStore.read()
+        val saved = stored.decode()
+        val current = RoutingListsCodec.decode(stored.routing)
+        val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
+        val oldKey = ListInput.key(tab, old) ?: throw IllegalArgumentException("Недопустимое старое значение")
+        val (newKind, newValue) = normalizeEntry(tab, new)
+        val newKey = ListInput.key(tab, newValue) ?: throw IllegalArgumentException("Недопустимое новое значение")
+        if (oldKey == newKey) return@withLock ListUpdate(saved, current)
+
+        fun replaced(values: List<String>, valueTab: RouteTab): Pair<List<String>, Boolean> {
+            var hit = false
+            val mapped = values.map {
+                if (ListInput.key(valueTab, it) == oldKey) { hit = true; newValue } else it
+            }
+            return mapped to hit
+        }
+
+        val entries = when (tab) {
+            RouteTab.APPS -> {
+                var (apps, hit) = replaced(subject.entries.apps, RouteTab.APPS)
+                if (!hit) apps = apps + newValue
+                subject.entries.copy(apps = apps.distinctBy { ListInput.key(RouteTab.APPS, it) })
+            }
+            RouteTab.IP -> {
+                val ipv4 = subject.entries.ipv4.filterNot { ListInput.key(RouteTab.IP, it) == oldKey }.toMutableList()
+                val ipv6 = subject.entries.ipv6.filterNot { ListInput.key(RouteTab.IP, it) == oldKey }.toMutableList()
+                when (newKind) {
+                    EntryKind.IPV4 -> if (ipv4.none { ListInput.key(RouteTab.IP, it) == newKey }) ipv4 += newValue
+                    EntryKind.IPV6 -> if (ipv6.none { ListInput.key(RouteTab.IP, it) == newKey }) ipv6 += newValue
+                    EntryKind.APP, EntryKind.DOMAIN -> throw IllegalArgumentException("Недопустимое новое значение")
+                }
+                subject.entries.copy(
+                    ipv4 = ipv4.distinctBy { ListInput.key(RouteTab.IP, it) },
+                    ipv6 = ipv6.distinctBy { ListInput.key(RouteTab.IP, it) })
+            }
+            RouteTab.DOMAINS -> {
+                var (domains, hit) = replaced(subject.entries.domains, RouteTab.DOMAINS)
+                if (!hit) domains = domains + newValue
+                subject.entries.copy(domains = domains.distinctBy { ListInput.key(RouteTab.DOMAINS, it) })
+            }
+        }
+        if (entries.apps.size > RoutingListsCodec.MAX_ENTRIES || entries.ipv4.size > RoutingListsCodec.MAX_ENTRIES ||
+            entries.ipv6.size > RoutingListsCodec.MAX_ENTRIES || entries.domains.size > RoutingListsCodec.MAX_ENTRIES
+        ) throw SettingsCorrupt(LISTS_LIMIT)
+        val updated = current.copy(lists = current.lists.map { if (it.id == id) it.copy(entries = entries) else it })
+        if (subject.enabled && subject.serverId != null) {
+            val conflicts = RoutingListsCompiler.conflicts(updated, saved.profiles)
+                .filter { it.listId == id || it.otherListId == id }
+            if (conflicts.isNotEmpty()) return@withLock ListUpdate(saved, current, conflicts = conflicts)
+        }
         saveLists(rewritten(saved, updated), updated)
     }
 
@@ -1010,15 +1070,23 @@ class SettingsRepository(
         snapshotOf(source ?: stored.decode(), availablePackages, directAvailable)
     }
 
-    private suspend fun snapshotOf(input: SavedSettings, availablePackages: Set<String>, directAvailable: Boolean): SessionSettings {
-        val saved = if (lists.mode == RoutesMode.LISTS)
-            input.withCompiledRoutes(RoutingListsCompiler.compile(input, lists)) else input
+    /** Compiles an already confirmed snapshot; never reads or updates the current routing library. */
+    suspend fun snapshotConfirmed(source: SavedSettings, availablePackages: Set<String>, directAvailable: Boolean,
+                                  confirmedLists: RoutingLists?): SessionSettings = mutex.withLock {
+        snapshotOf(source, availablePackages, directAvailable, confirmedLists, useConfirmed = true)
+    }
+
+    private suspend fun snapshotOf(input: SavedSettings, availablePackages: Set<String>, directAvailable: Boolean,
+                                   confirmedLists: RoutingLists? = null, useConfirmed: Boolean = false): SessionSettings {
+        val routing = if (useConfirmed) confirmedLists else lists
+        val saved = if (routing?.mode == RoutesMode.LISTS)
+            input.withCompiledRoutes(RoutingListsCompiler.compile(input, routing)) else input
         if (saved.full.enabled) {
             val profile = requireNotNull(saved.primaryVpnProfile) { "Выберите сервер" }
             require(!profile.requiresInvitation) { "Введите новое приглашение miga2 для сервера ${profile.name}" }
             val session = SessionValidator.server(profile, secretStore.get(profile.secretRef))
             return SessionSettings(mapOf(profile.id to session), emptyMap(), captureMode = CaptureMode.FULL_PUBLIC_IPV4,
-                strictFullMode = saved.full.strict, source = saved)
+                strictFullMode = saved.full.strict, source = saved, routingLists = routing?.takeIf { it.mode == RoutesMode.LISTS })
         }
         // App-only routing must leave unassigned UIDs on their physical network.
         val mode = if (directAvailable && (saved.ipv4Rules.isNotEmpty() || saved.domainRules.isNotEmpty()))
@@ -1052,6 +1120,6 @@ class SettingsRepository(
         else emptyList()
         return SessionSettings(profiles, activeAssignments, captureMode = mode,
             ipv4Rules = rules, domainRules = domains, source = saved,
-            routingLists = if (lists.mode == RoutesMode.LISTS) lists else null)
+            routingLists = routing?.takeIf { it.mode == RoutesMode.LISTS })
     }
 }

@@ -203,7 +203,7 @@ public partial class RoutingListWindow : Window
                 if (oldNormalized == null || newNormalized == null)
                     throw new InvalidDataException("Неверный формат правила.");
                 if (oldNormalized == newNormalized) return;
-                var conflicts = _model.Lists.SaveEntries(_listId, _kind, new[] { edited }, Rows());
+                var conflicts = _model.Lists.ReplaceEntry(_listId, _kind, row.Raw, edited, Rows());
                 if (conflicts.Count > 0)
                 {
                     StatusText.Text = "Состав не сохранён.";
@@ -211,7 +211,6 @@ public partial class RoutingListWindow : Window
                         onCompositionRetry: () => RetryEdit(row.Raw, edited));
                     return;
                 }
-                _model.Lists.RemoveEntries(_listId, _kind, new[] { row.Raw });
             }
             Refresh();
         }
@@ -222,24 +221,10 @@ public partial class RoutingListWindow : Window
     {
         try
         {
-            var remaining = _model.Lists.SaveEntries(_listId, _kind, new[] { newValue }, Rows(), skipConflicting: true);
-            if (remaining.Count > 0)
-            {
-                StatusText.Text = "Состав не сохранён: остались пересечения.";
-                return;
-            }
-            string? target = RoutingRuleInput.Normalize(_kind, newValue);
-            bool present = target != null && Values(List).Any(item =>
-                RoutingRuleInput.Normalize(_kind, item.Value) == target);
-            if (present)
-            {
-                _model.Lists.RemoveEntries(_listId, _kind, new[] { oldValue });
-                StatusText.Text = "Изменения сохранены в черновике.";
-            }
-            else
-            {
-                StatusText.Text = "Все элементы уже есть в других списках. Ничего не добавлено.";
-            }
+            var remaining = _model.Lists.ReplaceEntry(_listId, _kind, oldValue, newValue, Rows(), skipConflicting: true);
+            StatusText.Text = remaining.Count == 0
+                ? "Все элементы уже есть в других списках. Ничего не добавлено."
+                : "Состав не сохранён: остались пересечения.";
             Refresh();
         }
         catch (Exception ex) { StatusText.Text = ex.Message; }

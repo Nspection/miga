@@ -17,6 +17,8 @@ internal static class RoutingListsTests
         await CheckGoldenConfigAsync();
         await CheckCompileAndValidationAsync();
         await CheckSeedAndRestoreAsync();
+        await CheckEmptyOrdinaryAndSeedFailureAsync();
+        await CheckServerChangeTransactionAsync();
         await CheckDetachAndRemapAsync();
         await CheckDraftAndApplyAsync(directory);
         await CheckPendingDraftRemovalAsync(directory);
@@ -319,6 +321,80 @@ internal static class RoutingListsTests
         Check(replaceFailure.Contains("больше 10 000") && replaceFailure.Contains("Домены") && replaceFailure.Contains("Стокгольм"),
             "ReplaceHosts enforces the per-list cap with a specific message");
         await Task.CompletedTask;
+    }
+
+    private static Task CheckEmptyOrdinaryAndSeedFailureAsync()
+    {
+        var applied = Config();
+        var library = RoutingListsCompiler.Seed(applied);
+        library.Enabled = true;
+        library.Seeded = true;
+        library.Ordinary.Clear();
+        applied.RoutingLists = library;
+        var view = new RoutingListsViewModel();
+        view.RestoreDraft(library);
+        view.Enable(applied);
+        Check(view.Draft!.Ordinary.Count == 0, "an empty Ordinary list is valid for an applied library");
+
+        var invalid = Config();
+        invalid.Servers[0].RedirectDomains = new List<string> { "bad domain" };
+        var failing = new RoutingListsViewModel();
+        bool threw = false;
+        try { failing.Enable(invalid); }
+        catch (InvalidDataException error) { threw = error.Message.Contains("bad domain"); }
+        Check(threw && failing.Draft == null, "seed failure leaves the draft untouched");
+        Check(!failing.IsEnabled, "seed failure leaves the lists toggle off");
+
+        var limitView = new RoutingListsViewModel();
+        limitView.Enable(Config());
+        var limitList = limitView.Draft!.Lists.First();
+        limitList.Apps = Enumerable.Range(0, RoutingListsCompiler.MaxEntries)
+            .Select(index => $"app{index}.exe").ToList();
+        bool limit = false;
+        try { limitView.ReplaceEntry(limitList.Id, RedirectKind.Process, "missing.exe", "new.exe", Config().Servers); }
+        catch (InvalidDataException) { limit = true; }
+        Check(limit, "ReplaceEntry enforces the final entry limit");
+        return Task.CompletedTask;
+    }
+
+    private static Task CheckServerChangeTransactionAsync()
+    {
+        string a = new('a', 32), b = new('b', 32), c = new('c', 32), d = new('d', 32);
+        var rows = new[]
+        {
+            new ServerEntry { ProfileId = a, ServerIp = "8.8.8.8", ConnectionName = "A" },
+            new ServerEntry { ProfileId = b, ServerIp = "9.9.9.9", ConnectionName = "B" },
+            new ServerEntry { ProfileId = c, ServerIp = "1.1.1.1", ConnectionName = "C" },
+            new ServerEntry { ProfileId = d, ServerIp = "2.2.2.2", ConnectionName = "D" },
+        };
+        var listA = new RouteList { Id = Guid.NewGuid().ToString("D"), Name = "A", Server = "vpn:" + a,
+            Enabled = false, Apps = { "one.exe" }, Domains = { "d.example" } };
+        var listB = new RouteList { Id = Guid.NewGuid().ToString("D"), Name = "B", Server = "vpn:" + b,
+            Enabled = true, Apps = { "one.exe" } };
+        var listC = new RouteList { Id = Guid.NewGuid().ToString("D"), Name = "C", Server = "vpn:" + c,
+            Enabled = true, Domains = { "d.example" } };
+        var library = new RoutingListsDocument { Version = 1, Enabled = true, Seeded = true };
+        library.Lists.AddRange(new[] { listA, listB, listC });
+        var view = new RoutingListsViewModel();
+        view.RestoreDraft(library);
+        var partial = view.ResolveServerChange(listA.Id, "vpn:" + d,
+            new[] { new RoutingListsViewModel.ServerFix(RoutingListsViewModel.ServerFixKind.DisableOther, listB.Id) }, rows);
+        Check(partial.Count > 0, "a remaining conflict must block the server move");
+        Check(view.Draft!.Lists.Single(item => item.Id == listA.Id).Server == "vpn:" + a &&
+              view.Draft.Lists.Single(item => item.Id == listB.Id).Enabled,
+            "a partial server resolution must not write anything");
+        var completed = view.ResolveServerChange(listA.Id, "vpn:" + d, new[]
+        {
+            new RoutingListsViewModel.ServerFix(RoutingListsViewModel.ServerFixKind.DisableOther, listB.Id),
+            new RoutingListsViewModel.ServerFix(RoutingListsViewModel.ServerFixKind.DisableOther, listC.Id),
+        }, rows);
+        Check(completed.Count == 0, "resolving every conflict must succeed");
+        Check(view.Draft!.Lists.Single(item => item.Id == listA.Id) is { Enabled: true } moved &&
+              moved.Server == "vpn:" + d &&
+              !view.Draft.Lists.Single(item => item.Id == listB.Id).Enabled &&
+              !view.Draft.Lists.Single(item => item.Id == listC.Id).Enabled,
+            "the completed server move is published once");
+        return Task.CompletedTask;
     }
 
     private static async Task CheckDetachAndRemapAsync()

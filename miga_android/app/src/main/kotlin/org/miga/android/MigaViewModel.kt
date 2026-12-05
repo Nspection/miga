@@ -161,6 +161,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         changeLists { repository.setListEnabled(id, enabled, fix) }
     fun setListServer(id: String, serverId: String?, fix: ListConflictFix? = null) =
         changeLists { repository.setListServer(id, serverId, fix) }
+    internal fun setListServer(id: String, serverId: String?, fixes: List<ListConflictFix>,
+                               onDone: (ListUpdate) -> Unit = {}) =
+        changeLists(onSuccess = onDone) { repository.setListServer(id, serverId, fixes) }
     internal fun addListEntries(id: String, tab: RouteTab, values: Set<String>, skipConflicting: Boolean = false,
                                 onDone: (ListUpdate) -> Unit = {}) =
         changeLists(onSuccess = onDone) { repository.addListEntries(id, tab, values, skipConflicting) }
@@ -169,19 +172,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal fun replaceListEntry(id: String, tab: RouteTab, old: String, new: String,
                                   skipConflicting: Boolean = false, onDone: (ListUpdate) -> Unit = {}) =
         changeLists(onSuccess = onDone) {
-            val added = repository.addListEntries(id, tab, setOf(new), skipConflicting)
-            if (added.conflicts.isNotEmpty()) return@changeLists added
-            if (skipConflicting) {
-                val current = added.lists.lists.firstOrNull { it.id == id } ?: return@changeLists added
-                val present = when (tab) {
-                    RouteTab.APPS -> current.entries.apps.any { ListInput.key(tab, it) == ListInput.key(tab, new) }
-                    RouteTab.IP -> (current.entries.ipv4 + current.entries.ipv6)
-                        .any { ListInput.key(tab, it) == ListInput.key(tab, new) }
-                    RouteTab.DOMAINS -> current.entries.domains.any { ListInput.key(tab, it) == ListInput.key(tab, new) }
-                }
-                if (!present) return@changeLists added
-            }
-            repository.removeListEntries(id, tab, setOf(old))
+            val update = repository.replaceListEntry(id, tab, old, new)
+            if (!skipConflicting || update.conflicts.isEmpty()) return@changeLists update
+            // "Remove common" retries by keeping the old rule when the replacement itself conflicts.
+            ListUpdate(update.settings, update.lists)
         }
     fun replaceListHosts(id: String, hosts: List<String>, skipConflicting: Boolean = false,
                          onDone: (ListUpdate) -> Unit = {}) =
@@ -247,5 +241,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun snapshot(availablePackages: Set<String>, source: SavedSettings? = null): SessionSettings =
         repository.snapshot(availablePackages, DirectSupport.available(getApplication()), source)
+
+    internal suspend fun snapshotConfirmed(availablePackages: Set<String>, source: SavedSettings,
+                                           confirmedLists: RoutingLists?): SessionSettings =
+        repository.snapshotConfirmed(source, availablePackages, DirectSupport.available(getApplication()), confirmedLists)
     fun report(ex: Exception) { mutableMessage.value = safeMessage(ex) }
 }
