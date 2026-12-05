@@ -20,6 +20,7 @@ namespace MIGA_Agent.Views
     public partial class MainWindow : Window
     {
         private bool _forceClose;
+        private bool _updatingLists;
         private string? _openedTunnelProfile;
         private AdminPanel? _adminPanel;
         private bool _savingAdminOnClose;
@@ -36,6 +37,30 @@ namespace MIGA_Agent.Views
             _notificationCenter = notificationCenter;
             _dialogService = dialogService;
             RoutesPanel.Dialogs = dialogService;
+            ListsPanel.Dialogs = dialogService;
+            ListsPanel.AddServerRequested += () =>
+            {
+                SetSection("Servers");
+                AddVpnServer_Click(this, new RoutedEventArgs());
+            };
+            ListsPanel.Attach(viewModel);
+            viewModel.Lists.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(RoutingListsViewModel.IsEnabled) or nameof(RoutingListsViewModel.Draft))
+                {
+                    UpdateListsModeUi();
+                    UpdateListsTunnel();
+                    if (SharePanel.IsVisible) UpdateListsExchange();
+                    if (RoutesPanel.IsVisible || ListsPanel.IsVisible) SetSection("Routes");
+                }
+            };
+            viewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(MainViewModel.HomeHasProfiles) or nameof(MainViewModel.HomeShowApply)
+                    or nameof(MainViewModel.HomeSessionConfirmed) or nameof(MainViewModel.SavedClientProfiles))
+                    UpdateListsTunnel();
+            };
+            Loaded += (_, _) => { UpdateListsModeUi(); UpdateListsTunnel(); };
             _adminConfig = adminConfig;
             NotificationList.ItemsSource = notificationCenter.Items;
             DataContext = viewModel;
@@ -65,12 +90,89 @@ namespace MIGA_Agent.Views
 
 
 
+        private bool ListsEnabled() => (DataContext as MainViewModel)?.Lists.IsEnabled == true;
+
+        private void ListsModeToggle_Click(object sender, RoutedEventArgs e)
+        {
+            if (_updatingLists || DataContext is not MainViewModel model || ListsModeToggle == null) return;
+            bool desired = ListsModeToggle.IsChecked == true;
+            if (desired == model.Lists.IsEnabled) return;
+            if (!ListsDialogs.ConfirmMode(Window.GetWindow(this), desired, desired && model.HasUnsavedChanges))
+            {
+                UpdateListsModeUi();
+                return;
+            }
+            if (!model.SetRoutingListsEnabled(desired))
+                _dialogService.ShowError("Сначала загрузите применённую конфигурацию сервера.");
+            UpdateListsModeUi();
+            UpdateListsTunnel();
+            if (RoutesPanel.IsVisible || ListsPanel.IsVisible) SetSection("Routes");
+        }
+
+        private void UpdateListsModeUi()
+        {
+            if (ListsModeToggle == null || DataContext is not MainViewModel model) return;
+            _updatingLists = true;
+            try
+            {
+                bool on = model.Lists.IsEnabled;
+                ListsModeToggle.IsChecked = on;
+                ListsModeDetail.Text = on
+                    ? "Включено. Раздел „Маршрутизация“ показывает только списки. Настройки по серверам сохранены."
+                    : "Выключено. Раздел „Маршрутизация“ строится по серверам, как сейчас.";
+            }
+            finally { _updatingLists = false; }
+        }
+
+        private void UpdateListsExchange()
+        {
+            if (ListsExchangeNote == null) return;
+            bool on = ListsEnabled();
+            ListsExchangeNote.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            LoadMigaDataButton.Visibility = Visibility.Visible;
+            ReadMigaQrButton.Visibility = Visibility.Visible;
+            ShareAccessButton.Visibility = Visibility.Visible;
+            ShareSettingsButton.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void UpdateListsTunnel()
+        {
+            if (ListsTunnelPanel == null || DataContext is not MainViewModel model) return;
+            bool on = model.Lists.IsEnabled;
+            bool showListsRow = on && model.HomeSplitEnabled;
+            ListsTunnelPanel.Visibility = showListsRow ? Visibility.Visible : Visibility.Collapsed;
+            HomeProfileBox.Visibility = showListsRow ? Visibility.Collapsed
+                : model.HomeHasProfiles ? Visibility.Visible : Visibility.Collapsed;
+            if (!showListsRow)
+            {
+                ListsTunnelPending.Visibility = Visibility.Collapsed;
+                return;
+            }
+            int count = model.Lists.Lists.Count;
+            int active = model.Lists.Lists.Count(list => list.Enabled && list.Server != null &&
+                model.SavedClientProfiles.Any(tab => !tab.RequiresInvitation &&
+                    ListServerKey.Of(tab.ToServerEntry()) == list.Server));
+            ListsTunnelSummary.Text = $"{count} {Plural(count, "список", "списка", "списков")} · {active} действует";
+            ListsTunnelStatus.Visibility = model.HomeSessionConfirmed ? Visibility.Visible : Visibility.Collapsed;
+            ListsTunnelFull.Visibility = model.HomeSplitEnabled ? Visibility.Collapsed : Visibility.Visible;
+            ListsTunnelPending.Visibility = model.HomeShowApply ? Visibility.Visible : Visibility.Collapsed;
+            ListsTunnelPending.Text = "Есть изменения";
+        }
+
+        private static string Plural(int count, string one, string few, string many)
+        {
+            int mod100 = count % 100, mod10 = count % 10;
+            return mod100 is >= 11 and <= 14 ? many : mod10 == 1 ? one : mod10 is >= 2 and <= 4 ? few : many;
+        }
+
         private void SetSection(string section, string? highlight = null)
         {
             HomePanel.Visibility = section == "Tunnel" ? Visibility.Visible : Visibility.Collapsed;
             ServersPanel.Visibility = section == "Servers" ? Visibility.Visible : Visibility.Collapsed;
             SharePanel.Visibility = section == "Share" ? Visibility.Visible : Visibility.Collapsed;
-            RoutesPanel.Visibility = section == "Routes" ? Visibility.Visible : Visibility.Collapsed;
+            RoutesPanel.Visibility = section == "Routes" && !ListsEnabled() ? Visibility.Visible : Visibility.Collapsed;
+            ListsPanel.Visibility = section == "Routes" && ListsEnabled() ? Visibility.Visible : Visibility.Collapsed;
+            if (section == "Routes" && ListsEnabled()) ListsPanel.Refresh();
             PreferencesPanel.Visibility = section == "Preferences" ? Visibility.Visible : Visibility.Collapsed;
             ConnectionPanel.Visibility = section == "Connection" ? Visibility.Visible : Visibility.Collapsed;
             DnsPanel.Visibility = section == "Dns" ? Visibility.Visible : Visibility.Collapsed;
@@ -90,6 +192,7 @@ namespace MIGA_Agent.Views
                 RefreshOpenedTunnelProfile(viewModel);
             }
             if (section == "Share") RefreshShareChoices();
+            if (section == "Share") UpdateListsExchange();
             if (section == "Tunnel" && DataContext is MainViewModel model && model.Initialization.IsCompletedSuccessfully)
                 _ = model.RefreshHomeAsync();
         }

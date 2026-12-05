@@ -131,6 +131,36 @@ int main() {
     Require(config.Load(path) && !config.GetDnsResolverEnabled(), "disable resolver");
     { std::ofstream file(path); file << R"({"protocol":2,"servers":[{"protocol":2,"profile_id":"first","legacy_utc_login":true},{"protocol":2,"profile_id":"second"}]})"; }
     Require(config.Load(path) && config.GetServers().size() == 2, "old unverified login preference is compatible");
+    // routing_lists is checked only when its document is enabled. The fixture written above has
+    // overlapping ranges across servers and no routing_lists, so it must keep loading.
+    writeFixture(false);
+    Require(config.Load(path) && config.GetServers().size() == 2, "overlaps without routing_lists keep loading");
+    const std::string listsHeader = R"("routing_lists":{"version":1,"enabled":true,"seeded":true,"lists":[],"ordinary":[]},)";
+    const std::string conflicting = R"({"protocol":2,)" + listsHeader +
+        R"("servers":[{"protocol":2,"profile_id":"first","redirect_processes":["app.exe"],"redirect_ips":["203.0.113.20-203.0.113.30","203.0.113.1-203.0.113.22"]},{"protocol":2,"profile_id":"second","redirect_processes":["app.exe"],"redirect_ips":["203.0.113.10-203.0.113.40"]}]})";
+    { std::ofstream file(path); file << conflicting; }
+    Require(!config.Load(path), "routing_lists conflicts must reject the configuration");
+    Require(config.GetServers().size() == 2 && config.GetServers()[0].processRules[0] == "app.exe",
+        "a rejected routing_lists configuration preserves the active rules");
+    { std::ofstream file(path); file << conflicting; }
+    std::string disabledLists = conflicting;
+    disabledLists.replace(disabledLists.find("\"enabled\":true"), 14, "\"enabled\":false");
+    { std::ofstream file(path); file << disabledLists; }
+    Require(config.Load(path), "disabled routing_lists do not check conflicts");
+    { std::ofstream file(path); file << R"({"protocol":2,"routing_lists":"invalid","servers":[]})"; }
+    Require(!config.Load(path), "routing_lists must be an object");
+    { std::ofstream file(path); file << R"({"protocol":2,"routing_lists":{"enabled":"true"},"servers":[]})"; }
+    Require(!config.Load(path), "routing_lists.enabled must be a boolean");
+    { std::ofstream file(path); file << R"({"protocol":2,"routing_lists":{},"servers":[]})"; }
+    Require(!config.Load(path), "routing_lists without enabled is rejected");
+    { std::ofstream file(path); file << R"({"protocol":2,"routing_lists":{"enabled":true},"servers":[{"protocol":2,"profile_id":"first","redirect_ips":["203.0.113.10"]},{"protocol":2,"profile_id":"second","redirect_ips":["203.0.113.20"]}]})"; }
+    Require(config.Load(path) && config.GetServers().size() == 2, "non-overlapping enabled servers keep loading");
+    { std::ofstream file(path); file << R"({"protocol":2,"routing_lists":{"enabled":true},"servers":[{"protocol":2,"enabled":false,"profile_id":"first","redirect_ips":["203.0.113.10-203.0.113.50"]},{"protocol":2,"profile_id":"first","redirect_ips":["203.0.113.10"]},{"protocol":2,"profile_id":"second","redirect_ips":["203.0.113.40"]}]})"; }
+    Require(config.Load(path) && config.GetServers().size() == 2,
+        "an overlap of a disabled server does not reject the configuration");
+    { std::ofstream file(path); file << R"({"protocol":2,"routing_lists":{"enabled":true},"servers":[{"protocol":2,"profile_id":"first","redirect_ips":["203.0.113.10"]},{"protocol":2,"requires_invitation":true,"redirect_ips":["203.0.113.10"]}]})"; }
+    Require(config.Load(path) && config.GetServers().empty(),
+        "pending invitations skip the routing_lists conflict check");
     std::filesystem::remove(path);
     std::cout << "Routing index tests passed\n";
 }

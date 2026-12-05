@@ -31,6 +31,10 @@ public static class ClientConfigCodec
             CheckObject(routing);
             config.PendingPackageRouting = new() { Primary = ReadString(routing, "primary", ""), Split = ReadBoolean(routing, "split", true) };
         }
+        if (root.TryGetProperty("routing_lists", out var routingLists))
+        {
+            config.RoutingLists = ReadRoutingLists(routingLists);
+        }
         if (root.TryGetProperty("servers", out var servers))
         {
             if (servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() > 1000) throw Invalid();
@@ -109,6 +113,7 @@ public static class ClientConfigCodec
                 if (rules == null || rules.Count > MaxRuleCount || rules.Any(string.IsNullOrWhiteSpace)) throw Invalid();
         }
         if (config.PendingPackageRouting is { } pending && !sharedIds.Contains(pending.Primary)) throw Invalid();
+        if (config.RoutingLists != null) RoutingListsCompiler.Validate(config, config.RoutingLists);
         if (config.PrimaryProfileId == null || (config.PrimaryProfileId.Length > 0 &&
             !config.Servers.Any(server => server.Enabled && !server.RequiresInvitation && server.ProfileId == config.PrimaryProfileId))) throw Invalid();
         if (config.RoutingMode == "full" && (config.FullRoutingProfileId.Length == 0 ||
@@ -135,6 +140,91 @@ public static class ClientConfigCodec
             address = (address << 8) | number;
         }
         return true;
+    }
+
+    private static RoutingListsDocument ReadRoutingLists(JsonElement element)
+    {
+        Fields(element, new[] { "version", "enabled", "seeded", "lists", "ordinary" });
+        int version = Integer(element, "version");
+        if (version != 1 || !TryBoolean(element, "enabled", out bool enabled) || !TryBoolean(element, "seeded", out bool seeded))
+            throw Invalid();
+        var lists = new List<RouteList>();
+        var listArray = element.GetProperty("lists");
+        if (listArray.ValueKind != JsonValueKind.Array || listArray.GetArrayLength() > RoutingListsCompiler.MaxLists) throw Invalid();
+        foreach (var row in listArray.EnumerateArray())
+        {
+            Fields(row, new[] { "id", "name", "enabled", "apps", "ipv4", "ipv6", "domains" }, "server");
+            if (!TryBoolean(row, "enabled", out bool listEnabled)) throw Invalid();
+            lists.Add(new RouteList
+            {
+                Id = Text(row, "id"),
+                Name = Text(row, "name"),
+                Server = row.TryGetProperty("server", out var server) && server.ValueKind != JsonValueKind.Null
+                    ? server.ValueKind == JsonValueKind.String ? server.GetString() : throw Invalid()
+                    : null,
+                Enabled = listEnabled,
+                Apps = ReadListRules(row, "apps"),
+                Ipv4 = ReadListRules(row, "ipv4"),
+                Ipv6 = ReadListRules(row, "ipv6"),
+                Domains = ReadListRules(row, "domains")
+            });
+        }
+        var ordinary = new List<OrdinaryRules>();
+        var ordinaryArray = element.GetProperty("ordinary");
+        if (ordinaryArray.ValueKind != JsonValueKind.Array || ordinaryArray.GetArrayLength() > 1000) throw Invalid();
+        foreach (var row in ordinaryArray.EnumerateArray())
+        {
+            Fields(row, new[] { "server", "apps", "ipv4", "domains" });
+            ordinary.Add(new OrdinaryRules
+            {
+                Server = Text(row, "server"),
+                Apps = ReadListRules(row, "apps"),
+                Ipv4 = ReadListRules(row, "ipv4"),
+                Domains = ReadListRules(row, "domains")
+            });
+        }
+        return new RoutingListsDocument
+        {
+            Version = version,
+            Enabled = enabled,
+            Seeded = seeded,
+            Lists = lists,
+            Ordinary = ordinary
+        };
+    }
+
+    private static bool TryBoolean(JsonElement element, string name, out bool value)
+    {
+        value = false;
+        if (!element.TryGetProperty(name, out var property) ||
+            property.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
+        value = property.GetBoolean();
+        return true;
+    }
+
+    private static int Integer(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number)
+            ? number : throw Invalid();
+
+    private static string Text(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : throw Invalid();
+
+    /// <summary>Строгая схема служебного объекта: неизвестные и повторные поля отвергаются.</summary>
+    private static void Fields(JsonElement element, string[] required, string? optional = null)
+    {
+        if (element.ValueKind != JsonValueKind.Object) throw Invalid();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+            if ((!required.Contains(property.Name) && property.Name != optional) || !seen.Add(property.Name)) throw Invalid();
+        if (!required.All(seen.Contains)) throw Invalid();
+    }
+
+    private static List<string> ReadListRules(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value)) throw Invalid();
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaxRuleCount) throw Invalid();
+        return value.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString()! : throw Invalid()).ToList();
     }
 
     private static int ReadVersion(JsonElement element) => element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var value) && value is 1 or 2 ? value : throw Invalid();

@@ -43,6 +43,14 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--lists-edit-only"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-lists-edit-test-");
+                    await ListsUiTests.RunEditOnlyAsync(directory.FullName);
+                    Console.WriteLine("Lists edit retry: isolated check passed");
+                    app.Shutdown();
+                    return;
+                }
                 AdminGrantClientTests.CheckInvitationEnvelope();
                 await BoundVpsSshTests.RunAsync();
                 if (args is ["--bound-vps-ssh"])
@@ -64,6 +72,8 @@ internal static class Program
                 await UserPackageTests.RunAsync();
                 await MigaIncomingDataTests.RunAsync(directory.FullName);
                 await DraftRoutingTests.RunAsync(directory.FullName);
+                await RoutingListsTests.RunAsync(directory.FullName);
+                await ListsUiTests.RunAsync(directory.FullName);
                 await OptionDraftTests.RunAsync(directory.FullName);
                 await ProfileRemovalTests.RunAsync(directory.FullName);
                 await UnifiedServersTests.RunAsync(directory.FullName);

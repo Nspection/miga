@@ -27,6 +27,7 @@ class SessionSettings(
     domainRules: List<DomainRule> = emptyList(),
     val strictFullMode: Boolean = false,
     val source: SavedSettings? = null,
+    val routingLists: RoutingLists? = null,
 ) {
     private val profileSnapshot = profiles.toMap()
     private val assignmentSnapshot = assignments.toMap()
@@ -40,7 +41,7 @@ class SessionSettings(
     internal fun withoutUnusedProfile(id: String): SessionSettings {
         require(id !in profileSnapshot)
         return SessionSettings(profileSnapshot, assignmentSnapshot, dnsProfileId, captureMode,
-            rulesSnapshot, domainsSnapshot, strictFullMode, source?.withoutProfile(id))
+            rulesSnapshot, domainsSnapshot, strictFullMode, source?.withoutProfile(id), routingLists)
     }
     // Compatibility accessors for the single-profile validator and its regression tests.
     private val first: ServerSession get() = profiles.values.first()

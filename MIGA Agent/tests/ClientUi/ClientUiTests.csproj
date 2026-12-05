@@ -9,5 +9,8 @@
   <ItemGroup>
     <ProjectReference Include="../../MIGA Agent.csproj"/>
     <None Include="../../../miga_android/app/src/test/resources/user-package-v1.json" Link="user-package-v1.json" CopyToOutputDirectory="PreserveNewest"/>
+    <None Include="../../../miga_android/app/src/test/resources/lists-windows-config.json" Link="lists-windows-config.json" CopyToOutputDirectory="PreserveNewest"/>
+    <None Include="../../../miga_android/app/src/test/resources/named-lists-v1.json" Link="named-lists-v1.json" CopyToOutputDirectory="PreserveNewest"/>
+    <None Include="../../../miga_android/app/src/test/resources/user-package-v2-lists.json" Link="user-package-v2-lists.json" CopyToOutputDirectory="PreserveNewest"/>
   </ItemGroup>
 </Project>

@@ -248,17 +248,25 @@ class SettingsRepositoryTest {
 
     private class MemorySettings : SettingsStore {
         var value: String? = null
+        var routing: String? = null
         var failWrite = false
         var beforeRead: (suspend () -> Unit)? = null
         var afterCommit: (suspend () -> Unit)? = null
         override suspend fun read(): StoredSettings {
             beforeRead?.invoke()
-            return StoredSettings(value, preferences)
+            return StoredSettings(value, preferences, routing)
         }
         var preferences = FullPreferences()
         override suspend fun write(document: String, full: FullPreferences) {
             if (failWrite) error("simulated write failure")
             this.value = document
+            preferences = full
+            afterCommit?.invoke()
+        }
+        override suspend fun writeBoth(document: String, full: FullPreferences, routing: String?) {
+            if (failWrite) error("simulated write failure")
+            this.value = document
+            this.routing = routing
             preferences = full
             afterCommit?.invoke()
         }

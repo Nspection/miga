@@ -6,6 +6,7 @@ import org.miga.core.Ipv4Interval
 internal class PackagePreview(
     val before: SavedSettings, val after: SavedSettings, val changes: List<String>,
     val secrets: Map<String, InvitationSecret>, val replacedRefs: Set<String>,
+    val beforeRouting: String? = null,
 )
 
 internal sealed interface ImportTarget {

@@ -12,7 +12,12 @@ class UserPackageTest {
         override suspend fun read() = value
         override suspend fun write(document: String, full: FullPreferences) {
             if (fail) error("before write")
-            value = StoredSettings(document, full)
+            value = StoredSettings(document, full, value.routing)
+            if (ambiguous) error("after commit")
+        }
+        override suspend fun writeBoth(document: String, full: FullPreferences, routing: String?) {
+            if (fail) error("before write")
+            value = StoredSettings(document, full, routing)
             if (ambiguous) error("after commit")
         }
     }

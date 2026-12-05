@@ -94,4 +94,19 @@ class VpnStateTest {
         assertEquals(Phase.RUNNING, VpnState.status.value.phase)
         assertEquals(0L, VpnState.status.value.stats.lastReplyMillis)
     }
+
+    @Test fun appliedListsAndTimestampFollowSession() {
+        val library = RoutingLists(mode = RoutesMode.LISTS,
+            lists = listOf(NamedList(id = "a0000000-0000-4000-8000-000000000001", name = "work")))
+        val settings = SavedSettings()
+        VpnState.applied(settings, library)
+        assertEquals(library, VpnState.appliedLists.value)
+        val appliedAt = VpnState.appliedAt.value
+        assertEquals(settings, VpnState.applied.value)
+        VpnState.applied(settings, library, refreshTime = false)
+        assertEquals(appliedAt, VpnState.appliedAt.value)
+        VpnState.applied(null)
+        assertEquals(null, VpnState.appliedLists.value)
+        assertEquals(null, VpnState.appliedAt.value)
+    }
 }

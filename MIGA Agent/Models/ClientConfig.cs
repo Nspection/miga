@@ -41,6 +41,10 @@ namespace MIGA_Agent.Models
 
         [JsonPropertyName("servers")]
         public List<ServerEntry> Servers { get; set; } = new List<ServerEntry>();
+
+        [JsonPropertyName("routing_lists")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RoutingListsDocument? RoutingLists { get; set; }
     }
 
     public sealed class PackageRoutingPreference

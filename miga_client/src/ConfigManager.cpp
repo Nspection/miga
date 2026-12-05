@@ -113,6 +113,99 @@ bool ConfigManager::ParseDomainRules(const json& config, ServerConfig& server) {
     return true;
 }
 
+namespace {
+
+// Normalized lookups for one server: exact names, wildcard suffixes and the set of dotted
+// ancestors of every entry. Answers "does this server cover that name" and "does it have a
+// deeper entry" in O(labels), so the conflict scan stays linear in the number of rules.
+struct DomainRuleIndex {
+    unordered_set<string> exact;
+    unordered_set<string> wildcard;
+    unordered_set<string> ancestors;
+
+    explicit DomainRuleIndex(const ServerConfig& server) {
+        for (const auto& rule : server.domainRules) {
+            exact.insert(rule);
+            AddAncestors(rule);
+        }
+        for (const auto& suffix : server.wildcardDomainSuffixes) {
+            wildcard.insert(suffix);
+            AddAncestors(suffix);
+        }
+    }
+
+    bool Covers(const string& domain) const {
+        if (exact.count(domain) || wildcard.count(domain)) return true;
+        size_t position = domain.find('.');
+        while (position != string::npos) {
+            if (wildcard.count(domain.substr(position + 1))) return true;
+            position = domain.find('.', position + 1);
+        }
+        return false;
+    }
+
+    bool HasDeeper(const string& suffix) const { return ancestors.count(suffix) != 0; }
+
+private:
+    void AddAncestors(const string& domain) {
+        size_t position = domain.find('.');
+        while (position != string::npos) {
+            ancestors.insert(domain.substr(position + 1));
+            position = domain.find('.', position + 1);
+        }
+    }
+};
+
+bool RangesOverlap(const IPRule& left, const IPRule& right) {
+    size_t first = 0;
+    size_t second = 0;
+    while (first < left.ipRanges.size() && second < right.ipRanges.size()) {
+        if (left.ipRanges[first].endIP < right.ipRanges[second].startIP) {
+            ++first;
+            continue;
+        }
+        if (right.ipRanges[second].endIP < left.ipRanges[first].startIP) {
+            ++second;
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+// Раздел 2.3: вызывается только при routing_lists.enabled == true. Процессы уже в нижнем
+// регистре (ParseProcessRules), диапазоны нормализованы (Normalize), домены — в нижнем регистре.
+static bool RoutingRulesConflict(const vector<ServerConfig>& servers) {
+    // Hash sets keep the process check linear: no O(R^2) scan per server pair.
+    vector<unordered_set<string>> processSets;
+    processSets.reserve(servers.size());
+    for (const auto& server : servers) {
+        processSets.emplace_back(server.processRules.begin(), server.processRules.end());
+    }
+    for (size_t i = 0; i < servers.size(); ++i) {
+        for (size_t j = i + 1; j < servers.size(); ++j) {
+            for (const auto& process : servers[i].processRules) {
+                if (processSets[j].count(process) != 0) {
+                    return true;
+                }
+            }
+            if (RangesOverlap(servers[i].staticIPRule, servers[j].staticIPRule)) {
+                return true;
+            }
+            const DomainRuleIndex covered(servers[j]);
+            for (const auto& domain : servers[i].domainRules) {
+                if (covered.Covers(domain)) return true;
+            }
+            for (const auto& suffix : servers[i].wildcardDomainSuffixes) {
+                if (covered.Covers(suffix) || covered.HasDeeper(suffix)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool ConfigManager::ParseServer(const json& serverJson, ServerConfig& server) {
     if (serverJson.value("protocol", 0) != 2 || serverJson.contains("encryption") || serverJson.contains("server_ports")) {
         m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_protocol expected=2");
@@ -216,6 +309,27 @@ bool ConfigManager::Load(const string& configPath) {
 
         if (config.value("protocol", 0) != 2) {
             m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_protocol expected=2");
+            return false;
+        }
+
+        // Новый корневой объект библиотеки списков. Проверка пересечений выполняется строго под
+        // routing_lists.enabled, чтобы обычные конфиги и существующие фикстуры грузились как раньше.
+        bool routingListsEnabled = false;
+        if (config.contains("routing_lists")) {
+            const auto& routingLists = config["routing_lists"];
+            if (!routingLists.is_object()) {
+                m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=routing_lists_shape");
+                return false;
+            }
+            const auto enabled = routingLists.find("enabled");
+            if (enabled == routingLists.end() || !enabled->is_boolean()) {
+                m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=routing_lists_shape");
+                return false;
+            }
+            routingListsEnabled = enabled->get<bool>();
+        }
+        if (routingListsEnabled && !invitationsPending && RoutingRulesConflict(newServers)) {
+            m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=routing_lists_conflict");
             return false;
         }
 

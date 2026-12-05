@@ -81,7 +81,7 @@ class MigaVpnService : VpnService() {
     internal fun forgetUnusedProfile(id: String) {
         val previous = installed ?: return
         installed = previous.withoutUnusedProfile(id)
-        VpnState.applied(installed?.source)
+        VpnState.applied(installed?.source, installed?.routingLists, refreshTime = false)
     }
 
     override fun onCreate() {
@@ -208,7 +208,7 @@ class MigaVpnService : VpnService() {
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
         captureMode = settings.captureMode
         installed = settings
-        VpnState.applied(settings.source)
+        VpnState.applied(settings.source, settings.routingLists)
         updateOverall()
     }
 
@@ -327,7 +327,7 @@ class MigaVpnService : VpnService() {
             }
         }.also { main.postDelayed(it, 5_000) }
         installed = settings
-        VpnState.applied(settings.source)
+        VpnState.applied(settings.source, settings.routingLists)
     }
 
     private fun createEngine(settings: SessionSettings, uidProfiles: Map<Int, String?>,

@@ -94,6 +94,7 @@ namespace MIGA_Agent.ViewModels
             _configService = configService;
             _dialogService = dialogService;
             _profileAccess = profileAccess ?? new ClientProfileAccess(configService);
+            Lists.Changed += OnListsChanged;
 
             Servers = new ObservableCollection<ServerTabViewModel>();
 
@@ -179,7 +180,11 @@ namespace MIGA_Agent.ViewModels
 
         private async Task LoadClientConfigAsync()
         {
-            ShowClientConfig(await _configService.LoadAsync());
+            // ShowClientConfig publishes the applied library; a draft must not be rewritten or
+            // deleted before RestorePreparedDraft reads the existing file.
+            _restoringDraft = true;
+            try { ShowClientConfig(await _configService.LoadAsync()); }
+            finally { _restoringDraft = false; }
             RestorePreparedDraft();
         }
 
@@ -217,6 +222,7 @@ namespace MIGA_Agent.ViewModels
             NotifyClientSettingsChanged();
 
             _effectiveConfig = config;
+            Lists.Accept(config.RoutingLists);
             BindSavedProfileRows(config);
 
             // Подсветка пересечений, сохранённых в конфиге ранее
@@ -347,8 +353,11 @@ namespace MIGA_Agent.ViewModels
         {
             EnsureProfilesCanBeSaved();
             var previous = await _configService.ReadSnapshotAsync();
-            var intended = CaptureClientConfig(validateMss: false);
+            // Metadata writes never apply a pending lists draft; the applied library is preserved.
+            var intended = CaptureClientConfig(validateMss: false, useDraftLists: false);
             KeepEffectiveRulesAndOptions(intended, previous.Config);
+            RemapLibraryKeys(intended);
+            RoutingListsCompiler.Compile(intended, intended.RoutingLists, previous.Config.RoutingLists);
             if (intended.Servers.Count == 0)
                 intended.KeepSplitAfterLastProfile = previous.Config.KeepSplitAfterLastProfile;
             bool useFirstProfile = importedProfile != null && intended.Servers.Count == 1 &&
@@ -368,8 +377,9 @@ namespace MIGA_Agent.ViewModels
             PersistPreparedDraft();
         }
 
-        private ClientConfig CaptureClientConfig(bool validateMss = true)
+        private ClientConfig CaptureClientConfig(bool validateMss = true, bool useDraftLists = true)
         {
+            var library = useDraftLists ? Lists.Draft : _effectiveConfig?.RoutingLists;
             var config = new ClientConfig
             {
                 LogLevel = LogLevel,
@@ -379,8 +389,10 @@ namespace MIGA_Agent.ViewModels
                 KeepSplitAfterLastProfile = _effectiveConfig?.KeepSplitAfterLastProfile == true,
                 FullRoutingProfileId = FullRoutingProfileId,
                 PrimaryProfileId = PrimaryProfileId,
+                RoutingLists = library == null ? null : RoutingListsCompiler.Normalize(library),
                 Servers = Servers.Where(t => t.RequiresInvitation || !string.IsNullOrWhiteSpace(t.ProfileId)).Select(t => t.ToServerEntry()).ToList()
             };
+            RoutingListsCompiler.Compile(config, config.RoutingLists, _effectiveConfig?.RoutingLists);
             if (_pendingPackageRouting is { } pending && config.Servers.Any(tab => tab.SharedId == pending.Primary))
                 config.PendingPackageRouting = pending;
             return config;

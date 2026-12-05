@@ -24,14 +24,13 @@ public partial class MainViewModel
     private sealed record RuleChange(string[] Base, string[] Desired);
     private sealed record ProfileRuleDraft(string Key, RuleChange? Applications, RuleChange? Domains, RuleChange? Addresses);
     private sealed record OptionBases(int? Mss, string? Log, bool? Dns);
-    private sealed record ClientDraft(ProfileRuleDraft[] Rules, string? Mss, string? Log, bool? Dns, OptionBases? Bases = null)
+    private sealed record ClientDraft(ProfileRuleDraft[] Rules, string? Mss, string? Log, bool? Dns,
+        OptionBases? Bases = null, RoutingListsDocument? Lists = null)
     {
-        public bool IsEmpty => Rules.Length == 0 && Mss is null && Log is null && Dns is null;
+        public bool IsEmpty => Rules.Length == 0 && Mss is null && Log is null && Dns is null && Lists is null;
     }
 
-    internal static string RuleProfileKey(ServerEntry entry) => !string.IsNullOrEmpty(entry.SharedId) ? "shared:" + entry.SharedId :
-        !string.IsNullOrEmpty(entry.ProfileId) ? "vpn:" + entry.ProfileId :
-        $"placeholder:{entry.ServerIp}:{entry.ControlPorts.Start}:{entry.ControlPorts.End}:{entry.ConnectionName}";
+    internal static string RuleProfileKey(ServerEntry entry) => RoutingListsCompiler.RuleKey(entry);
 
     private static ServerEntry? FindRuleProfile(ClientConfig config, ServerEntry row)
     {
@@ -47,7 +46,8 @@ public partial class MainViewModel
 
     private ClientDraft BuildPreparedDraft() => _effectiveConfig is { } active
         ? BuildDraft(active, SavedClientProfiles.Select(tab => tab.ToServerEntry()), TunnelMaxMss, LogLevel, DnsResolverEnabled)
-        : new([], null, null, null);
+            with { Lists = Lists.PendingDocument() }
+        : new ClientDraft([], null, null, null) with { Lists = Lists.PendingDocument() };
 
     private ClientDraft BuildDraft(ClientConfig active, IEnumerable<ServerEntry> desired, string mss, string log, bool dns)
     {
@@ -173,9 +173,15 @@ public partial class MainViewModel
         }
         if (draft?.Rules is null) return;
         RestoreDesiredRules(draft);
+        if (draft.Lists != null)
+        {
+            _restoringDraft = true;
+            try { Lists.RestoreDraft(draft.Lists); }
+            finally { _restoringDraft = false; }
+        }
         var pending = BuildPreparedDraft();
         _optionDraft = pending with { Rules = [] };
-        if (draft.Mss != pending.Mss || draft.Log != pending.Log || draft.Dns != pending.Dns)
+        if (draft.Mss != pending.Mss || draft.Log != pending.Log || draft.Dns != pending.Dns || draft.Lists != null)
             PersistPreparedDraft();
         if (DraftConflicts(pending).Count > 0 || OptionDraftConflicts(pending).Count > 0)
             _dialogService.ShowWarning("Перед применением MIGA покажет различия между действующей конфигурацией и черновиком.");
@@ -219,7 +225,7 @@ public partial class MainViewModel
     }
 
     private bool HasProfileEdits => _effectiveConfig is { } effective &&
-        !SameConfig(ProfileMetadata(CaptureClientConfig(validateMss: false)), ProfileMetadata(effective));
+        !SameConfig(ProfileMetadata(CaptureClientConfig(validateMss: false, useDraftLists: false)), ProfileMetadata(effective));
 
     private static ClientConfig ProfileMetadata(ClientConfig source) => new()
     {
@@ -243,6 +249,7 @@ public partial class MainViewModel
         intended.TunnelMaxMss = active.TunnelMaxMss;
         intended.LogLevel = active.LogLevel;
         intended.DnsResolverEnabled = active.DnsResolverEnabled;
+        intended.RoutingLists = active.RoutingLists == null ? null : RoutingListsCompiler.Clone(active.RoutingLists);
         foreach (var entry in intended.Servers)
         {
             var prior = FindRuleProfile(active, entry);
@@ -256,6 +263,7 @@ public partial class MainViewModel
     {
         if (!_exchangeNeedsReload) _exchangeAppliedBase = null;
         _effectiveConfig = config;
+        Lists.Accept(config.RoutingLists);
         _savedLogLevel = config.LogLevel;
         _savedTunnelMaxMss = config.TunnelMaxMss.ToString();
         _savedDnsResolverEnabled = config.DnsResolverEnabled;
@@ -292,6 +300,7 @@ public partial class MainViewModel
             FullRoutingProfileId = config.FullRoutingProfileId,
             PrimaryProfileId = config.PrimaryProfileId,
             PendingPackageRouting = config.PendingPackageRouting,
+            RoutingLists = config.RoutingLists,
             Servers = config.Servers
         };
     }
@@ -356,6 +365,7 @@ public partial class MainViewModel
         ApplyPreparedError = "";
         BindSavedProfileRows(desired);
         AcceptActiveConfig(desired);
+        SyncTabsFromConfig(desired);
         foreach (var tab in Servers) tab.MarkClean();
         PersistPreparedDraft();
         return true;

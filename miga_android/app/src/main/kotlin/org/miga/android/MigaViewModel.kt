@@ -18,6 +18,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
     val settings = mutableSettings.asStateFlow()
+    private val mutableLists = MutableStateFlow<RoutingLists?>(null)
+    val lists = mutableLists.asStateFlow()
+    private val mutableListConflicts = MutableStateFlow<List<ListConflict>?>(null)
+    val listConflicts = mutableListConflicts.asStateFlow()
     private val mutableMessage = MutableStateFlow("Loading settings")
     val message = mutableMessage.asStateFlow()
     val status = VpnState.status
@@ -27,7 +31,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal var incomingAdminInvitation: AdminInvitation? = null
 
     init { viewModelScope.launch {
-        try { mutableSettings.value = repository.load(); mutableMessage.value = "" }
+        try {
+            mutableSettings.value = repository.load()
+            mutableLists.value = repository.library
+            mutableMessage.value = repository.lastNotice.orEmpty()
+        }
         catch (ex: CancellationException) { throw ex }
         catch (ex: Exception) { mutableMessage.value = safeMessage(ex) }
     } }
@@ -135,6 +143,67 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         repository.saveIpv4Rule(id, profileId, expression, approved)
     }
     fun deleteIpv4Rule(id: String) = change { repository.deleteIpv4Rule(id) }
+
+    // ===== Named routing lists =====
+    // Every wrapper follows change {}: one suspend call, then settings and lists are published.
+    // Gates 1-3 publish conflicts instead of an error; the screen shows the A7/W7 dialog.
+
+    fun switchRoutesMode(mode: RoutesMode, onFailure: (String) -> Unit = {}) =
+        changeLists(onFailure = onFailure) { repository.switchRoutesMode(mode) }
+    fun createList(name: String, onCreated: (String) -> Unit = {}, onFailure: (String) -> Unit = {}) =
+        changeLists(onSuccess = { update -> update.createdListId?.let(onCreated) }, onFailure = onFailure) {
+            repository.createList(name)
+        }
+    fun renameList(id: String, name: String) = changeLists { repository.renameList(id, name) }
+    fun deleteList(id: String) = changeLists { repository.deleteList(id) }
+    fun clearList(id: String) = changeLists { repository.clearList(id) }
+    fun setListEnabled(id: String, enabled: Boolean, fix: ListConflictFix? = null) =
+        changeLists { repository.setListEnabled(id, enabled, fix) }
+    fun setListServer(id: String, serverId: String?, fix: ListConflictFix? = null) =
+        changeLists { repository.setListServer(id, serverId, fix) }
+    internal fun addListEntries(id: String, tab: RouteTab, values: Set<String>, skipConflicting: Boolean = false,
+                                onDone: (ListUpdate) -> Unit = {}) =
+        changeLists(onSuccess = onDone) { repository.addListEntries(id, tab, values, skipConflicting) }
+    internal fun removeListEntries(id: String, tab: RouteTab, values: Set<String>) =
+        changeLists { repository.removeListEntries(id, tab, values) }
+    internal fun replaceListEntry(id: String, tab: RouteTab, old: String, new: String,
+                                  skipConflicting: Boolean = false, onDone: (ListUpdate) -> Unit = {}) =
+        changeLists(onSuccess = onDone) {
+            val added = repository.addListEntries(id, tab, setOf(new), skipConflicting)
+            if (added.conflicts.isNotEmpty()) return@changeLists added
+            if (skipConflicting) {
+                val current = added.lists.lists.firstOrNull { it.id == id } ?: return@changeLists added
+                val present = when (tab) {
+                    RouteTab.APPS -> current.entries.apps.any { ListInput.key(tab, it) == ListInput.key(tab, new) }
+                    RouteTab.IP -> (current.entries.ipv4 + current.entries.ipv6)
+                        .any { ListInput.key(tab, it) == ListInput.key(tab, new) }
+                    RouteTab.DOMAINS -> current.entries.domains.any { ListInput.key(tab, it) == ListInput.key(tab, new) }
+                }
+                if (!present) return@changeLists added
+            }
+            repository.removeListEntries(id, tab, setOf(old))
+        }
+    fun replaceListHosts(id: String, hosts: List<String>, skipConflicting: Boolean = false,
+                         onDone: (ListUpdate) -> Unit = {}) =
+        changeLists(onSuccess = onDone) { repository.replaceListHosts(id, hosts, skipConflicting) }
+    fun clearListConflicts() { mutableListConflicts.value = null }
+
+    private fun changeLists(onSuccess: (ListUpdate) -> Unit = {}, onFailure: (String) -> Unit = {},
+                            action: suspend () -> ListUpdate) {
+        if (mutableSettings.value == null) return
+        viewModelScope.launch {
+            try {
+                val update = action()
+                currentCoroutineContext().ensureActive()
+                mutableSettings.value = update.settings
+                mutableLists.value = update.lists
+                mutableListConflicts.value = update.conflicts.ifEmpty { null }
+                mutableMessage.value = if (update.conflicts.isEmpty()) "Saved" else ""
+                onSuccess(update)
+            } catch (ex: CancellationException) { throw ex }
+            catch (ex: Exception) { val reason = safeMessage(ex); mutableMessage.value = reason; onFailure(reason) }
+        }
+    }
 
     internal suspend fun configureRouting(profile: String?, full: Boolean) {
         mutableSettings.value = repository.configureRouting(profile, full)

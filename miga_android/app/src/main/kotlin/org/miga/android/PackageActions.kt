@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
@@ -53,6 +54,8 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     var accessQr by remember { mutableStateOf<SharedAccess?>(null) }
     var showShareProfiles by remember { mutableStateOf(false) }
     val accessProfiles = saved.vpnProfiles
+    val lists by model.lists.collectAsStateWithLifecycle()
+    val listsMode = lists?.mode == RoutesMode.LISTS
     fun showAccess(profile: ServerProfile) {
         scope.launch {
             busy = true
@@ -159,7 +162,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     val qrImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readQr { readInvitationQrImage(resolver, uri) }
     }
-    fun saveSettings(ids: Set<String>, onReady: () -> Unit, onFailure: () -> Unit) {
+    fun saveSettings(ids: Set<String>, onReady: () -> Unit, onFailure: (String) -> Unit) {
         scope.launch {
             busy = true
             try {
@@ -167,7 +170,10 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 save.launch("miga-user.miga")
                 onReady()
             } catch (ex: CancellationException) { throw ex }
-            catch (_: Exception) { model.pendingPackageExport = null; onFailure() }
+            catch (ex: Exception) {
+                model.pendingPackageExport = null
+                onFailure(ex.message ?: "Не удалось экспортировать настройки")
+            }
             finally { busy = false }
         }
     }
@@ -191,6 +197,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         OutlinedButton(onClick = { qrError = ""; qrSource = true }, enabled = !busy,
             modifier = action) { Text("Считать QR-код") }
     } else {
+        if (listsMode) Text("Импорт и экспорт настроек в режиме списков появятся позже. Приглашения и доступ работают.")
         VariantPanel { VariantRow("Открыть файл MIGA", "Приглашение или настройки.", "▤", enabled = !busy) {
             open.launch(arrayOf("*/*"))
         } }
@@ -202,10 +209,10 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             val profile = accessProfiles.singleOrNull()
             if (profile != null) showAccess(profile) else showShareProfiles = true
         } }
-        if (saved.profiles.isNotEmpty()) VariantPanel { VariantRow("Поделиться настройками", "Один файл без ключей", enabled = !busy) {
+        if (saved.profiles.isNotEmpty()) VariantPanel { VariantRow("Поделиться настройками", "Один файл без ключей", enabled = !busy && !listsMode) {
             val onlyProfile = saved.profiles.singleOrNull()
             if (onlyProfile == null) exporting = true
-            else saveSettings(setOf(onlyProfile.id), {}, { message = "Не удалось экспортировать настройки" })
+            else saveSettings(setOf(onlyProfile.id), {}, { text -> message = text })
         } }
     }
 
@@ -309,7 +316,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 if (error.isNotEmpty()) Text(error)
             } },
             confirmButton = { TextButton(enabled = selected.isNotEmpty() && !busy, onClick = {
-                saveSettings(selected, { exporting = false }, { error = "Не удалось подготовить выбранные профили" })
+                saveSettings(selected, { exporting = false }, { text -> error = text })
             }) { Text("Сохранить файл") } },
             dismissButton = { TextButton(enabled = !busy, onClick = { exporting = false }) { Text("Отмена") } })
     }

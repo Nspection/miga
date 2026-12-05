@@ -64,6 +64,10 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val saved by model.settings.collectAsStateWithLifecycle()
+    val library by model.lists.collectAsStateWithLifecycle()
+    val appliedLists by VpnState.appliedLists.collectAsStateWithLifecycle()
+    val appliedAt by VpnState.appliedAt.collectAsStateWithLifecycle()
+    val listsMode = library?.mode == RoutesMode.LISTS
     val applied by VpnState.applied.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
@@ -267,10 +271,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             }
                         }, onStop = onStop, dark = dark, modifier = Modifier.fillMaxWidth())
                     val shownSettings = modeChangeFrom ?: applied ?: saved
-                    Text(if (modeChangeFrom != null) "Применяем режим VPN…" else when (status.phase) {
-                        Phase.REPLIED -> if (applied?.full?.enabled == false) "Подключено · Трафик по правилам"
-                            else applied?.primaryVpnProfile?.name?.let { "Подключено · " + it } ?: phaseLabel(status.phase)
-                        Phase.RUNNING -> "Ожидаем ответа сервера"
+                    Text(if (modeChangeFrom != null) "Применяем режим VPN…" else when {
+                        status.phase == Phase.REPLIED -> when {
+                            appliedLists?.mode == RoutesMode.LISTS -> "Подключено · трафик по спискам"
+                            applied?.full?.enabled == false -> "Подключено · Трафик по правилам"
+                            else -> applied?.primaryVpnProfile?.name?.let { "Подключено · " + it } ?: phaseLabel(status.phase)
+                        }
+                        status.phase == Phase.RUNNING -> "Ожидаем ответа сервера"
                         else -> phaseLabel(status.phase)
                     },
                         Modifier.align(Alignment.CenterHorizontally), textAlign = TextAlign.Center,
@@ -291,15 +298,30 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         if (settings.vpnProfiles.isEmpty()) {
                             Text("Добавьте приглашение MIGA, чтобы подключиться к VPN.")
                         } else {
+                            val activeLists = library?.lists?.count { list ->
+                                list.enabled && list.serverId != null &&
+                                    settings.profiles.any { it.id == list.serverId && !it.requiresInvitation }
+                            } ?: 0
+                            val listsSummary = if (listsMode && !(shownSettings ?: settings).full.enabled)
+                                "$activeLists из ${library?.lists?.size ?: 0} действует" else null
                             HomeRouting(shownSettings ?: settings, status.phase, applying, onReconfigure,
-                                onAdd = { addConnection() })
-                            if (!(shownSettings ?: settings).full.enabled) TextButton(onClick = { pageName = Page.ROUTES.name }) {
+                                onAdd = { addConnection() }, listsSummary = listsSummary,
+                                onLists = { pageName = Page.ROUTES.name })
+                            if (!(shownSettings ?: settings).full.enabled && !listsMode) TextButton(onClick = { pageName = Page.ROUTES.name }) {
                                 Text("Выбрать, что направить через VPN")
                             }
                         }
                     }
-                    if (tunnelOn(status.phase) && applied?.let { current -> saved?.sameRoutes(current) == false } == true) {
+                    if (tunnelOn(status.phase) && (listsMode || applied?.let { current -> saved?.sameRoutes(current) == false } == true)) {
                         HorizontalDivider()
+                        if (listsMode) {
+                            val listsPending = appliedLists != null &&
+                                !sameRouting(library, appliedLists, (saved ?: applied)?.profiles.orEmpty())
+                            Text(if (listsPending) "Есть неприменённые изменения" else "Применено",
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                                color = if (listsPending) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         OutlinedButton(onClick = { onReconfigure(null) }, enabled = !applying,
                             modifier = Modifier.align(Alignment.CenterHorizontally)) {
                             Text(if (applying) "Применяем…" else "Применить изменения")
@@ -353,6 +375,16 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
                 }
                 Page.ROUTES -> Column(base.padding(20.dp)) {
+                    val lists = library
+                    if (listsMode) {
+                        val settings = saved
+                        if (settings == null || lists == null) {
+                            Header("Списки")
+                            Text(stringResource(R.string.settings_unavailable))
+                        } else ListsScreen(settings, lists, appliedLists, appliedAt, applied != null, directAvailable, catalog, locked, applying,
+                            onApply = { onReconfigure(null) }, onAddServer = ::addConnection,
+                            onReloadApps = { onRoutesVisible(true) }, model = model)
+                    } else {
                     Header(pageTitle(page), onSettings = { settingsReturnPage = Page.ROUTES.name; pageName = Page.SETTINGS.name })
                     if (saved == null) Text(stringResource(R.string.settings_unavailable))
                     else if (saved!!.profiles.isEmpty()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -378,10 +410,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                 onReloadApps = { onRoutesVisible(true) }, modifier = Modifier.weight(1f))
                         }
                     }
+                    }
                 }
                 Page.SETTINGS -> PageColumn(base) {
                     Header(pageTitle(page), onBack = { pageName = settingsReturnPage })
                     var themeChoice by rememberSaveable { mutableStateOf<ThemeChoice?>(null) }
+                    var modeChangeTo by rememberSaveable { mutableStateOf<Boolean?>(null) }
                     VariantPanel {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Соединение", style = MaterialTheme.typography.titleMedium)
@@ -396,11 +430,49 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                 "Максимальный объём данных в одном TCP-сегменте.")
                         }
                     }
+                    VariantPanel {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Маршруты", style = MaterialTheme.typography.titleMedium)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("Маршруты по спискам", style = MaterialTheme.typography.bodyLarge)
+                                    Text(if (listsMode)
+                                        "Включено · раздел „Маршруты“ показывает только списки, настройки по серверам сохранены."
+                                    else
+                                        "Выключено · раздел „Маршруты“ строится по серверам, как сейчас. Настройки списков сохранятся.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(listsMode, { enabled -> modeChangeTo = enabled }, enabled = !applying)
+                            }
+                        }
+                    }
                     VariantPanel { VariantRow(stringResource(R.string.diagnostics), onClick = { pageName = Page.DIAGNOSTICS.name }) }
                     VariantPanel {
                         VariantRow(stringResource(R.string.theme), themeLabel(theme), onClick = { themeChoice = theme })
                     }
                     VariantPanel { VariantRow("О приложении", onClick = { pageName = Page.ABOUT.name }) }
+                    modeChangeTo?.let { enable ->
+                        val currentSaved = saved
+                        val live = applied
+                        val unappliedRules = enable && live != null && currentSaved != null &&
+                            !currentSaved.sameRoutes(live)
+                        AlertDialog(onDismissRequest = { modeChangeTo = null },
+                            title = { Text(if (enable) "Включить маршруты по спискам?" else "Выключить маршруты по спискам?") },
+                            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(if (enable)
+                                    "Текущие правила станут списками — по одному на сервер. Обычные правила сохранятся и вернутся при выключении режима."
+                                else
+                                    "Вернутся правила по серверам. Списки сохранятся.")
+                                if (unappliedRules) Text("Неприменённые изменения правил будут отброшены.")
+                            } },
+                            confirmButton = { TextButton(onClick = {
+                                modeChangeTo = null
+                                model.switchRoutesMode(if (enable) RoutesMode.LISTS else RoutesMode.ORDINARY)
+                            }) { Text(if (enable) "Включить" else "Выключить") } },
+                            dismissButton = { TextButton({ modeChangeTo = null }) { Text("Отмена") } })
+                    }
                     themeChoice?.let { choice ->
                         AlertDialog(onDismissRequest = { themeChoice = null }, title = { Text(stringResource(R.string.theme)) },
                             text = { Column {

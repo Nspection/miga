@@ -40,17 +40,21 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
     private val fullEnabled = booleanPreferencesKey("full_enabled")
     private val fullProfile = stringPreferencesKey("full_profile")
     private val fullStrict = booleanPreferencesKey("full_strict")
+    private val routingLists = stringPreferencesKey("routing_lists")
     override suspend fun read(): StoredSettings {
         val preferences = context.settingsDataStore.data.first()
         return StoredSettings(preferences[document], FullPreferences(preferences[fullEnabled] ?: false,
-            preferences[fullProfile], preferences[fullStrict] ?: false))
+            preferences[fullProfile], preferences[fullStrict] ?: false), preferences[routingLists])
     }
-    override suspend fun write(document: String, full: FullPreferences) {
+    override suspend fun write(document: String, full: FullPreferences) =
+        writeBoth(document, full, read().routing)
+    override suspend fun writeBoth(document: String, full: FullPreferences, routing: String?) {
         context.settingsDataStore.edit {
             it[this.document] = document
             it[fullEnabled] = full.enabled
             if (full.profileId == null) it.remove(fullProfile) else it[fullProfile] = full.profileId
             it[fullStrict] = full.strict
+            if (routing == null) it.remove(routingLists) else it[routingLists] = routing
         }
     }
 }

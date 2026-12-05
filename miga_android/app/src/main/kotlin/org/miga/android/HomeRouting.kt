@@ -11,7 +11,8 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun HomeRouting(settings: SavedSettings, phase: Phase,
-    applying: Boolean, onReconfigure: (FullPreferences?) -> Unit, onAdd: () -> Unit) {
+    applying: Boolean, onReconfigure: (FullPreferences?) -> Unit, onAdd: () -> Unit,
+    listsSummary: String? = null, onLists: (() -> Unit)? = null) {
     val profiles = settings.vpnProfiles
     val primary = settings.primaryVpnProfile
     val full = settings.full.enabled
@@ -26,6 +27,11 @@ internal fun HomeRouting(settings: SavedSettings, phase: Phase,
         else apply(profile, enabled)
     }
     Box(Modifier.fillMaxWidth()) {
+        if (listsSummary != null) {
+            VariantPanel {
+                VariantRow("Списки", listsSummary, enabled = onLists != null, onClick = onLists)
+            }
+        } else {
         val name = primary?.name ?: "Добавить сервер"
         VariantPanel {
             VariantRow("Основной профиль", name, enabled = editable, labelStyle = MaterialTheme.typography.bodyMedium,
@@ -40,6 +46,7 @@ internal fun HomeRouting(settings: SavedSettings, phase: Phase,
                 menu = false
                 if (profile.id != primary?.id) request(profile.id, full)
             }) }
+        }
         }
     }
     VariantPanel {

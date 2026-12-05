@@ -86,11 +86,20 @@ class SettingsMigrationTest {
         var writes = 0
         var failBefore = false
         var failAfter = false
-        override suspend fun read() = StoredSettings(value, preferences)
+        var routing: String? = null
+        override suspend fun read() = StoredSettings(value, preferences, routing)
         var preferences = FullPreferences()
         override suspend fun write(document: String, full: FullPreferences) {
             if (failBefore) error("write failed")
             this.value = document
+            preferences = full
+            writes++
+            if (failAfter) error("acknowledgement failed")
+        }
+        override suspend fun writeBoth(document: String, full: FullPreferences, routing: String?) {
+            if (failBefore) error("write failed")
+            this.value = document
+            this.routing = routing
             preferences = full
             writes++
             if (failAfter) error("acknowledgement failed")

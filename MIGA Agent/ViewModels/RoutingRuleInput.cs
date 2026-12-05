@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using MIGA_Agent.Services;
 
 namespace MIGA_Agent.ViewModels;
@@ -16,6 +17,29 @@ internal static class RoutingRuleInput
             RedirectKind.Ip => NormalizeIp(value),
             _ => NormalizeDomain(value)
         };
+    }
+
+    /// <summary>IPv6 is stored in lists but never compiled into redirect_*.</summary>
+    internal static string? NormalizeIpv6(string value)
+    {
+        value = value.Trim();
+        if (value.Length is 0 or > 45 || !value.Contains(':')) return null;
+        string address = value;
+        int? prefix = null;
+        int slash = value.IndexOf('/');
+        if (slash >= 0)
+        {
+            address = value[..slash];
+            string suffix = value[(slash + 1)..];
+            if (suffix.Length is < 1 or > 3 || !suffix.All(char.IsAsciiDigit) ||
+                !int.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) || parsed > 128)
+                return null;
+            prefix = parsed;
+        }
+        if (!IPAddress.TryParse(address, out IPAddress? parsedAddress) ||
+            parsedAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return null;
+        string text = parsedAddress.ToString().ToLowerInvariant();
+        return prefix is { } bits ? $"{text}/{bits}" : text;
     }
 
     private static string? NormalizeProcess(string value) =>

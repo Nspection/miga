@@ -92,6 +92,10 @@ internal static class UserPackageExchange
         bool replace, bool applyRouting, Func<string, Task<string>> readAccess,
         IReadOnlyList<int?>? targets = null, ExchangeMatching? matching = null)
     {
+        // v1 carries ordinary rules only; importing it while lists mode is applied would leave a
+        // mirror that the next load() overwrites.
+        if (before.RoutingLists?.Enabled == true)
+            throw new InvalidDataException(RoutingListsCompiler.OrdinaryImportRequired);
         matching ??= await MatchAsync(before, package, readAccess);
         targets ??= matching.Rows.Select(row => row.Target).ToArray();
         if (targets.Count != package.Servers.Count || targets.Any(target => target is null || target < -package.Servers.Count || target >= before.Servers.Count))
@@ -254,11 +258,16 @@ internal static class UserPackageExchange
     {
         if (config.PrimaryProfileId == previous) config.PrimaryProfileId = next;
         if (config.FullRoutingProfileId == previous) config.FullRoutingProfileId = next;
+        if (config.RoutingLists != null)
+            RoutingListsCompiler.RemapServer(config.RoutingLists, "vpn:" + previous, "vpn:" + next);
     }
 
     internal static async Task<byte[]> ExportAsync(ClientConfig config, IReadOnlyList<ServerEntry> selected,
         IReadOnlyCollection<ServerEntry> withAccess, bool includeRouting, Func<string, Task<string>> readAccess)
     {
+        // v2 with `lists` is not implemented; exporting compiled rules as v1 would lie about the mode.
+        if (config.RoutingLists?.Enabled == true)
+            throw new InvalidDataException(RoutingListsCompiler.ListsExportUnavailable);
         if (withAccess.Count > 1 || withAccess.Count == 1 && (selected.Count != 1 || !withAccess.Contains(selected[0])))
             throw new InvalidDataException("Для передачи VPN-доступа выберите один профиль.");
         string mainId = config.RoutingMode == "full" ? config.FullRoutingProfileId : config.PrimaryProfileId;

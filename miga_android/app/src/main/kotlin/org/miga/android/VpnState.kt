@@ -19,7 +19,19 @@ data class VpnStatus(val phase: Phase, val message: String, val stats: TunnelSta
 object VpnState {
     private val mutableApplied = MutableStateFlow<SavedSettings?>(null)
     val applied = mutableApplied.asStateFlow()
-    internal fun applied(settings: SavedSettings?) { mutableApplied.value = settings }
+    private val mutableAppliedLists = MutableStateFlow<RoutingLists?>(null)
+    val appliedLists = mutableAppliedLists.asStateFlow()
+    private val mutableAppliedAt = MutableStateFlow<Long?>(null)
+    val appliedAt = mutableAppliedAt.asStateFlow()
+    internal fun applied(settings: SavedSettings?, lists: RoutingLists? = null, refreshTime: Boolean = true) {
+        mutableApplied.value = settings
+        mutableAppliedLists.value = lists
+        mutableAppliedAt.value = when {
+            settings == null -> null
+            refreshTime -> System.currentTimeMillis()
+            else -> mutableAppliedAt.value
+        }
+    }
 
     private var offlineDrops = 0L
     private var observedReplies = 0L

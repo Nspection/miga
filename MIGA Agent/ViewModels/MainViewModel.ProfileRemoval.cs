@@ -119,6 +119,12 @@ public partial class MainViewModel
                     next.FullRoutingProfileId = keepFull ? activeFull! : "";
                 }
             }
+            if (next.RoutingLists != null && removing.ProfileId is { Length: > 0 } removedProfile)
+            {
+                RoutingListsCompiler.DetachServer(next.RoutingLists, "vpn:" + removedProfile);
+                RoutingListsCompiler.DetachServer(next.RoutingLists, RoutingListsCompiler.RuleKey(removing));
+                RoutingListsCompiler.Compile(next, next.RoutingLists, before.Config.RoutingLists);
+            }
             ClientConfigCodec.Validate(next);
             if (disconnect)
             {
@@ -154,6 +160,12 @@ public partial class MainViewModel
             SplitPrimaryServer = Servers.FirstOrDefault(server => server.ProfileId == next.PrimaryProfileId && server.CanUseForFullRouting);
             RoutingMode = next.RoutingMode;
             AcceptActiveConfig(next);
+            // Pending list edits must survive; only the removed binding is detached from the draft.
+            if (removing.ProfileId is { Length: > 0 } removedProfileForDraft)
+            {
+                Lists.DetachServer("vpn:" + removedProfileForDraft);
+                Lists.DetachServer(RoutingListsCompiler.RuleKey(removing));
+            }
             RecalculateConflicts();
             PersistPreparedDraft();
 

@@ -403,6 +403,26 @@
                                           SelectionChanged="HomeProfile_SelectionChanged" IsEnabled="{Binding HomeHasMultipleProfiles}"
                                           Visibility="{Binding HomeHasProfiles, Converter={StaticResource BooleanVisibility}}"
                                           AutomationProperties.Name="Основной сервер"/>
+                                <Border x:Name="ListsTunnelPanel" Visibility="Collapsed" Width="380" HorizontalAlignment="Center"
+                                        Margin="0,6,0,0" Background="#F4F1FF" BorderBrush="#CFC7F4" BorderThickness="1" CornerRadius="10">
+                                    <Button Tag="Routes" Click="NavigateSection_Click" Background="Transparent" BorderThickness="0"
+                                            HorizontalContentAlignment="Stretch" Padding="11,8" AutomationProperties.Name="Маршруты по спискам">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Right" Text="›" FontSize="18" Foreground="#4338BA" VerticalAlignment="Center"/>
+                                            <StackPanel>
+                                                <TextBlock x:Name="ListsTunnelStatus" Text="Подключено · трафик по спискам"
+                                                           FontSize="11" Foreground="#11603D" Visibility="Collapsed"/>
+                                                <TextBlock Text="Маршруты по спискам" FontWeight="Bold" Foreground="#2A246E"/>
+                                                <TextBlock x:Name="ListsTunnelSummary" Foreground="#465675" FontSize="12" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="ListsTunnelFull" Visibility="Collapsed" Foreground="#7A4E00" FontSize="11"
+                                                           TextWrapping="Wrap"
+                                                           Text="Полный режим отправит весь трафик через один сервер, списки сохранятся и приостановятся."/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Button>
+                                </Border>
+                                <TextBlock x:Name="ListsTunnelPending" Visibility="Collapsed" HorizontalAlignment="Center"
+                                           Foreground="#7A4E00" FontSize="12" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
                                 <ToggleButton x:Name="HomeSplitSwitch" Content="Раздельное туннелирование" Style="{StaticResource HomeSplitStyle}"
                                               HorizontalAlignment="Center" Margin="0,7,0,0" IsChecked="{Binding HomeSplitEnabled, Mode=OneWay}"
                                               Click="HomeSplit_Click" Visibility="{Binding HomeHasProfiles, Converter={StaticResource BooleanVisibility}}"/>
@@ -460,6 +480,9 @@
                     </Grid>
                     <StackPanel x:Name="SharePanel" Visibility="Collapsed" Margin="24,24" IsEnabled="{Binding CanInteractWithConfiguration}">
                         <TextBlock x:Name="ExchangeTitle" Text="Обмен" FontSize="22" FontWeight="Bold" Margin="0,0,0,10"/>
+                        <TextBlock x:Name="ListsExchangeNote" Visibility="Collapsed" TextWrapping="Wrap" MaxWidth="620"
+                                   Foreground="{StaticResource ShellMuted}" Margin="0,0,0,10"
+                                   Text="Импорт и экспорт настроек в режиме списков появятся позже. Приглашения и доступ работают."/>
                         <WrapPanel>
                             <Button x:Name="LoadMigaDataButton" Content="Загрузить данные MIGA" Style="{StaticResource ShellActionStyle}"
                                     Click="OpenProfileFile_Click" MinHeight="34" Margin="0,0,7,0"/>
@@ -478,10 +501,17 @@
                     </StackPanel>
 
                     <views:RoutingEditor x:Name="RoutesPanel" Visibility="Collapsed" IsEnabled="{Binding CanInteractWithConfiguration}"/>
+                    <views:ListsPanel x:Name="ListsPanel" Visibility="Collapsed" IsEnabled="{Binding CanInteractWithConfiguration}"/>
                     <StackPanel x:Name="PreferencesPanel" Visibility="Collapsed" Margin="24,24" IsEnabled="{Binding CanInteractWithConfiguration}">
                         <TextBlock Text="Настройки" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
                         <Border Style="{StaticResource ShellCardStyle}" HorizontalAlignment="Left" MinWidth="440">
                             <StackPanel>
+                                <StackPanel Margin="12,10,12,4">
+                                    <CheckBox x:Name="ListsModeToggle" FontSize="14" FontWeight="SemiBold" Click="ListsModeToggle_Click"
+                                              Content="Маршруты по спискам" AutomationProperties.Name="Маршруты по спискам"/>
+                                    <TextBlock x:Name="ListsModeDetail" TextWrapping="Wrap" Foreground="{StaticResource ShellMuted}"
+                                               FontSize="12" Margin="21,2,0,4"/>
+                                </StackPanel>
                                 <Button Tag="Dns" Click="NavigateSection_Click" Style="{StaticResource ShellChoiceStyle}">
                                     <StackPanel><TextBlock Text="DNS" FontWeight="Bold"/><TextBlock Text="Встроенный резолвер" Foreground="{StaticResource ShellMuted}"/></StackPanel>
                                 </Button>

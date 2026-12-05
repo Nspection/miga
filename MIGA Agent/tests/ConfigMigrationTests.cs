@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 
 internal static class ConfigMigrationTests
@@ -60,6 +61,60 @@ internal static class ConfigMigrationTests
             Check(partial.Servers[0].RedirectProcesses.SequenceEqual(config.Servers[0].RedirectProcesses), "invitation keeps rules");
             Check(partial.DnsResolverEnabled, "legacy configuration with missing option enables resolver");
             Check(partial.RoutingMode == "split" && partial.FullRoutingProfileId == "", "legacy configuration defaults to split");
+            var routed = await service.LoadAsync();
+            routed.RoutingLists = new RoutingListsDocument
+            {
+                Enabled = true,
+                Seeded = true,
+                Lists =
+                {
+                    new RouteList
+                    {
+                        Id = "11111111-1111-4111-8111-111111111111", Name = "openai-work",
+                        Server = "vpn:new-profile", Enabled = true,
+                        Apps = { "chatgpt.exe" }, Ipv4 = { "8.8.9.7" }, Ipv6 = { "2001:db8::/32" }, Domains = { "openai.com" }
+                    }
+                },
+                Ordinary =
+                {
+                    new OrdinaryRules { Server = "vpn:new-profile", Apps = { "chatgpt.exe" }, Ipv4 = { "8.8.9.7" }, Domains = { "openai.com" } }
+                }
+            };
+            await service.SaveAsync(routed);
+            var reloaded = await service.LoadAsync();
+            Check(reloaded.RoutingLists is { Enabled: true, Seeded: true } &&
+                reloaded.RoutingLists.Lists.Count == 1 && reloaded.RoutingLists.Lists[0].Name == "openai-work" &&
+                reloaded.RoutingLists.Lists[0].Apps.SequenceEqual(new[] { "chatgpt.exe" }) &&
+                reloaded.RoutingLists.Lists[0].Ipv6.SequenceEqual(new[] { "2001:db8::/32" }),
+                "routing_lists round-trips");
+            var withoutLists = await service.LoadAsync();
+            withoutLists.RoutingLists = null;
+            await service.SaveAsync(withoutLists);
+            Check(!(await File.ReadAllTextAsync(path)).Contains("routing_lists"),
+                "a config without lists keeps no routing_lists key");
+            string prefix = "{\"protocol\":2,\"servers\":[{\"protocol\":2,\"profile_id\":\"p1\",\"server_ip\":\"192.0.2.1\"}],\"routing_lists\":";
+            bool Rejects(string json)
+            {
+                try { ClientConfigCodec.Decode(json, out _); return false; }
+                catch (InvalidDataException) { return true; }
+            }
+            Check(Rejects(prefix + "\"broken\"}"), "routing_lists must be an object");
+            Check(Rejects(prefix + "{\"version\":1,\"enabled\":\"true\",\"seeded\":true,\"lists\":[],\"ordinary\":[]}}"),
+                "routing_lists.enabled must be a boolean");
+            Check(Rejects(prefix + "{\"version\":2,\"enabled\":true,\"seeded\":true,\"lists\":[],\"ordinary\":[]}}"),
+                "routing_lists version must be 1");
+            Check(Rejects(prefix + "{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[],\"ordinary\":[],\"unknown\":1}}"),
+                "unknown routing_lists fields are rejected");
+            Check(Rejects(prefix + "{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[{\"id\":\"bad\",\"name\":\"x\",\"enabled\":false,\"apps\":[],\"ipv4\":[],\"ipv6\":[],\"domains\":[]}],\"ordinary\":[]}}"),
+                "list id must be a canonical UUID");
+            Check(Rejects(prefix + "{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"x\",\"server\":\"other:p1\",\"enabled\":true,\"apps\":[],\"ipv4\":[],\"ipv6\":[],\"domains\":[]}],\"ordinary\":[]}}"),
+                "list.server must be a vpn: key");
+            Check(Rejects("{\"protocol\":2,\"servers\":[{\"protocol\":2,\"profile_id\":\"p1\",\"server_ip\":\"192.0.2.1\"},{\"protocol\":2,\"profile_id\":\"p1\",\"server_ip\":\"192.0.2.2\"}],\"routing_lists\":{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[],\"ordinary\":[]}}"),
+                "duplicate profile ids are rejected in lists mode");
+            Check(!Rejects(prefix + "{\"version\":1,\"enabled\":false,\"seeded\":false,\"lists\":[],\"ordinary\":[]}}"),
+                "a valid disabled routing_lists document decodes");
+            Check(ClientConfigCodec.Decode("{\"protocol\":2,\"servers\":[],\"unknown\":1}", out _).Servers.Count == 0,
+                "an unknown root key is still ignored");
             config.Servers[1].RequiresInvitation = false;
             config.Servers[1].ProfileId = "second-profile";
             config.DnsResolverEnabled = true;
