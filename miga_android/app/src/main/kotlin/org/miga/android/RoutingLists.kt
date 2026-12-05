@@ -124,6 +124,58 @@ internal fun routesPending(saved: SavedSettings, library: RoutingLists?, applied
     else !saved.sameRoutes(applied.settings)
 }
 
+internal const val EMPTY_SET_CANNOT_APPLY =
+    "Изменения сохранены, но пустой набор применить нельзя. Добавьте правило или выключите режим списков"
+
+/**
+ * Whether the current draft can produce a snapshot at all. The snapshot requires at least one
+ * applicable route: applications in the assigned-apps mode, or any route when public capture is
+ * available. An empty library is a legal library, but not a legal tunnel configuration.
+ */
+internal fun canApplySet(saved: SavedSettings, library: RoutingLists?, directAvailable: Boolean,
+                         full: Boolean = saved.full.enabled): Boolean {
+    if (full) return true
+    val apps: Boolean
+    val ips: Boolean
+    val domains: Boolean
+    if (library?.mode == RoutesMode.LISTS) {
+        val usable = saved.profiles.filterNot { it.requiresInvitation }.map { it.id }.toSet()
+        val active = library.lists.filter { it.enabled && it.serverId != null && it.serverId in usable }
+        apps = active.any { it.entries.apps.isNotEmpty() }
+        ips = active.any { it.entries.ipv4.isNotEmpty() }
+        domains = active.any { it.entries.domains.isNotEmpty() }
+    } else {
+        apps = saved.assignments.isNotEmpty()
+        ips = saved.ipv4Rules.isNotEmpty()
+        domains = saved.domainRules.isNotEmpty()
+    }
+    return if (directAvailable && (ips || domains)) true else apps
+}
+
+/** What the lists screen must show above the library; null means no strip at all. */
+internal data class PendingStripState(
+    val clean: Boolean,
+    val canApply: Boolean,
+    val showApply: Boolean,
+    val reason: String?,
+)
+
+internal fun pendingStripState(saved: SavedSettings, library: RoutingLists?, applied: AppliedState?,
+                               directAvailable: Boolean, connected: Boolean): PendingStripState? {
+    if (applied == null) return null
+    val pending = routesPending(saved, library, applied)
+    val libraryNotEmpty = library?.lists?.isNotEmpty() == true
+    val appliedNotEmpty = applied.lists?.lists?.isNotEmpty() == true
+    if (!pending && !libraryNotEmpty && !appliedNotEmpty) return null
+    val canApply = canApplySet(saved, library, directAvailable, applied.settings.full.enabled)
+    return PendingStripState(
+        clean = !pending,
+        canApply = canApply,
+        showApply = pending && connected && canApply,
+        reason = if (pending && !canApply) EMPTY_SET_CANNOT_APPLY else null,
+    )
+}
+
 /** Everything that has to be shown to the user because the lists cannot be applied. */
 internal fun ListConflict.describe(serverName: String?, otherServerName: String?): String {
     val mine = serverName ?: "без сервера"

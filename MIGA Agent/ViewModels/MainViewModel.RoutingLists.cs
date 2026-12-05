@@ -11,6 +11,14 @@ public partial class MainViewModel
     /// <summary>Черновик и применённая библиотека списков (раздел 5.2).</summary>
     public RoutingListsViewModel Lists { get; } = new();
 
+    /// <summary>
+    /// Строки применённой конфигурации. Экран туннеля считает действующие списки по ним,
+    /// а не по черновику вкладок: иначе несохранённое добавление сервера меняло бы счётчик.
+    /// </summary>
+    internal IReadOnlyList<ServerEntry> ConfirmedServerEntries => _effectiveConfig?.Servers
+        .Where(server => !server.RequiresInvitation && !string.IsNullOrEmpty(server.ProfileId))
+        .ToArray() ?? Array.Empty<ServerEntry>();
+
     /// <summary>Переключатель режима в настройках. Меняет только черновик, не config.json.</summary>
     public bool SetRoutingListsEnabled(bool enabled)
     {

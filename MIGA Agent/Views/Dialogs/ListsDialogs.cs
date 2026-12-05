@@ -87,6 +87,37 @@ internal static class ListsDialogs
         return window.ShowDialog() == true;
     }
 
+    internal static bool ConfirmClear(Window? owner, RouteList list)
+    {
+        var window = new Window
+        {
+            Title = "Очистить список", Owner = owner, SizeToContent = SizeToContent.WidthAndHeight,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false,
+        };
+        var body = new StackPanel { Margin = new Thickness(18), Width = 470 };
+        body.Children.Add(new TextBlock
+        {
+            Text = $"Очистить список «{list.Name}»?", FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 8),
+        });
+        body.Children.Add(new TextBlock
+        {
+            Text = $"В нём {Count(list.Domains.Count, "домен", "домена", "доменов")}, " +
+                   $"{Count(list.Ipv4.Count + list.Ipv6.Count, "адрес", "адреса", "адресов")} и " +
+                   $"{Count(list.Apps.Count, "приложение", "приложения", "приложений")}.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        body.Children.Add(new TextBlock
+        {
+            Text = "Правила исчезнут, список и сервер останутся. Нажмите «Применить», чтобы изменения вступили в силу.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
+        });
+        body.Children.Add(Buttons(window, "Очистить", "Отмена"));
+        window.Content = body;
+        return window.ShowDialog() == true;
+    }
+
     internal static bool ResolveConflict(Window? owner, MainViewModel model, string listId,
         IReadOnlyList<ListConflict> conflicts, string operation, IReadOnlyList<ServerEntry> rows,
         Action? onCompositionRetry = null, string? pendingServerKey = null,

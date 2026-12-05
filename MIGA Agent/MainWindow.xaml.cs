@@ -149,25 +149,25 @@ namespace MIGA_Agent.Views
         private void UpdateListsTunnel()
         {
             if (ListsTunnelPanel == null || DataContext is not MainViewModel model) return;
-            bool on = model.Lists.IsEnabled;
-            bool showListsRow = on && model.HomeSplitEnabled;
+            // The tunnel shows the applied configuration. The lists draft only feeds the pending
+            // indicator; it must never change the mode or the active counter. A configuration that
+            // the service has not reloaded yet (exchange) is not confirmed: hide the lists row.
+            var confirmed = model.ExchangeNeedsReload ? null : model.Lists.Applied;
+            bool showListsRow = confirmed?.Enabled == true && model.HomeSplitEnabled;
             ListsTunnelPanel.Visibility = showListsRow ? Visibility.Visible : Visibility.Collapsed;
             HomeProfileBox.Visibility = showListsRow ? Visibility.Collapsed
                 : model.HomeHasProfiles ? Visibility.Visible : Visibility.Collapsed;
-            if (!showListsRow)
-            {
-                ListsTunnelPending.Visibility = Visibility.Collapsed;
-                return;
-            }
-            int count = model.Lists.Lists.Count;
-            int active = model.Lists.Lists.Count(list => list.Enabled && list.Server != null &&
-                model.SavedClientProfiles.Any(tab => !tab.RequiresInvitation &&
-                    ListServerKey.Of(tab.ToServerEntry()) == list.Server));
+            ListsTunnelPending.Visibility = model.HomeShowApply || model.Lists.HasChanges
+                ? Visibility.Visible : Visibility.Collapsed;
+            ListsTunnelPending.Text = "Есть изменения";
+            if (!showListsRow) return;
+            int count = confirmed!.Lists.Count;
+            var rows = model.ConfirmedServerEntries;
+            int active = confirmed.Lists.Count(list => list.Enabled && list.Server != null &&
+                rows.Any(row => ListServerKey.Of(row) == list.Server));
             ListsTunnelSummary.Text = $"{count} {Plural(count, "список", "списка", "списков")} · {active} действует";
             ListsTunnelStatus.Visibility = model.HomeSessionConfirmed ? Visibility.Visible : Visibility.Collapsed;
             ListsTunnelFull.Visibility = model.HomeSplitEnabled ? Visibility.Collapsed : Visibility.Visible;
-            ListsTunnelPending.Visibility = model.HomeShowApply ? Visibility.Visible : Visibility.Collapsed;
-            ListsTunnelPending.Text = "Есть изменения";
         }
 
         private static string Plural(int count, string one, string few, string many)

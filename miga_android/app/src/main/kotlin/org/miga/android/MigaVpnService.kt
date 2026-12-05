@@ -32,7 +32,7 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.util.concurrent.ThreadLocalRandom
 
-class MigaVpnService : VpnService() {
+internal class MigaVpnService : VpnService(), SessionInstaller {
     private val main = Handler(Looper.getMainLooper())
     private var tun: ParcelFileDescriptor? = null
     private var engine: MultiTunnelEngine? = null
@@ -75,12 +75,26 @@ class MigaVpnService : VpnService() {
     }
 
     private var installed: SessionSettings? = null
+    private var installedHandle: SessionHandle? = null
+    private var installedSerial = 0L
 
     internal fun usesProfile(id: String) = installed?.profiles?.containsKey(id) == true
 
+    /** Only a successfully published session may be targeted by a later rollback. */
+    private fun publishInstalled(settings: SessionSettings) {
+        installed = settings
+        installedHandle = SessionHandle(settings, ++installedSerial)
+    }
+
+    private fun clearInstalled() {
+        installed = null
+        installedHandle = null
+        ++installedSerial
+    }
+
     internal fun forgetUnusedProfile(id: String) {
         val previous = installed ?: return
-        installed = previous.withoutUnusedProfile(id)
+        publishInstalled(previous.withoutUnusedProfile(id))
         VpnState.applied(installed?.source, installed?.routingLists, refreshTime = false)
     }
 
@@ -91,7 +105,7 @@ class MigaVpnService : VpnService() {
 
     // UI and VpnService share the app process and main looper. Only an established service
     // can replace its TUN; no stop/start intents or foreground-service deadline are involved.
-    internal fun replace(expected: SavedSettings, next: SessionSettings): SessionSettings {
+    override fun replace(expected: SavedSettings, next: SessionSettings): ReplaceResult {
         check(Looper.myLooper() == Looper.getMainLooper())
         val previous = checkNotNull(installed) { "VPN отключён" }
         check(previous.source === expected && tun != null) { "Сессия уже изменилась" }
@@ -102,7 +116,7 @@ class MigaVpnService : VpnService() {
                 if (installed === previous && tun != null) VpnState.restoreApplied(previousApplied)
                 throw ex
             }
-            return previous
+            return ReplaceResult(previous, checkNotNull(installedHandle) { "Сессия не установлена" })
         }
         try {
             install(next)
@@ -122,7 +136,43 @@ class MigaVpnService : VpnService() {
             }
             throw IllegalStateException("Изменения не применены. Действует прежняя конфигурация VPN.", ex)
         }
-        return previous
+        return ReplaceResult(previous, checkNotNull(installedHandle) { "Сессия не установлена" })
+    }
+
+    /**
+     * Roll back through the regular replace path. The handle names the session the service really
+     * installed, not the pre-install settings object; a replaced or stopped session is never
+     * touched. On success the prior AppliedState is restored byte-for-byte, including its time.
+     */
+    override fun rollback(handle: SessionHandle, previous: SessionSettings, prior: AppliedState): RollbackResult {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        return rollbackSession(
+            installed = installed,
+            installedHandle = installedHandle,
+            tunPresent = tun != null,
+            handle = handle,
+            previous = previous,
+            prior = prior,
+            replace = ::replace,
+            restoreApplied = { VpnState.restoreApplied(it) },
+            observed = ::observedTunnel,
+        )
+    }
+
+    override fun observedTunnel(): TunnelState {
+        val settings = installed
+        if (settings == null || tun == null) return TunnelState(false, false, false, 0, 0)
+        val lists = settings.routingLists
+        val usable = settings.source?.profiles.orEmpty()
+            .filterNot { it.requiresInvitation }.map { it.id }.toSet()
+        val active = lists?.lists?.count { it.enabled && it.serverId != null && it.serverId in usable } ?: 0
+        return TunnelState(
+            connected = true,
+            full = settings.captureMode == CaptureMode.FULL_PUBLIC_IPV4,
+            listsEnabled = lists?.mode == RoutesMode.LISTS,
+            activeLists = active,
+            totalLists = lists?.lists?.size ?: 0,
+        )
     }
 
     private data class PreparedCapture(val builder: Builder, val uidProfiles: Map<Int, String?>)
@@ -215,7 +265,7 @@ class MigaVpnService : VpnService() {
         created.attach(ServerTransport(id, token, transport.lease(), transport, settings.profiles.getValue(id).serverIp))
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
         captureMode = settings.captureMode
-        installed = settings
+        publishInstalled(settings)
         VpnState.applied(settings.source, settings.routingLists)
         updateOverall()
     }
@@ -334,7 +384,7 @@ class MigaVpnService : VpnService() {
                 main.postDelayed(this, 5_000)
             }
         }.also { main.postDelayed(it, 5_000) }
-        installed = settings
+        publishInstalled(settings)
         VpnState.applied(settings.source, settings.routingLists)
     }
 
@@ -518,7 +568,7 @@ class MigaVpnService : VpnService() {
     private fun release(keepForeground: Boolean = false): String? {
         legacyChoices.value = emptySet()
         legacyAttempts.clear()
-        installed = null
+        clearInstalled()
         VpnState.applied(null)
         generation++
         captureGeneration++

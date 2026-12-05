@@ -31,7 +31,10 @@ internal static class ListsUiTests
         await CheckReplacePreviewInvalidatedAsync(directory);
         await CheckEditRetryAsync(directory);
         await CheckServerFixAsync(directory);
+        await CheckTunnelUsesConfirmedListsAsync(directory);
+        await CheckClearMenuAsync(directory);
         Console.WriteLine("Lists UI: toggle, conflict, per-tab delete-all, SharedId, full mode, exchange, add/replace/edit fixes passed");
+        Console.WriteLine("Lists UI: confirmed tunnel, pending draft and confirmed clear dialog passed");
     }
 
     private static async Task CheckToggleAsync(string directory)
@@ -109,10 +112,11 @@ internal static class ListsUiTests
     }
 
     private static async Task<(MainWindow Window, MainViewModel Model)> OpenAsync(string directory, string file,
-        bool enabledFirst, bool overlapping = false, bool enableDraft = false, string? sharedId = null, bool full = false)
+        bool enabledFirst, bool overlapping = false, bool enableDraft = false, string? sharedId = null, bool full = false,
+        bool withHosts = false)
     {
         var config = new ClientConfigService(Path.Combine(directory, file));
-        var library = Library(enabledFirst, overlapping, withHosts: false, enableDraft: enableDraft);
+        var library = Library(enabledFirst, overlapping, withHosts: withHosts, enableDraft: enableDraft);
         var client = Client(library, sharedId, full);
         RoutingListsCompiler.Compile(client, library, null);
         await config.SaveAsync(client);
@@ -450,6 +454,210 @@ internal static class ListsUiTests
         var container = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(row);
         var combo = FindAll<ComboBox>(container).First(item => item.IsEditable);
         return (window, model, panel, combo);
+    }
+
+    private static async Task CheckTunnelUsesConfirmedListsAsync(string directory)
+    {
+        string first = new('a', 32), second = new('b', 32);
+        var config = new ClientConfigService(Path.Combine(directory, "tunnel-confirmed.json"));
+        await config.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = first,
+            RoutingMode = "split",
+            Servers =
+            {
+                new ServerEntry
+                {
+                    ProfileId = first, ServerIp = "8.8.8.8", ConnectionName = "Amsterdam",
+                    RedirectProcesses = { "chatgpt.exe" }, RedirectDomains = { "openai.com" },
+                },
+                new ServerEntry { ProfileId = second, ServerIp = "9.9.9.9", ConnectionName = "Berlin" },
+            },
+        });
+        var service = new ActiveService(config);
+        var model = new MainViewModel(service, config, SilentDialog(), new ReadyProfiles());
+        await model.Initialization;
+        await model.RefreshHomeAsync();
+        if (!model.HomeSessionConfirmed)
+            throw new InvalidOperationException("session was not confirmed for the tunnel test");
+        EnsureResources();
+        var window = new MainWindow(model, new NotificationCenter(), SilentDialog());
+        try
+        {
+            window.Show();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            var profileBox = (ComboBox)window.FindName("HomeProfileBox");
+            var listsPanel = (FrameworkElement)window.FindName("ListsTunnelPanel");
+            var summary = (TextBlock)window.FindName("ListsTunnelSummary");
+            var pending = (FrameworkElement)window.FindName("ListsTunnelPending");
+            if (listsPanel.Visibility != Visibility.Collapsed || profileBox.Visibility != Visibility.Visible ||
+                pending.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("ordinary tunnel was not shown before the lists draft");
+            if (!model.SetRoutingListsEnabled(true))
+                throw new InvalidOperationException("enabling the lists draft failed");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (listsPanel.Visibility != Visibility.Collapsed || profileBox.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("lists draft changed the confirmed tunnel before Apply");
+            if (pending.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("lists draft did not show the pending indicator");
+            if (!await model.SaveAndApplyConfigurationAsync())
+                throw new InvalidOperationException("applying the lists draft failed");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (listsPanel.Visibility != Visibility.Visible || profileBox.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("applied lists did not switch the tunnel");
+            if (summary.Text != "2 списка · 1 действует")
+                throw new InvalidOperationException($"wrong confirmed counter: {summary.Text}");
+            service.Status = ServiceControllerStatus.Stopped;
+            await model.RefreshHomeAsync();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (listsPanel.Visibility != Visibility.Visible || profileBox.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("a stopped VPN hid the applied lists mode");
+            if (((FrameworkElement)window.FindName("ListsTunnelStatus")).Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("a stopped VPN kept the live traffic confirmation");
+            var confirmedList = model.Lists.Lists.First(list => list.Enabled);
+            model.Lists.Rename(confirmedList.Id, "renamed-while-stopped");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (pending.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("a stopped VPN hid the pending indicator");
+            if (listsPanel.Visibility != Visibility.Visible || summary.Text != "2 списка · 1 действует")
+                throw new InvalidOperationException("a lists draft edit changed the applied tunnel while stopped");
+            service.Status = ServiceControllerStatus.Running;
+            await model.RefreshHomeAsync();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var secondList = model.Lists.Lists.Single(list => list.Server == "vpn:" + second);
+            model.Lists.SetListEnabled(secondList.Id, true,
+                model.SavedClientProfiles.Select(tab => tab.ToServerEntry()).ToArray());
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (summary.Text != "2 списка · 1 действует")
+                throw new InvalidOperationException($"lists draft changed the confirmed counter: {summary.Text}");
+            if (pending.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("a list edit did not show the pending indicator");
+            if (!model.SetRoutingListsEnabled(false))
+                throw new InvalidOperationException("disabling the lists draft failed");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (listsPanel.Visibility != Visibility.Visible || summary.Text != "2 списка · 1 действует")
+                throw new InvalidOperationException("lists draft hid the confirmed lists tunnel");
+            if (!await model.SaveAndApplyConfigurationAsync())
+                throw new InvalidOperationException("applying the ordinary draft failed");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            if (listsPanel.Visibility != Visibility.Collapsed || profileBox.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("ordinary apply did not restore the profile picker");
+            if (pending.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("pending indicator stayed after a confirmed apply");
+        }
+        finally { window.Close(); }
+    }
+
+    private static async Task CheckClearMenuAsync(string directory)
+    {
+        var (window, model) = await OpenAsync(directory, "clear-menu.json", enabledFirst: true, withHosts: true);
+        try
+        {
+            var panel = (ListsPanel)window.FindName("ListsPanel");
+            var list = model.Lists.Lists.Single(item => item.Name == "openai-work");
+            int changes = 0;
+            model.Lists.Changed += () => changes++;
+            int Before() => list.Apps.Count + list.Domains.Count + list.Ipv4.Count + list.Ipv6.Count;
+            if (Before() != 4) throw new InvalidOperationException("clear fixture lost its composition");
+
+            bool sawDialog = false;
+            bool mutatedTooEarly = false;
+            var menu = OpenRowMenu(panel, "openai-work");
+            var clear = FindMenuItem(menu, "Очистить список");
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+            timer.Tick += (_, _) =>
+            {
+                var dialog = Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(candidate => candidate != window && candidate.Title == "Очистить список");
+                if (dialog == null) return;
+                var cancel = FindButton(dialog, "Отмена");
+                if (cancel == null) return;
+                sawDialog = true;
+                mutatedTooEarly = Before() != 4;
+                timer.Stop();
+                cancel.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            };
+            timer.Start();
+            try { clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); }
+            finally { timer.Stop(); }
+            if (!sawDialog) throw new InvalidOperationException("clear confirmation dialog did not open");
+            if (mutatedTooEarly) throw new InvalidOperationException("clear changed the draft before confirmation");
+            if (changes != 0 || Before() != 4)
+                throw new InvalidOperationException("cancelling clear changed the draft");
+
+            menu = OpenRowMenu(panel, "openai-work");
+            clear = FindMenuItem(menu, "Очистить список");
+            bool confirmed = false;
+            timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+            timer.Tick += (_, _) =>
+            {
+                var dialog = Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(candidate => candidate != window && candidate.Title == "Очистить список");
+                if (dialog == null) return;
+                var accept = FindButton(dialog, "Очистить");
+                if (accept == null) return;
+                confirmed = true;
+                timer.Stop();
+                accept.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            };
+            timer.Start();
+            try { clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); }
+            finally { timer.Stop(); }
+            if (!confirmed) throw new InvalidOperationException("clear confirmation did not open for the confirm path");
+            if (Before() != 0)
+                throw new InvalidOperationException("confirmed clear did not empty every category");
+            if (changes != 1)
+                throw new InvalidOperationException($"confirmed clear wrote the draft {changes} times instead of once");
+            var other = model.Lists.Lists.Single(item => item.Name == "openai-draft");
+            if (other.Apps.Count != 1 || other.Domains.Count != 1)
+                throw new InvalidOperationException("clear affected another list");
+        }
+        finally { window.Close(); }
+    }
+
+    private static ContextMenu OpenRowMenu(ListsPanel panel, string name)
+    {
+        var rows = (ItemsControl)panel.FindName("RowsControl");
+        var row = rows.Items.Cast<ListsPanel.ListRow>().Single(item => item.Name == name);
+        var container = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(row);
+        var button = FindAll<Button>(container).Single(item => Equals(item.Content, "⋮"));
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        panel.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        foreach (PresentationSource source in PresentationSource.CurrentSources)
+        {
+            if (source.RootVisual is not DependencyObject root) continue;
+            var menu = FindAll<ContextMenu>(root).FirstOrDefault(item => item.IsOpen);
+            if (menu != null) return menu;
+        }
+        throw new InvalidOperationException("row menu was not opened");
+    }
+
+    private static MenuItem FindMenuItem(ContextMenu menu, string header) =>
+        menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, header));
+
+    private sealed class ActiveService(ClientConfigService config) : ILocalServiceManager
+    {
+        public ServiceControllerStatus Status { get; set; } = ServiceControllerStatus.Running;
+        public ServiceControllerStatus? GetStatus() => Status;
+        public void Start() { }
+        public void Stop() { }
+        public void ReloadConfig() { }
+        public Task<bool> HasAppliedConfigurationAsync(string path, string revision) => Task.FromResult(true);
+        public async Task ReloadAndWaitForAppliedConfigurationAsync(string configPath, string revision,
+            CancellationToken token)
+        {
+            var snapshot = await config.ReadSnapshotAsync();
+            if (snapshot.Revision != revision)
+                throw new InvalidOperationException("the service received the wrong revision");
+        }
+    }
+
+    private sealed class ReadyProfiles : IClientProfileAccess
+    {
+        public Task<string> GetStatusAsync(string profileId) => Task.FromResult("ready");
+        public Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles) =>
+            throw new InvalidOperationException();
     }
 
     private static bool RunWithDialog(Window owner, string title, string buttonText, Action action)

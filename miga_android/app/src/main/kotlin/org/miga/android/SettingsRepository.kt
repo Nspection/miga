@@ -457,6 +457,27 @@ class SettingsRepository(
         it.copy(full = installed)
     }
 
+    /**
+     * Read-only copy of the stored mode. Unlike [load] it never repairs the document and never
+     * requires a disconnected session, so it can classify a failed write while the VPN runs.
+     */
+    internal suspend fun storedFull(): FullPreferences? = try {
+        settingsStore.read().full
+    } catch (ex: CancellationException) {
+        throw ex
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Read-only saved document without [load]'s repair; safe while a session is active. */
+    internal suspend fun storedSettings(): SavedSettings? = try {
+        settingsStore.read().decode()
+    } catch (ex: CancellationException) {
+        throw ex
+    } catch (_: Exception) {
+        null
+    }
+
     internal suspend fun editRules(profileId: String, type: RouteTab, values: Set<String>, add: Boolean,
         approved: Map<String, String> = emptyMap()) = mutate(allowDuringSession = true, requireOrdinaryMode = true) { old ->
         require(old.profiles.any { it.id == profileId }) { "Профиль удалён" }

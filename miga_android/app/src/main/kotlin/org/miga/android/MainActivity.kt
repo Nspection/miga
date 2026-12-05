@@ -160,20 +160,25 @@ class MainActivity : ComponentActivity() {
                     if (mode != null) model.configureRouting(mode.profileId, mode.enabled)
                     return@launch
                 }
+                val prior = checkNotNull(VpnState.appliedState.value)
                 val source = if (mode == null) saved.copy(full = live.full)
-                    else saved.withRoutesFrom(checkNotNull(VpnState.appliedState.value).settings).copy(full = mode)
+                    else saved.withRoutesFrom(prior.settings).copy(full = mode)
                 // Check missing apps, credentials and empty split routes before releasing a working TUN.
                 val next = if (mode == null) prepareSnapshot(source)
-                    else prepareConfirmedSnapshot(source, checkNotNull(VpnState.appliedState.value).lists)
+                    else prepareConfirmedSnapshot(source, prior.lists)
                 check(VpnState.applied.value === live && tunnelOn(VpnState.status.value.phase)) { "Состояние VPN изменилось" }
                 val service = checkNotNull(MigaVpnService.current) { "Служба VPN недоступна" }
-                val previous = service.replace(live, next)
-                if (mode != null) {
+                if (mode == null) {
+                    service.replace(live, next)
+                } else {
+                    // Persist the mode and, on a failed write, roll back through the regular
+                    // replace path while the service session is still the one we installed.
                     withContext(kotlinx.coroutines.NonCancellable) {
-                        try { model.confirmMode(mode) }
-                        catch (e: Exception) {
-                            service.replace(source, previous)
-                            throw e
+                        val outcome = ModeSwitchCoordinator(service)
+                            .switch(live, next, mode, prior, model::confirmMode)
+                        outcome.applyMessage()?.let { message ->
+                            applyError.value = message
+                            outcome.cause?.let(model::report)
                         }
                     }
                 }

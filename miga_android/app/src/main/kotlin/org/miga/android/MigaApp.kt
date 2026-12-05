@@ -314,17 +314,23 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             }
                         }
                     }
+                    if (applyError.isNotEmpty()) Text(applyError, color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.align(Alignment.CenterHorizontally))
                     val currentSaved = saved
                     if (tunnelOn(status.phase) && currentSaved != null && routesPending(currentSaved, library, appliedState)) {
                         HorizontalDivider()
+                        val canApply = canApplySet(currentSaved, library, directAvailable,
+                            appliedState?.settings?.full?.enabled ?: currentSaved.full.enabled)
                         if (listsMode) Text("Есть неприменённые изменения",
                             modifier = Modifier.align(Alignment.CenterHorizontally),
                             color = MaterialTheme.colorScheme.onSurface)
-                        OutlinedButton(onClick = { onReconfigure(null) }, enabled = !applying,
+                        OutlinedButton(onClick = { onReconfigure(null) }, enabled = !applying && canApply,
                             modifier = Modifier.align(Alignment.CenterHorizontally)) {
                             Text(if (applying) "Применяем…" else "Применить изменения")
                         }
-                        if (applyError.isNotEmpty()) Text(applyError, color = MaterialTheme.colorScheme.error)
+                        if (!canApply) Text(EMPTY_SET_CANNOT_APPLY,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                     shownSettings?.full?.takeIf { it.enabled && modeChangeFrom == null }?.let { full ->
                         Text(stringResource(if (full.strict) R.string.full_scope_strict else R.string.full_scope))
@@ -381,7 +387,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             Text(stringResource(R.string.settings_unavailable))
                         } else ListsScreen(settings, lists, appliedState, applied != null, directAvailable, catalog, applying, applying,
                             onApply = { onReconfigure(null) }, onAddServer = ::addConnection,
-                            onReloadApps = { onRoutesVisible(true) }, model = model)
+                            onReloadApps = { onRoutesVisible(true) }, model = model, applyError = applyError)
                     } else {
                     Header(pageTitle(page), onSettings = { settingsReturnPage = Page.ROUTES.name; pageName = Page.SETTINGS.name })
                     if (saved == null) Text(stringResource(R.string.settings_unavailable))

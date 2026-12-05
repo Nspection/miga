@@ -203,12 +203,14 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         mutableSettings.value = repository.configureRouting(profile, full)
     }
 
-    internal suspend fun confirmMode(mode: FullPreferences) {
-        mutableSettings.value = try { repository.confirmMode(mode) }
-        catch (e: Exception) {
-            // A storage failure may arrive after the write was committed.
-            repository.load().takeIf { it.full == mode } ?: throw e
-        }
+    internal suspend fun confirmMode(mode: FullPreferences): ModeCommit {
+        val commit = confirmModeCommit(repository, mode)
+        if (commit !is ModeCommit.Committed) return commit
+        // confirmMode only changes the mode field, so the open document is a valid fallback when
+        // the store committed but cannot be re-read right now.
+        val settings = commit.settings ?: mutableSettings.value?.copy(full = mode)
+        if (settings != null) mutableSettings.value = settings
+        return ModeCommit.Committed(settings)
     }
 
     internal fun editRules(profile: String, type: RouteTab, values: Set<String>, add: Boolean,

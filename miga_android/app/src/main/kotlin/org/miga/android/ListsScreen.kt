@@ -44,7 +44,7 @@ private val pendingBorder = Color(0xFFE6D4A9)
 internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, appliedState: AppliedState?,
     connected: Boolean, directAvailable: Boolean, catalog: AppCatalogState, locked: Boolean, applying: Boolean,
     onApply: () -> Unit, onAddServer: () -> Unit, onReloadApps: () -> Unit,
-    model: MigaViewModel) {
+    model: MigaViewModel, applyError: String = "") {
     val applied = appliedState?.lists
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
     var replaceOnOpen by remember { mutableStateOf(false) }
@@ -74,6 +74,7 @@ internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, appliedSta
             list.enabled && list.serverId != null &&
                 saved.profiles.any { it.id == list.serverId && !it.requiresInvitation }
         }
+        val strip = pendingStripState(saved, library, appliedState, directAvailable, connected)
         Column(Modifier.fillMaxSize()) {
             ListsHeader(onAdd = { add = true })
             Column(Modifier.weight(1f)) {
@@ -89,8 +90,8 @@ internal fun ListsScreen(saved: SavedSettings, library: RoutingLists, appliedSta
                         Text("DIRECT недоступен на этом устройстве: списки сохранятся, но применить их не получится.",
                             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (library.lists.isNotEmpty() && appliedState != null) item {
-                        PendingStrip(saved, library, appliedState, connected, applying, onApply, saved.profiles)
+                    if (strip != null) item {
+                        PendingStrip(strip, appliedState, connected, applying, applyError, onApply)
                     }
                     if (saved.profiles.isEmpty()) item {
                         VariantPanel {
@@ -221,9 +222,9 @@ private fun ListsHeader(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun PendingStrip(saved: SavedSettings, current: RoutingLists, applied: AppliedState?, connected: Boolean,
-    applying: Boolean, onApply: () -> Unit, profiles: List<ServerProfile>) {
-    val clean = applied != null && !routesPending(saved, current, applied)
+private fun PendingStrip(state: PendingStripState, applied: AppliedState?, connected: Boolean,
+    applying: Boolean, applyError: String, onApply: () -> Unit) {
+    val clean = state.clean
     val appliedAt = applied?.at
     val label = when {
         clean -> if (appliedAt == null) "Применено" else "Применено в ${clock(appliedAt)}"
@@ -233,12 +234,19 @@ private fun PendingStrip(saved: SavedSettings, current: RoutingLists, applied: A
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         color = if (clean) MaterialTheme.colorScheme.primaryContainer else pendingBackground,
         border = BorderStroke(1.dp, if (clean) MaterialTheme.colorScheme.outlineVariant else pendingBorder)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(label, Modifier.weight(1f), color = if (clean) MaterialTheme.colorScheme.onSurface else pendingColor,
-                style = MaterialTheme.typography.bodyMedium)
-            if (!clean && connected) TextButton(onClick = onApply, enabled = !applying) {
-                Text(if (applying) "Применяем…" else "Применить")
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(label, Modifier.weight(1f), color = if (clean) MaterialTheme.colorScheme.onSurface else pendingColor,
+                    style = MaterialTheme.typography.bodyMedium)
+                if (!clean && connected) TextButton(onClick = onApply, enabled = state.showApply && !applying) {
+                    Text(if (applying) "Применяем…" else "Применить")
+                }
+            }
+            state.reason?.let {
+                Text(it, color = pendingColor, style = MaterialTheme.typography.bodySmall)
+            }
+            if (applyError.isNotEmpty()) {
+                Text(applyError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

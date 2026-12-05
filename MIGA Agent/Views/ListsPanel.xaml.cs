@@ -128,12 +128,21 @@ public partial class ListsPanel : UserControl
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
         menu.Items.Add(Item("Добавить элементы…", () => OpenEntries(row)));
         menu.Items.Add(Item("Редактировать список…", () => OpenReplace(row)));
-        menu.Items.Add(Item("Очистить список", () => { _model.Lists.Clear(row.List.Id); Refresh(); }));
+        menu.Items.Add(Item("Очистить список", () => ClearList(row)));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Переименовать…", () => Rename(row)));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Удалить список…", () => Delete(row), "Правила исчезнут, сервер останется"));
         menu.IsOpen = true;
+    }
+
+    /// <summary>W10: confirmation belongs to the menu command; cancel must not touch the draft.</summary>
+    private void ClearList(ListRow row)
+    {
+        if (_model == null) return;
+        if (!ListsDialogs.ConfirmClear(Window.GetWindow(this), row.List)) return;
+        _model.Lists.Clear(row.List.Id);
+        Refresh();
     }
 
     private MenuItem Item(string header, Action action, string? tooltip = null)
