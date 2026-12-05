@@ -95,31 +95,35 @@ class VpnStateTest {
         assertEquals(0L, VpnState.status.value.stats.lastReplyMillis)
     }
 
-    @Test fun appliedListsAndTimestampFollowSession() {
+    @Test fun appliedStateIsTheSingleSourceOfTheInstalledSession() {
         val library = RoutingLists(mode = RoutesMode.LISTS,
             lists = listOf(NamedList(id = "a0000000-0000-4000-8000-000000000001", name = "work")))
         val settings = SavedSettings()
-        VpnState.applied(settings, library)
-        assertEquals(library, VpnState.appliedLists.value)
-        val appliedAt = VpnState.appliedAt.value
-        assertEquals(settings, VpnState.applied.value)
-        assertEquals(AppliedState(settings, library, requireNotNull(appliedAt)), VpnState.appliedState.value)
-        VpnState.applied(settings, library, refreshTime = false)
-        assertEquals(appliedAt, VpnState.appliedAt.value)
-        VpnState.applied(null)
-        assertEquals(null, VpnState.appliedLists.value)
-        assertEquals(null, VpnState.appliedAt.value)
+        val first = testHandle(settings, library, generation = 1)
+        VpnState.publish(AppliedState(first, 1000L))
+        assertEquals(settings, VpnState.appliedState.value?.settings)
+        assertEquals(library, VpnState.appliedState.value?.lists)
+        assertEquals(1000L, VpnState.appliedState.value?.at)
+
+        // A new handle is a new session even when the settings are equal by content.
+        val second = testHandle(settings.copy(), library, generation = 2)
+        VpnState.publish(AppliedState(second, 1000L))
+        assertEquals(2L, VpnState.appliedState.value?.handle?.generation)
+        assertEquals(second.settings.source, VpnState.appliedState.value?.settings)
+        assertEquals(1000L, VpnState.appliedState.value?.at)
+
+        VpnState.publish(null)
         assertEquals(null, VpnState.appliedState.value)
     }
 
-    @Test fun restoreAppliedKeepsTheOriginalTimestamp() {
+    @Test fun republishedPriorStateKeepsTheOriginalTimestamp() {
         val settings = SavedSettings()
         val library = RoutingLists(mode = RoutesMode.LISTS)
-        VpnState.applied(settings, library)
-        val snapshot = VpnState.appliedState.value
-        VpnState.applied(null)
-        VpnState.restoreApplied(snapshot)
-        assertEquals(snapshot, VpnState.appliedState.value)
-        assertEquals(snapshot?.at, VpnState.appliedAt.value)
+        val prior = AppliedState(testHandle(settings, library, generation = 1), 777L)
+        VpnState.publish(prior)
+        VpnState.publish(prior.copy(handle = testHandle(settings, library, generation = 5)))
+        assertEquals(777L, VpnState.appliedState.value?.at)
+        assertEquals(5L, VpnState.appliedState.value?.handle?.generation)
+        assertEquals(settings, VpnState.appliedState.value?.settings)
     }
 }

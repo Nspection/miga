@@ -7,7 +7,22 @@ import kotlinx.coroutines.CancellationException
  * identity: installs and snapshots create new objects, so a stale object must never roll back a
  * session that has already been replaced or stopped.
  */
-internal data class SessionHandle(val settings: SessionSettings, val generation: Long)
+data class SessionHandle(val settings: SessionSettings, val generation: Long)
+
+/** The service refused a replace because its installed session is no longer the expected one. */
+internal class SessionChangedException : IllegalStateException("Сессия уже изменилась")
+
+/**
+ * A replace may only target the session the service has actually installed: same object, same
+ * generation and a live TUN. Equal content with another object is not an identity.
+ */
+internal fun sessionMatches(
+    installed: SessionSettings?,
+    installedHandle: SessionHandle?,
+    expected: SessionHandle,
+    tunPresent: Boolean,
+): Boolean = tunPresent && installed === expected.settings && installedHandle != null &&
+    installedHandle.generation == expected.generation && installedHandle.settings === expected.settings
 
 internal data class ReplaceResult(val previous: SessionSettings, val installed: SessionHandle)
 
@@ -42,34 +57,30 @@ internal sealed interface ModeSwitchOutcome {
 }
 
 internal interface SessionInstaller {
-    fun replace(expected: SavedSettings, next: SessionSettings): ReplaceResult
+    fun replace(expected: SessionHandle, next: SessionSettings): ReplaceResult
     fun rollback(handle: SessionHandle, previous: SessionSettings, prior: AppliedState): RollbackResult
     fun observedTunnel(): TunnelState
 }
 
 /**
- * The regular rollback path: verify the handle still names the installed session, reinstall the
- * previous snapshot through the same replace path ([replace] receives the source of the installed
- * session, never an older object), then restore the prior AppliedState with its original time.
+ * The regular rollback path: reinstall the previous snapshot through the service's own replace
+ * path with the handle returned by the install, then publish the prior state with the new handle
+ * and the original application time.
  */
 internal fun rollbackSession(
-    installed: SessionSettings?,
-    installedHandle: SessionHandle?,
-    tunPresent: Boolean,
     handle: SessionHandle,
     previous: SessionSettings,
     prior: AppliedState,
-    replace: (SavedSettings, SessionSettings) -> ReplaceResult,
-    restoreApplied: (AppliedState) -> Unit,
+    replace: (SessionHandle, SessionSettings) -> ReplaceResult,
+    restoreApplied: (AppliedState, SessionHandle) -> Unit,
     observed: () -> TunnelState,
 ): RollbackResult {
-    if (installed !== handle.settings || installedHandle?.generation != handle.generation || !tunPresent)
-        return RollbackResult.Stale
     return try {
-        val source = requireNotNull(handle.settings.source) { "Установленная сессия без исходных настроек" }
-        val replaced = replace(source, previous)
-        restoreApplied(prior)
+        val replaced = replace(handle, previous)
+        restoreApplied(prior, replaced.installed)
         RollbackResult.Restored(replaced.installed)
+    } catch (ex: SessionChangedException) {
+        RollbackResult.Stale
     } catch (ex: Exception) {
         RollbackResult.Failed(observed(), ex)
     }
@@ -122,7 +133,7 @@ private suspend fun loadAfterCommit(repository: SettingsRepository): SavedSettin
  */
 internal class ModeSwitchCoordinator(private val installer: SessionInstaller) {
     suspend fun switch(
-        expected: SavedSettings,
+        expected: SessionHandle,
         next: SessionSettings,
         mode: FullPreferences,
         prior: AppliedState,

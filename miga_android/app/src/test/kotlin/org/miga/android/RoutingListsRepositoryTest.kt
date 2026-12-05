@@ -314,13 +314,13 @@ class RoutingListsRepositoryTest {
         fixture.enableLists()
         val saved = fixture.repository.load()
         val lists = fixture.repository.library
-        val applied = AppliedState(saved, lists, 1)
+        val applied = testApplied(saved, lists, 1)
         assertFalse(routesPending(saved, lists, applied))
         assertFalse(routesPending(saved, lists, null))
         val changed = lists.copy(lists = lists.lists.map { it.copy(enabled = false) })
         assertTrue(routesPending(saved, changed, applied))
         assertTrue(routesPending(saved, lists.copy(mode = RoutesMode.ORDINARY), applied))
-        val ordinaryApplied = AppliedState(saved, RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY), 1)
+        val ordinaryApplied = testApplied(saved, RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY), 1)
         assertFalse(routesPending(saved, RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY), ordinaryApplied))
         assertTrue(routesPending(saved.copy(assignments = emptyMap()), RoutingLists(lists = emptyList(), mode = RoutesMode.ORDINARY),
             ordinaryApplied))

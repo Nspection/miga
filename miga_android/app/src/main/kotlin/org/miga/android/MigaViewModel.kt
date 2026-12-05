@@ -118,7 +118,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val updated = repository.deleteConnection(id) {
             val service = MigaVpnService.current
-            VpnState.applied.value != null && service != null && !service.usesProfile(id)
+            VpnState.appliedState.value != null && service != null && !service.usesProfile(id)
         }
         val raw = getApplication<Application>().getSharedPreferences("route_input", 0).edit()
         RouteTab.entries.forEach { raw.remove("$id/${it.name}") }

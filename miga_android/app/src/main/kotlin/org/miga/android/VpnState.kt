@@ -1,14 +1,8 @@
 package org.miga.android
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import org.miga.core.TunnelStats
 import org.miga.core.ConnectionState
 import org.miga.core.DirectCounters
@@ -16,8 +10,17 @@ import org.miga.core.DnsCounters
 
 enum class Phase { IDLE, STOPPED, PREPARING, STARTING, RUNNING, PARTIAL, NO_RESPONSE, REPLIED, LEGACY_REPLY, NETWORK_LOST, WAITING, RETRYING, BUSY, STOPPING, UNAVAILABLE, REVOKED }
 
-/** The immutable state of the last successful VPN install, with the exact compiled library. */
-data class AppliedState(val settings: SavedSettings, val lists: RoutingLists?, val at: Long)
+/**
+ * The immutable state of the last successful VPN install. The handle is the only identity of the
+ * installed session; `settings` and `lists` are derived from it, so they can never disagree with
+ * the handle after a rollback publishes the previous state with a new handle.
+ */
+data class AppliedState(val handle: SessionHandle, val at: Long) {
+    val settings: SavedSettings get() = checkNotNull(handle.settings.source) {
+        "Применённая сессия без исходных настроек"
+    }
+    val lists: RoutingLists? get() = handle.settings.routingLists
+}
 
 data class ServerStatus(val state: ConnectionState, val stats: TunnelStats = TunnelStats(), val noResponse: Boolean = false,
                         val refusalReason: Int = 0, val retryAfterMs: Int = 0)
@@ -27,27 +30,11 @@ data class VpnStatus(val phase: Phase, val message: String, val stats: TunnelSta
                      val dns: DnsCounters = DnsCounters())
 
 object VpnState {
-    private val projectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val mutableAppliedState = MutableStateFlow<AppliedState?>(null)
     val appliedState: StateFlow<AppliedState?> = mutableAppliedState.asStateFlow()
-    val applied: StateFlow<SavedSettings?> = mutableAppliedState
-        .map { it?.settings }.stateIn(projectionScope, SharingStarted.Eagerly, null)
-    val appliedLists: StateFlow<RoutingLists?> = mutableAppliedState
-        .map { it?.lists }.stateIn(projectionScope, SharingStarted.Eagerly, null)
-    val appliedAt: StateFlow<Long?> = mutableAppliedState
-        .map { it?.at }.stateIn(projectionScope, SharingStarted.Eagerly, null)
-    internal fun applied(settings: SavedSettings?, lists: RoutingLists? = null, refreshTime: Boolean = true) {
-        val previous = mutableAppliedState.value
-        if (settings == null) {
-            mutableAppliedState.value = null
-            return
-        }
-        val at = if (refreshTime) System.currentTimeMillis() else previous?.at ?: System.currentTimeMillis()
-        mutableAppliedState.value = AppliedState(settings, lists, at)
-    }
 
-    /** Restores the exact last successful snapshot during a failed replace rollback. */
-    internal fun restoreApplied(state: AppliedState?) {
+    /** The only setter for the applied session; null clears it when the tunnel is gone. */
+    internal fun publish(state: AppliedState?) {
         mutableAppliedState.value = state
     }
 

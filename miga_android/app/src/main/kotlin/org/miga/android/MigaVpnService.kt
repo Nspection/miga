@@ -80,22 +80,26 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
 
     internal fun usesProfile(id: String) = installed?.profiles?.containsKey(id) == true
 
-    /** Only a successfully published session may be targeted by a later rollback. */
-    private fun publishInstalled(settings: SessionSettings) {
+    /** The only place that publishes a live session: object, serial, handle and AppliedState. */
+    private fun publishSession(settings: SessionSettings, at: Long): SessionHandle {
         installed = settings
-        installedHandle = SessionHandle(settings, ++installedSerial)
+        val handle = SessionHandle(settings, ++installedSerial)
+        installedHandle = handle
+        VpnState.publish(AppliedState(handle, at))
+        return handle
     }
 
-    private fun clearInstalled() {
+    private fun clearSession() {
         installed = null
         installedHandle = null
         ++installedSerial
+        VpnState.publish(null)
     }
 
     internal fun forgetUnusedProfile(id: String) {
         val previous = installed ?: return
-        publishInstalled(previous.withoutUnusedProfile(id))
-        VpnState.applied(installed?.source, installed?.routingLists, refreshTime = false)
+        val at = VpnState.appliedState.value?.at ?: System.currentTimeMillis()
+        publishSession(previous.withoutUnusedProfile(id), at)
     }
 
     override fun onCreate() {
@@ -105,27 +109,32 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
 
     // UI and VpnService share the app process and main looper. Only an established service
     // can replace its TUN; no stop/start intents or foreground-service deadline are involved.
-    override fun replace(expected: SavedSettings, next: SessionSettings): ReplaceResult {
+    override fun replace(expected: SessionHandle, next: SessionSettings): ReplaceResult {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val previous = checkNotNull(installed) { "VPN отключён" }
-        check(previous.source === expected && tun != null) { "Сессия уже изменилась" }
-        val previousApplied = VpnState.appliedState.value
-        if (mayKeepTransport(previous, next)) {
-            try { replaceKeepingTransport(previous, next) }
+        val previous = installed
+        val previousHandle = installedHandle
+        // A stopped session and a replaced session are both "stale", never a generic failure.
+        if (!sessionMatches(previous, previousHandle, expected, tun != null)) throw SessionChangedException()
+        val previousSettings = checkNotNull(previous)
+        val previousApplied = VpnState.appliedState.value ?: throw SessionChangedException()
+        if (mayKeepTransport(previousSettings, next)) {
+            try { replaceKeepingTransport(previousSettings, next) }
             catch (ex: Exception) {
-                if (installed === previous && tun != null) VpnState.restoreApplied(previousApplied)
+                if (installed === previousSettings && tun != null)
+                    publishSession(previousSettings, previousApplied.at)
                 throw ex
             }
-            return ReplaceResult(previous, checkNotNull(installedHandle) { "Сессия не установлена" })
+            return ReplaceResult(previousSettings, checkNotNull(installedHandle) { "Сессия не установлена" })
         }
         try {
             install(next)
         } catch (ex: Exception) {
-            if (installed !== previous) {
+            if (installed !== previousSettings) {
                 release(keepForeground = true)
                 try {
-                    install(previous)
-                    if (installed === previous) VpnState.restoreApplied(previousApplied)
+                    install(previousSettings)
+                    if (installed === previousSettings)
+                        publishSession(previousSettings, previousApplied.at)
                 }
                 catch (rollback: Exception) {
                     release()
@@ -136,7 +145,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
             }
             throw IllegalStateException("Изменения не применены. Действует прежняя конфигурация VPN.", ex)
         }
-        return ReplaceResult(previous, checkNotNull(installedHandle) { "Сессия не установлена" })
+        return ReplaceResult(previousSettings, checkNotNull(installedHandle) { "Сессия не установлена" })
     }
 
     /**
@@ -147,14 +156,11 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     override fun rollback(handle: SessionHandle, previous: SessionSettings, prior: AppliedState): RollbackResult {
         check(Looper.myLooper() == Looper.getMainLooper())
         return rollbackSession(
-            installed = installed,
-            installedHandle = installedHandle,
-            tunPresent = tun != null,
             handle = handle,
             previous = previous,
             prior = prior,
             replace = ::replace,
-            restoreApplied = { VpnState.restoreApplied(it) },
+            restoreApplied = { state, newHandle -> VpnState.publish(state.copy(handle = newHandle)) },
             observed = ::observedTunnel,
         )
     }
@@ -265,8 +271,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
         created.attach(ServerTransport(id, token, transport.lease(), transport, settings.profiles.getValue(id).serverIp))
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
         captureMode = settings.captureMode
-        publishInstalled(settings)
-        VpnState.applied(settings.source, settings.routingLists)
+        publishSession(settings, System.currentTimeMillis())
         updateOverall()
     }
 
@@ -384,8 +389,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
                 main.postDelayed(this, 5_000)
             }
         }.also { main.postDelayed(it, 5_000) }
-        publishInstalled(settings)
-        VpnState.applied(settings.source, settings.routingLists)
+        publishSession(settings, System.currentTimeMillis())
     }
 
     private fun createEngine(settings: SessionSettings, uidProfiles: Map<Int, String?>,
@@ -568,8 +572,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     private fun release(keepForeground: Boolean = false): String? {
         legacyChoices.value = emptySet()
         legacyAttempts.clear()
-        clearInstalled()
-        VpnState.applied(null)
+        clearSession()
         generation++
         captureGeneration++
         val problems = mutableListOf<String>()

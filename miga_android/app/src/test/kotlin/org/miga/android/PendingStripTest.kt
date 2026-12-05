@@ -16,16 +16,16 @@ import org.junit.Test
  * cannot be applied, and leave the working tunnel untouched.
  */
 class PendingStripTest {
-    @Before fun clearAppliedState() { VpnState.applied(null) }
+    @Before fun clearAppliedState() { VpnState.publish(null) }
 
-    @After fun resetAppliedState() { VpnState.applied(null) }
+    @After fun resetAppliedState() { VpnState.publish(null) }
 
     @Test fun deletingTheLastListKeepsTheStripAndBlocksTheEmptyApply() = runBlocking {
         val fixture = fixture()
         val saved = fixture.repository.load()
         val library = fixture.repository.library
-        val applied = AppliedState(saved, library, 456L)
-        VpnState.restoreApplied(applied)
+        val applied = testApplied(saved, library, 456L)
+        VpnState.publish(applied)
         val cleanState = pendingStripState(saved, library, applied, directAvailable = true, connected = true)
         assertNotNull("the fixture must start with a visible strip", cleanState)
         assertTrue("the fixture must start clean", cleanState!!.clean)
@@ -57,10 +57,10 @@ class PendingStripTest {
         val fixture = fixture()
         val saved = fixture.repository.load()
         val library = fixture.repository.library
-        val applied = AppliedState(saved, library, 456L)
+        val applied = testApplied(saved, library, 456L)
 
         val update = fixture.repository.deleteList(library.lists.single().id)
-        val emptyApplied = AppliedState(update.settings, update.lists, 456L)
+        val emptyApplied = testApplied(update.settings, update.lists, 456L)
         assertNull("nothing is pending when the saved and applied libraries are both empty",
             pendingStripState(update.settings, update.lists, emptyApplied, directAvailable = true, connected = true))
     }

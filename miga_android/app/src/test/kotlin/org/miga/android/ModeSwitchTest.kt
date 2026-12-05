@@ -13,24 +13,24 @@ import org.junit.Test
 
 /**
  * The Full → Split mode switch in lists mode: a failed mode write must roll back through the
- * regular replace path using the identity of the session the service really installed, and a write
+ * regular replace path using the handle of the session the service really installed, and a write
  * that committed despite an exception must not roll back at all.
  */
 class ModeSwitchTest {
-    @Before fun clearAppliedState() { VpnState.applied(null) }
+    @Before fun clearAppliedState() { VpnState.publish(null) }
 
-    @After fun resetAppliedState() { VpnState.applied(null) }
+    @After fun resetAppliedState() { VpnState.publish(null) }
 
     @Test fun failedWriteRollsBackThroughRegularPathAndKeepsPriorTimestamp() = runBlocking {
         val fixture = fixture()
         val oldSession = installedSession(fixture)
-        val prior = AppliedState(checkNotNull(oldSession.source), oldSession.routingLists, 111L)
+        val prior = AppliedState(SessionHandle(oldSession, 1L), 111L)
         val installer = FakeInstaller().apply { install(oldSession) }
-        VpnState.restoreApplied(prior)
+        VpnState.publish(prior)
         val next = splitSnapshot(fixture, prior)
         fixture.store.failBeforeCommit = true
 
-        val outcome = ModeSwitchCoordinator(installer).switch(prior.settings, next,
+        val outcome = ModeSwitchCoordinator(installer).switch(prior.handle, next,
             FullPreferences(enabled = false, profileId = fixture.first), prior) { mode ->
             confirmModeCommit(fixture.repository, mode)
         }
@@ -38,8 +38,11 @@ class ModeSwitchTest {
         assertTrue("expected a rollback, got $outcome", outcome is ModeSwitchOutcome.RolledBack)
         assertEquals("the regular rollback path must run exactly once", 1, installer.rollbacks)
         assertEquals("the rollback must target the handle returned by replace", 2L, installer.rolledBackGeneration)
-        assertEquals("AppliedState must be restored byte-for-byte", prior, VpnState.appliedState.value)
-        assertEquals("the original application time must be kept", 111L, VpnState.appliedState.value!!.at)
+        val restored = checkNotNull(VpnState.appliedState.value)
+        assertSame("the previous tunnel settings must be installed again", oldSession.source, restored.settings)
+        assertEquals("the previous routes must be restored", prior.lists, restored.lists)
+        assertEquals("the original application time must be kept", 111L, restored.at)
+        assertEquals("the restored state must carry the new handle", 3L, restored.handle.generation)
         assertSame("the previous tunnel settings must be installed again", oldSession, installer.installed!!.settings)
         assertEquals("the failed write must not change the saved mode",
             FullPreferences(enabled = true, profileId = fixture.first), fixture.store.preferences)
@@ -54,13 +57,13 @@ class ModeSwitchTest {
     @Test fun committedWriteDespiteErrorIsNotRolledBack() = runBlocking {
         val fixture = fixture()
         val oldSession = installedSession(fixture)
-        val prior = AppliedState(checkNotNull(oldSession.source), oldSession.routingLists, 111L)
+        val prior = AppliedState(SessionHandle(oldSession, 1L), 111L)
         val installer = FakeInstaller().apply { install(oldSession) }
-        VpnState.restoreApplied(prior)
+        VpnState.publish(prior)
         val next = splitSnapshot(fixture, prior)
         fixture.store.failAfterCommit = true
 
-        val outcome = ModeSwitchCoordinator(installer).switch(prior.settings, next,
+        val outcome = ModeSwitchCoordinator(installer).switch(prior.handle, next,
             FullPreferences(enabled = false, profileId = fixture.first), prior) { mode ->
             confirmModeCommit(fixture.repository, mode)
         }
@@ -71,8 +74,8 @@ class ModeSwitchTest {
         assertEquals("the committed split mode must stay saved",
             FullPreferences(enabled = false, profileId = fixture.first), fixture.store.preferences)
         assertSame("the new session must stay installed", next, installer.installed!!.settings)
-        assertEquals("the new session must stay applied", next.source, VpnState.applied.value)
-        assertNotEquals("the new session is a different snapshot", prior.settings, VpnState.applied.value)
+        assertSame("the new session must stay applied", next.source, VpnState.appliedState.value?.settings)
+        assertNotEquals("the new session is a different snapshot", prior.settings, VpnState.appliedState.value?.settings)
         assertTrue("a successful replace must publish a fresh handle",
             installer.installed!!.generation > 1L)
         assertNull("a committed write must not show an error to the user", outcome.applyMessage())
@@ -98,16 +101,16 @@ class ModeSwitchTest {
     @Test fun staleHandleIsRejectedWithoutTouchingAppliedState() = runBlocking {
         val fixture = fixture()
         val oldSession = installedSession(fixture)
-        val prior = AppliedState(checkNotNull(oldSession.source), oldSession.routingLists, 111L)
+        val prior = AppliedState(SessionHandle(oldSession, 1L), 111L)
         val installer = FakeInstaller().apply {
             install(oldSession)
             invalidateAfterInstall = true
         }
-        VpnState.restoreApplied(prior)
+        VpnState.publish(prior)
         val next = splitSnapshot(fixture, prior)
         fixture.store.failBeforeCommit = true
 
-        val outcome = ModeSwitchCoordinator(installer).switch(prior.settings, next,
+        val outcome = ModeSwitchCoordinator(installer).switch(prior.handle, next,
             FullPreferences(enabled = false, profileId = fixture.first), prior) { mode ->
             confirmModeCommit(fixture.repository, mode)
         }
@@ -116,24 +119,26 @@ class ModeSwitchTest {
             outcome is ModeSwitchOutcome.RollbackFailed)
         assertEquals("the actually installed session must be reported",
             installer.actual, (outcome as ModeSwitchOutcome.RollbackFailed).actual)
-        assertEquals("the factual applied state must stay the new one", next.source, VpnState.applied.value)
-        assertNotEquals("the stale rollback must not restore the prior state", prior, VpnState.appliedState.value)
+        assertSame("the factual applied state must stay the new one", next.source,
+            VpnState.appliedState.value?.settings)
+        assertNotEquals("the stale rollback must not restore the prior state", prior.at,
+            VpnState.appliedState.value?.at)
         assertEquals("rollback must be attempted before it can go stale", 1, installer.rollbacks)
     }
 
     @Test fun failedRollbackReportsActualStateAndNeverClaimsTheOldMode() = runBlocking {
         val fixture = fixture()
         val oldSession = installedSession(fixture)
-        val prior = AppliedState(checkNotNull(oldSession.source), oldSession.routingLists, 111L)
+        val prior = AppliedState(SessionHandle(oldSession, 1L), 111L)
         val installer = FakeInstaller().apply {
             install(oldSession)
             failRollbackReplace = true
         }
-        VpnState.restoreApplied(prior)
+        VpnState.publish(prior)
         val next = splitSnapshot(fixture, prior)
         fixture.store.failBeforeCommit = true
 
-        val outcome = ModeSwitchCoordinator(installer).switch(prior.settings, next,
+        val outcome = ModeSwitchCoordinator(installer).switch(prior.handle, next,
             FullPreferences(enabled = false, profileId = fixture.first), prior) { mode ->
             confirmModeCommit(fixture.repository, mode)
         }
@@ -141,8 +146,9 @@ class ModeSwitchTest {
         assertTrue("a failed rollback must be reported, got $outcome",
             outcome is ModeSwitchOutcome.RollbackFailed)
         assertEquals(installer.actual, (outcome as ModeSwitchOutcome.RollbackFailed).actual)
-        assertEquals("a failed rollback must leave the new session applied", next.source, VpnState.applied.value)
-        assertNotEquals(prior, VpnState.appliedState.value)
+        assertSame("a failed rollback must leave the new session applied", next.source,
+            VpnState.appliedState.value?.settings)
+        assertNotEquals(prior.at, VpnState.appliedState.value?.at)
         val message = outcome.applyMessage()
         assertNotNull(message)
         assertTrue("a failed rollback must describe the factual tunnel state: $message",
@@ -152,14 +158,14 @@ class ModeSwitchTest {
     @Test fun unknownCommitNeverRollsBackBlindly() = runBlocking {
         val fixture = fixture()
         val oldSession = installedSession(fixture)
-        val prior = AppliedState(checkNotNull(oldSession.source), oldSession.routingLists, 111L)
+        val prior = AppliedState(SessionHandle(oldSession, 1L), 111L)
         val installer = FakeInstaller().apply { install(oldSession) }
-        VpnState.restoreApplied(prior)
+        VpnState.publish(prior)
         val next = splitSnapshot(fixture, prior)
         fixture.store.failBeforeCommit = true
         fixture.store.failRead = true
 
-        val outcome = ModeSwitchCoordinator(installer).switch(prior.settings, next,
+        val outcome = ModeSwitchCoordinator(installer).switch(prior.handle, next,
             FullPreferences(enabled = false, profileId = fixture.first), prior) { mode ->
             confirmModeCommit(fixture.repository, mode)
         }
@@ -167,7 +173,7 @@ class ModeSwitchTest {
         assertTrue("an unreadable store must end as unknown, got $outcome",
             outcome is ModeSwitchOutcome.CommitUnknown)
         assertEquals("an unknown commit must not roll back", 0, installer.rollbacks)
-        assertEquals("the new session must stay installed", next.source, VpnState.applied.value)
+        assertSame("the new session must stay installed", next.source, VpnState.appliedState.value?.settings)
         val message = outcome.applyMessage()
         assertNotNull(message)
         assertTrue("an unknown commit must ask for a restart: $message",
@@ -177,9 +183,9 @@ class ModeSwitchTest {
     @Test fun directRollbackWithForeignHandleIsStale() = runBlocking {
         val fixture = fixture()
         val oldSession = installedSession(fixture)
-        val prior = AppliedState(checkNotNull(oldSession.source), oldSession.routingLists, 111L)
+        val prior = AppliedState(SessionHandle(oldSession, 1L), 111L)
         val installer = FakeInstaller().apply { install(oldSession) }
-        VpnState.restoreApplied(prior)
+        VpnState.publish(prior)
 
         val result = installer.rollback(SessionHandle(oldSession, 999L), oldSession, prior)
 
@@ -202,7 +208,7 @@ class ModeSwitchTest {
         return fixture
     }
 
-    /** The session a real service would install: AppliedState.settings is exactly its source. */
+    /** The session a real service would install: the handle owns exactly its source. */
     private suspend fun installedSession(fixture: Fixture): SessionSettings =
         fixture.repository.snapshotConfirmed(fixture.repository.load(), setOf("org.example.one"), true,
             fixture.repository.library)
@@ -267,39 +273,37 @@ class ModeSwitchTest {
 
         fun install(settings: SessionSettings) {
             installed = SessionHandle(settings, ++serial)
+            VpnState.publish(AppliedState(checkNotNull(installed), 1000L))
         }
 
-        override fun replace(expected: SavedSettings, next: SessionSettings): ReplaceResult {
-            val previous = checkNotNull(installed) { "no installed session" }.settings
-            check(previous.source === expected) { "replace must target the installed session's source" }
-            installed = SessionHandle(next, ++serial)
-            VpnState.applied(next.source, next.routingLists)
-            val handle = checkNotNull(installed)
+        override fun replace(expected: SessionHandle, next: SessionSettings): ReplaceResult {
+            val previous = checkNotNull(installed) { "no installed session" }
+            if (!sessionMatches(previous.settings, previous, expected, true)) throw SessionChangedException()
+            val handle = SessionHandle(next, ++serial)
+            installed = handle
+            VpnState.publish(AppliedState(handle, System.currentTimeMillis()))
             if (invalidateAfterInstall) installed = SessionHandle(next, ++serial)
-            return ReplaceResult(previous, handle)
+            return ReplaceResult(previous.settings, handle)
         }
 
         override fun rollback(handle: SessionHandle, previous: SessionSettings, prior: AppliedState): RollbackResult {
             rollbacks++
             rolledBackGeneration = handle.generation
             return rollbackSession(
-                installed = installed?.settings,
-                installedHandle = installed,
-                tunPresent = true,
                 handle = handle,
                 previous = previous,
                 prior = prior,
                 replace = { expected, next ->
                     if (failRollbackReplace) error("simulated rollback failure")
-                    val previousSession = checkNotNull(installed) { "no installed session" }.settings
-                    check(previousSession.source === expected) {
-                        "rollback must target the installed session's source"
-                    }
-                    installed = SessionHandle(next, ++serial)
-                    VpnState.applied(next.source, next.routingLists)
-                    ReplaceResult(previousSession, checkNotNull(installed))
+                    val previousSession = checkNotNull(installed) { "no installed session" }
+                    if (!sessionMatches(previousSession.settings, previousSession, expected, true))
+                        throw SessionChangedException()
+                    val nextHandle = SessionHandle(next, ++serial)
+                    installed = nextHandle
+                    VpnState.publish(AppliedState(nextHandle, System.currentTimeMillis()))
+                    ReplaceResult(previousSession.settings, nextHandle)
                 },
-                restoreApplied = { VpnState.restoreApplied(it) },
+                restoreApplied = { state, newHandle -> VpnState.publish(state.copy(handle = newHandle)) },
                 observed = { actual },
             )
         }

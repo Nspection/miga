@@ -195,7 +195,7 @@ class RoutingScaleInstrumentation : Instrumentation() {
             }
             "recipient-legacy-restart" -> {
                 check(prefs.getBoolean("verified-legacy/" + identity, false))
-                await { VpnState.applied.value === source }
+                await { VpnState.appliedState.value?.settings === source }
                 check(choices().isEmpty())
                 sendStatus(1, Bundle().apply { putString("checkpoint", "inspect-live-session") })
                 Thread.sleep(8000)
@@ -218,7 +218,7 @@ class RoutingScaleInstrumentation : Instrumentation() {
         }
         if (traffic && !mode.startsWith("recipient-recovery")) throughVpn()
         context.startService(Intent(service).setAction(MigaVpnService.ACTION_STOP))
-        await { VpnState.applied.value == null && MigaVpnService.current == null }
+        await { VpnState.appliedState.value == null && MigaVpnService.current == null }
     }
 
     override fun onStart() {
@@ -318,19 +318,19 @@ class RoutingScaleInstrumentation : Instrumentation() {
                 check(next.packages.size == count && next.captureMode == CaptureMode.ASSIGNED_APPS)
                 PendingSession.put(++operation, next)
                 context.startForegroundService(Intent(service).putExtra(MigaVpnService.EXTRA_REQUEST_ID, operation))
-                await { VpnState.applied.value === appOnly }
+                await { VpnState.appliedState.value?.settings === appOnly }
                 val startMs = SystemClock.elapsedRealtime() - startAt
                 if (traffic) throughVpn()
                 val mixedSettings = useLabEndpoint(runBlocking { repo.snapshot(installed, true, mixed) }, profile.id)
                 val applyAt = SystemClock.elapsedRealtime()
-                runOnMainSync { MigaVpnService.current!!.replace(appOnly, mixedSettings) }
-                check(VpnState.applied.value === mixed)
+                runOnMainSync { MigaVpnService.current!!.replace(checkNotNull(VpnState.appliedState.value).handle, mixedSettings) }
+                check(VpnState.appliedState.value?.settings === mixed)
                 val applyMs = SystemClock.elapsedRealtime() - applyAt
                 if (traffic) throughVpn()
                 result.putString("apps_$count", "assigned_start_ms=$startMs mixed_apply_ms=$applyMs udp_echo=$traffic")
                 sendStatus(1, Bundle(result))
                 context.startService(Intent(service).setAction(MigaVpnService.ACTION_STOP))
-                await { VpnState.applied.value == null && MigaVpnService.current == null }
+                await { VpnState.appliedState.value == null && MigaVpnService.current == null }
             }
             check(runBlocking { repo.load() } == saved)
             finish(Activity.RESULT_OK, result)

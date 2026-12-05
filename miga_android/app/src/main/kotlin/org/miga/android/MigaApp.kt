@@ -65,11 +65,10 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val uriHandler = LocalUriHandler.current
     val saved by model.settings.collectAsStateWithLifecycle()
     val library by model.lists.collectAsStateWithLifecycle()
-    val appliedLists by VpnState.appliedLists.collectAsStateWithLifecycle()
-    val appliedAt by VpnState.appliedAt.collectAsStateWithLifecycle()
     val appliedState by VpnState.appliedState.collectAsStateWithLifecycle()
+    val applied = appliedState?.settings
+    val appliedLists = appliedState?.lists
     val listsMode = library?.mode == RoutesMode.LISTS
-    val applied by VpnState.applied.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val themePreference = remember { ThemePreference(context.applicationContext) }

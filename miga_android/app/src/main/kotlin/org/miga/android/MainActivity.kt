@@ -149,33 +149,45 @@ class MainActivity : ComponentActivity() {
     private fun reconfigure(mode: FullPreferences?) {
         if (applying.value) return
         val saved = model.settings.value ?: return
-        val live = VpnState.applied.value
-        if (live == null && (editsLocked(VpnState.status.value.phase) || mode == null)) return
+        val prior = VpnState.appliedState.value
+        if (prior == null) {
+            if (mode != null && !editsLocked(VpnState.status.value.phase)) {
+                applyError.value = ""
+                applying.value = true
+                lifecycleScope.launch {
+                    try {
+                        model.configureRouting(mode.profileId, mode.enabled)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        applyError.value = ex.message ?: "Не удалось применить настройки VPN"
+                        model.report(ex)
+                    } finally {
+                        applying.value = false
+                    }
+                }
+            }
+            return
+        }
         applyError.value = ""
-        modeChangeFrom.value = if (mode == null) null else live
+        modeChangeFrom.value = if (mode == null) null else prior.settings
         applying.value = true
         lifecycleScope.launch {
             try {
-                if (live == null) {
-                    if (mode != null) model.configureRouting(mode.profileId, mode.enabled)
-                    return@launch
-                }
-                val prior = checkNotNull(VpnState.appliedState.value)
-                val source = if (mode == null) saved.copy(full = live.full)
+                val source = if (mode == null) saved.copy(full = prior.settings.full)
                     else saved.withRoutesFrom(prior.settings).copy(full = mode)
                 // Check missing apps, credentials and empty split routes before releasing a working TUN.
                 val next = if (mode == null) prepareSnapshot(source)
                     else prepareConfirmedSnapshot(source, prior.lists)
-                check(VpnState.applied.value === live && tunnelOn(VpnState.status.value.phase)) { "Состояние VPN изменилось" }
                 val service = checkNotNull(MigaVpnService.current) { "Служба VPN недоступна" }
                 if (mode == null) {
-                    service.replace(live, next)
+                    service.replace(prior.handle, next)
                 } else {
                     // Persist the mode and, on a failed write, roll back through the regular
                     // replace path while the service session is still the one we installed.
                     withContext(kotlinx.coroutines.NonCancellable) {
                         val outcome = ModeSwitchCoordinator(service)
-                            .switch(live, next, mode, prior, model::confirmMode)
+                            .switch(prior.handle, next, mode, prior, model::confirmMode)
                         outcome.applyMessage()?.let { message ->
                             applyError.value = message
                             outcome.cause?.let(model::report)
@@ -183,6 +195,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } catch (ex: CancellationException) { throw ex }
+            catch (ex: SessionChangedException) {
+                // replace() verified the handle; nothing was installed or written.
+                applyError.value = if (VpnState.appliedState.value != null)
+                    "Сессия уже изменилась. Текущий туннель сохранён"
+                else "Сессия уже изменилась. Туннель не запущен, ничего не применено"
+            }
             catch (ex: Exception) {
                 applyError.value = ex.message ?: "Не удалось применить настройки VPN"
                 if (mode != null) model.report(ex)
