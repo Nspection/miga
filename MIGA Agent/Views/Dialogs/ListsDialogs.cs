@@ -12,7 +12,7 @@ namespace MIGA_Agent.Views.Dialogs;
 /// <summary>W1, W7, W11 dialogs. All texts follow NAMED_LISTS_DESIGN.md §3.2/§4.4.</summary>
 internal static class ListsDialogs
 {
-    internal static bool ConfirmMode(Window? owner, bool enable, bool warn)
+    internal static bool ConfirmMode(Window? owner, bool enable, string? warning)
     {
         var window = new Window
         {
@@ -28,13 +28,43 @@ internal static class ListsDialogs
                 : "Вернутся правила по серверам. Списки сохранятся.",
             TextWrapping = TextWrapping.Wrap,
         });
-        if (warn)
+        if (!string.IsNullOrEmpty(warning))
             body.Children.Add(new TextBlock
             {
-                Text = "Неприменённые изменения правил будут отброшены.", TextWrapping = TextWrapping.Wrap,
+                Text = warning, TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 8, 0, 0), Foreground = System.Windows.Media.Brushes.DarkGoldenrod,
             });
         body.Children.Add(Buttons(window, enable ? "Включить" : "Выключить", "Отмена"));
+        window.Content = body;
+        return window.ShowDialog() == true;
+    }
+
+    /// <summary>
+    /// v1 settings export drops the named list library. Warn before the save dialog: cancel must not
+    /// create a file or open the export at all.
+    /// </summary>
+    internal static bool ConfirmV1ExportWithoutLists(Window? owner)
+    {
+        var window = new Window
+        {
+            Title = "Экспорт без именованных списков", Owner = owner, SizeToContent = SizeToContent.WidthAndHeight,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false,
+        };
+        var body = new StackPanel { Margin = new Thickness(18), Width = 470 };
+        body.Children.Add(new TextBlock
+        {
+            Text = "Файл перенесёт обычные настройки и правила маршрутизации. Именованные списки " +
+                   "в него не войдут и останутся на этом устройстве.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        body.Children.Add(new TextBlock
+        {
+            Text = "Перенос списков между устройствами появится в следующей версии.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
+            Foreground = System.Windows.Media.Brushes.DarkGoldenrod,
+        });
+        body.Children.Add(Buttons(window, "Продолжить", "Отмена"));
         window.Content = body;
         return window.ShowDialog() == true;
     }

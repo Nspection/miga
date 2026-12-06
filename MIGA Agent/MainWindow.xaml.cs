@@ -98,7 +98,14 @@ namespace MIGA_Agent.Views
             if (_updatingLists || DataContext is not MainViewModel model || ListsModeToggle == null) return;
             bool desired = ListsModeToggle.IsChecked == true;
             if (desired == model.Lists.IsEnabled) return;
-            if (!ListsDialogs.ConfirmMode(Window.GetWindow(this), desired, desired && model.HasUnsavedChanges))
+            // Both directions can throw away work that has not been applied: enabling ignores pending
+            // ordinary rules, disabling means the pending list edits will not reach the configuration.
+            bool warn = desired ? model.HasUnsavedChanges : model.Lists.HasChanges || model.HasUnsavedChanges;
+            string? warning = !warn ? null : desired
+                ? "Неприменённые изменения обычных правил будут отброшены: они не попадут в списки."
+                : "Неприменённые изменения списков не попадут в конфигурацию: вернутся обычные правила " +
+                  "по серверам. Сами списки сохранятся в библиотеке.";
+            if (!ListsDialogs.ConfirmMode(Window.GetWindow(this), desired, warning))
             {
                 UpdateListsModeUi();
                 return;

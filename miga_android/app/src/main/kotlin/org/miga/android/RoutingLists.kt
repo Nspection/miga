@@ -94,6 +94,12 @@ data class ListConflict(
  */
 class ListConflictException(message: String) : IllegalArgumentException(message)
 
+/**
+ * The stored `routing_lists` document cannot be read. Operations that need the library refuse with
+ * [LISTS_UNAVAILABLE]; the bytes stay untouched and the VPN keeps the main-document routes.
+ */
+class ListsUnavailableException(message: String = LISTS_UNAVAILABLE) : IllegalArgumentException(message)
+
 /** What actually routes for one list; name and IPv6 are deliberately excluded. */
 internal data class RoutingContribution(val serverId: String, val entries: ListEntries)
 
@@ -205,6 +211,12 @@ internal const val LISTS_IMPORT_MODE = "Файл содержит списки. 
 internal const val ORDINARY_IMPORT_MODE =
     "Файл содержит правила обычного режима. Включите обычный режим, чтобы импортировать его."
 internal const val LISTS_EXPORT_UNAVAILABLE = "Экспорт списков пока не поддерживается. Включите обычный режим."
+internal const val LISTS_UNAVAILABLE =
+    "Списки маршрутов недоступны. VPN работает по маршрутам основного документа, библиотека списков сохранена без изменений."
+internal const val LISTS_UNAVAILABLE_NOTICE =
+    "Списки маршрутов недоступны: документ повреждён. VPN запустится по маршрутам основного документа, списки сохранены без изменений."
+internal const val LISTS_EXPORT_CONFIRM =
+    "Файл перенесёт только обычные настройки. Именованные списки останутся на этом устройстве."
 
 /** Android package name validation shared by ordinary rules and list composition. */
 internal fun androidPackage(value: String): String? =

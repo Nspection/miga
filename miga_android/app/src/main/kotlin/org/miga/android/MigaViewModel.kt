@@ -20,6 +20,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     val settings = mutableSettings.asStateFlow()
     private val mutableLists = MutableStateFlow<RoutingLists?>(null)
     val lists = mutableLists.asStateFlow()
+    private val mutableListsUnavailable = MutableStateFlow(false)
+    val listsUnavailable = mutableListsUnavailable.asStateFlow()
     private val mutableListConflicts = MutableStateFlow<List<ListConflict>?>(null)
     val listConflicts = mutableListConflicts.asStateFlow()
     private val mutableMessage = MutableStateFlow("Loading settings")
@@ -34,6 +36,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         try {
             mutableSettings.value = repository.load()
             mutableLists.value = repository.library
+            mutableListsUnavailable.value = repository.libraryUnavailable
             mutableMessage.value = repository.lastNotice.orEmpty()
         }
         catch (ex: CancellationException) { throw ex }
@@ -191,6 +194,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 currentCoroutineContext().ensureActive()
                 mutableSettings.value = update.settings
                 mutableLists.value = update.lists
+                mutableListsUnavailable.value = repository.libraryUnavailable
                 mutableListConflicts.value = update.conflicts.ifEmpty { null }
                 mutableMessage.value = if (update.conflicts.isEmpty()) "Saved" else ""
                 onSuccess(update)
@@ -220,6 +224,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun exportInvitation(id: String) = repository.exportInvitation(id)
     internal var pendingPackageExport: ByteArray? = null
     internal suspend fun exportPackage(ids: Set<String>, access: Set<String>) = repository.exportPackage(ids, access)
+    internal suspend fun requestPackageExport(ids: Set<String>, access: Set<String>, listsConfirmed: Boolean = false) =
+        repository.requestExport(ids, access, listsConfirmed)
     internal suspend fun suggestPackageTargets(pack: UserPackage) = repository.suggestPackageTargets(pack)
     internal suspend fun previewPackage(pack: UserPackage, replace: Boolean, routing: Boolean,
         targets: Map<String, ImportTarget>? = null) = repository.previewPackage(pack, replace, routing, targets)

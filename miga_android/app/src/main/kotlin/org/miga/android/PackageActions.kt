@@ -35,6 +35,9 @@ import kotlinx.coroutines.withContext
 
 private class SharedAccess(val invitation: String, val qr: Bitmap)
 
+/** The F-47 warning shown before a v1 export that leaves named lists on this device. */
+private class ListsExportWarning(val ids: Set<String>, val onReady: () -> Unit, val onFailure: (String) -> Unit)
+
 @Composable
 internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaViewModel,
     adding: Boolean = false, externalFile: android.net.Uri? = null,
@@ -53,6 +56,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     var pasteError by remember { mutableStateOf("") }
     var accessQr by remember { mutableStateOf<SharedAccess?>(null) }
     var showShareProfiles by remember { mutableStateOf(false) }
+    var exportWarning by remember { mutableStateOf<ListsExportWarning?>(null) }
     val accessProfiles = saved.vpnProfiles
     val lists by model.lists.collectAsStateWithLifecycle()
     val listsMode = lists?.mode == RoutesMode.LISTS
@@ -162,13 +166,26 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     val qrImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readQr { readInvitationQrImage(resolver, uri) }
     }
-    fun saveSettings(ids: Set<String>, onReady: () -> Unit, onFailure: (String) -> Unit) {
+    fun saveSettings(ids: Set<String>, onReady: () -> Unit, onFailure: (String) -> Unit,
+                     listsConfirmed: Boolean = false) {
         scope.launch {
             busy = true
             try {
-                model.pendingPackageExport = withContext(Dispatchers.IO) { model.exportPackage(ids, emptySet()) }
-                save.launch("miga-user.miga")
-                onReady()
+                when (val request = withContext(Dispatchers.IO) {
+                    model.requestPackageExport(ids, emptySet(), listsConfirmed)
+                }) {
+                    is PackageExport.Ready -> {
+                        model.pendingPackageExport = request.bytes
+                        save.launch("miga-user.miga")
+                        onReady()
+                    }
+                    // No bytes and no CreateDocument: the file can only appear after «Продолжить».
+                    // The profile-selection dialog stays open underneath, so a failed retry shows its error.
+                    PackageExport.ListsConfirmation -> {
+                        model.pendingPackageExport = null
+                        exportWarning = ListsExportWarning(ids, onReady, onFailure)
+                    }
+                }
             } catch (ex: CancellationException) { throw ex }
             catch (ex: Exception) {
                 model.pendingPackageExport = null
@@ -319,6 +336,16 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 saveSettings(selected, { exporting = false }, { text -> error = text })
             }) { Text("Сохранить файл") } },
             dismissButton = { TextButton(enabled = !busy, onClick = { exporting = false }) { Text("Отмена") } })
+    }
+    exportWarning?.let { warning ->
+        AlertDialog(onDismissRequest = { if (!busy) exportWarning = null },
+            title = { Text("Поделиться настройками") },
+            text = { Text(LISTS_EXPORT_CONFIRM) },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                exportWarning = null
+                saveSettings(warning.ids, warning.onReady, warning.onFailure, listsConfirmed = true)
+            }) { Text("Продолжить") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { exportWarning = null }) { Text("Отмена") } })
     }
     pack?.let { incoming ->
         var replace by remember(incoming) { mutableStateOf(false) }

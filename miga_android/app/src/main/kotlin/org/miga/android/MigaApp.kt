@@ -65,6 +65,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val uriHandler = LocalUriHandler.current
     val saved by model.settings.collectAsStateWithLifecycle()
     val library by model.lists.collectAsStateWithLifecycle()
+    val listsUnavailable by model.listsUnavailable.collectAsStateWithLifecycle()
     val appliedState by VpnState.appliedState.collectAsStateWithLifecycle()
     val applied = appliedState?.settings
     val appliedLists = appliedState?.lists
@@ -337,6 +338,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.TRANSFER -> PageColumn(base) {
                     Header(pageTitle(page), onSettings = { settingsReturnPage = page.name; pageName = Page.SETTINGS.name })
+                    if (listsUnavailable) Text(LISTS_UNAVAILABLE_NOTICE, color = MaterialTheme.colorScheme.error)
                     saved?.let { PackageActions(it, locked, model, onAdminInvitation = ::startAdmin) }
                 }
                 Page.SERVERS -> PageColumn(base, serverScroll) {
@@ -389,6 +391,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             onReloadApps = { onRoutesVisible(true) }, model = model, applyError = applyError)
                     } else {
                     Header(pageTitle(page), onSettings = { settingsReturnPage = Page.ROUTES.name; pageName = Page.SETTINGS.name })
+                    if (listsUnavailable) Text(LISTS_UNAVAILABLE_NOTICE, color = MaterialTheme.colorScheme.error)
                     if (saved == null) Text(stringResource(R.string.settings_unavailable))
                     else if (saved!!.profiles.isEmpty()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         VariantPanel { VariantRow("Нет VPN-профилей", "Добавьте подключение, чтобы назначить правила.") }
@@ -440,14 +443,18 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text("Маршруты по спискам", style = MaterialTheme.typography.bodyLarge)
-                                    Text(if (listsMode)
+                                    Text(if (listsUnavailable)
+                                        "Библиотека списков недоступна. VPN работает по маршрутам основного документа."
+                                    else if (listsMode)
                                         "Включено · раздел „Маршруты“ показывает только списки, настройки по серверам сохранены."
                                     else
                                         "Выключено · раздел „Маршруты“ строится по серверам, как сейчас. Настройки списков сохранятся.",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        color = if (listsUnavailable) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Switch(listsMode, { enabled -> modeChangeTo = enabled }, enabled = !applying)
+                                Switch(listsMode, { enabled -> modeChangeTo = enabled },
+                                    enabled = !applying && !listsUnavailable)
                             }
                         }
                     }

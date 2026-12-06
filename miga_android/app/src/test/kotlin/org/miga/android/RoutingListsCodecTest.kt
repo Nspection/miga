@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RoutingListsCodecTest {
@@ -100,12 +101,17 @@ class RoutingListsCodecTest {
         assertCorrupt(Base64.getEncoder().encodeToString(ByteArray(1_000_001)))
     }
 
-    @Test fun corruptRoutingKeepsTheMainDocumentUntouched() = runBlocking {
+    @Test fun corruptRoutingOpensTheAppAndKeepsTheLibraryBytes() = runBlocking {
         val main = SettingsCodec.encode(SavedSettings())
-        val store = Store(main, raw(list(ipv4 = addresses(1001))))
-        assertThrows(SettingsCorrupt::class.java) {
-            runBlocking { SettingsRepository(store, Secrets()) { false }.load() }
-        }
+        val damaged = raw(list(ipv4 = addresses(1001)))
+        val store = Store(main, damaged)
+        val repository = SettingsRepository(store, Secrets()) { false }
+        val loaded = repository.load()
+        assertEquals(SavedSettings(), loaded)
+        assertTrue(repository.libraryUnavailable)
+        assertEquals(LISTS_UNAVAILABLE_NOTICE, repository.lastNotice)
+        // The unreadable library is preserved byte-for-byte and the main document is not rewritten.
+        assertEquals(damaged, store.routing)
         assertEquals(main, store.document)
     }
 

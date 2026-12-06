@@ -12,6 +12,12 @@ public partial class MainViewModel
     public RoutingListsViewModel Lists { get; } = new();
 
     /// <summary>
+    /// Обычный редактор уже показывает восстановленный <c>Ordinary</c> выключаемого режима списков,
+    /// поэтому его строки — источник истины вплоть до Apply.
+    /// </summary>
+    private bool _ordinaryEditorActive;
+
+    /// <summary>
     /// Строки применённой конфигурации. Экран туннеля считает действующие списки по ним,
     /// а не по черновику вкладок: иначе несохранённое добавление сервера меняло бы счётчик.
     /// </summary>
@@ -23,10 +29,66 @@ public partial class MainViewModel
     public bool SetRoutingListsEnabled(bool enabled)
     {
         if (_effectiveConfig is null) return false;
-        if (enabled) Lists.Enable(_effectiveConfig);
-        else Lists.Disable();
+        if (enabled)
+        {
+            Lists.Enable(_effectiveConfig);
+            _ordinaryEditorActive = false;
+        }
+        else
+        {
+            Lists.Disable();
+            ShowOrdinaryRulesFromLibrary();
+            PersistPreparedDraft();
+        }
         OnPropertyChanged(nameof(HasPreparedChanges));
         return true;
+    }
+
+    /// <summary>
+    /// Выключение режима: обычный редактор сразу получает прежний набор <c>Ordinary</c>, а не
+    /// скомпилированное объединение списков. Apply иначе восстановил бы снимок и молча выбросил правки.
+    /// </summary>
+    private void ShowOrdinaryRulesFromLibrary()
+    {
+        if (_effectiveConfig?.RoutingLists is not { Enabled: true } || Lists.Draft is not { Enabled: false } draft)
+            return;
+        var ordinary = draft.Ordinary.ToLookup(rules => rules.Server, StringComparer.Ordinal);
+        _editingRoutingBatch = true;
+        try
+        {
+            foreach (var tab in SavedClientProfiles)
+            {
+                var rules = ordinary[RoutingListsCompiler.RuleKey(tab.ToServerEntry())].FirstOrDefault();
+                SetTabRules(tab, RedirectKind.Process, rules?.Apps);
+                SetTabRules(tab, RedirectKind.Ip, rules?.Ipv4);
+                SetTabRules(tab, RedirectKind.Domain, rules?.Domains);
+            }
+        }
+        finally { _editingRoutingBatch = false; }
+        _ordinaryEditorActive = true;
+        RecalculateConflicts();
+        NotifyHomeStatus();
+    }
+
+    /// <summary>
+    /// Пока выключение режима списков не применено, правки обычных строк живут и в <c>Ordinary</c>:
+    /// иначе Apply заменил бы их снимком до включения списков. Записи серверов, которых нет среди
+    /// строк, сохраняются; ключи и порядок применённого набора не меняются.
+    /// </summary>
+    private void SyncOrdinaryEditor()
+    {
+        if (!_ordinaryEditorActive || _editingRoutingBatch || _restoringDraft ||
+            _effectiveConfig?.RoutingLists?.Enabled != true || Lists.Draft is not { Enabled: false })
+            return;
+        Lists.SyncOrdinary(SavedClientProfiles.Select(tab => tab.ToServerEntry()).ToArray());
+    }
+
+    private static void SetTabRules(ServerTabViewModel tab, RedirectKind kind, IReadOnlyList<string>? values)
+    {
+        var items = ItemsOf(tab, kind);
+        items.Clear();
+        if (values == null) return;
+        foreach (string value in values) items.Add(new RedirectItemViewModel(value));
     }
 
     private void OnListsChanged()
@@ -51,21 +113,14 @@ public partial class MainViewModel
                 var row = config.Servers.FirstOrDefault(server =>
                     RoutingListsCompiler.RuleKey(server) == RoutingListsCompiler.RuleKey(tab.ToServerEntry()));
                 if (row == null) continue;
-                Replace(tab, RedirectKind.Process, row.RedirectProcesses);
-                Replace(tab, RedirectKind.Ip, row.RedirectIps);
-                Replace(tab, RedirectKind.Domain, row.RedirectDomains);
+                SetTabRules(tab, RedirectKind.Process, row.RedirectProcesses);
+                SetTabRules(tab, RedirectKind.Ip, row.RedirectIps);
+                SetTabRules(tab, RedirectKind.Domain, row.RedirectDomains);
             }
         }
         finally { _editingRoutingBatch = false; }
         RecalculateConflicts();
         NotifyHomeStatus();
-
-        static void Replace(ServerTabViewModel tab, RedirectKind kind, List<string> values)
-        {
-            var items = ItemsOf(tab, kind);
-            items.Clear();
-            foreach (string value in values) items.Add(new RedirectItemViewModel(value));
-        }
     }
 
     /// <summary>Замена приглашения может сменить ключ строки: переносим привязки и Ordinary.</summary>
