@@ -27,8 +27,8 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = 23
-        versionName = "1.3.17"
+        versionCode = 24
+        versionName = "1.3.18"
         testInstrumentationRunner = if (providers.gradleProperty("routingScaleTest").orNull == "true")
             "org.miga.android.RoutingScaleInstrumentation" else "org.miga.android.NativeLoadInstrumentation"
     }
