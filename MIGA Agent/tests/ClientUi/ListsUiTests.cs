@@ -196,8 +196,17 @@ internal static class ListsUiTests
         {
             var profile = (ComboBox)window.FindName("HomeProfileBox");
             var lists = (FrameworkElement)window.FindName("ListsTunnelPanel");
-            if (profile.Visibility != Visibility.Visible || lists.Visibility != Visibility.Collapsed)
+            var summary = (FrameworkElement)window.FindName("ListsTunnelSummary");
+            var full = (FrameworkElement)window.FindName("ListsTunnelFull");
+            // Full mode keeps the primary server picker and now also shows the explanation that the
+            // lists stay saved and suspended (UI_ACCEPTANCE, W13/A14), instead of hiding every trace
+            // of the lists feature.
+            if (profile.Visibility != Visibility.Visible)
                 throw new InvalidOperationException("full mode hid the primary server picker");
+            if (lists.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("full mode hid the lists explanation");
+            if (summary.Visibility != Visibility.Collapsed || full.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("full mode did not switch the lists row to the full-mode label");
         }
         finally { window.Close(); }
     }

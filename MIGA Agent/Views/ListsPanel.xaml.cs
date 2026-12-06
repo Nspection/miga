@@ -71,13 +71,15 @@ public partial class ListsPanel : UserControl
                 }
             }
             EmptyPanel.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            PendingStrip.Visibility = _rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            // The whole-document state is reported even for an empty library: deleting the last list
+            // is a pending change and must stay applicable from this panel (see CheckApplyStateAsync).
+            bool pending = _model.Lists.HasChanges;
+            PendingStrip.Visibility = _rows.Count == 0 && !pending ? Visibility.Collapsed : Visibility.Visible;
             int active = _rows.Count(row => row.Status == "Действует");
             CountText.Text = _rows.Count == 0 ? "" :
                 $"{_rows.Count} {Plural(_rows.Count, "список", "списка", "списков")} · {active} действует";
             // The panel reports the whole library document: the mode flag, names and the composition of
             // disabled/unbound lists are pending changes too, not only the compiled contributions.
-            bool pending = _model.Lists.HasChanges;
             PendingText.Text = pending ? "Есть неприменённые изменения" : "Применено";
             PendingStrip.Background = pending
                 ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0xF7, 0xE8))

@@ -422,8 +422,9 @@ Agent после такой записи видит обычный режим; �
   "routing": { "primary": "…id строки…", "split": true } }
 ```
 
-Фикстура `user-package-v2-lists.json` остаётся в ресурсах заготовкой для 1.3.35 и в прогон 1.3.34 не входит
-(раздел 6.4).
+Фикстура `user-package-v2-lists.json` из 1.3.34 удалена вместе с линком в `ClientUiTests.csproj`: формат v2 в
+этом релизе не реализован, а мёртвая фикстура создавала ложное впечатление готового обмена. При реализации
+v2 в 1.3.35 её нужно добавить заново вместе с тестами (раздел 6.4).
 
 ---
 
@@ -901,8 +902,9 @@ values, skipConflicting)`, `removeListEntries`, `replaceListHosts`, `clearList`.
 | `lists-android-store.b64` | точный документ списков Android (детерминированные id) |
 | `lists-windows-config.json` | точный `config.json` Windows после Apply той же модели |
 
-`user-package-v2-lists.json` остаётся в ресурсах (и в `ClientUiTests.csproj`) заготовкой для 1.3.35: тестами
-1.3.34 он не читается и в обязательную приёмку не входит (2.5).
+`user-package-v2-lists.json` из 1.3.34 удалён вместе с линком в `ClientUiTests.csproj`: формат v2 в этом
+релизе не реализован, и мёртвая фикстура вводила в заблуждение. Для 1.3.35 её нужно вернуть вместе с тестами
+v2 (2.5).
 
 Интеграционные сценарии 1.3.34:
 1. Android: seed → switch → snapshot → `sameRoutes` с исходным; правка списка → snapshot; switch back →

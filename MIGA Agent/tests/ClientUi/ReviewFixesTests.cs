@@ -144,6 +144,31 @@ internal static class ReviewFixesTests
                 throw new InvalidOperationException("apply lost the edit of a disabled list");
         }
         finally { editWindow.Close(); }
+
+        // 5. Deleting the last list leaves HasChanges == true with zero rows: the strip and the Apply
+        // button must stay visible, otherwise the pending change can never be applied from the panel.
+        var lastList = List("only-one", "vpn:" + FirstId, enabled: true, "only.exe");
+        var singleLibrary = new RoutingListsDocument
+        {
+            Enabled = true, Seeded = true,
+            Lists = { lastList },
+            Ordinary = { Ordinary("vpn:" + FirstId, ["ordinary.exe"]) }
+        };
+        var (emptyWindow, emptyModel, _) = await OpenListsAsync(directory, "apply-empty.json", Compiled(singleLibrary));
+        try
+        {
+            var panel = (ListsPanel)emptyWindow.FindName("ListsPanel");
+            ExpectApplyState(panel, pending: false);
+            emptyModel.Lists.Delete(lastList.Id);
+            Pump(emptyWindow);
+            if (emptyModel.Lists.Lists.Count != 0)
+                throw new InvalidOperationException("the last list was not deleted");
+            var strip = (FrameworkElement)panel.FindName("PendingStrip");
+            if (strip.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("the pending strip disappeared together with the last list");
+            ExpectApplyState(panel, pending: true);
+        }
+        finally { emptyWindow.Close(); }
     }
 
     // ===== 2. Выключение режима списков и обычные правила =====
