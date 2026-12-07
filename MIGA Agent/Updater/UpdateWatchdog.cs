@@ -46,6 +46,9 @@ namespace MIGA_Agent.Updater
             UpdateLog.Info($"watchdog: msiexec exit={exitCode} from={marker.From} to={marker.To} " +
                            $"was_service_running={marker.WasServiceRunning}");
 
+            marker.InstallerExitCode = exitCode;
+            marker.RebootRequired = exitCode == 3010;
+            UpdateMarkerStore.TryWrite(options, marker, out _);
             if (marker.WasServiceRunning) TryStartService(options.ServiceName);
             if (exitCode is 0 or 3010)
             {

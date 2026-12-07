@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 namespace MIGA_Agent.Updater
 {
     /// <summary>
-    /// Cross-process marker from ARCH-B-PRODUCT §2.4. The GUI dies, msiexec works
+    /// Cross-process marker from ARCH-B-PRODUCT В§2.4. The GUI dies, msiexec works
     /// without it and the CA relaunches a new GUI; the marker is the only memory.
     /// </summary>
     public sealed class UpdateMarker
@@ -25,6 +25,8 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("event")] public string? Event { get; set; }
         [JsonPropertyName("pid")] public int Pid { get; set; }
         [JsonPropertyName("session_id")] public int SessionId { get; set; }
+        [JsonPropertyName("installer_exit_code")] public int? InstallerExitCode { get; set; }
+        [JsonPropertyName("reboot_required")] public bool RebootRequired { get; set; }
         [JsonPropertyName("started_at")] public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
         [JsonPropertyName("outcome")] public string? Outcome { get; set; }
         [JsonPropertyName("detail")] public string? Detail { get; set; }
@@ -106,7 +108,7 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        /// <summary>result.json is the durable report for support (ARCH-B §2.2 step 10).</summary>
+        /// <summary>result.json is the durable report for support (ARCH-B В§2.2 step 10).</summary>
         public static void WriteResult(UpdateOptions options, UpdateMarker marker, string outcome, string? detail)
         {
             try

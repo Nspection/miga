@@ -258,6 +258,18 @@ namespace MIGA_Agent.Views
                 coordinator.Installed, previous.ClientRunning, previous.ClientRunning));
             if (result.Outcome == InstallLaunchOutcome.Handshake)
             {
+                // Recheck immediately before the GUI exits: another session or unsaved
+                // configuration appearing after the first preflight must abort cleanly.
+                var lateOthers = coordinator.Preflight.FindOtherSessionInstances();
+                if (lateOthers.Count > 0 || model.HasUnsavedChanges)
+                {
+                    UpdateLog.Warn($"late pre-close guard: sessions={lateOthers.Count} unsaved={model.HasUnsavedChanges}");
+                    coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
+                    coordinator.Installer.RestoreTunnel(previous);
+                    StatusText.Text = lateOthers.Count > 0 ? UpdateTexts.SecondSession : UpdateTexts.UnsavedChanges;
+                    FinishInstallFailure(selected);
+                    return;
+                }
                 UpdateLog.Info("handshake complete; closing the GUI for the installer");
                 CloseForUpdate();
                 return;

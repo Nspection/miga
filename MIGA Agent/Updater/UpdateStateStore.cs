@@ -35,7 +35,7 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
-    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р’В§9):
+    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р вЂ™Р’В§9):
     /// an ACL-protected JSON file, a DPAPI+HMAC witness and an optional HKLM mirror.
     /// The maximum of all readable sources wins; a damaged witness is rebuilt.
     /// </summary>
@@ -321,7 +321,8 @@ namespace MIGA_Agent.Updater
             try
             {
                 Directory.CreateDirectory(root);
-                if (hardenAcl) HardenDirectory(root);
+                if (hardenAcl) TrustedDirectory.Ensure(root);
+                else TrustedDirectory.EnsurePathShape(root);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException)
             {
@@ -356,7 +357,65 @@ namespace MIGA_Agent.Updater
             }
             catch (Exception error) when (error is UnauthorizedAccessException or InvalidOperationException or PrivilegeNotHeldException)
             {
-                UpdateLog.Warn("update directory ACL hardening failed: " + error.Message);
+                throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
+                    "update directory ACL cannot be verified: " + error.Message, error);
+            }
+        }
+
+        public static class TrustedDirectory
+        {
+            public static void Ensure(string path)
+            {
+                EnsurePathShape(path);
+                HardenDirectory(path);
+                var info = new DirectoryInfo(path);
+                var security = info.GetAccessControl();
+                var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+                var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                if (owner == null || (!owner.Equals(system) && !owner.Equals(admins)))
+                    throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
+                        "update directory owner is not SYSTEM/Administrators");
+                var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+                var authenticated = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+                var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+                foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                {
+                    if (rule.AccessControlType != AccessControlType.Allow) continue;
+                    var identity = rule.IdentityReference as SecurityIdentifier;
+                    if (identity == null) continue;
+                    var write = (rule.FileSystemRights & (FileSystemRights.Write | FileSystemRights.Modify |
+                        FileSystemRights.FullControl | FileSystemRights.TakeOwnership | FileSystemRights.ChangePermissions)) != 0;
+                    if (write && (identity.Equals(users) || identity.Equals(authenticated) || identity.Equals(everyone)))
+                        throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
+                            $"update directory grants write to {identity.Value}");
+                }
+                var probe = Path.Combine(path, ".miga-write-probe-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        stream.WriteByte(0x4d);
+                }
+                finally
+                {
+                    try { File.Delete(probe); } catch (IOException) { }
+                }
+            }
+
+            public static void EnsurePathShape(string path)
+            {
+                var full = Path.GetFullPath(path);
+                var current = full;
+                while (!string.IsNullOrEmpty(current))
+                {
+                    if (Directory.Exists(current) &&
+                        (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
+                            "update directory path contains a reparse point");
+                    var parent = Directory.GetParent(current)?.FullName;
+                    if (parent == null || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
+                    current = parent;
+                }
             }
         }
 

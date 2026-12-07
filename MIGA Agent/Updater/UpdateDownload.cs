@@ -19,7 +19,7 @@ namespace MIGA_Agent.Updater
 
     /// <summary>
     /// HTTPS-only transport: no redirects, no proxy, TLS 1.2+, host allowlist and
-    /// a hard response size limit (ARCH-A-SECURITY §6.1).
+    /// a hard response size limit (ARCH-A-SECURITY В§6.1).
     /// </summary>
     public static class UpdateHttp
     {
@@ -160,6 +160,7 @@ namespace MIGA_Agent.Updater
             UpdateHttp.Validate(uri, options, artifact: true);
             var staging = Path.Combine(options.UpdatesRoot, SafeSegment(candidate.Windows.ProductVersion));
             Directory.CreateDirectory(staging);
+            FileUpdateStateStore.TrustedDirectory.Ensure(staging);
             var extension = candidate.Artifact.Kind == "msp" ? "msp" : "msi";
             var fileName = $"MIGA-{SafeSegment(candidate.Windows.ProductVersion)}-x64.{extension}";
             var target = Path.Combine(staging, fileName);
