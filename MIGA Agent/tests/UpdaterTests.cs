@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using MIGA_Agent.Updater;
@@ -701,6 +703,46 @@ internal static class UpdaterTests
         var sessions = UpdatePreflight.EnumerateSessions();
         if (sessions.Count == 0) throw new Exception("WTSEnumerateSessions returned no sessions");
         _ = new UpdatePreflight(fixture.Options(fixture.NewRoot())).FindOtherSessionInstances();
+        cases++;
+
+        // ACL R3: Users ReadAndExecute must pass; concrete write/delete/ACL/owner bits
+        // must block. FullControl/Modify may not be used as masks (they contain read bits).
+        fixture.Equal(false, FileUpdateStateStore.TrustedDirectory.GrantsUntrustedWrite(
+            FileSystemRights.ReadAndExecute), "ReadAndExecute must pass the ACL mask");
+        fixture.Equal(false, FileUpdateStateStore.TrustedDirectory.GrantsUntrustedWrite(
+            FileSystemRights.Read), "Read must pass the ACL mask");
+        foreach (var dangerous in new[]
+                 {
+                     FileSystemRights.WriteData,
+                     FileSystemRights.AppendData,
+                     FileSystemRights.WriteExtendedAttributes,
+                     FileSystemRights.WriteAttributes,
+                     FileSystemRights.DeleteSubdirectoriesAndFiles,
+                     FileSystemRights.Delete,
+                     FileSystemRights.ChangePermissions,
+                     FileSystemRights.TakeOwnership,
+                     FileSystemRights.Write,
+                     FileSystemRights.Modify,
+                     FileSystemRights.FullControl
+                 })
+        {
+            if (!FileUpdateStateStore.TrustedDirectory.GrantsUntrustedWrite(dangerous))
+                throw new Exception($"ACL mask accepted write rights {dangerous}");
+        }
+        var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var readSecurity = new DirectorySecurity();
+        readSecurity.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
+            AccessControlType.Allow));
+        if (FileUpdateStateStore.TrustedDirectory.FindUntrustedWriter(readSecurity) != null)
+            throw new Exception("Users ReadAndExecute was falsely treated as write");
+        var writeSecurity = new DirectorySecurity();
+        writeSecurity.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.WriteData,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
+            AccessControlType.Allow));
+        var writer = FileUpdateStateStore.TrustedDirectory.FindUntrustedWriter(writeSecurity);
+        if (writer == null || !writer.Equals(usersSid))
+            throw new Exception("Users WriteData was not rejected by the ACL rule");
         cases++;
 
         // Russian text smoke checks.

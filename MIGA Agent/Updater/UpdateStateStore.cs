@@ -35,7 +35,7 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
-    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р В РІР‚в„ўР вЂ™Р’В§9):
+    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р В Р’В Р Р†Р вЂљРІвЂћСћР В РІР‚в„ўР вЂ™Р’В§9):
     /// an ACL-protected JSON file, a DPAPI+HMAC witness and an optional HKLM mirror.
     /// The maximum of all readable sources wins; a damaged witness is rebuilt.
     /// </summary>
@@ -378,21 +378,10 @@ namespace MIGA_Agent.Updater
                 if (owner == null || (!owner.Equals(system) && !owner.Equals(admins)))
                     throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
                         "update directory owner is not SYSTEM/Administrators");
-                var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
-                var authenticated = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
-                var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
-                foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-                {
-                    if (rule.AccessControlType != AccessControlType.Allow) continue;
-                    var identity = rule.IdentityReference as SecurityIdentifier;
-                    if (identity == null) continue;
-                    var write = (rule.FileSystemRights & (FileSystemRights.Write | FileSystemRights.Modify |
-                        FileSystemRights.FullControl | FileSystemRights.TakeOwnership | FileSystemRights.ChangePermissions)) != 0;
-                    var trustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
-                    if (write && !identity.Equals(system) && !identity.Equals(admins) && !identity.Equals(trustedInstaller))
-                        throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
-                            $"update directory grants write to {identity.Value}");
-                }
+                var untrustedWriter = FindUntrustedWriter(security);
+                if (untrustedWriter != null)
+                    throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
+                        $"update directory grants write to {untrustedWriter.Value}");
                 var probe = Path.Combine(path, ".miga-write-probe-" + Guid.NewGuid().ToString("N"));
                 try
                 {
@@ -419,6 +408,43 @@ namespace MIGA_Agent.Updater
                     if (parent == null || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
                     current = parent;
                 }
+            }
+
+            /// <summary>
+            /// R3/A5: `ReadAndExecute` contains no write/delete/ACL/owner bits and must pass.
+            /// FullControl/Modify must never be used as masks: their read/execute bits would
+            /// make a read-only Users ACE look like a writer.
+            /// </summary>
+            internal static bool GrantsUntrustedWrite(FileSystemRights rights)
+            {
+                const FileSystemRights writeMask =
+                    FileSystemRights.WriteData |
+                    FileSystemRights.AppendData |
+                    FileSystemRights.WriteExtendedAttributes |
+                    FileSystemRights.WriteAttributes |
+                    FileSystemRights.DeleteSubdirectoriesAndFiles |
+                    FileSystemRights.Delete |
+                    FileSystemRights.ChangePermissions |
+                    FileSystemRights.TakeOwnership;
+                return (rights & writeMask) != 0;
+            }
+
+            /// <summary>Returns the first non-SYSTEM/Administrators/TrustedInstaller
+            /// principal with write/delete/ACL/owner rights, or null.</summary>
+            internal static SecurityIdentifier? FindUntrustedWriter(FileSystemSecurity security)
+            {
+                var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                var trustedInstaller = new SecurityIdentifier(
+                    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+                foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                {
+                    if (rule.AccessControlType != AccessControlType.Allow) continue;
+                    if (rule.IdentityReference is not SecurityIdentifier identity) continue;
+                    if (identity.Equals(system) || identity.Equals(admins) || identity.Equals(trustedInstaller)) continue;
+                    if (GrantsUntrustedWrite(rule.FileSystemRights)) return identity;
+                }
+                return null;
             }
         }
 
