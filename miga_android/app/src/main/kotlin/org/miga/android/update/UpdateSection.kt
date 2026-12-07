@@ -71,6 +71,9 @@ internal object UpdateTexts {
     fun revokedInstalledFix(versionName: String, offeredVersion: String): String =
         "Установленная версия $versionName отозвана — предлагается исправленная версия $offeredVersion."
 
+    fun paused(): String =
+        "Обновления приостановлены подписанным манифестом. Установка возобновится после нового доверенного манифеста."
+
     fun error(code: String, release: AndroidRelease?): String = when (code) {
         UpdateCodes.TLS, UpdateCodes.FETCH -> "Нет подключения к интернету. Проверьте сеть и повторите."
         UpdateCodes.STORAGE -> "Недостаточно места. Нужно ${megabytes(release?.size ?: 0L)} на диске."
@@ -149,6 +152,11 @@ internal fun UpdateSection(
             if (revokedWarning != null) {
                 Text(revokedWarning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
+            val pausedWarning = state.pausedWarning
+            if (pausedWarning != null) {
+                // A signed pause is a channel state, not an error: no red styling.
+                Text(pausedWarning, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
             VariantRow(
                 label = "Проверить обновления",
                 detail = when (state.stage) {
@@ -156,8 +164,7 @@ internal fun UpdateSection(
                     else -> if (state.installedVersionName.isEmpty()) null
                     else UpdateTexts.installed(state.installedVersionName)
                 },
-                enabled = state.stage != UpdateStage.CHECKING &&
-                    state.stage != UpdateStage.NEEDS_PERMISSION && !state.busy,
+                enabled = state.stage != UpdateStage.CHECKING && !state.busy,
                 onClick = { coordinator.check() },
             )
             if (coordinator.allowLocalSource()) {
@@ -230,6 +237,10 @@ internal fun UpdateSection(
                         else "Обновлений нет. Установлена последняя версия $version.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                }
+                UpdateStage.PAUSED -> {
+                    Text(UpdateTexts.paused(), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { coordinator.check() }) { Text("Проверить снова") }
                 }
                 UpdateStage.FAILED -> {
                     if (state.errorCode == UpdateCodes.PLATFORM) {

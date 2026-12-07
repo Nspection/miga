@@ -15,9 +15,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 internal sealed interface InstallEvent {
-    data object UserActionRequired : InstallEvent
-    data object Succeeded : InstallEvent
-    data class Failed(val code: String, val message: String?) : InstallEvent
+    /** Every event carries the PackageInstaller session it belongs to (null if unknown). */
+    val sessionId: Int?
+
+    data class UserActionRequired(override val sessionId: Int?) : InstallEvent
+    data class Succeeded(override val sessionId: Int?) : InstallEvent
+    data class Failed(val code: String, val message: String?, override val sessionId: Int?) : InstallEvent
 }
 
 /** In-process channel from the install broadcast receiver to the update card. */
@@ -47,6 +50,7 @@ internal class UpdateMarker(context: Context) {
         val status: Int,
         val message: String?,
         val at: Long,
+        val sessionId: Int,
     )
 
     fun writeCommitted(fromVersionCode: Long, toVersionCode: Long, toVersionName: String, vpnWasActive: Boolean) {
@@ -84,7 +88,13 @@ internal class UpdateMarker(context: Context) {
             status = preferences.getInt("status", -1),
             message = preferences.getString("message", null),
             at = preferences.getLong("at", 0),
+            sessionId = preferences.getInt("session", 0),
         )
+    }
+
+    /** Binds the committed marker to the PackageInstaller session that was created. */
+    fun writeSession(sessionId: Int) {
+        preferences.edit().putInt("session", sessionId).commit()
     }
 
     fun clear() {
@@ -95,6 +105,62 @@ internal class UpdateMarker(context: Context) {
         const val STAGE_COMMITTED = "committed"
         const val STAGE_SUCCEEDED = "succeeded"
         const val STAGE_FAILED = "failed"
+    }
+}
+
+/**
+ * Pending permission continuation: the verified artifact path, the authenticated manifest and
+ * the accepted time. It survives process death while the user is on the settings screen, and
+ * is cleared on success, on any rejection and when the signed pause is active.
+ */
+internal class UpdatePending(context: Context) {
+    private val preferences = context.getSharedPreferences("update_pending", Context.MODE_PRIVATE)
+    private val manifestFile = File(File(context.cacheDir, "update"), "pending-manifest.json")
+
+    internal data class Record(
+        val artifact: File,
+        val manifestBytes: ByteArray,
+        val acceptedAt: Long,
+        val sequence: Long,
+        val toVersionCode: Long,
+    )
+
+    fun save(artifact: File, manifestBytes: ByteArray, acceptedAt: Long, sequence: Long, toVersionCode: Long) {
+        runCatching {
+            manifestFile.parentFile?.mkdirs()
+            manifestFile.writeBytes(manifestBytes)
+            preferences.edit()
+                .putString("artifact", artifact.absolutePath)
+                .putLong("accepted_at", acceptedAt)
+                .putLong("sequence", sequence)
+                .putLong("to_version_code", toVersionCode)
+                .commit()
+        }
+    }
+
+    fun load(): Record? {
+        val path = preferences.getString("artifact", null) ?: return null
+        val artifact = File(path)
+        if (!artifact.isFile || !manifestFile.isFile) {
+            clear()
+            return null
+        }
+        val bytes = runCatching { manifestFile.readBytes() }.getOrNull() ?: run {
+            clear()
+            return null
+        }
+        return Record(
+            artifact = artifact,
+            manifestBytes = bytes,
+            acceptedAt = preferences.getLong("accepted_at", 0),
+            sequence = preferences.getLong("sequence", 0),
+            toVersionCode = preferences.getLong("to_version_code", 0),
+        )
+    }
+
+    fun clear() {
+        preferences.edit().clear().commit()
+        runCatching { manifestFile.delete() }
     }
 }
 
@@ -137,6 +203,7 @@ internal class UpdateInstaller(private val context: Context) {
                 beforeCommit()
                 val callback = Intent(context, UpdateInstallReceiver::class.java)
                     .setAction(UpdateInstallReceiver.ACTION_RESULT)
+                    .putExtra(UpdateInstallReceiver.EXTRA_SESSION, sessionId)
                 val pending = android.app.PendingIntent.getBroadcast(
                     context,
                     sessionId,
@@ -171,35 +238,49 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_RESULT) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        val sessionId = intent.getIntExtra(EXTRA_SESSION, -1).takeIf { it >= 0 }
         val marker = UpdateMarker(context)
+        // B4.1/B4.4: a callback from a session that is not the committed one is stale.
+        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val committedSession = marker.read()?.sessionId ?: 0
+            if (committedSession != 0 && sessionId != null && sessionId != committedSession) {
+                android.util.Log.w(TAG, "ignoring stale install callback session=$sessionId committed=$committedSession")
+                return
+            }
+        }
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 marker.writeResult(status, message)
-                UpdateInstallEvents.emit(InstallEvent.UserActionRequired)
+                UpdateInstallEvents.emit(InstallEvent.UserActionRequired(sessionId))
                 val confirmation = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
                 if (confirmation == null) {
-                    UpdateInstallEvents.emit(InstallEvent.Failed(UpdateCodes.INSTALL, "installer dialog intent is missing"))
+                    UpdateInstallEvents.emit(InstallEvent.Failed(UpdateCodes.INSTALL, "installer dialog intent is missing", sessionId))
                 } else {
                     try {
                         context.startActivity(confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (exception: Exception) {
-                        UpdateInstallEvents.emit(InstallEvent.Failed(UpdateCodes.INSTALL, exception.message))
+                        UpdateInstallEvents.emit(InstallEvent.Failed(UpdateCodes.INSTALL, exception.message, sessionId))
                     }
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 marker.writeResult(status, message)
-                UpdateInstallEvents.emit(InstallEvent.Succeeded)
+                // The process usually dies here: drop the pending permission continuation so a
+                // stale "continue installation" screen is never restored after the update.
+                UpdatePending(context).clear()
+                UpdateInstallEvents.emit(InstallEvent.Succeeded(sessionId))
             }
             else -> {
                 marker.writeResult(status, message)
-                UpdateInstallEvents.emit(InstallEvent.Failed(codeFor(status), message))
+                UpdateInstallEvents.emit(InstallEvent.Failed(codeFor(status), message, sessionId))
             }
         }
     }
 
     companion object {
         const val ACTION_RESULT = "org.miga.android.update.INSTALL_RESULT"
+        const val EXTRA_SESSION = "org.miga.android.update.SESSION_ID"
+        private const val TAG = "MigaUpdateInstall"
 
         internal fun codeFor(status: Int): String = when (status) {
             PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateCodes.CANCELLED

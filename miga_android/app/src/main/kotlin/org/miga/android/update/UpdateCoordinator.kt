@@ -26,6 +26,7 @@ internal enum class UpdateStage {
     WAITING_USER,
     SUCCEEDED,
     NO_UPDATE,
+    PAUSED,
     FAILED,
 }
 
@@ -57,6 +58,8 @@ internal data class UpdateUiState(
     val busy: Boolean = false,
     /** Persistent warning when the installed version was revoked by a saved manifest. */
     val revokedWarning: String? = null,
+    /** Persistent warning while a signed `revoked:true` manifest pauses the channel. */
+    val pausedWarning: String? = null,
 )
 
 /** Called by the UI so the coordinator can stop and restore the tunnel around install. */
@@ -99,7 +102,8 @@ internal class UpdateCoordinator(
     private var acceptedAt: Long = 0
     private val handoff = UpdateHandoff()
     private var activeSessionId: Int? = null
-    private val pendingPrefs by lazy { context.getSharedPreferences("update_pending", Context.MODE_PRIVATE) }
+    private val installFlight = SingleFlight()
+    private val pending = UpdatePending(context)
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -110,11 +114,30 @@ internal class UpdateCoordinator(
         }
         scope.launch {
             UpdateInstallEvents.events.collect { event ->
+                // Results are applied only to the session that produced them.
+                if (!SessionRouting.accepts(activeSessionId, event.sessionId)) {
+                    Log.w(TAG, "ignoring install event for stale session ${event.sessionId}")
+                    return@collect
+                }
+                if (activeSessionId == null) {
+                    // B4.3: after process death accept a callback only when it matches the
+                    // persisted committed marker (and its recorded session, when present).
+                    val persisted = marker.read()
+                    val markerSession = persisted?.sessionId ?: 0
+                    val matches = persisted != null &&
+                        (markerSession == 0 || event.sessionId == null || event.sessionId == markerSession)
+                    if (!matches) {
+                        Log.w(TAG, "ignoring install event without a matching committed marker")
+                        return@collect
+                    }
+                }
                 when (event) {
-                    InstallEvent.UserActionRequired -> publish {
+                    is InstallEvent.UserActionRequired -> publish {
                         it.copy(stage = UpdateStage.WAITING_USER, busy = true, details = null)
                     }
-                    InstallEvent.Succeeded -> {
+                    is InstallEvent.Succeeded -> {
+                        activeSessionId = null
+                        pending.clear()
                         val installed = currentInstalled()
                         publish {
                             it.copy(
@@ -127,6 +150,12 @@ internal class UpdateCoordinator(
                         marker.clear()
                     }
                     is InstallEvent.Failed -> {
+                        activeSessionId = null
+                        if (InstallInvalidation.shouldInvalidate(event.code)) {
+                            // A failed install invalidates the cached artifact so a stale APK is
+                            // never retried; an ordinary cancel keeps it retryable.
+                            invalidateInstall()
+                        }
                         publish {
                             it.copy(
                                 stage = UpdateStage.FAILED,
@@ -148,8 +177,6 @@ internal class UpdateCoordinator(
 
     /** Checks the channel manifest. A locally selected manifest wins for the stand flow. */
     fun check() {
-        // A pending permission continuation keeps the verified artifact; a check would drop it.
-        if (mutable.value.stage == UpdateStage.NEEDS_PERMISSION) return
         if (job?.isActive == true) return
         job = scope.launch {
             publish { it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null, successVersionName = null) }
@@ -158,19 +185,29 @@ internal class UpdateCoordinator(
                 val now = System.currentTimeMillis() / 1000
                 val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(manifestUrl) }
                 val authentic = verifier.verifyAuthentic(bytes, now)
+                // B1.2: a check is never blocked by a pending permission continuation. A
+                // different manifest annuls the cached install; only the same manifest may
+                // keep it (and is revalidated again before hand-off).
+                if (verified?.manifestSha256 != authentic.manifestSha256) invalidateInstall()
                 // A: authority is checked against saved state before any revocation is written.
                 val storedBefore = stateStore.readState(UpdateDefaults.CHANNEL)
                 verifier.verifySignerAuthority(authentic, storedBefore)
                 recordRevocation(authentic)
+                recordPauseIfSigned(authentic)
                 val stored = stateStore.readState(UpdateDefaults.CHANNEL)
                 val result = verifier.verifyPolicy(authentic, installed, stored)
                 if (result.retry) {
                     Log.i(TAG, "retry allowed seq=${result.payload.sequence} sha=${result.manifestSha256}")
                 }
+                // R4: a newer trusted manifest without revoked:true lifts the persisted pause.
+                if (PauseRules.isPaused(stored) && result.payload.sequence > stored.pauseSequence) {
+                    stateStore.clearPause(UpdateDefaults.CHANNEL)
+                }
                 manifestBytes = bytes
                 acceptedAt = result.verifiedAt
+                val sameManifest = verified?.manifestSha256 == result.manifestSha256
                 verified = result
-                artifact = null
+                if (!sameManifest) artifact = null
                 publish {
                     it.copy(
                         stage = UpdateStage.AVAILABLE,
@@ -185,6 +222,7 @@ internal class UpdateCoordinator(
                         errorCode = null,
                         details = null,
                         artifactReady = false,
+                        pausedWarning = null,
                         revokedWarning = if (result.installedRevoked) {
                             UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
                         } else it.revokedWarning,
@@ -282,16 +320,7 @@ internal class UpdateCoordinator(
         if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
         if (!installer.canInstallPackages()) return
         val file = artifact ?: return
-        scope.launch {
-            try {
-                // R3.1: returning from the settings screen goes through the same revalidation.
-                val gate = revalidateBeforeInstall(file, RevalidationReason.RETURN_FROM_SETTINGS)
-                verified = gate
-                beginInstall(file, tunnel?.isActive() == true)
-            } catch (exception: UpdateException) {
-                resetHandoff(exception.code, exception.message)
-            }
-        }
+        startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
     }
 
     /**
@@ -308,10 +337,22 @@ internal class UpdateCoordinator(
             openInstallPermissionSettings()
             return
         }
-        if (job?.isActive == true) return
+        startInstallFromArtifact(file, RevalidationReason.RETRY_CACHED)
+    }
+
+    /**
+     * R4: the return-from-settings callback and the "continue" button share one guarded path,
+     * so a repeated onResume or a fast double tap cannot create a second PackageInstaller
+     * session. The result is bound to [activeSessionId].
+     */
+    private fun startInstallFromArtifact(file: File, reason: RevalidationReason) {
+        if (job?.isActive == true) {
+            Log.i(TAG, "install hand-off already in flight; ignoring duplicate request")
+            return
+        }
         job = scope.launch {
             try {
-                val gate = revalidateBeforeInstall(file, RevalidationReason.RETRY_CACHED)
+                val gate = revalidateBeforeInstall(file, reason)
                 verified = gate
                 beginInstall(file, tunnel?.isActive() == true)
             } catch (exception: UpdateException) {
@@ -365,8 +406,12 @@ internal class UpdateCoordinator(
                 val storedBefore = stateStore.readState(UpdateDefaults.CHANNEL)
                 verifier.verifySignerAuthority(authentic, storedBefore)
                 recordRevocation(authentic)
+                recordPauseIfSigned(authentic)
                 val stored = stateStore.readState(UpdateDefaults.CHANNEL)
                 val result = verifier.verifyPolicy(authentic, installed, stored)
+                if (PauseRules.isPaused(stored) && result.payload.sequence > stored.pauseSequence) {
+                    stateStore.clearPause(UpdateDefaults.CHANNEL)
+                }
                 Log.i(TAG, "local manifest accepted sequence=${result.payload.sequence} version=${result.release.versionName}")
                 manifestBytes = bytes
                 acceptedAt = result.verifiedAt
@@ -380,6 +425,7 @@ internal class UpdateCoordinator(
                         installedVersionName = installed.versionName, installedVersionCode = installed.versionCode,
                         release = result.release, releaseDate = result.payload.generatedAt, total = result.release.size,
                         downloaded = 0, checkedAt = now, errorCode = null, details = null,
+                        pausedWarning = null,
                         revokedWarning = if (result.installedRevoked) {
                             UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
                         } else it.revokedWarning,
@@ -453,6 +499,9 @@ internal class UpdateCoordinator(
     }
 
     private suspend fun handleCheckFailure(exception: UpdateException) {
+        // Codex round 4: rejecting a new manifest annuls the previously allowed install, so
+        // retry / return-from-settings / pre-commit cannot keep using the old APK.
+        if (InstallInvalidation.shouldInvalidate(exception.code)) invalidateInstall()
         when (exception.code) {
             UpdateCodes.SEQUENCE_CONFLICT -> {
                 // R2.5: log saved/candidate SHA-256 and the sequence for diagnostics.
@@ -462,19 +511,61 @@ internal class UpdateCoordinator(
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM ->
                 publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
-                val warning = revokedWarning()
+                val revoked = revokedWarning()
+                val paused = pausedWarning()
+                if (PauseRules.isPausedState(exception.code, paused)) {
+                    // P0: a signed pause is a channel state, not an error.
+                    publish {
+                        it.copy(
+                            stage = UpdateStage.PAUSED,
+                            busy = false,
+                            errorCode = null,
+                            details = exception.message,
+                            revokedWarning = revoked ?: it.revokedWarning,
+                            pausedWarning = paused,
+                        )
+                    }
+                    return
+                }
                 publish {
                     it.copy(
                         stage = UpdateStage.FAILED,
                         busy = false,
                         errorCode = exception.code,
                         details = exception.message,
-                        revokedWarning = warning ?: it.revokedWarning,
+                        revokedWarning = revoked ?: it.revokedWarning,
+                        pausedWarning = paused ?: it.pausedWarning,
                     )
                 }
             }
             else -> fail(exception.code, exception.message)
         }
+    }
+
+    private suspend fun recordPauseIfSigned(authentic: AuthenticManifest) {
+        // B2.5: only a revocation-only `revoked:true` is a signed pause; with a platform
+        // block the manifest is contradictory and must not pause the channel.
+        if (!authentic.payload.revoked || authentic.payload.android != null) return
+        stateStore.recordPause(UpdateDefaults.CHANNEL, authentic.payload.sequence)
+        Log.i(TAG, "signed pause recorded seq=${authentic.payload.sequence}; cached install invalidated")
+    }
+
+    /** Drops the cached artifact, hand-off, session and pending continuation (not revocation). */
+    private fun invalidateInstall() {
+        activeSessionId?.let { installer.abandon(it) }
+        activeSessionId = null
+        handoff.reset()
+        verified = null
+        artifact?.delete()
+        artifact = null
+        manifestBytes = null
+        acceptedAt = 0
+        pending.clear()
+    }
+
+    private suspend fun pausedWarning(): String? {
+        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull() ?: return null
+        return if (PauseRules.isPaused(stored)) UpdateTexts.paused() else null
     }
 
     private suspend fun revokedWarning(): String? {
@@ -487,29 +578,38 @@ internal class UpdateCoordinator(
 
     private suspend fun loadStoredRevocation() {
         revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
+        pausedWarning()?.let { warning -> publish { it.copy(pausedWarning = warning) } }
     }
 
     private suspend fun beginInstall(file: File, tunnelWasActive: Boolean) {
         val release = verified ?: return
-        publish { it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive) }
-        marker.writeCommitted(
-            fromVersionCode = currentInstalled()?.versionCode ?: 0,
-            toVersionCode = release.release.versionCode,
-            toVersionName = release.release.versionName,
-            vpnWasActive = tunnelWasActive,
-        )
-        if (tunnelWasActive) tunnel?.stop()
+        // B3: one SingleFlight covers every entry into beginInstall (confirm/continue/resume).
+        if (!installFlight.tryEnter()) {
+            Log.i(TAG, "beginInstall ignored: another hand-off is in flight")
+            return
+        }
         try {
+            publish { it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive) }
+            marker.writeCommitted(
+                fromVersionCode = currentInstalled()?.versionCode ?: 0,
+                toVersionCode = release.release.versionCode,
+                toVersionName = release.release.versionName,
+                vpnWasActive = tunnelWasActive,
+            )
+            if (tunnelWasActive) tunnel?.stop()
             // R3.1 path 4: the same revalidation runs again inside the session, immediately
             // before PackageInstaller.commit().
             activeSessionId = installer.install(file) {
                 revalidateBeforeInstall(file, RevalidationReason.BEFORE_COMMIT)
             }
+            marker.writeSession(activeSessionId ?: 0)
             publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
         } catch (exception: UpdateException) {
             marker.clear()
             if (tunnelWasActive) tunnel?.start()
             resetHandoff(exception.code, exception.message)
+        } finally {
+            installFlight.exit()
         }
     }
 
@@ -536,20 +636,13 @@ internal class UpdateCoordinator(
     }
 
     /**
-     * B: a rejected hand-off drops the cached manifest, the artifact, the PackageInstaller
-     * session and the pending permission continuation so nothing stale can be reused.
+     * B/R4: a rejected hand-off or a rejected new manifest drops the cached manifest, the
+     * artifact, the PackageInstaller session and the pending permission continuation so
+     * nothing stale can be reused.
      */
     private fun resetHandoff(code: String, details: String?) {
-        activeSessionId?.let { installer.abandon(it) }
-        activeSessionId = null
-        handoff.reset()
-        verified = null
-        artifact?.delete()
-        artifact = null
-        manifestBytes = null
+        invalidateInstall()
         localManifest = null
-        acceptedAt = 0
-        clearPendingInstall()
         publish {
             it.copy(
                 stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
@@ -563,8 +656,6 @@ internal class UpdateCoordinator(
         if (mutable.value.tunnelWasActive) tunnel?.start()
     }
 
-    private fun pendingManifestFile(): File = File(File(context.cacheDir, "update"), "pending-manifest.json")
-
     /**
      * Designer P1: while the user is on the system settings screen the process can be killed.
      * The verified artifact path and the authenticated manifest are kept so "continue
@@ -572,33 +663,27 @@ internal class UpdateCoordinator(
      */
     private fun savePendingInstall(file: File) {
         val bytes = manifestBytes ?: localManifest ?: return
-        runCatching {
-            pendingManifestFile().parentFile?.mkdirs()
-            pendingManifestFile().writeBytes(bytes)
-            pendingPrefs.edit()
-                .putString("artifact", file.absolutePath)
-                .putLong("accepted_at", acceptedAt)
-                .putLong("sequence", verified?.payload?.sequence ?: 0)
-                .commit()
-        }.onFailure { Log.w(TAG, "pending install could not be saved", it) }
+        val release = verified?.release ?: return
+        pending.save(file, bytes, acceptedAt, verified?.payload?.sequence ?: 0, release.versionCode)
     }
 
-    private fun loadPendingInstall() {
-        val path = pendingPrefs.getString("artifact", null) ?: return
-        val file = File(path)
-        val manifest = pendingManifestFile()
-        if (!file.isFile || !manifest.isFile) {
-            clearPendingInstall()
-            return
-        }
-        val bytes = runCatching { manifest.readBytes() }.getOrNull() ?: run {
-            clearPendingInstall()
-            return
-        }
-        manifestBytes = bytes
-        acceptedAt = pendingPrefs.getLong("accepted_at", 0)
-        artifact = file
+    /**
+     * R4: a pending continuation is not restored when it is stale: the update already
+     * succeeded, or the channel is paused by a signed `revoked:true` manifest.
+     */
+    private suspend fun loadPendingInstall() {
+        val record = pending.load() ?: return
         val installed = currentInstalled()
+        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull()
+        val paused = stored != null && PauseRules.isPaused(stored)
+        if (!PendingRestoreRules.shouldRestore(record.toVersionCode, installed?.versionCode ?: 0, paused)) {
+            Log.i(TAG, "stale pending install dropped (installed=${installed?.versionCode}, to=${record.toVersionCode}, paused=$paused)")
+            pending.clear()
+            return
+        }
+        manifestBytes = record.manifestBytes
+        acceptedAt = record.acceptedAt
+        artifact = record.artifact
         publish {
             it.copy(
                 stage = UpdateStage.NEEDS_PERMISSION,
@@ -610,12 +695,11 @@ internal class UpdateCoordinator(
                 details = null,
             )
         }
-        Log.i(TAG, "pending install restored sequence=${pendingPrefs.getLong("sequence", 0)}")
+        Log.i(TAG, "pending install restored sequence=${record.sequence}")
     }
 
     private fun clearPendingInstall() {
-        pendingPrefs.edit().clear().commit()
-        runCatching { pendingManifestFile().delete() }
+        pending.clear()
     }
 
     private fun fail(code: String, details: String?) {

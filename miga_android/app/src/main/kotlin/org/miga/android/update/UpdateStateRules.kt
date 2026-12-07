@@ -14,6 +14,8 @@ internal data class StoredUpdateState(
     val revocationSequence: Long = 0,
     val revokedKeys: Set<String> = emptySet(),
     val revokedReleases: Set<String> = emptySet(),
+    /** Sequence of the signed `revoked:true` manifest that paused the channel; 0 = not paused. */
+    val pauseSequence: Long = 0,
 )
 
 internal enum class SequenceDecision { ACCEPT, RETRY, CONFLICT, REPLAY }
@@ -75,6 +77,78 @@ internal object UpdateStateRules {
         versionCode: Long,
         versionName: String,
     ): Boolean = versionCode.toString() in revokedReleases || versionName in revokedReleases
+}
+
+/**
+ * Signed pause (`revoked:true`). The pause is authenticated and persisted, so it survives a
+ * restart and blocks every install from a cached artifact. It is lifted only by a newer
+ * trusted manifest (`sequence > pauseSequence`, `revoked:false`) that passes the full
+ * policy; a newer revocation-only manifest keeps the channel paused.
+ */
+internal object PauseRules {
+    fun isPaused(stored: StoredUpdateState): Boolean = stored.pauseSequence > 0
+
+    /** P0: a `revoked:true` refusal with an active pause is a channel state, not an error. */
+    fun isPausedState(code: String, pausedWarning: String?): Boolean =
+        code == UpdateCodes.REVOKED && pausedWarning != null
+
+    fun blocks(stored: StoredUpdateState, candidateSequence: Long): Boolean =
+        isPaused(stored) && candidateSequence <= stored.pauseSequence
+
+    fun recordPause(stored: StoredUpdateState, sequence: Long): StoredUpdateState =
+        stored.copy(pauseSequence = maxOf(stored.pauseSequence, sequence))
+
+    fun lift(stored: StoredUpdateState): StoredUpdateState =
+        if (stored.pauseSequence == 0L) stored else stored.copy(pauseSequence = 0)
+}
+
+/**
+ * Codex round 4: rejecting a *new* manifest invalidates the previously allowed install so
+ * retry, return-from-settings and pre-commit cannot reuse the old APK. Transport failures
+ * keep the already verified manifest; an ordinary system-dialog cancel stays retryable.
+ */
+internal object InstallInvalidation {
+    private val keep = setOf(
+        UpdateCodes.FETCH,
+        UpdateCodes.TLS,
+        UpdateCodes.CANCELLED,
+        UpdateCodes.STORAGE,
+    )
+
+    fun shouldInvalidate(code: String): Boolean = code !in keep
+}
+
+/** Guards one PackageInstaller hand-off against double taps and repeated onResume calls. */
+internal class SingleFlight {
+    @Volatile
+    private var active = false
+
+    val inFlight: Boolean get() = active
+
+    fun tryEnter(): Boolean {
+        if (active) return false
+        active = true
+        return true
+    }
+
+    fun exit() {
+        active = false
+    }
+}
+
+/** Keeps PackageInstaller status callbacks bound to the session that produced them. */
+internal object SessionRouting {
+    fun accepts(activeSessionId: Int?, eventSessionId: Int?): Boolean =
+        activeSessionId == null || eventSessionId == null || activeSessionId == eventSessionId
+}
+
+/** Decides whether a pending permission continuation is restored after process death. */
+internal object PendingRestoreRules {
+    fun shouldRestore(
+        pendingVersionCode: Long,
+        installedVersionCode: Long,
+        paused: Boolean,
+    ): Boolean = !paused && installedVersionCode < pendingVersionCode
 }
 
 /**

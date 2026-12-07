@@ -38,6 +38,7 @@ internal class UpdateStateStore(private val context: Context) {
         val storedRevocation = preferences[longPreferencesKey("revocation_sequence_$channel")] ?: 0L
         val storedKeys = splitSet(preferences[stringPreferencesKey("revoked_keys_$channel")])
         val storedReleases = splitSet(preferences[stringPreferencesKey("revoked_releases_$channel")])
+        val storedPause = preferences[longPreferencesKey("pause_sequence_$channel")] ?: 0L
         val sequenceRecord = runCatching { sequenceWitness.read(channel) }.getOrNull()
         val revocationRecord = runCatching { revocationWitness.read(channel) }.getOrNull()
         if (UpdateStateRules.diverges(storedSequence, sequenceRecord?.sequence)) {
@@ -53,6 +54,7 @@ internal class UpdateStateStore(private val context: Context) {
         }
         val keyId = if (sequence > storedSequence) sequenceRecord?.keyId else storedKeyId ?: sequenceRecord?.keyId
         val revocationSequence = maxOf(storedRevocation, revocationRecord?.revocationSequence ?: 0L)
+        val pauseSequence = maxOf(storedPause, revocationRecord?.pauseSequence ?: 0L)
         return StoredUpdateState(
             sequence = sequence,
             manifestSha256 = sha,
@@ -60,6 +62,7 @@ internal class UpdateStateStore(private val context: Context) {
             revocationSequence = revocationSequence,
             revokedKeys = storedKeys + (revocationRecord?.revokedKeys ?: emptySet()),
             revokedReleases = storedReleases + (revocationRecord?.revokedReleases ?: emptySet()),
+            pauseSequence = pauseSequence,
         )
     }
 
@@ -87,6 +90,26 @@ internal class UpdateStateStore(private val context: Context) {
         persistRevocation(channel, merged)
         Log.i(TAG, "revocation saved seq=${merged.revocationSequence} revoked_keys=${merged.revokedKeys.size} " +
             "revoked_releases=${merged.revokedReleases.size}")
+    }
+
+    /**
+     * R4: persists the signed pause (`revoked:true`). It survives a restart and blocks every
+     * install from a cached artifact; only a newer trusted `revoked:false` manifest lifts it.
+     */
+    suspend fun recordPause(channel: String, sequence: Long) {
+        val stored = readState(channel)
+        val paused = PauseRules.recordPause(stored, sequence)
+        if (paused.pauseSequence == stored.pauseSequence) return
+        persistRevocation(channel, paused)
+        Log.i(TAG, "channel paused by signed manifest seq=${paused.pauseSequence}")
+    }
+
+    /** R4: a newer trusted manifest without `revoked:true` lifts the persisted pause. */
+    suspend fun clearPause(channel: String) {
+        val stored = readState(channel)
+        if (!PauseRules.isPaused(stored)) return
+        persistRevocation(channel, PauseRules.lift(stored))
+        Log.i(TAG, "signed pause lifted")
     }
 
     /**
@@ -131,6 +154,7 @@ internal class UpdateStateStore(private val context: Context) {
             preferences[stringPreferencesKey("revoked_releases_$channel")] = merged.revokedReleases.sorted().joinToString("\n")
             preferences[stringPreferencesKey("key_id_$channel")] = keyId
             preferences[stringPreferencesKey("manifest_sha256_$channel")] = manifestSha256
+            preferences[longPreferencesKey("pause_sequence_$channel")] = merged.pauseSequence
         }
         runCatching { sequenceWitness.write(channel, merged.sequence, keyId, manifestSha256) }
             .onFailure { Log.w(TAG, "update witness could not be written", it) }
@@ -144,6 +168,7 @@ internal class UpdateStateStore(private val context: Context) {
             preferences[longPreferencesKey("revocation_sequence_$channel")] = state.revocationSequence
             preferences[stringPreferencesKey("revoked_keys_$channel")] = state.revokedKeys.sorted().joinToString("\n")
             preferences[stringPreferencesKey("revoked_releases_$channel")] = state.revokedReleases.sorted().joinToString("\n")
+            preferences[longPreferencesKey("pause_sequence_$channel")] = state.pauseSequence
         }
         runCatching { revocationWitness.write(channel, state) }
             .onFailure { Log.w(TAG, "revocation witness could not be written", it) }
@@ -156,6 +181,7 @@ internal class UpdateStateStore(private val context: Context) {
         val matches = actual.sequence == expected.sequence &&
             actual.manifestSha256 == expected.manifestSha256 &&
             actual.revocationSequence == expected.revocationSequence &&
+            actual.pauseSequence == expected.pauseSequence &&
             actual.revokedKeys.containsAll(expected.revokedKeys) &&
             actual.revokedReleases.containsAll(expected.revokedReleases)
         if (!matches) {
@@ -247,7 +273,12 @@ internal class UpdateStateStore(private val context: Context) {
     }
 
     private class RevocationWitness(context: Context) : Witness(context, "revocation.bin") {
-        data class Record(val revocationSequence: Long, val revokedKeys: Set<String>, val revokedReleases: Set<String>)
+        data class Record(
+            val revocationSequence: Long,
+            val revokedKeys: Set<String>,
+            val revokedReleases: Set<String>,
+            val pauseSequence: Long,
+        )
 
         fun read(channel: String): Record? {
             val json = readTree() ?: return null
@@ -258,27 +289,37 @@ internal class UpdateStateStore(private val context: Context) {
                 ?: emptySet()
             val releases = (json.values["revoked_releases"] as? JArray)?.values?.mapNotNull { (it as? JString)?.value }?.toSet()
                 ?: emptySet()
+            val pause = (json.values["pause_sequence"] as? JNumber)?.value ?: 0L
             val expected = (json.values["hmac"] as? JString)?.value ?: return null
-            if (!matches(expected, hmac(payload(channel, sequence, keys, releases)))) {
+            if (!matches(expected, hmac(payload(channel, sequence, keys, releases, pause)))) {
                 Log.w(TAG, "revocation witness HMAC mismatch")
                 return null
             }
-            return Record(sequence, keys, releases)
+            return Record(sequence, keys, releases, pause)
         }
 
         fun write(channel: String, state: StoredUpdateState) {
-            val digest = hmac(payload(channel, state.revocationSequence, state.revokedKeys, state.revokedReleases)) ?: return
+            val digest = hmac(
+                payload(channel, state.revocationSequence, state.revokedKeys, state.revokedReleases, state.pauseSequence),
+            ) ?: return
             writeTree(linkedMapOf(
                 "channel" to JString(channel),
                 "hmac" to JString(digest),
+                "pause_sequence" to JNumber(state.pauseSequence),
                 "revocation_sequence" to JNumber(state.revocationSequence),
                 "revoked_keys" to JArray(state.revokedKeys.sorted().map { JString(it) }),
                 "revoked_releases" to JArray(state.revokedReleases.sorted().map { JString(it) }),
             ))
         }
 
-        private fun payload(channel: String, sequence: Long, keys: Set<String>, releases: Set<String>): String =
-            "$channel\n$sequence\n${keys.sorted().joinToString(",")}\n${releases.sorted().joinToString(",")}"
+        private fun payload(
+            channel: String,
+            sequence: Long,
+            keys: Set<String>,
+            releases: Set<String>,
+            pause: Long,
+        ): String = "$channel\n$sequence\n${keys.sorted().joinToString(",")}\n" +
+            "${releases.sorted().joinToString(",")}\n$pause"
     }
 
     private companion object {

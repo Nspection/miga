@@ -103,6 +103,13 @@ internal class UpdateVerifier(
         }
         verifySignerAuthority(authentic, stored)
         val payload = authentic.payload
+        // R4: a signed pause blocks any manifest that is not strictly newer than the pause.
+        if (PauseRules.blocks(stored, payload.sequence)) {
+            updateFailure(
+                UpdateCodes.REVOKED,
+                "channel is paused by the signed manifest seq=${stored.pauseSequence}",
+            )
+        }
         val decision = UpdateStateRules.sequenceDecision(stored, payload.sequence, authentic.manifestSha256)
         when (decision) {
             SequenceDecision.REPLAY ->
