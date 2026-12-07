@@ -1,0 +1,5 @@
+HTTPS smoke test (2026-12-07)
+GET https://localhost:18447/update/manifest.json -> 200
+downloaded sha256 = 261E7F7319E4281A545688DF9F8F3D8FAD9DB8E1C734B348C48BC1F1259E4D69
+file sha256        = same
+server: tools/update-publish/serve.py --root final-site --cert stage0 leaf --key stage0 leaf

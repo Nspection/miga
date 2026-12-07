@@ -60,7 +60,7 @@ Codex's independent Stage 0 artifacts were the starting point:
 
 Final handoff files are in
 `pult-artifacts/update-implementation/packages/` and
-`.../final-site/`:
+`.../final-site/update/`:
 
 | File | SHA-256 | Notes |
 |---|---|---|
@@ -122,7 +122,7 @@ exact blocker; FAIL = measured failure.
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
 | H1 | signed combined manifest + packages + SHA256SUMS | PASS | `final-site/` |
-| H2 | HTTPS server returns manifest | PASS (200) | local smoke |
+| H2 | `GET /update/manifest.json` over HTTPS | PASS (200; downloaded hash = `261e7f73…`) | `final-site/update/`, local smoke |
 | H3 | bad root/SAN/signature rejection | REUSE Codex `stage0-https-strict` | Codex logs |
 | H4 | reproducible build from clean checkout | PARTIAL | commands documented; no clean-room run |
 
