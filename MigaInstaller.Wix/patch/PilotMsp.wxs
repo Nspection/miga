@@ -5,10 +5,10 @@
      baseline is required for this project. See build-pilot-msp.ps1. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Patch Id="{0B7C4D8E-2F31-4A5D-9C6E-8A1B2C3D4E5F}" AllowRemoval="yes" Manufacturer="Exzod"
-         DisplayName="MIGA 1.3.36" Description="Пилотное обновление MIGA 1.3.35 → 1.3.36"
+         DisplayName="MIGA 1.3.36" Description="Пилотное обновление MIGA 1.3.35 -> 1.3.36"
          Classification="Update">
     <Media Id="1" Cabinet="MIGA-1.3.36.msp.cab" EmbedCab="yes">
-      <PatchBaseline Id="RTM-1.3.35"
+      <PatchBaseline Id="RTM_1_3_35"
                      BaselineFile="$(var.BaselineMsi)"
                      UpdateFile="$(var.UpdateMsi)" />
     </Media>
