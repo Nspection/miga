@@ -1,0 +1,287 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.ServiceProcess;
+using System.Threading;
+
+namespace MIGA_Agent.Updater
+{
+    public enum InstallLaunchOutcome
+    {
+        Handshake,
+        ExitedEarly,
+        TimedOut,
+        LaunchFailed
+    }
+
+    public sealed record InstallLaunchResult(
+        InstallLaunchOutcome Outcome,
+        int? ExitCode,
+        UpdateFailure? Failure,
+        string? EventName,
+        int InstallerProcessId);
+
+    /// <summary>
+    /// Stops MigaClient/WinDivert, writes the marker, starts msiexec as one quoted
+    /// argument line and waits for the CA handshake. The GUI closes only after the
+    /// handshake, so an early 1618/1602/1603 keeps the user in the app.
+    /// </summary>
+    public sealed class UpdateInstaller
+    {
+        private readonly UpdateOptions options;
+        private readonly UpdatePreflight preflight;
+
+        public UpdateInstaller(UpdateOptions options, UpdatePreflight preflight)
+        {
+            this.options = options;
+            this.preflight = preflight;
+        }
+
+        public TunnelServices StopTunnel()
+        {
+            var previous = preflight.ReadTunnelServices();
+            StopService(options.ServiceName, allowMissing: true);
+            StopService(options.DriverServiceName, allowMissing: true);
+            return previous;
+        }
+
+        public void RestoreTunnel(TunnelServices previous)
+        {
+            if (previous.ClientRunning) StartService(options.ServiceName);
+            else if (previous.DriverRunning) StartService(options.DriverServiceName);
+        }
+
+        private void StopService(string name, bool allowMissing)
+        {
+            try
+            {
+                using var controller = new ServiceController(name);
+                if (controller.Status is ServiceControllerStatus.Stopped or ServiceControllerStatus.StopPending)
+                {
+                    if (controller.Status == ServiceControllerStatus.StopPending)
+                        controller.WaitForStatus(ServiceControllerStatus.Stopped, options.ServiceStopTimeout);
+                    UpdateLog.Info($"service {name} already stopped");
+                    return;
+                }
+                if (controller.Status != ServiceControllerStatus.Running) return;
+                UpdateLog.Info($"stopping service {name}");
+                controller.Stop();
+                controller.WaitForStatus(ServiceControllerStatus.Stopped, options.ServiceStopTimeout);
+                UpdateLog.Info($"service {name} stopped");
+            }
+            catch (InvalidOperationException error)
+            {
+                if (allowMissing) { UpdateLog.Warn($"service {name} is not installed: {error.Message}"); return; }
+                throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name}: {error.Message}", error);
+            }
+            catch (System.ComponentModel.Win32Exception error)
+            {
+                if (allowMissing) { UpdateLog.Warn($"service {name} open failed: {error.Message}"); return; }
+                throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name}: {error.Message}", error);
+            }
+            catch (System.TimeoutException error)
+            {
+                throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name} timed out", error);
+            }
+        }
+
+        private void StartService(string name)
+        {
+            try
+            {
+                using var controller = new ServiceController(name);
+                if (controller.Status == ServiceControllerStatus.Running) return;
+                UpdateLog.Info($"starting service {name}");
+                controller.Start();
+                controller.WaitForStatus(ServiceControllerStatus.Running, options.ServiceStopTimeout);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or System.TimeoutException)
+            {
+                UpdateLog.Warn($"service {name} start failed: {error.Message}");
+            }
+        }
+
+        public static string BuildArguments(string packagePath, string? logPath, bool patch, string eventName,
+            int waitPid, long waitStartFileTime, string relaunchPath)
+        {
+            var switchName = patch ? "/p" : "/i";
+            var arguments =
+                $"{switchName} \"{packagePath}\" /qb /norestart";
+            if (!string.IsNullOrEmpty(logPath)) arguments += $" /l*v \"{logPath}\"";
+            arguments +=
+                $" MIGA_WAIT_EVENT=\"{eventName}\"" +
+                $" MIGA_WAIT_PID={waitPid}" +
+                $" MIGA_WAIT_START={waitStartFileTime}" +
+                " MIGA_RELAUNCH=1" +
+                $" MIGA_RELAUNCH_PATH=\"{relaunchPath}\"";
+            return arguments;
+        }
+
+        public InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
+            InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive)
+        {
+            UpdateLog.Info($"install start kind={package.Kind} target={candidate.Windows.ProductVersion} " +
+                           $"installed={installed.ReleaseVersion}");
+            var eventName = $"Global\\MIGAUpdate-{Environment.ProcessId}-{Guid.NewGuid():N}";
+            EventWaitHandle? handshake = null;
+            try
+            {
+                handshake = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+            {
+                return Fail("UPD_LAUNCH", UpdateTexts.InstallFailed(),
+                    "cannot create the Global handshake event: " + error.Message, null, eventName);
+            }
+
+            var logDirectory = options.UpdatesRoot;
+            Directory.CreateDirectory(logDirectory);
+            var logPath = Path.Combine(logDirectory, $"install-{Sanitize(candidate.Windows.ProductVersion)}.log");
+            var relaunchPath = Path.Combine(options.InstallDirectory, options.ExecutableName);
+            var marker = new UpdateMarker
+            {
+                Stage = "launched",
+                From = installed.ReleaseVersion,
+                To = candidate.Windows.ProductVersion,
+                Package = package.Path,
+                PackageSha256 = package.Sha256,
+                AppSha256 = candidate.Windows.AppSha256,
+                ServiceSha256 = candidate.Windows.ServiceSha256,
+                WindivertSha256 = candidate.Windows.WindivertSha256,
+                WasServiceRunning = wasServiceRunning,
+                WasTunnelActive = wasTunnelActive,
+                Event = eventName,
+                Pid = Environment.ProcessId,
+                StartedAt = DateTimeOffset.UtcNow
+            };
+            UpdateMarkerStore.Write(options, marker);
+
+            long waitStart;
+            try { waitStart = Process.GetCurrentProcess().StartTime.ToUniversalTime().ToFileTimeUtc(); }
+            catch { waitStart = 0; }
+            var arguments = BuildArguments(package.Path, logPath, package.Kind == "msp", eventName,
+                Environment.ProcessId, waitStart, relaunchPath);
+            UpdateLog.Info("msiexec " + arguments);
+
+            Process process;
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe"),
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = options.InstallDirectory
+                };
+                process = Process.Start(startInfo) ??
+                    throw new InvalidOperationException("Process.Start returned null");
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+            {
+                UpdateMarkerStore.Delete(options);
+                handshake.Dispose();
+                return Fail("UPD_LAUNCH", UpdateTexts.InstallFailed(),
+                    "cannot start msiexec: " + error.Message, null, eventName);
+            }
+
+            try
+            {
+                var deadline = DateTime.UtcNow + options.HandshakeTimeout;
+                while (DateTime.UtcNow < deadline)
+                {
+                    if (handshake.WaitOne(100))
+                    {
+                        UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
+                        return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
+                    }
+                    if (process.HasExited) break;
+                }
+                if (process.HasExited)
+                {
+                    process.WaitForExit(5000);
+                    var code = SafeExitCode(process);
+                    UpdateLog.Warn($"msiexec exited before the handshake with {code}");
+                    UpdateMarkerStore.WriteResult(options, marker, "install-exited-early", $"exit_code={code}");
+                    UpdateMarkerStore.Delete(options);
+                    handshake.Dispose();
+                    var failure = ClassifyExitCode(code ?? -1, installed.ReleaseVersion);
+                    return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code, failure, eventName, process.Id);
+                }
+                UpdateLog.Warn($"no CA handshake within {options.HandshakeTimeout.TotalSeconds:0} s; terminating msiexec");
+                TryKill(process);
+                UpdateMarkerStore.WriteResult(options, marker, "handshake-timeout", null);
+                UpdateMarkerStore.Delete(options);
+                handshake.Dispose();
+                return new InstallLaunchResult(InstallLaunchOutcome.TimedOut, null,
+                    new UpdateFailure("UPD_INSTALL_BUSY", UpdateTexts.Busy, "no CA handshake in time"), eventName, process.Id);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                TryKill(process);
+                UpdateMarkerStore.Delete(options);
+                handshake.Dispose();
+                return Fail("UPD_LAUNCH", UpdateTexts.InstallFailed(),
+                    "installer wait failed: " + error.Message, null, eventName);
+            }
+            finally
+            {
+                if (process.HasExited) process.Dispose();
+            }
+        }
+
+        public static UpdateFailure ClassifyExitCode(int code, string? fromVersion) => code switch
+        {
+            0 => new UpdateFailure("UPD_INSTALL_NO_HANDSHAKE", UpdateTexts.InstallFailed(),
+                "installer completed without the CA handshake"),
+            1602 => new UpdateFailure("UPD_INSTALL_CANCELLED", UpdateTexts.Cancelled(fromVersion),
+                "installer was cancelled (1602)"),
+            1603 => new UpdateFailure("UPD_INSTALL_FAILED", UpdateTexts.InstallFailed(),
+                "installer failed (1603)"),
+            1618 => new UpdateFailure("UPD_INSTALL_BUSY", UpdateTexts.Busy,
+                "another installation is running (1618)"),
+            1622 => new UpdateFailure("UPD_INSTALL_POLICY", UpdateTexts.InstallFailed(),
+                "installer could not open the log (1622)"),
+            1625 => new UpdateFailure("UPD_INSTALL_POLICY", UpdateTexts.InstallFailed(),
+                "installation is blocked by policy (1625)"),
+            1635 => new UpdateFailure("UPD_INSTALL_FAILED", UpdateTexts.InstallFailed(),
+                "patch package could not be opened (1635)"),
+            1638 => new UpdateFailure("UPD_MSP_NOT_APPLICABLE", UpdateTexts.InstallFailed(),
+                "another version is already installed (1638)"),
+            1642 => new UpdateFailure("UPD_MSP_NOT_APPLICABLE", UpdateTexts.InstallFailed(),
+                "patch is not applicable (1642)"),
+            3010 => new UpdateFailure("UPD_INSTALL_REBOOT_REQUIRED", UpdateTexts.RebootRequired,
+                "installer completed with a pending reboot but without the handshake (3010)"),
+            _ => new UpdateFailure("UPD_INSTALL_FAILED", UpdateTexts.InstallFailed(), $"installer exit code {code}")
+        };
+
+        private InstallLaunchResult Fail(string code, string text, string detail, int? exitCode, string eventName) =>
+            new(InstallLaunchOutcome.LaunchFailed, exitCode,
+                new UpdateFailure(code, text, detail), eventName, 0);
+
+        private static int? SafeExitCode(Process process)
+        {
+            try { return process.ExitCode; }
+            catch { return null; }
+        }
+
+        private static void TryKill(Process process)
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: false);
+                process.WaitForExit(5000);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                UpdateLog.Warn("msiexec termination failed: " + error.Message);
+            }
+        }
+
+        private static string Sanitize(string value)
+        {
+            foreach (var character in Path.GetInvalidFileNameChars()) value = value.Replace(character, '_');
+            return value;
+        }
+    }
+}

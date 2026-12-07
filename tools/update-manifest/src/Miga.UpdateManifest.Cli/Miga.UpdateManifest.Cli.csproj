@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Miga.UpdateManifest.Cli</RootNamespace>
+    <AssemblyName>miga-update</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Miga.UpdateManifest\Miga.UpdateManifest.csproj" />
+  </ItemGroup>
+</Project>

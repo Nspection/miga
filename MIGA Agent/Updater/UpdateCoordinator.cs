@@ -1,0 +1,189 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
+using Miga.UpdateManifest;
+
+namespace MIGA_Agent.Updater
+{
+    public enum UpdateCheckStatus
+    {
+        UpdateAvailable,
+        UpToDate,
+        Failed
+    }
+
+    public sealed record UpdateCheckResult(
+        UpdateCheckStatus Status,
+        InstalledProduct Installed,
+        UpdateCandidate? Candidate,
+        UpdateFailure? Failure);
+
+    public sealed record BackupResult(string Directory, IReadOnlyList<string> Files);
+
+    /// <summary>
+    /// Orchestrates check → verify → state → download → identity → preflight → backup →
+    /// service stop → msiexec handshake. UI-agnostic; every failure is fail-closed.
+    /// </summary>
+    public sealed class UpdateCoordinator
+    {
+        private readonly ManifestFetcher fetcher;
+        private readonly PackageDownloader downloader;
+
+        public UpdateCoordinator(UpdateOptions options, IUpdateStateStore? store = null, HttpMessageHandler? handler = null)
+        {
+            Options = options;
+            Store = store ?? new FileUpdateStateStore(options);
+            Verifier = new UpdateVerifier(options, Store);
+            Preflight = new UpdatePreflight(options);
+            Installer = new UpdateInstaller(options, Preflight);
+            fetcher = new ManifestFetcher(options, UpdateHttp.CreateClient(options, handler));
+            downloader = new PackageDownloader(options, UpdateHttp.CreateClient(options, handler));
+            UpdateLog.Configure(options.LogPath);
+            UpdateLog.Info($"updater started channel={options.Channel} install_dir={options.InstallDirectory}");
+        }
+
+        public UpdateOptions Options { get; }
+
+        public IUpdateStateStore Store { get; }
+
+        public UpdateVerifier Verifier { get; }
+
+        public UpdatePreflight Preflight { get; }
+
+        public UpdateInstaller Installer { get; }
+
+        public InstalledProduct Installed => InstalledRelease.Read(Options);
+
+        public async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
+        {
+            var installed = Installed;
+            try
+            {
+                var manifest = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
+                var candidate = Verifier.Verify(manifest, installed);
+                UpdateLog.Info($"manifest verified sequence={candidate.Payload.Sequence} key={candidate.SigningKeyId} " +
+                               $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind}");
+                return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
+            }
+            catch (UpdateFailure failure) when (failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
+            {
+                // F-05: "manifest is not newer" and "no package for this platform" are
+                // normal no-update outcomes, not errors. The UI must show UpToDate.
+                UpdateLog.Info($"no update {failure.WireCode}: {failure.Message}");
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
+            }
+            catch (UpdateFailure failure)
+            {
+                UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
+                return new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, failure);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                UpdateLog.Error("check failed", error);
+                return new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
+                    new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error));
+            }
+        }
+
+        public Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
+            CancellationToken cancellationToken) =>
+            downloader.DownloadAsync(candidate, progress, cancellationToken);
+
+        /// <summary>Final integrity and package identity check immediately before installation.</summary>
+        public void VerifyDownloadedPackage(UpdateCandidate candidate, DownloadedPackage package)
+        {
+            Verifier.VerifyDownloadedArtifact(candidate, package.Path);
+            if (package.Kind == "msi")
+            {
+                var identity = MsiIdentity.Read(package.Path);
+                MsiIdentity.Validate(identity, candidate, Installed, Options);
+                UpdateLog.Info($"MSI identity ok ProductVersion={identity.ProductVersion} " +
+                               $"ProductCode={identity.ProductCode} UpgradeCode={identity.UpgradeCode}");
+            }
+            // F-04: accept the sequence only after the artifact and its identity are verified.
+            // A failed download/hash must remain retryable with the same manifest.
+            Verifier.Record(candidate);
+        }
+
+        public BackupResult BackupConfiguration(string? fromVersion, string? toVersion)
+        {
+            var name = $"{Safe(fromVersion ?? "unknown")}-{Safe(toVersion ?? "unknown")}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}";
+            var directory = Path.Combine(Options.BackupRoot, name);
+            Directory.CreateDirectory(directory);
+            HardenDirectory(directory);
+            var copied = new List<string>();
+            foreach (var file in new[] { "config.json", "config.applied.sha256" })
+            {
+                var source = Path.Combine(Options.InstallDirectory, file);
+                if (!File.Exists(source)) continue;
+                var target = Path.Combine(directory, file);
+                File.Copy(source, target, overwrite: true);
+                copied.Add(target);
+                UpdateLog.Info($"backup {source} -> {target}");
+            }
+            PruneBackups();
+            return new BackupResult(directory, copied);
+        }
+
+        private void PruneBackups()
+        {
+            try
+            {
+                if (!Directory.Exists(Options.BackupRoot)) return;
+                foreach (var directory in Directory.GetDirectories(Options.BackupRoot))
+                {
+                    if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory) > TimeSpan.FromDays(7))
+                        Directory.Delete(directory, recursive: true);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                UpdateLog.Warn("backup prune failed: " + error.Message);
+            }
+        }
+
+        internal static void HardenDirectory(string path)
+        {
+            try
+            {
+                var info = new DirectoryInfo(path);
+                var security = info.GetAccessControl();
+                var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+                security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                info.SetAccessControl(security);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or InvalidOperationException or PrivilegeNotHeldException)
+            {
+                UpdateLog.Warn("backup ACL hardening failed: " + error.Message);
+            }
+        }
+
+        private static string Safe(string value)
+        {
+            foreach (var character in Path.GetInvalidFileNameChars()) value = value.Replace(character, '_');
+            return value;
+        }
+
+        public void Dispose()
+        {
+            fetcher.Dispose();
+            downloader.Dispose();
+        }
+    }
+}

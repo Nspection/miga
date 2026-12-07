@@ -1,0 +1,276 @@
+package org.miga.android.update
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.Assert.assertThrows
+
+class UpdateVerifierTest {
+    private val now = UpdateFixture.NOW
+
+    private fun expect(code: String, block: () -> Unit) {
+        val error = assertThrows(UpdateException::class.java) { block() }
+        assertEquals(code, error.code)
+    }
+
+    @Test
+    fun acceptsValidManifest() {
+        val fixture = ManifestFixture()
+        val result = verifierForTests().verify(fixture.build(), UpdateFixture.installed(), lastSequence = 1, nowSeconds = now)
+        assertEquals(25, result.release.versionCode)
+        assertEquals("1.3.19-qa", result.release.versionName)
+        assertEquals(UpdateFixture.SIGNER, result.release.signerSha256)
+        assertEquals(2, result.payload.sequence)
+        assertEquals(UpdateFixture.KEY_ID, result.payload.keyId)
+        assertEquals(64, result.manifestSha256.length)
+    }
+
+    @Test
+    fun rejectsUnknownKey() {
+        val fixture = ManifestFixture(keyId = "miga-unknown-key")
+        expect(UpdateCodes.KEY_UNKNOWN) {
+            verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 1, now)
+        }
+    }
+
+    @Test
+    fun rejectsTamperedPayload() {
+        val fixture = ManifestFixture()
+        val original = fixture.payloadBytes()
+        val envelope = fixture.envelope(original)
+        val tampered = String(original, Charsets.UTF_8).replace("\"version_code\":25", "\"version_code\":26")
+        val replaced = String(envelope, Charsets.UTF_8).replace(
+            UpdateFixture.base64(original),
+            UpdateFixture.base64(tampered.toByteArray()),
+        )
+        expect(UpdateCodes.SIG_INVALID) {
+            verifierForTests().verify(replaced.toByteArray(), UpdateFixture.installed(), 1, now)
+        }
+    }
+
+    @Test
+    fun rejectsSignatureFromAnotherKey() {
+        val fixture = ManifestFixture()
+        val envelope = fixture.envelope(fixture.payloadBytes(), UpdateFixture.rotationKeyPair, UpdateFixture.KEY_ID)
+        expect(UpdateCodes.SIG_INVALID) { verifierForTests().verify(envelope, UpdateFixture.installed(), 1, now) }
+    }
+
+    @Test
+    fun rejectsP1363Signature() {
+        val fixture = ManifestFixture()
+        val raw = ByteArray(64) { it.toByte() }
+        val envelope = fixture.envelopeOf(
+            fixture.payloadBytes(),
+            listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, raw)),
+        )
+        expect(UpdateCodes.SIG_INVALID) { verifierForTests().verify(envelope, UpdateFixture.installed(), 1, now) }
+    }
+
+    @Test
+    fun rejectsNonCanonicalPayloadEvenWhenSigned() {
+        val fixture = ManifestFixture()
+        val canonical = String(fixture.payloadBytes(), Charsets.UTF_8)
+        val pretty = canonical.replace(",", ", ").replace(":{", ": {")
+        val signature = UpdateFixture.sign(pretty.toByteArray())
+        val envelope = fixture.envelopeOf(
+            pretty.toByteArray(),
+            listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)),
+        )
+        expect(UpdateCodes.CANONICAL) { verifierForTests().verify(envelope, UpdateFixture.installed(), 1, now) }
+    }
+
+    @Test
+    fun rejectsDuplicateJsonKey() {
+        val fixture = ManifestFixture()
+        val canonical = String(fixture.payloadBytes(), Charsets.UTF_8)
+        val duplicated = canonical.replace("\"schema\":1", "\"schema\":1,\"schema\":1")
+        val signature = UpdateFixture.sign(duplicated.toByteArray())
+        val envelope = fixture.envelopeOf(
+            duplicated.toByteArray(),
+            listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)),
+        )
+        expect(UpdateCodes.SCHEMA) { verifierForTests().verify(envelope, UpdateFixture.installed(), 1, now) }
+    }
+
+    @Test
+    fun rejectsUnsupportedEnvelopeSchema() {
+        val fixture = ManifestFixture()
+        val text = String(fixture.build(), Charsets.UTF_8).replace("\"schema\":1", "\"schema\":2")
+        expect(UpdateCodes.ENVELOPE) {
+            verifierForTests().verify(text.toByteArray(), UpdateFixture.installed(), 1, now)
+        }
+    }
+
+    @Test
+    fun rejectsOversizedEnvelope() {
+        val huge = ByteArray(UpdateManifestParser.MAX_ENVELOPE_BYTES + 1) { 'x'.code.toByte() }
+        expect(UpdateCodes.ENVELOPE) { verifierForTests().verify(huge, UpdateFixture.installed(), 1, now) }
+    }
+
+    @Test
+    fun rejectsWhitespaceInsideBase64() {
+        val fixture = ManifestFixture()
+        val payload = UpdateFixture.base64(fixture.payloadBytes())
+        val broken = payload.substring(0, 8) + " " + payload.substring(8)
+        val signature = UpdateFixture.sign(fixture.payloadBytes())
+        val text = "{\"payload\":\"$broken\",\"schema\":1,\"signatures\":[{\"alg\":\"ES256-DER\"," +
+            "\"key_id\":\"${UpdateFixture.KEY_ID}\",\"sig\":\"${UpdateFixture.base64(signature)}\"}]}"
+        expect(UpdateCodes.BASE64) {
+            verifierForTests().verify(text.toByteArray(), UpdateFixture.installed(), 1, now)
+        }
+    }
+
+    @Test
+    fun rejectsReplayOfOldSequence() {
+        expect(UpdateCodes.SEQUENCE) {
+            verifierForTests().verify(ManifestFixture(sequence = 2).build(), UpdateFixture.installed(), 2, now)
+        }
+    }
+
+    @Test
+    fun rejectsExpiredManifest() {
+        val fixture = ManifestFixture(notBefore = now - 90_000, notAfter = now - 3_600, generatedAt = now - 90_000)
+        expect(UpdateCodes.EXPIRED) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsNotYetValidManifest() {
+        val fixture = ManifestFixture(notBefore = now + 3_600, notAfter = now + 90_000, generatedAt = now + 3_600)
+        expect(UpdateCodes.NOT_YET) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsManifestGeneratedInTheFuture() {
+        val fixture = ManifestFixture(generatedAt = now + 7_200, notBefore = now, notAfter = now + 86_400)
+        expect(UpdateCodes.NOT_YET) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsWrongChannel() {
+        expect(UpdateCodes.CHANNEL) {
+            verifierForTests().verify(ManifestFixture(channel = "stable").build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsUnknownPayloadField() {
+        val fixture = ManifestFixture(extraFields = mapOf("injected" to JString("x")))
+        expect(UpdateCodes.SCHEMA) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsForeignProduct() {
+        expect(UpdateCodes.SCHEMA) {
+            verifierForTests().verify(ManifestFixture(product = "other").build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsDowngrade() {
+        expect(UpdateCodes.DOWNGRADE) {
+            verifierForTests().verify(ManifestFixture(versionCode = 24).build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsVersionBelowMinSupported() {
+        val fixture = ManifestFixture(minSupportedCode = 30)
+        expect(UpdateCodes.APPLICABILITY) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsTooHighMinSdk() {
+        expect(UpdateCodes.APPLICABILITY) {
+            verifierForTests().verify(ManifestFixture(minSdk = 35).build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsForeignSigner() {
+        val fixture = ManifestFixture(signerSha256 = UpdateFixture.OTHER_SIGNER)
+        expect(UpdateCodes.APK_SIGNER) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun reportsNoAndroidUpdate() {
+        expect(UpdateCodes.PLATFORM) {
+            verifierForTests().verify(ManifestFixture(includeAndroid = false).build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsRevokedManifest() {
+        expect(UpdateCodes.REVOKED) {
+            verifierForTests().verify(ManifestFixture(revoked = true).build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsInstalledRevokedRelease() {
+        val fixture = ManifestFixture(revokedReleases = listOf("24"))
+        expect(UpdateCodes.REVOKED) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsRevokedSigningKey() {
+        expect(UpdateCodes.KEY_REVOKED) {
+            verifierForTests().verify(ManifestFixture(revokedKeys = listOf(UpdateFixture.KEY_ID)).build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun acceptsDualSignatureForRotation() {
+        val fixture = ManifestFixture()
+        val payload = fixture.payloadBytes()
+        val envelope = fixture.envelopeOf(
+            payload,
+            listOf(
+                Triple("ES256-DER", UpdateFixture.KEY_ID, UpdateFixture.sign(payload)),
+                Triple("ES256-DER", UpdateFixture.ROTATION_KEY_ID, UpdateFixture.sign(payload, UpdateFixture.rotationKeyPair)),
+            ),
+        )
+        val result = verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now)
+        assertEquals(25, result.release.versionCode)
+    }
+
+    @Test
+    fun rejectsPlainHttpArtifactUrl() {
+        val payload = ManifestFixture(url = "http://45.90.16.221/update/qa/MIGA.apk").payloadBytes()
+        val signature = UpdateFixture.sign(payload)
+        val envelope = ManifestFixture().envelopeOf(payload, listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)))
+        expect(UpdateCodes.URL) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsArtifactFromForeignHost() {
+        val payload = ManifestFixture(url = "https://evil.example/MIGA.apk").payloadBytes()
+        val signature = UpdateFixture.sign(payload)
+        val envelope = ManifestFixture().envelopeOf(payload, listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)))
+        expect(UpdateCodes.URL) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsNonIntegerNumber() {
+        val fixture = ManifestFixture()
+        val payload = String(fixture.payloadBytes(), Charsets.UTF_8)
+            .replace("\"sequence\":2", "\"sequence\":2.5")
+        val signature = UpdateFixture.sign(payload.toByteArray())
+        val envelope = fixture.envelopeOf(payload.toByteArray(), listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)))
+        expect(UpdateCodes.SCHEMA) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun rejectsNullField() {
+        val fixture = ManifestFixture()
+        val payload = String(fixture.payloadBytes(), Charsets.UTF_8).replace("\"revoked\":false", "\"revoked\":null")
+        val signature = UpdateFixture.sign(payload.toByteArray())
+        val envelope = fixture.envelopeOf(payload.toByteArray(), listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)))
+        expect(UpdateCodes.SCHEMA) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
+    }
+
+    @Test
+    fun acceptsManifestWithLongerValidityWindow() {
+        val fixture = ManifestFixture(notBefore = now - 86_400, notAfter = now + 30 * 86_400L, generatedAt = now - 3_600)
+        val result = verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now)
+        assertEquals(2, result.payload.sequence)
+    }
+}

@@ -49,6 +49,9 @@
   </ItemGroup>
   
   <ItemGroup>
+    <!-- Shared canonical-JSON/envelope/ECDSA primitives: the signing tool and the
+         client must use the same implementation (ARCH-A-SECURITY §3). -->
+    <ProjectReference Include="..\tools\update-manifest\src\Miga.UpdateManifest\Miga.UpdateManifest.csproj" />
     <ProjectReference Include="..\miga_diagnostics\miga_diagnostics.csproj" ReferenceOutputAssembly="false" Private="false">
       <GlobalPropertiesToRemove Condition="'$(SelfContained)' == 'false'">PublishSingleFile</GlobalPropertiesToRemove>
     </ProjectReference>

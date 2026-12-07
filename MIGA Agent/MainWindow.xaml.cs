@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 using MIGA_Agent.Views.Dialogs;
 
 namespace MIGA_Agent.Views
@@ -28,15 +29,17 @@ namespace MIGA_Agent.Views
         private readonly System.Windows.Threading.DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromSeconds(3) };
         private readonly NotificationCenter _notificationCenter;
         private readonly IDialogService _dialogService;
+        private readonly UpdateCoordinator _updateCoordinator;
 
         private readonly AdminConfigService? _adminConfig;
 
         public MainWindow(MainViewModel viewModel, NotificationCenter notificationCenter, IDialogService dialogService,
-            AdminConfigService? adminConfig = null)
+            UpdateCoordinator updateCoordinator, AdminConfigService? adminConfig = null)
         {
             InitializeComponent();
             _notificationCenter = notificationCenter;
             _dialogService = dialogService;
+            _updateCoordinator = updateCoordinator;
             RoutesPanel.Dialogs = dialogService;
             ListsPanel.Dialogs = dialogService;
             ListsPanel.AddServerRequested += () =>
@@ -63,6 +66,7 @@ namespace MIGA_Agent.Views
             };
             Loaded += (_, _) => { UpdateListsModeUi(); UpdateListsTunnel(); };
             _adminConfig = adminConfig;
+            UpdatesEntryDetail.Text = UpdateTexts.CardDetail(updateCoordinator.Installed.ReleaseVersion);
             NotificationList.ItemsSource = notificationCenter.Items;
             DataContext = viewModel;
             viewModel.PropertyChanged += (_, e) =>

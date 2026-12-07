@@ -53,6 +53,12 @@ class MainActivity : ComponentActivity() {
         externalFile.value = uri?.takeIf { it.scheme == "content" }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Returns from the "install unknown apps" settings screen: continue with the verified file.
+        model.update.onResumed()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

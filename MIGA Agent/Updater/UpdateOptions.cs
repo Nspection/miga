@@ -1,0 +1,111 @@
+using System;
+using System.IO;
+using System.Text;
+using Miga.UpdateManifest;
+
+namespace MIGA_Agent.Updater
+{
+    /// <summary>
+    /// Client update configuration. Defaults are the Stage 1 production values;
+    /// tests override roots/URLs and inject an HTTP handler.
+    /// </summary>
+    public sealed class UpdateOptions
+    {
+        public const string BuildChannel = "qa";
+        public const string DefaultManifestUrl = "https://45.90.16.221/update/qa/manifest.json";
+        public const string MigaUpgradeCode = "{2654C1FC-1389-4A26-8E91-7BC1FEF638DC}";
+        public const string MigaProductName = "M.I.G.A.";
+        public const int MigaProductLanguage = 1049;
+
+        public string Channel { get; init; } = BuildChannel;
+
+        public Uri ManifestUri { get; init; } = new(DefaultManifestUrl);
+
+        public string[] AllowedHosts { get; init; } = { "45.90.16.221" };
+
+        public string UpdatesRoot { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "updates");
+
+        public string BackupRoot { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "backup");
+
+        public string InstallDirectory { get; init; } =
+            (AppContext.BaseDirectory ?? "").TrimEnd(Path.DirectorySeparatorChar);
+
+        public string ExecutableName { get; init; } = "MIGA.exe";
+
+        public string ServiceExecutableName { get; init; } = "miga_client.exe";
+
+        public string DriverFileName { get; init; } = "WinDivert64.sys";
+
+        public string ServiceName { get; init; } = "MigaClient";
+
+        public string DriverServiceName { get; init; } = "WinDivert";
+
+        public TimeSpan FetchTimeout { get; init; } = TimeSpan.FromSeconds(20);
+
+        public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+        public TimeSpan ServiceStopTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+        public long MaxManifestBytes { get; init; } = 96 * 1024;
+
+        public long MaxPackageBytes { get; init; } = 250L * 1024 * 1024;
+
+        /// <summary>Only enabled for local test servers; production verifies TLS on 443.</summary>
+        public bool AllowNonStandardHttpsPort { get; init; }
+
+        /// <summary>Embedded trust store. Replace the development keys before a release build.</summary>
+        public string TrustKeyringJson { get; init; } = UpdateTrust.DefaultKeyringJson;
+
+        /// <summary>Test seam: pretend this release version is installed.</summary>
+        public string? InstalledVersionOverride { get; init; }
+
+        /// <summary>Test seam: override the pending-reboot probe.</summary>
+        public bool? PendingRebootOverride { get; init; }
+
+        /// <summary>MSP is a pilot: disabled by default, full MSI is the supported path.</summary>
+        public bool UseMsp { get; init; }
+
+        /// <summary>Optional log path; defaults to %ProgramData%\MIGA\updates\updater.log.</summary>
+        public string Name { get; init; } = "MIGA updater";
+
+        public static UpdateOptions CreateDefault() => new();
+
+        public string LogPath => Path.Combine(UpdatesRoot, "updater.log");
+
+        internal static byte[] KeyringBytes(UpdateOptions options) => Encoding.UTF8.GetBytes(options.TrustKeyringJson);
+    }
+
+    /// <summary>
+    /// Development ECDSA P-256 trust anchors. Private keys live outside git
+    /// (Build/update-dev-keys) and are never shipped. A production build must
+    /// provision the offline keys from ARCH-A-SECURITY §5 and replace this JSON.
+    /// </summary>
+    public static class UpdateTrust
+    {
+        public const string DefaultKeyringJson = """
+        {
+          "schema": 1,
+          "keys": [
+            {
+              "key_id": "miga-upd-2026a",
+              "alg": "ES256-DER",
+              "public_key_spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoY/KEGh9oFtBQGJjbDXGBnKICu/r9Cd6SrDiI6KJ2esSXHjC7wA0pKhHjGATGY/dnPoXWB2QT2UEOoDB4UK/Tg==",
+              "spki_sha256": "c2f6bad3bc70de167766c05e68bb50a8b626069e9b06bf782e6e259776b7357a",
+              "valid_from": "2026-01-01T00:00:00Z",
+              "valid_to": "2031-01-01T00:00:00Z"
+            },
+            {
+              "key_id": "miga-upd-2026b",
+              "alg": "ES256-DER",
+              "public_key_spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAESr7dFyx5JVbsK9eVpHU4scB9MR4JkfV3m0Tz5F7Vg5tZFz7affHSnv9xcTUGgF08AXgLNJT0ZlIWB5KKNNJmPw==",
+              "spki_sha256": "251c8989b20daf4b2abd1ab80fb731b6de72818232b31c23510facad0366374b",
+              "valid_from": "2026-01-01T00:00:00Z",
+              "valid_to": "2031-01-01T00:00:00Z"
+            }
+          ]
+        }
+        """;
+    }
+}

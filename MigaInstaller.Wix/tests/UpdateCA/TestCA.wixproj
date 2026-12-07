@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="WixToolset.Sdk/7.0.0">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputName>MIGA-UpdateCA-Test</OutputName>
+    <FakeMigaExe Condition="'$(FakeMigaExe)' == ''">$(MSBuildThisFileDirectory)..\..\..\Build\UpdateCAFake\bin\x64\Release\MIGA.exe</FakeMigaExe>
+    <UpdateCADll Condition="'$(UpdateCADll)' == ''">$(MSBuildThisFileDirectory)..\..\..\Build\UpdateCA\bin\x64\Release\UpdateCA.dll</UpdateCADll>
+    <DefineConstants>$(DefineConstants);FakeMigaExe=$(FakeMigaExe);UpdateCADll=$(UpdateCADll)</DefineConstants>
+  </PropertyGroup>
+  <Target Name="CheckUpdateCATestPayload" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(FakeMigaExe)')" Text="FakeMiga missing. Build FakeMiga.vcxproj first." />
+    <Error Condition="!Exists('$(UpdateCADll)')" Text="UpdateCA.dll missing. Build UpdateCA.vcxproj first." />
+  </Target>
+</Project>

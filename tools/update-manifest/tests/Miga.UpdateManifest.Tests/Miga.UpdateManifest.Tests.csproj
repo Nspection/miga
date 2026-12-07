@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Miga.UpdateManifest.Tests</RootNamespace>
+    <AssemblyName>Miga.UpdateManifest.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Miga.UpdateManifest\Miga.UpdateManifest.csproj" />
+  </ItemGroup>
+</Project>

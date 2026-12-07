@@ -79,3 +79,5 @@ Console.WriteLine("Invitation QR: synthetic miga2 payload generates PNG successf
 await AdminAutosaveTests.RunAsync();
 
 await SplitTests.RunAsync(Wrap(json));
+
+await MIGA_Agent.Tests.UpdaterTests.RunAsync();

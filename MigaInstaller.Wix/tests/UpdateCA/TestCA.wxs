@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per-user test package for UpdateCA: no elevation is needed, so the same DLL and
+     handshake used by Package.wxs can be exercised on a developer machine. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="MIGA UpdateCA Test" Manufacturer="MIGA Test" Version="1.0.0"
+           ProductCode="{7F0A77C2-5B0E-4D3B-8F2E-6A1B9C4D5E60}"
+           UpgradeCode="{A1B2C3D4-1111-4222-8333-944455556666}"
+           Scope="perUser" Language="1049" Codepage="1251">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="MIGA-UpdateCA-Test" />
+    </StandardDirectory>
+    <Feature Id="Main" Title="MIGA UpdateCA Test" Level="1">
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+    <ComponentGroup Id="Payload" Directory="INSTALLFOLDER">
+      <Component Id="FakeMiga" Guid="{B7C1D2E3-2222-4333-8444-955566667777}">
+        <File Id="FakeMigaExe" Source="$(var.FakeMigaExe)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <Binary Id="MigaUpdateCA" SourceFile="$(var.UpdateCADll)" />
+    <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
+    <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
+    <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
+      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
+      <!-- Test-only placement: Windows Installer skips actions after InstallFinalize
+           in a non-elevated per-user install, so the test schedules the same DLL
+           entry point before InstallFinalize. Package.wxs keeps After="InstallFinalize"
+           (Stage 0 S3 proved that placement in an elevated per-machine install). -->
+      <Custom Action="UpdateRelaunch" Before="InstallFinalize" Condition="MIGA_RELAUNCH = 1" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

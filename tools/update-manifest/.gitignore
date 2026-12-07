@@ -1,0 +1,10 @@
+# Private signing material must never be committed.
+.keys/
+keys/
+*.p12
+*.pfx
+*.key
+*.pem
+
+# Local CLI state produced while testing.
+state.json

@@ -10,7 +10,8 @@
     <ClientPublishDir Condition="'$(ClientPublishDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MIGA Agent\publish</ClientPublishDir>
     <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.14</DotNetRuntimeVersion>
     <ServiceStateDll Condition="'$(ServiceStateDll)' == ''">$(MigaOutputRoot)ServiceState\bin\x64\Release\ServiceState.dll</ServiceStateDll>
-    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll)</DefineConstants>
+    <UpdateCADll Condition="'$(UpdateCADll)' == ''">$(MigaOutputRoot)UpdateCA\bin\x64\Release\UpdateCA.dll</UpdateCADll>
+    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll);UpdateCADll=$(UpdateCADll)</DefineConstants>
     <DefineConstants Condition="'$(HasServerAdminPackage)' == 'True'">$(DefineConstants);HasServerAdminPackage=1</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
@@ -24,9 +25,16 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="WixToolset.UI.wixext" Version="7.0.0" />
+    <!-- The CA test package is a separate stand-alone harness; it must not be
+         compiled into the product MSI (it references a test-only FakeMigaExe). -->
+    <Compile Remove="tests\**\*.wxs" />
+    <!-- The pilot MSP project has its own entry section (Patch) and is built by
+         patch\build-pilot-msp.ps1, never as part of the product package. -->
+    <Compile Remove="patch\**\*.wxs" />
   </ItemGroup>
   <Target Name="CheckPayload" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('$(ServiceStateDll)')" Text="Installer service-state helper missing. Run build.ps1." />
+    <Error Condition="!Exists('$(UpdateCADll)')" Text="Installer update custom action missing. Run build.ps1 (or MSBuild UpdateCA.vcxproj)." />
     <Error Condition="!Exists('$(PayloadDir)\miga_client.exe') Or !Exists('$(PayloadDir)\miga_server')" Text="Payload missing. Run build.ps1 in MigaInstaller.Wix first." />
     <Error Condition="!Exists('$(PayloadDir)\Diagnostics\miga_diagnostics.exe') Or Exists('$(PayloadDir)\Diagnostics\miga_diagnostics.dll') Or Exists('$(PayloadDir)\Diagnostics\coreclr.dll')" Text="Diagnostics single-file publication missing. Run build.ps1." />
     <Error Condition="!Exists('$(ClientPublishDir)\MIGA.exe')" Text="MIGA publication missing. Publish the Client before building the installer." />

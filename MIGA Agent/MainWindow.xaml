@@ -518,6 +518,9 @@
                                 <Button Tag="Diagnostics" Click="NavigateSection_Click" Style="{StaticResource ShellChoiceStyle}">
                                     <StackPanel><TextBlock Text="Диагностика" FontWeight="Bold"/><TextBlock Text="Служба, проверка трафика и журнал" Foreground="{StaticResource ShellMuted}"/></StackPanel>
                                 </Button>
+                                <Button x:Name="UpdatesEntryButton" Click="OpenUpdates_Click" Style="{StaticResource ShellChoiceStyle}">
+                                    <StackPanel><TextBlock Text="Версия и обновления" FontWeight="Bold"/><TextBlock x:Name="UpdatesEntryDetail" Text="Проверка и установка" Foreground="{StaticResource ShellMuted}"/></StackPanel>
+                                </Button>
                             </StackPanel>
                         </Border>
                     </StackPanel>

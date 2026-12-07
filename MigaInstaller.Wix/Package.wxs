@@ -10,7 +10,13 @@
     </Upgrade>
     <Launch Condition="NOT WIX_DOWNGRADE_DETECTED" Message="Уже установлена более новая версия M.I.G.A." />
     <Binary Id="MigaServiceState" SourceFile="$(var.ServiceStateDll)" />
+    <Binary Id="MigaUpdateCA" SourceFile="$(var.UpdateCADll)" />
     <CustomAction Id="CaptureMigaServiceState" BinaryRef="MigaServiceState" DllEntry="CaptureServiceState" />
+    <!-- In-app update handshake: signal the GUI, wait for it to exit before
+         InstallValidate, then relaunch it in the interactive session. -->
+    <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
+    <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
+    <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
     <CustomAction Id="RestoreOldMigaService" BinaryRef="MigaServiceState" DllEntry="RestoreServiceState"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopReplacementMigaService" BinaryRef="MigaServiceState" DllEntry="StopReplacementService"
@@ -21,8 +27,15 @@
     <SetProperty Id="REINSTALLMODE" Value="amus" Before="CostFinalize" Sequence="execute"
                  Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
     <InstallExecuteSequence>
+      <!-- App-driven update: tell the old GUI to close and wait for its PID before
+           any file is validated/replaced. Manual installs pass no properties and
+           keep the previous behaviour. -->
+      <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
+      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
       <!-- Restart Manager can stop the old process during InstallValidate. -->
       <Custom Action="CaptureMigaServiceState" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <!-- Bring the new GUI back in the user session after the transaction. -->
+      <Custom Action="UpdateRelaunch" After="InstallFinalize" Condition="MIGA_RELAUNCH = 1" />
       <!-- On rollback, this runs last, after MSI has put the old service and its files back. -->
       <Custom Action="RestoreOldMigaService" After="InstallInitialize" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
       <!-- Flush the replacement files while the shared service is stopped. Old MSI removal

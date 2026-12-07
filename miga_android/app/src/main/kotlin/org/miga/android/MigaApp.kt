@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.miga.android.update.UpdateSection
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -511,6 +512,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                 .onFailure { scope.launch { snack.showSnackbar(githubOpenFailed) } }
                         })
                     }
+                    UpdateSection(
+                        coordinator = model.update,
+                        tunnelActive = tunnelOn(status.phase),
+                        onStartTunnel = onStart,
+                        onStopTunnel = onStop,
+                        onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
+                    )
                 }
                 Page.DIAGNOSTICS -> PageColumn(base) {
                     Header(pageTitle(page), onBack = { pageName = Page.SETTINGS.name })

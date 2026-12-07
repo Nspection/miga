@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "keys": [
+    {
+      "key_id": "stage1-fixture-2026a",
+      "alg": "ES256-DER",
+      "public_key_spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOrAcZFKZycW6UHv1XYGgjqsUkpWWolaUk/FcEGb8jNPi11gcVIN9opA83lATZ/0GCcSOUyn3rwIRg2G9\u002Bgc2aA==",
+      "spki_sha256": "3075272c1b8310bce16e2146bcd060d61dada23410939bf2572e3633650bf592",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_to": "2031-01-01T00:00:00Z"
+    },
+    {
+      "key_id": "stage1-fixture-2026b",
+      "alg": "ES256-DER",
+      "public_key_spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2bHomTLSwSYRkYH\u002Bo7JRSDcMyWEh5Buu5NEerIZdw1gJ\u002BduZUPYeIyAiGn67hy1wtDnwOWrylzBPHXPwMIwGLw==",
+      "spki_sha256": "15036a206cc7b975cfb4709d538cf226512d85d66ef106ea5f6d488b85e86945",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_to": "2031-01-01T00:00:00Z"
+    }
+  ]
+}

@@ -1,0 +1,266 @@
+package org.miga.android.update
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.miga.android.VariantPanel
+import org.miga.android.VariantPrimaryButton
+import org.miga.android.VariantRow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** UI texts from DESIGNER-UX.md §5.2 (A-Txx). Versions and sizes are substituted. */
+internal object UpdateTexts {
+    fun megabytes(bytes: Long): String = "${(bytes + (1 shl 20) - 1) / (1 shl 20)} МБ"
+
+    fun date(epochSeconds: Long): String = try {
+        Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru")))
+    } catch (_: Exception) {
+        ""
+    }
+
+    fun installed(versionName: String): String = "Установлена версия $versionName"
+
+    fun available(release: AndroidRelease): String = "Доступна версия ${release.versionName}"
+
+    fun availableDetail(release: AndroidRelease, releaseDate: Long): String {
+        val date = date(releaseDate)
+        return if (date.isEmpty()) megabytes(release.size) else "${megabytes(release.size)} · $date"
+    }
+
+    fun confirmTitle(release: AndroidRelease): String = "Обновить MIGA до ${release.versionName}?"
+
+    fun updateButton(release: AndroidRelease): String = "Обновить до ${release.versionName}"
+
+    fun progress(downloaded: Long, total: Long): String {
+        val totalMb = (total + (1 shl 20) - 1) / (1 shl 20)
+        val doneMb = downloaded / (1 shl 20)
+        return "Скачиваем $doneMb из $totalMb МБ…"
+    }
+
+    fun error(code: String, release: AndroidRelease?): String = when (code) {
+        UpdateCodes.TLS, UpdateCodes.FETCH -> "Нет подключения к интернету. Проверьте сеть и повторите."
+        UpdateCodes.HASH, UpdateCodes.SIZE, UpdateCodes.ENVELOPE, UpdateCodes.BASE64,
+        UpdateCodes.CANONICAL, UpdateCodes.SIG_INVALID, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SCHEMA,
+        UpdateCodes.SEQUENCE, UpdateCodes.EXPIRED, UpdateCodes.NOT_YET, UpdateCodes.REVOKED,
+        UpdateCodes.KEY_REVOKED, UpdateCodes.CHANNEL, UpdateCodes.STATE ->
+            "Файл обновления повреждён или данные об обновлении устарели. Установка не начата."
+        UpdateCodes.STORAGE -> "Недостаточно места. Нужно ${megabytes(release?.size ?: 0L)} на диске."
+        UpdateCodes.APPLICABILITY, UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM ->
+            "Файл обновления не подходит для этого приложения. Установка не начата."
+        UpdateCodes.APK_IDENTITY -> "Файл обновления не подходит для этого приложения. Установка не начата."
+        UpdateCodes.CANCELLED -> "Установка отменена. MIGA работает в прежней версии."
+        UpdateCodes.INSTALL_BUSY -> "Система заблокировала установку. Проверьте Play Protect и повторите."
+        UpdateCodes.NOT_ALLOWED -> "Установка не началась: MIGA не разрешено устанавливать приложения."
+        UpdateCodes.LOCAL_SOURCE -> "Не удалось прочитать выбранный файл. Повторите выбор."
+        else -> "Установка не завершилась. MIGA осталась прежней версии. Повторите обновление."
+    }
+}
+
+@Composable
+internal fun UpdateSection(
+    coordinator: UpdateCoordinator,
+    tunnelActive: Boolean,
+    onStartTunnel: () -> Unit,
+    onStopTunnel: () -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val state by coordinator.state.collectAsStateWithLifecycle()
+    val currentStart by rememberUpdatedState(onStartTunnel)
+    val currentStop by rememberUpdatedState(onStopTunnel)
+    val currentActive by rememberUpdatedState(tunnelActive)
+    DisposableEffect(Unit) {
+        coordinator.tunnel = object : TunnelControl {
+            override fun isActive(): Boolean = currentActive
+            override fun stop() = currentStop()
+            override fun start() = currentStart()
+        }
+        onDispose { coordinator.tunnel = null }
+    }
+
+    var showConfirm by remember { mutableStateOf(false) }
+    var showPermission by remember { mutableStateOf(false) }
+    var showSigner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.stage) {
+        if (state.stage == UpdateStage.NEEDS_PERMISSION) showPermission = true
+    }
+    LaunchedEffect(state.errorCode, state.stage) {
+        val code = state.errorCode ?: return@LaunchedEffect
+        when (code) {
+            UpdateCodes.APK_SIGNER -> showSigner = true
+            UpdateCodes.PLATFORM -> Unit
+            else -> onMessage(UpdateTexts.error(code, state.release))
+        }
+    }
+
+    val manifestPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) coordinator.selectLocalManifest(uri, uri.lastPathSegment)
+    }
+    val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) coordinator.selectLocalApk(uri, uri.lastPathSegment)
+    }
+
+    VariantPanel {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Обновления", style = MaterialTheme.typography.titleMedium)
+            VariantRow(
+                label = "Проверить обновления",
+                detail = when (state.stage) {
+                    UpdateStage.CHECKING -> "Проверяем обновления…"
+                    else -> if (state.installedVersionName.isEmpty()) null
+                    else UpdateTexts.installed(state.installedVersionName)
+                },
+                enabled = state.stage != UpdateStage.CHECKING && !state.busy,
+                onClick = { coordinator.check() },
+            )
+            if (coordinator.allowLocalSource()) {
+                HorizontalDivider()
+                Text("Стенд: локальные файлы", style = MaterialTheme.typography.labelMedium)
+                VariantRow(
+                    label = "Выбрать манифест из файла",
+                    detail = state.localManifestName ?: "подписанный manifest.json",
+                    onClick = { manifestPicker.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                )
+                VariantRow(
+                    label = "Выбрать APK из файла",
+                    detail = state.localApkName ?: "проверяется SHA-256, версия и подпись",
+                    onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) },
+                )
+            }
+            HorizontalDivider()
+            when (state.stage) {
+                UpdateStage.AVAILABLE -> {
+                    val release = state.release ?: return@Column
+                    Text(UpdateTexts.available(release), style = MaterialTheme.typography.bodyLarge)
+                    Text(UpdateTexts.availableDetail(release, state.releaseDate), style = MaterialTheme.typography.bodyMedium)
+                    if (release.notesRu.isNotBlank()) {
+                        Text(release.notesRu, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (tunnelActive) {
+                        Text("Туннель работает — он отключится во время установки.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    VariantPrimaryButton(UpdateTexts.updateButton(release), onClick = { showConfirm = true })
+                }
+                UpdateStage.DOWNLOADING -> {
+                    Text(UpdateTexts.progress(state.downloaded, state.total), style = MaterialTheme.typography.bodyMedium)
+                    val fraction = if (state.total > 0) state.downloaded.toFloat() / state.total else 0f
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    TextButton(onClick = { coordinator.cancelDownload() }) { Text("Отменить загрузку") }
+                }
+                UpdateStage.VERIFYING -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Проверяем файл…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                UpdateStage.INSTALLING, UpdateStage.WAITING_USER -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Подтвердите установку в системном окне.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                UpdateStage.NEEDS_PERMISSION -> {
+                    Text("Установка не началась: MIGA не разрешено устанавливать приложения. Обновление уже скачано — его можно установить позже.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { coordinator.openInstallPermissionSettings() }) { Text("Открыть настройки") }
+                        TextButton(onClick = { showPermission = false; coordinator.dismiss() }) { Text("Позже") }
+                    }
+                }
+                UpdateStage.SUCCEEDED -> {
+                    Text("MIGA обновлена до ${state.successVersionName.orEmpty()}", style = MaterialTheme.typography.bodyLarge)
+                    if (state.tunnelWasActive) {
+                        Text("Туннель был отключён во время обновления.", style = MaterialTheme.typography.bodySmall)
+                        VariantPrimaryButton("Подключить", onClick = { coordinator.consumeSuccess(); coordinator.tunnel?.start() })
+                    }
+                    TextButton(onClick = { coordinator.consumeSuccess() }) { Text("Закрыть") }
+                }
+                UpdateStage.FAILED -> {
+                    if (state.errorCode == UpdateCodes.PLATFORM) {
+                        Text("Обновлений нет. Установлена последняя версия ${state.installedVersionName}.",
+                            style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { coordinator.retry() }) { Text("Повторить") }
+                        TextButton(onClick = { coordinator.dismiss() }) { Text("Позже") }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    if (showConfirm) {
+        val release = state.release
+        if (release != null) {
+            AlertDialog(
+                onDismissRequest = { showConfirm = false },
+                title = { Text(UpdateTexts.confirmTitle(release)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Файл ${UpdateTexts.megabytes(release.size)}. MIGA закроется на время установки.")
+                        if (tunnelActive) Text("Туннель отключится.")
+                        Text("Настройки, правила и списки сохранятся.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showConfirm = false; coordinator.confirmDownload() }) { Text("Скачать и установить") }
+                },
+                dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("Отмена") } },
+            )
+        }
+    }
+
+    if (showPermission) {
+        AlertDialog(
+            onDismissRequest = { showPermission = false },
+            title = { Text("Нужно разрешение") },
+            text = { Text("Откроется системный экран. Включите «Разрешить установку из этого источника» и вернитесь в MIGA.") },
+            confirmButton = { TextButton(onClick = { showPermission = false; coordinator.openInstallPermissionSettings() }) { Text("Открыть настройки") } },
+            dismissButton = { TextButton(onClick = { showPermission = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (showSigner) {
+        AlertDialog(
+            onDismissRequest = { showSigner = false; coordinator.dismiss() },
+            title = { Text("Другой ключ подписи") },
+            text = {
+                Text("Этот файл подписан другим ключом, поэтому Android не заменит приложение. Чтобы перейти на новую версию, " +
+                    "удалите MIGA и установите её заново — настройки, правила и списки будут потеряны. Профили можно сохранить " +
+                    "в «Обмене», если включён обычный режим; списки не экспортируются.")
+            },
+            confirmButton = { TextButton(onClick = { showSigner = false; coordinator.dismiss() }) { Text("Закрыть") } },
+        )
+    }
+}

@@ -5,6 +5,7 @@ using System.IO;
 using System.Security.Principal;
 using System.Windows;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Views;
 
@@ -54,6 +55,26 @@ namespace MIGA_Agent
             await model.Initialization;
             if (activationStopping.IsCancellationRequested) return;
 
+            // Prove a previous update by version and hashes, then restore the service.
+            try
+            {
+                var report = UpdateRecovery.EvaluateAndApply(Services.GetRequiredService<UpdateCoordinator>().Options);
+                if (report != null)
+                {
+                    var kind = report.Outcome switch
+                    {
+                        PostLaunchOutcome.Failed => NotificationKind.Error,
+                        PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
+                        _ => NotificationKind.Success
+                    };
+                    Services.GetRequiredService<NotificationCenter>().Show(report.Title, report.Message, kind);
+                }
+            }
+            catch (Exception error)
+            {
+                UpdateLog.Error("post-launch update check failed", error);
+            }
+
             async Task OpenInvitationAsync(string invitation)
             {
                 try
@@ -102,6 +123,7 @@ namespace MIGA_Agent
 
                     services.AddSingleton<NotificationCenter>();
                     services.AddSingleton<IDialogService, DialogService>();
+                    services.AddSingleton(_ => new UpdateCoordinator(UpdateOptions.CreateDefault()));
 
                     // Регистрация ViewModel и окон
                     services.AddSingleton<MainViewModel>();

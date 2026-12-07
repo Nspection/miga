@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
+import org.miga.android.update.UpdateCoordinator
 
 class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = SettingsRepository(DataStoreSettings(application), KeystoreSecretStore(application)) {
@@ -25,6 +26,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableMessage = MutableStateFlow("Loading settings")
     val message = mutableMessage.asStateFlow()
     val status = VpnState.status
+    /** Signed-manifest updater shown in the About card. */
+    internal val update = UpdateCoordinator(application, viewModelScope)
     internal val startCoordinator = StartCoordinator()
     internal var queuedRequestId: Long? = null
     internal var preparedSettings: SessionSettings? = null

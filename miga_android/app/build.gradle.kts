@@ -27,10 +27,12 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = 23
-        versionName = "1.3.17"
+        versionCode = 25
+        versionName = "1.3.19"
         testInstrumentationRunner = if (providers.gradleProperty("routingScaleTest").orNull == "true")
             "org.miga.android.RoutingScaleInstrumentation" else "org.miga.android.NativeLoadInstrumentation"
+        buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
+            (providers.gradleProperty("migaUpdateLocalSource").orNull == "true").toString())
     }
     sourceSets.getByName("androidTest").kotlin.directories.add(layout.buildDirectory.dir("generated/directTests").get().asFile.absolutePath)
     adminAssets.orNull?.let {
@@ -40,7 +42,7 @@ android {
         clear()
         add(protocolJniDir.asFile.absolutePath)
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     val releaseSigningConfig = if (releaseSigningEnabled) {
         signingConfigs.create("release") {
             storeFile = file(requireNotNull(releaseStorePath))
