@@ -1,0 +1,17 @@
+﻿{
+    "when":  "2026-12-07T18:45:09.5909166+03:00",
+    "exit":  0,
+    "before":  {
+                   "DisplayVersion":  "1.3.35",
+                   "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+               },
+    "after":  {
+                  "DisplayVersion":  "1.3.35",
+                  "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+              },
+    "service":  {
+                    "Status":  1
+                },
+    "log_exists":  true,
+    "log_size":  317028
+}
