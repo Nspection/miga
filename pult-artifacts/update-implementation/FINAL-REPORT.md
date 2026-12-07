@@ -1,7 +1,8 @@
 # Stage 1 — MIGA update mechanism: curator report
 
 Branch: `update-mechanism-stage1`
-Commit: `4ecfcae` (`stage1: implement signed update mechanism for Windows and Android`)
+Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report),
+`e86220a` (judge verdict/final hashes/HTTPS smoke). Branch is not merged.
 Status: **conditional no-go for merge/release** — P0 fixes are in the branch,
 but the independent reviewer still has 7 P1 findings and the Windows/Android
 runtime matrix is not run. This branch is for Codex independent acceptance,
@@ -164,7 +165,7 @@ decision from this report alone.
 
 ## 9. Codex handoff
 
-- Branch: `update-mechanism-stage1`, commit `4ecfcae`; no merge to `master`.
+- Branch: `update-mechanism-stage1`, commits `4ecfcae..e86220a`; no merge to `master`.
 - Packages/SHA: see §4 and `final-site/SHA256SUMS.txt`.
 - Build commands: `tools/update-manifest/README.md`,
   `tools/update-publish/README.md`, `DEVELOPER-WINDOWS.md`,
