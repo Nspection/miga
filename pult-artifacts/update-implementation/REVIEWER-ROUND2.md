@@ -267,5 +267,104 @@ connectivity`/VPN, UDP-тест после.
 - **public release:** NO-GO при любом FAIL в C-01…C-25, отсутствии релизного MSI (F-29) или
   BLOCKED в C-20/C-25.
 
-**Статус на момент подготовки:** все пункты `PENDING` (финальный коммит не получен). Никаких
-PASS/FAIL в этом файле нет.
+**Статус на момент подготовки:** runtime-пункты `PENDING` (финальные VM/AVD-логи не получены).
+Кодовые статусы — в §10 и §11; §11 уточняет расхождение коммитов.
+
+## 10. Предварительная проверка кода (Windows `46d116a`, Android `aef27c9`)
+
+Статус: **code review выполнен, runtime PENDING** (VM/AVD-логи финальных пакетов ещё не приложены).
+Проверено чтением кода и запуском: tools 46/46; Windows `InvitationTests.exe --updater-only` —
+23/23 (Debug-сборка 17:50, после `46d116a`); Android XML 32 suite / 281 тест / 0 падений /
+82 update (17:40, после `aef27c9`); финальный манифест seq 21 (`722d712e…`) — CLI verify OK
+windows+android. Пакеты MSI/APK от build-engineer ещё не получены — provenance PENDING.
+
+**R1 (revocation).** Код: `VerifyAuthentic → RecordRevocation → VerifyPolicy`
+(`UpdateVerifier.cs:49-191`), запись до `revoked`/platform/downgrade; `RecordRevocation` не двигает
+artifact sequence (`UpdateStateStore.cs:119-139`); key merge/monotonic; тесты есть.
+**PASS (code)**, кроме **R1.5**: `WriteAtomic` — temp+move без read-back/сверки
+(`UpdateStateStore.cs:422-428`) → **PARTIAL**.
+
+**R2 (retry).** `payload.Sequence < state` → `UPD_SEQUENCE`; равенство разрешено только при
+совпадении `manifest_sha256`, иначе `UPD_SEQUENCE_CONFLICT` (`UpdateVerifier.cs:130-143`); запись
+sequence после hash+identity (`UpdateCoordinator.cs:115-128`). Тесты 23/23/281.
+**PASS (code)**; runtime cancel/1618 — **PENDING**.
+
+**R3 (trusted dir/3010/service).**
+- R3.1/3.4 root+staging: `TrustedDirectory.Ensure` — owner/SYSTEM/Administrators, write-ACE,
+  reparse, проба (`UpdateStateStore.cs:365-420`); `HardenDirectory` теперь бросает (`:334-363`).
+  **PASS (code) для updates/staging**, но см. ниже backup и recheck.
+- **R3.3 — PARTIAL/FAIL:** `TrustedDirectory.Ensure` вызывается только в `UpdateDownload.cs:163`;
+  перед `msiexec` (после handle) повторной проверки нет (`UpdateInstaller.cs:178-190`).
+- **R1.5/R3.4 backup:** `UpdateCoordinator.BackupConfiguration` использует старый аддитивный
+  `HardenDirectory` (`UpdateCoordinator.cs:130-135,167-190`) — без owner/write-проверки; R3.1 для
+  `backup` не выполнен.
+- **R3.6 — FAIL (code):** при `ExitedEarly` (включая `0`/`3010`/`1603`) маркер пишется в result.json
+  и **удаляется** (`UpdateInstaller.cs:262-267`); R3.6 требует сохранить маркер до разбора.
+- **R3.7 — PARTIAL/FAIL:** `UpdateRecovery` проверяет `IsServiceRunning` **до** `TryStartService`
+  (`UpdateRecovery.cs:68-73` vs `:99`), без backoff/60 с и повторной проверки; при остановленной
+  службе outcome=Failed, хотя службу можно поднять.
+- **R3.5:** 3010 не success, `RebootRequired`/`BootTimeUtc` есть; но из-за R3.6 ранний 3010
+  теряет маркер → **PARTIAL**.
+
+**Marker/3010/service/session.** `TryWrite` — WriteThrough+atomic (`UpdateMarker.cs:74-97`);
+watchdog (`UpdateWatchdog.cs`) ждёт msiexec, ставит `RebootRequired=3010`, поднимает службу и GUI
+в session инициатора; `TryStartWatchdog` передаёт `--session` (`UpdateInstaller.cs:297-325`).
+Marker durable — **PASS (code)**, но ранняя ветка R3.6 ломает «3010 до handshake».
+
+**Pre-close checks.** `UpdateWindow.InstallAsync` проверяет вторую сессию, `HasUnsavedChanges`,
+место (`:190-215`); **`HomeShowApply` не проверяется** → C-13 **PARTIAL**.
+
+**Encoding — FAIL (P1) только в `46d116a`.** В `UpdateRecovery.cs:63,71,78,85,91` пользовательские
+строки двойного кодирования (например `"Р СћРЎР‚Р ВµР В±..."`); UI показал бы мусор в
+заголовках/сообщениях recovery. `UpdateWindow.xaml.cs` в `46d116a` — корректный UTF-8 (проверено
+`git show`), Android `aef27c9` — корректный UTF-8 (`be8c065`). В `ff9f702` строки `UpdateRecovery`
+исправлены; в комментариях `UpdateMarker`/`UpdateStateStore` остались единичные артефакты (P3).
+
+**Android.** R1/R2: `verifyAuthentic → recordRevocation → policy` (`UpdateCoordinator.kt:142-148`);
+`UpdateStateRules` + `UpdateStateStore` merge/monotonic (`:72-135`); `UPD_SEQUENCE_CONFLICT`;
+тесты 82 update/281 total. **PASS (code)**; A1/A2 runtime на финальном APK — **PENDING**.
+
+**Итог предварительного code review:** R1/R2 — PASS (кроме R1.5), R3 — **три code-дефекта в
+`46d116a`** (R3.3, R3.6, R3.7), R3 backup — partial, **encoding — P1 в `46d116a`**, тесты — PASS,
+runtime — **PENDING**. **НО:** запрошенный `46d116a` — не HEAD.
+
+## 11. Блокер: запрошенный Windows-коммит `46d116a` — не HEAD
+
+`git log`: `46d116a` (17:48) → **`ff9f702` (17:56, HEAD)** «complete F-07 ACL recheck, marker
+preservation and service recovery order». Сборка из `46d116a` (как просил лид) **исключает**
+четыре исправления, уже имеющиеся в HEAD, и не может считаться финальной:
+
+| Дефект в `46d116a` | Доказательство | Исправление в `ff9f702` |
+|---|---|---|
+| Кодировка `UpdateRecovery` (5 пользовательских строк) | `git show 46d116a:…UpdateRecovery.cs` строки 63/71/78/85/91 — mojibake | строки переписаны корректным UTF-8 |
+| R3.3: нет trusted-dir перед `msiexec` | `TrustedDirectory.Ensure` только в `UpdateDownload.cs:163` | `UpdateInstaller.cs:179` — `Ensure` перед handle |
+| R3.6: маркер удаляется на раннем `0/3010/1603` | `UpdateInstaller.cs:265-268` (46d116a) — безусловный `Delete` | `:268` — `if (code is not 0 and not 3010 and not 1603) Delete` |
+| R3.7: служба проверяется до попытки старта | `UpdateRecovery.cs` (46d116a) — `IsServiceRunning` до `TryStartService` | `:51` — `TryStartService` до outcome; `:66` — проверка после |
+
+**Следствие:** MSI/MSP нельзя собирать из `46d116a`; нужен `ff9f702` (или cherry-pick этих
+правок). `packages/MIGA-1.3.36-x64.msi` имеет mtime **16:51** — старше и `46d116a`, и `ff9f702`,
+provenance **PENDING**, к нему применим F-29 (STRUCT-ONLY). Android-пакет
+`packages/MIGA-1.3.19-qa.apk` (17:53, versionCode 26, cert `d35c82d7…`) соответствует `aef27c9`;
+runtime всё равно PENDING.
+
+**Что осталось в `ff9f702`:**
+1. **R1.5 — PARTIAL:** `UpdateStateStore.WriteAtomic:425` — temp+move без read-back/сверки.
+2. **R3.1 backup — PARTIAL:** `UpdateCoordinator.BackupConfiguration` использует старый аддитивный
+   `HardenDirectory` (`UpdateCoordinator.cs:135,167-190`) — без owner/write-проверки и удаления
+   наследованных ACE; R3.1 распространяется и на `backup`.
+3. **R3.7 — PARTIAL:** порядок исправлен (`UpdateRecovery.cs:51` — старт до outcome), но
+   `TryStartService` делает одну попытку с ожиданием 30 с (`:136`), без backoff/60 с и повторной
+   проверки, как требует R3.7.
+4. **C-13 — PARTIAL:** `UpdateWindow.InstallAsync` проверяет вторую сессию и `HasUnsavedChanges`
+   (`:200,263-269`), но **не `HomeShowApply`**.
+5. **P3:** mojibake-артефакты в комментариях `UpdateMarker.cs`/`UpdateStateStore.cs`.
+
+**Тесты.** Windows: `updater --updater-only` — **23/23 PASS** (я запустил Debug-сборку `17:50:15`
+до `ff9f702`; после `ff9f702` нужен перезапуск и лог). Android: **281/0**, 32 suite, 82 update —
+XML `17:40:44` после `aef27c9`; PASS. `tools` — 46/46; финальный манифест seq 21
+(`722d712e…`) — CLI verify OK windows+android.
+
+**Предварительный verdict:** **кодовый merge — conditional GO только с `ff9f702`** (или
+cherry-pick), при закрытии R1.5/backup/HomeShowApply или явном принятии; **из `46d116a` — NO-GO**
+(P1 encoding + R3.3/R3.6/R3.7). **Public release — NO-GO:** F-29/MSI не релизный, MSP WIX0246,
+VM/AVD runtime отсутствует, Android 24→25/данные/VPN не проверены на финальном APK.
