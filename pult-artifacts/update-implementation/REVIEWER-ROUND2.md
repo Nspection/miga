@@ -359,12 +359,35 @@ runtime всё равно PENDING.
    (`:200,263-269`), но **не `HomeShowApply`**.
 5. **P3:** mojibake-артефакты в комментариях `UpdateMarker.cs`/`UpdateStateStore.cs`.
 
-**Тесты.** Windows: `updater --updater-only` — **23/23 PASS** (я запустил Debug-сборку `17:50:15`
-до `ff9f702`; после `ff9f702` нужен перезапуск и лог). Android: **281/0**, 32 suite, 82 update —
-XML `17:40:44` после `aef27c9`; PASS. `tools` — 46/46; финальный манифест seq 21
-(`722d712e…`) — CLI verify OK windows+android.
+**Тесты.** Windows: `updater --updater-only` — **23/23 PASS** (я запустил Debug-сборку
+`InvitationTests.exe` 17:59:13, уже после `ff9f702`). Android: **281/0**, 32 suite, 82 update —
+XML `17:40:44` после `aef27c9`; PASS. `tools` — 46/46; финальный манифест seq 23
+(`0ebce71e…`) — CLI verify OK windows/msi, windows/msp, android.
 
-**Предварительный verdict:** **кодовый merge — conditional GO только с `ff9f702`** (или
-cherry-pick), при закрытии R1.5/backup/HomeShowApply или явном принятии; **из `46d116a` — NO-GO**
-(P1 encoding + R3.3/R3.6/R3.7). **Public release — NO-GO:** F-29/MSI не релизный, MSP WIX0246,
-VM/AVD runtime отсутствует, Android 24→25/данные/VPN не проверены на финальном APK.
+## 12. Финальные кандидаты и итоговый вердикт (Windows `ff9f702`, Android `aef27c9`)
+
+**Код.** `ff9f702` — HEAD; после него `d098161`/`a2ead7d` меняют только документы/provenance
+(`git diff ff9f702..HEAD -- MIGA Agent/Updater MIGA Agent/Views miga_android/.../update` пуст).
+P1-дефекты `46d116a` в `ff9f702` закрыты: encoding `UpdateRecovery`, R3.3 (`UpdateInstaller.cs:179`),
+R3.6 (`:268`), R3.7-порядок (`UpdateRecovery.cs:51,66`). Остаются P2/P3: R1.5 read-back,
+backup-ACL, R3.7 30 с без backoff, `HomeShowApply`, mojibake-комментарии. **Код: PASS (PASS-P2).**
+
+**Пакеты.** MSI `dd98878a…` 82 432 325 B, `ProductVersion=1.3.36`, `ProductCode={9EEC1A5F…}`,
+CA `UpdateSignal` 1397 / `Wait` 1398 / `Relaunch` 6601 (type 1/1/65); MSP `f5e5b113…` 9 703 424 B,
+в манифесте `base_product_version=1.3.35`; APK `d5d3d70d…` 19 286 747 B, v26/`1.3.20-qa`, cert
+`d35c82d7…`; манифест seq 23 `0ebce71e…` — CLI verify **OK windows/msi + windows/msp + android**;
+HTTPS `/update/manifest.json` 200. Пакеты собраны из `ff9f702` (mtime 18:01/18:02).
+**Пакеты: PASS по hash/provenance/identity**, но MSI — **STRUCT-ONLY** (Linux `miga_server`
+1.3.0.8 + runtime 10.0.13; F-29), а применение MSP к 1.3.35 в рантайме **PENDING**.
+
+**Сквозные.** FATAL: VM/AVD-логи от integration-tester ещё не получены. A1/A2 на v25→v26
+(`evidence/android-packageinstaller/`) относятся к предыдущему APK; финальный `d5d3d70d…` на AVD
+не устанавливался. **Сквозной статус: PENDING** — не PASS.
+
+**Итог:**
+- **Код merge — conditional GO:** `ff9f702`; принять/закрыть R1.5, backup-ACL, R3.7-30s,
+  `HomeShowApply` (или записать как P2 с датой); код-блокеров нет.
+- **Пакеты — условно PASS:** hashes/identity/verify сходятся; F-29 (STRUCT-ONLY) и MSP-runtime
+  остаются release-условиями.
+- **Public release — NO-GO:** F-29, MSP/1.3.35 runtime, финальный APK AVD 24→25/данные/VPN,
+  Kaspersky/VPN; до получения VM/AVD-логов сквозной PASS невозможен.
