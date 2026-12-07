@@ -118,12 +118,20 @@ namespace MIGA_Agent.Updater
             }
             catch (InvalidOperationException error)
             {
-                if (allowMissing) { UpdateLog.Warn($"service {name} is not installed: {error.Message}"); return; }
+                if (allowMissing && IsMissingServiceError(error))
+                {
+                    UpdateLog.Warn($"service {name} is not installed: {error.Message}");
+                    return;
+                }
                 throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name}: {error.Message}", error);
+            }
+            catch (System.ComponentModel.Win32Exception error) when (allowMissing && IsMissingServiceError(error))
+            {
+                UpdateLog.Warn($"service {name} is not installed: {error.Message}");
+                return;
             }
             catch (System.ComponentModel.Win32Exception error)
             {
-                if (allowMissing) { UpdateLog.Warn($"service {name} open failed: {error.Message}"); return; }
                 throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name}: {error.Message}", error);
             }
             catch (System.TimeoutException error)
@@ -132,19 +140,51 @@ namespace MIGA_Agent.Updater
             }
         }
 
+        /// <summary>
+        /// Missing service is not a stop failure (it is already stopped); access denied,
+        /// a broken handle or any other stop error must abort the installation.
+        /// </summary>
+        internal static bool IsMissingServiceError(Exception error) =>
+            error is InvalidOperationException ||
+            error is System.ComponentModel.Win32Exception { NativeErrorCode: 1060 or 1072 };
+
         private void StartService(string name)
         {
-            try
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+            var delay = 500;
+            while (true)
             {
-                using var controller = new ServiceController(name);
-                if (controller.Status == ServiceControllerStatus.Running) return;
-                UpdateLog.Info($"starting service {name}");
-                controller.Start();
-                controller.WaitForStatus(ServiceControllerStatus.Running, options.ServiceStopTimeout);
-            }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or System.TimeoutException)
-            {
-                UpdateLog.Warn($"service {name} start failed: {error.Message}");
+                try
+                {
+                    using var controller = new ServiceController(name);
+                    if (controller.Status == ServiceControllerStatus.Running) return;
+                    UpdateLog.Info($"starting service {name}");
+                    controller.Start();
+                    controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
+                    if (controller.Status == ServiceControllerStatus.Running) return;
+                }
+                catch (Exception error) when (IsMissingServiceError(error))
+                {
+                    UpdateLog.Warn($"service {name} is missing and cannot be restored: {error.Message}");
+                    return;
+                }
+                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 5)
+                {
+                    UpdateLog.Error($"service {name} cannot be started: access denied");
+                    return;
+                }
+                catch (Exception error) when (error is InvalidOperationException or
+                    System.ComponentModel.Win32Exception or System.TimeoutException)
+                {
+                    UpdateLog.Warn($"service {name} start failed: {error.Message}");
+                }
+                if (DateTime.UtcNow >= deadline)
+                {
+                    UpdateLog.Error($"service {name} was not restored within 60 s");
+                    return;
+                }
+                Thread.Sleep(delay);
+                delay = Math.Min(2000, delay * 2);
             }
         }
 
@@ -278,16 +318,17 @@ namespace MIGA_Agent.Updater
                     {
                         UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
                         // R4: the GUI is about to exit. A detached recovery host outside
-                        // INSTALLFOLDER restores the service/GUI if msiexec fails after
-                        // this point. If it cannot be started, abort before the GUI closes.
-                        if (!UpdateRecoveryHost.TryStart(options, marker, process.Id,
-                                UpdatePreflight.CurrentSessionId, out var recoveryError))
+                        // INSTALLFOLDER must prove it can wait for this msiexec and write
+                        // recovery.ready. Otherwise the install is cancelled before close.
+                        var recovery = UpdateRecoveryHost.Start(options, marker, process.Id,
+                            UpdatePreflight.CurrentSessionId);
+                        if (!recovery.Ok)
                         {
                             TryKill(process);
                             UpdateMarkerStore.Delete(options);
                             handshake.Dispose();
-                            return Fail("UPD_RECOVERY", UpdateTexts.RecoveryUnavailable,
-                                "recovery cannot be started: " + recoveryError, null, eventName);
+                            return Fail(recovery.WireCode, recovery.UserText,
+                                "recovery cannot be started: " + recovery.Detail, null, eventName);
                         }
                         handshake.Dispose();
                         return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
@@ -309,11 +350,13 @@ namespace MIGA_Agent.Updater
                 }
                 UpdateLog.Warn($"no CA handshake within {options.HandshakeTimeout.TotalSeconds:0} s; terminating msiexec");
                 TryKill(process);
-                UpdateMarkerStore.WriteResult(options, marker, "handshake-timeout", null);
-                UpdateMarkerStore.Delete(options);
-                handshake.Dispose();
-                return new InstallLaunchResult(InstallLaunchOutcome.TimedOut, null,
-                    new UpdateFailure("UPD_INSTALL_BUSY", UpdateTexts.Busy, "no CA handshake in time"), eventName, process.Id);
+                    UpdateMarkerStore.WriteResult(options, marker, "handshake-timeout", null);
+                    UpdateMarkerStore.Delete(options);
+                    UpdateRecoveryHost.Cleanup(options, marker);
+                    handshake.Dispose();
+                    return new InstallLaunchResult(InstallLaunchOutcome.TimedOut, null,
+                        new UpdateFailure("UPD_GUI_TIMEOUT", UpdateTexts.GuiTimeout,
+                            "no CA handshake in time"), eventName, process.Id);
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
@@ -348,8 +391,10 @@ namespace MIGA_Agent.Updater
             {
                 UpdateLog.Warn("abort msiexec failed: " + error.Message);
             }
-            // The watcher reads the marker after msiexec exits; removing it first makes
-            // a deliberate abort a no-op for the watcher.
+            // The recovery watcher reads the marker after msiexec exits; remove the
+            // marker and its pinned recovery payload so a deliberate abort is a no-op.
+            var activeMarker = UpdateMarkerStore.Read(options);
+            UpdateRecoveryHost.Cleanup(options, activeMarker);
             UpdateMarkerStore.Delete(options);
         }
 

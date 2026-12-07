@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MIGA_Agent.Updater
 {
@@ -13,19 +15,28 @@ namespace MIGA_Agent.Updater
         string ScriptSha256,
         string HostSha256,
         string Arguments,
-        string MarkerPath);
+        string MarkerPath,
+        string ReadyPath,
+        string ErrorPath);
+
+    /// <summary>Distinct readiness failures: preparation, access, pid, wait handle, timeout.</summary>
+    public sealed record RecoveryStartResult(bool Ok, string WireCode, string UserText, string? Detail,
+        int? RecoveryPid = null);
 
     /// <summary>
     /// R4: recovery runs as a separate executable outside INSTALLFOLDER. The recovery
     /// payload is a generated PowerShell script under %ProgramData%\MIGA\recovery; its
     /// path and SHA-256 (and the host executable's path/hash) are pinned in the marker
-    /// and verified before launch. The recovery process never opens MIGA.exe,
-    /// miga_client.exe or WinDivert64.sys, so MSI can replace them without a pending
-    /// rename caused by recovery.
+    /// and verified before launch. The script must prove that it can open and wait on
+    /// the msiexec process and write recovery.ready before the GUI is allowed to close.
+    /// It never opens MIGA.exe, miga_client.exe or WinDivert64.sys, so MSI can replace
+    /// them without a pending rename caused by recovery.
     /// </summary>
     public static class UpdateRecoveryHost
     {
         public const string ScriptFileName = "recover.ps1";
+        public const string ReadyFileName = "recovery.ready";
+        public const string ErrorFileName = "recovery.error";
 
         internal static Func<ProcessStartInfo, Process?>? ProcessStartOverride;
 
@@ -43,14 +54,17 @@ namespace MIGA_Agent.Updater
             if (hardenDirectory) FileUpdateStateStore.TrustedDirectory.Ensure(directory);
 
             var scriptPath = Path.Combine(directory, ScriptFileName);
+            var attempt = Guid.NewGuid().ToString("N");
+            var readyPath = Path.Combine(directory, $"recovery-{attempt}.ready");
+            var errorPath = Path.Combine(directory, $"recovery-{attempt}.error");
             File.WriteAllText(scriptPath, Script, new UTF8Encoding(false));
             if (!File.Exists(options.RecoveryHostPath))
-                throw new UpdateFailure("UPD_RECOVERY", UpdateTexts.RecoveryUnavailable,
+                throw new UpdateFailure("UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
                     "recovery host does not exist: " + options.RecoveryHostPath);
-            var scriptHash = Hash(scriptPath) ?? throw new UpdateFailure("UPD_RECOVERY",
-                UpdateTexts.RecoveryUnavailable, "recovery script cannot be hashed");
-            var hostHash = Hash(options.RecoveryHostPath) ?? throw new UpdateFailure("UPD_RECOVERY",
-                UpdateTexts.RecoveryUnavailable, "recovery host cannot be hashed");
+            var scriptHash = Hash(scriptPath) ?? throw new UpdateFailure("UPD_RECOVERY_PREPARE",
+                UpdateTexts.RecoveryPrepare, "recovery script cannot be hashed");
+            var hostHash = Hash(options.RecoveryHostPath) ?? throw new UpdateFailure("UPD_RECOVERY_PREPARE",
+                UpdateTexts.RecoveryPrepare, "recovery host cannot be hashed");
 
             marker.InstallDir = installDir;
             marker.RecoveryPath = scriptPath;
@@ -58,36 +72,94 @@ namespace MIGA_Agent.Updater
             marker.RecoveryHostPath = options.RecoveryHostPath;
             marker.RecoveryHostSha256 = hostHash;
             marker.RecoveryRelease = release;
+            marker.RecoveryPid = null;
+            marker.RecoveryComplete = false;
+            marker.RecoveryResultAt = null;
+            marker.RecoveryError = null;
+            marker.ServiceMissing = false;
+            marker.ServiceStartError = null;
+            marker.BootTickMs = null;
+            marker.BootTimeUtc = null;
+            marker.InstallerExitCode = null;
+            marker.RebootRequired = false;
             if (!UpdateMarkerStore.TryWrite(options, marker, out var markerError))
-                throw new UpdateFailure("UPD_RECOVERY", UpdateTexts.RecoveryUnavailable,
+                throw new UpdateFailure("UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
                     "recovery fields cannot be pinned in the marker: " + markerError);
             // R4.2: verify the bytes actually written before the GUI is allowed to close.
             if (!string.Equals(Hash(scriptPath), scriptHash, StringComparison.Ordinal) ||
                 !string.Equals(Hash(options.RecoveryHostPath), hostHash, StringComparison.Ordinal))
-                throw new UpdateFailure("UPD_RECOVERY", UpdateTexts.RecoveryUnavailable,
+                throw new UpdateFailure("UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
                     "recovery file hash changed while preparing the launch");
 
             var arguments =
                 $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"" +
                 $" --install-dir \"{installDir}\"" +
                 $" --marker \"{UpdateMarkerStore.PathFor(options)}\"" +
+                $" --ready \"{readyPath}\"" +
+                $" --error \"{errorPath}\"" +
                 $" --installer-pid {installerPid}" +
                 $" --session {sessionId}";
             return new RecoveryPlan(options.RecoveryHostPath, scriptPath, scriptHash, hostHash, arguments,
-                UpdateMarkerStore.PathFor(options));
+                UpdateMarkerStore.PathFor(options), readyPath, errorPath);
         }
 
         public static bool TryStart(UpdateOptions options, UpdateMarker marker, int installerPid, int sessionId,
-            out string? detail) =>
-            TryStart(options, marker, installerPid, sessionId, out detail, hardenDirectory: true);
+            out string? detail)
+        {
+            var result = Start(options, marker, installerPid, sessionId);
+            detail = result.Detail;
+            return result.Ok;
+        }
 
         internal static bool TryStart(UpdateOptions options, UpdateMarker marker, int installerPid, int sessionId,
             out string? detail, bool hardenDirectory)
         {
-            detail = null;
+            var result = Start(options, marker, installerPid, sessionId, hardenDirectory);
+            detail = result.Detail;
+            return result.Ok;
+        }
+
+        public static RecoveryStartResult Start(UpdateOptions options, UpdateMarker marker, int installerPid,
+            int sessionId) => Start(options, marker, installerPid, sessionId, hardenDirectory: true);
+
+        /// <summary>
+        /// Launches recovery and waits for a validated recovery.ready. Only then may the
+        /// GUI close. Preparation errors, denied access, missing PID, a broken wait handle
+        /// and a readiness timeout are reported as distinct codes and texts.
+        /// </summary>
+        internal static RecoveryStartResult Start(UpdateOptions options, UpdateMarker marker, int installerPid,
+            int sessionId, bool hardenDirectory)
+        {
+            RecoveryPlan plan;
             try
             {
-                var plan = CreatePlan(options, marker, installerPid, sessionId, hardenDirectory);
+                plan = CreatePlan(options, marker, installerPid, sessionId, hardenDirectory);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                System.ComponentModel.Win32Exception or InvalidOperationException or UpdateFailure or
+                CryptographicException)
+            {
+                Cleanup(options, marker);
+                return new RecoveryStartResult(false, "UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
+                    error.Message);
+            }
+
+            try
+            {
+                DeleteIfPresent(plan.ReadyPath);
+                DeleteIfPresent(plan.ErrorPath);
+                DeleteStaleReadiness(Path.GetDirectoryName(plan.ReadyPath)!, plan);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Cleanup(options, marker);
+                return new RecoveryStartResult(false, "UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
+                    "stale recovery files cannot be removed: " + error.Message);
+            }
+
+            Process? process = null;
+            try
+            {
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = plan.HostPath,
@@ -96,56 +168,102 @@ namespace MIGA_Agent.Updater
                     CreateNoWindow = true,
                     WorkingDirectory = Path.GetDirectoryName(plan.ScriptPath)!
                 };
-                var ready = Path.Combine(Path.GetDirectoryName(plan.ScriptPath)!, "recovery.ready");
-                try
-                {
-                    if (File.Exists(ready)) File.Delete(ready);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    detail = "stale recovery readiness cannot be removed: " + error.Message;
-                    UpdateLog.Warn("UPD_RECOVERY: " + detail);
-                    return false;
-                }
-                var process = ProcessStartOverride != null ? ProcessStartOverride(startInfo) : Process.Start(startInfo);
+                process = ProcessStartOverride != null ? ProcessStartOverride(startInfo) : Process.Start(startInfo);
                 if (process is null)
                 {
-                    detail = "recovery process did not start";
-                    UpdateLog.Warn("UPD_RECOVERY: " + detail);
-                    return false;
+                    Cleanup(options, marker);
+                    return new RecoveryStartResult(false, "UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
+                        "recovery process did not start");
                 }
-                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(4);
+
+                var deadline = DateTime.UtcNow + options.RecoveryReadyTimeout;
                 while (DateTime.UtcNow < deadline)
                 {
+                    if (File.Exists(plan.ErrorPath))
+                    {
+                        var error = ReadError(plan.ErrorPath);
+                        return FailureFor(options, marker, error.Code, error.Message, process);
+                    }
+                    if (File.Exists(plan.ReadyPath))
+                    {
+                        var ready = ReadReady(plan.ReadyPath);
+                        if (ready == null || !ready.WaitOk || ready.InstallerPid != installerPid ||
+                            ready.RecoveryPid != process.Id)
+                        {
+                            return FailureFor(options, marker, "prepare",
+                                "recovery.ready does not match the requested installer process", process);
+                        }
+                        // A1.5: readiness is not enough; confirm the host is still alive
+                        // shortly after writing the file. A crash immediately after
+                        // readiness must not leave the installation without recovery.
+                        Thread.Sleep(250);
+                        if (process.HasExited)
+                        {
+                            var completed = UpdateMarkerStore.Read(options)?.RecoveryComplete == true;
+                            if (!completed)
+                                return FailureFor(options, marker, "prepare",
+                                    "recovery host died immediately after readiness", process);
+                        }
+                        UpdateLog.Info($"recovery ready pid={process.Id} installer={installerPid} " +
+                                       $"host={plan.HostPath} script={plan.ScriptPath} sha256={plan.ScriptSha256}");
+                        var recoveryPid = process.Id;
+                        process.Dispose();
+                        return new RecoveryStartResult(true, "OK", string.Empty, null, recoveryPid);
+                    }
                     if (process.HasExited)
                     {
-                        detail = $"recovery process exited before readiness (code {process.ExitCode})";
-                        process.Dispose();
-                        return false;
+                        if (File.Exists(plan.ErrorPath))
+                        {
+                            var error = ReadError(plan.ErrorPath);
+                            return FailureFor(options, marker, error.Code, error.Message, process);
+                        }
+                        Cleanup(options, marker);
+                        return new RecoveryStartResult(false, "UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
+                            $"recovery process exited before readiness (code {SafeExitCode(process)})");
                     }
-                    if (File.Exists(ready)) break;
                     Thread.Sleep(100);
                 }
-                if (!File.Exists(ready))
-                {
-                    try { process.Kill(entireProcessTree: true); } catch { }
-                    detail = "recovery process did not become ready";
-                    process.Dispose();
-                    return false;
-                }
-                UpdateLog.Info($"recovery started pid={process.Id} host={plan.HostPath} script={plan.ScriptPath} " +
-                               $"sha256={plan.ScriptSha256}");
-                process.Dispose();
-                return true;
+                Kill(process);
+                Cleanup(options, marker);
+                return new RecoveryStartResult(false, "UPD_RECOVERY_READY_TIMEOUT",
+                    UpdateTexts.RecoveryReadyTimeout, "recovery.ready was not written in time");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                System.ComponentModel.Win32Exception or InvalidOperationException or UpdateFailure or
-                CryptographicException)
+                System.ComponentModel.Win32Exception or InvalidOperationException or CryptographicException)
             {
-                detail = error.Message;
-                UpdateLog.Warn("UPD_RECOVERY: recovery cannot be started: " + error.Message);
-                return false;
+                Kill(process);
+                Cleanup(options, marker);
+                return new RecoveryStartResult(false, "UPD_RECOVERY_PREPARE", UpdateTexts.RecoveryPrepare,
+                    error.Message);
             }
+        }
+
+        internal static string MapErrorCode(string? code) => code switch
+        {
+            "access_denied" => "UPD_RECOVERY_ACCESS",
+            "pid_missing" => "UPD_RECOVERY_PID",
+            "wait_failed" => "UPD_RECOVERY_WAIT",
+            "timeout" => "UPD_RECOVERY_READY_TIMEOUT",
+            _ => "UPD_RECOVERY_PREPARE"
+        };
+
+        internal static string UserTextFor(string code) => code switch
+        {
+            "UPD_RECOVERY_ACCESS" => UpdateTexts.RecoveryAccess,
+            "UPD_RECOVERY_PID" => UpdateTexts.RecoveryPid,
+            "UPD_RECOVERY_WAIT" => UpdateTexts.RecoveryWait,
+            "UPD_RECOVERY_READY_TIMEOUT" => UpdateTexts.RecoveryReadyTimeout,
+            _ => UpdateTexts.RecoveryPrepare
+        };
+
+        private static RecoveryStartResult FailureFor(UpdateOptions options, UpdateMarker marker,
+            string? errorCode, string? detail, Process? process)
+        {
+            var wireCode = MapErrorCode(errorCode);
+            Kill(process);
+            Cleanup(options, marker);
+            return new RecoveryStartResult(false, wireCode, UserTextFor(wireCode),
+                string.IsNullOrEmpty(detail) ? errorCode : detail);
         }
 
         private static string? Hash(string path)
@@ -159,6 +277,118 @@ namespace MIGA_Agent.Updater
             {
                 return null;
             }
+        }
+
+        private static void Kill(Process? process)
+        {
+            if (process == null) return;
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                UpdateLog.Warn("recovery termination failed: " + error.Message);
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        private static int? SafeExitCode(Process process)
+        {
+            try { return process.ExitCode; } catch { return null; }
+        }
+
+        private static void DeleteIfPresent(string path)
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+
+        /// <summary>A1.4: readiness is unique per attempt; stale attempt files are removed.</summary>
+        private static void DeleteStaleReadiness(string directory, RecoveryPlan plan)
+        {
+            foreach (var file in Directory.GetFiles(directory, "recovery-*.ready"))
+                if (!string.Equals(file, plan.ReadyPath, StringComparison.OrdinalIgnoreCase)) File.Delete(file);
+            foreach (var file in Directory.GetFiles(directory, "recovery-*.error"))
+                if (!string.Equals(file, plan.ErrorPath, StringComparison.OrdinalIgnoreCase)) File.Delete(file);
+            DeleteIfPresent(Path.Combine(directory, ReadyFileName));
+            DeleteIfPresent(Path.Combine(directory, ErrorFileName));
+        }
+
+        /// <summary>A1.3/A7: recovery file, readiness files and an empty recovery directory
+        /// are removed when the installation is cancelled.</summary>
+        public static void Cleanup(UpdateOptions options, UpdateMarker? marker)
+        {
+            try
+            {
+                if (marker?.RecoveryPid is { } recoveryPid)
+                {
+                    try
+                    {
+                        using var process = Process.GetProcessById(recoveryPid);
+                        if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    }
+                    catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+                        System.ComponentModel.Win32Exception or NotSupportedException)
+                    {
+                        // The recovery process already exited or is not accessible.
+                    }
+                }
+                var script = marker?.RecoveryPath;
+                if (string.IsNullOrEmpty(script)) return;
+                var directory = Path.GetDirectoryName(script)!;
+                DeleteIfPresent(script);
+                foreach (var pattern in new[] { "recovery-*.ready", "recovery-*.error", ReadyFileName, ErrorFileName })
+                    foreach (var file in Directory.GetFiles(directory, pattern)) File.Delete(file);
+                if (Directory.Exists(directory) && Directory.GetFileSystemEntries(directory).Length == 0)
+                    Directory.Delete(directory, recursive: false);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                UpdateLog.Warn("recovery cleanup failed: " + error.Message);
+            }
+        }
+
+        private static ReadyDocument? ReadReady(string path)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<ReadyDocument>(File.ReadAllBytes(path));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                UpdateLog.Warn("recovery.ready is unreadable: " + error.Message);
+                return null;
+            }
+        }
+
+        private static ErrorDocument ReadError(string path)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<ErrorDocument>(File.ReadAllBytes(path)) ??
+                       new ErrorDocument { Code = "prepare", Message = "recovery.error is empty" };
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return new ErrorDocument { Code = "prepare", Message = error.Message };
+            }
+        }
+
+        private sealed class ReadyDocument
+        {
+            [JsonPropertyName("recovery_pid")] public int RecoveryPid { get; set; }
+            [JsonPropertyName("installer_pid")] public int InstallerPid { get; set; }
+            [JsonPropertyName("wait_ok")] public bool WaitOk { get; set; }
+            [JsonPropertyName("already_exited")] public bool AlreadyExited { get; set; }
+        }
+
+        private sealed class ErrorDocument
+        {
+            [JsonPropertyName("code")] public string? Code { get; set; }
+            [JsonPropertyName("message")] public string? Message { get; set; }
         }
 
         /// <summary>R4.7: recovery is one-shot; old release payloads expire.</summary>
@@ -187,20 +417,25 @@ namespace MIGA_Agent.Updater
 
         /// <summary>
         /// R4.4/R4.5 contract. It receives explicit paths/ids (never AppContext.BaseDirectory),
+        /// validates the msiexec PID and a working wait handle first, writes recovery.ready,
         /// waits up to 30 minutes, writes installer_exit_code/reboot_required/boot_time_utc,
         /// restores MigaClient only when it was running and the result is not 3010/1641,
-        /// then brings the GUI back if the CA did not do it.
+        /// then brings the GUI back. recovery_complete is written only at the very end.
         /// </summary>
         public static string Script => """
 $ErrorActionPreference = 'SilentlyContinue'
 $installDir = $null
 $markerPath = $null
+$readyPath = $null
+$errorPath = $null
 $installerPid = 0
 $session = -1
 for ($i = 0; $i -lt $args.Count; $i++) {
   switch ($args[$i]) {
     '--install-dir' { $installDir = $args[$i + 1]; $i++ }
     '--marker' { $markerPath = $args[$i + 1]; $i++ }
+    '--ready' { $readyPath = $args[$i + 1]; $i++ }
+    '--error' { $errorPath = $args[$i + 1]; $i++ }
     '--installer-pid' { $installerPid = [int]$args[$i + 1]; $i++ }
     '--session' { $session = [int]$args[$i + 1]; $i++ }
   }
@@ -209,10 +444,33 @@ $logPath = Join-Path $env:ProgramData 'MIGA\updates\recovery.log'
 function Write-Log([string]$text) {
   try { Add-Content -LiteralPath $logPath -Value ((Get-Date).ToString('o') + ' ' + $text) -ErrorAction SilentlyContinue } catch { }
 }
+function Save-Json([string]$path, $value) {
+  try {
+    $tmp = $path + '.tmp'
+    $json = $value | ConvertTo-Json -Depth 8
+    [IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    return $true
+  } catch { return $false }
+}
+function Fail([string]$code, [string]$message) {
+  Write-Log ('recovery: ' + $code + ': ' + $message)
+  if ($errorPath) {
+    $null = Save-Json $errorPath ([ordered]@{
+      schema = 1
+      code = $code
+      message = $message
+      recovery_pid = $PID
+      installer_pid = $installerPid
+      at = (Get-Date).ToUniversalTime().ToString('o')
+    })
+  }
+  exit 10
+}
 function Save-Marker {
   try {
+    $json = $marker | ConvertTo-Json -Depth 10
     $tmp = $markerPath + '.tmp'
-    $json = $marker | ConvertTo-Json -Depth 8
     [IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $tmp -Destination $markerPath -Force
   } catch {
@@ -220,32 +478,35 @@ function Save-Marker {
     Write-Log 'recovery: marker write failed'
   }
 }
-if (-not $installDir -or -not $markerPath -or $installerPid -le 0) { Write-Log 'recovery: invalid arguments'; exit 2 }
-if (-not (Test-Path -LiteralPath $markerPath)) { Write-Log 'recovery: marker is absent'; exit 0 }
+function Get-BootTickMs {
+  $tick = [Environment]::TickCount
+  if ($tick -lt 0) { return [int64]$tick + 4294967296 }
+  return [int64]$tick
+}
+if (-not $installDir -or -not $markerPath -or -not $readyPath -or -not $errorPath -or $installerPid -le 0) {
+  Fail 'prepare' 'invalid arguments'
+}
+if (-not (Test-Path -LiteralPath $markerPath)) { Fail 'prepare' 'marker is absent' }
 $marker = $null
 try { $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json } catch { }
-if (-not $marker) { Write-Log 'recovery: marker is unreadable'; exit 0 }
+if (-not $marker) { Fail 'prepare' 'marker is unreadable' }
 $expected = [string]$marker.install_dir
-if (-not $expected) { Write-Log 'recovery: install_dir is not pinned'; exit 3 }
+if (-not $expected) { Fail 'prepare' 'install_dir is not pinned' }
 if ([IO.Path]::GetFullPath($installDir).TrimEnd('\') -ne [IO.Path]::GetFullPath($expected).TrimEnd('\')) {
-  Write-Log 'recovery: install dir differs from marker'; exit 3
+  Fail 'prepare' 'install dir differs from marker'
 }
-$probe = [IO.Path]::GetFullPath($installDir)
-while ($probe) {
-  $item = Get-Item -LiteralPath $probe -ErrorAction SilentlyContinue
-  if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Write-Log 'recovery: reparse point'; exit 4 }
-  $parent = Split-Path -Parent $probe
-  if (-not $parent -or $parent -eq $probe) { break }
-  $probe = $parent
+$probePath = [IO.Path]::GetFullPath($installDir)
+while ($probePath) {
+  $item = Get-Item -LiteralPath $probePath -ErrorAction SilentlyContinue
+  if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail 'prepare' 'install dir is a reparse point' }
+  $parent = Split-Path -Parent $probePath
+  if (-not $parent -or $parent -eq $probePath) { break }
+  $probePath = $parent
 }
 $selfHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLower()
 if ($marker.recovery_sha256 -and $selfHash -ne ([string]$marker.recovery_sha256).ToLower()) {
-  Write-Log 'recovery: script hash mismatch'; exit 5
+  Fail 'prepare' 'recovery script hash mismatch'
 }
-$ready = Join-Path $PSScriptRoot 'recovery.ready'
-try { Set-Content -LiteralPath $ready -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction Stop } catch { exit 6 }
-Write-Log ('recovery: waiting installer pid=' + $installerPid)
-$code = -1
 try {
   Add-Type -TypeDefinition @'
 using System;
@@ -261,43 +522,121 @@ public static class MigaRecoveryNative {
     private static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
-    public static int Wait(int pid, int timeoutMs) {
+    public static IntPtr Open(int pid, out int error) {
         var handle = OpenProcess(Synchronize | QueryLimited, false, pid);
-        if (handle == IntPtr.Zero) return -1;
-        try {
-            if (WaitForSingleObject(handle, (uint)timeoutMs) != 0) return -1;
-            uint code;
-            if (!GetExitCodeProcess(handle, out code)) return -1;
-            return unchecked((int)code);
-        } finally { CloseHandle(handle); }
+        error = handle == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+        return handle;
     }
+    public static uint Probe(IntPtr handle) { return WaitForSingleObject(handle, 0); }
+    public static int Wait(IntPtr handle, int timeoutMs) {
+        var result = WaitForSingleObject(handle, (uint)timeoutMs);
+        if (result == 0) return 0;
+        if (result == 258) return -2;
+        return -1;
+    }
+    public static int ExitCode(IntPtr handle) {
+        uint code;
+        return GetExitCodeProcess(handle, out code) ? unchecked((int)code) : -1;
+    }
+    public static void Close(IntPtr handle) { CloseHandle(handle); }
 }
 '@ -ErrorAction Stop
-  $code = [MigaRecoveryNative]::Wait($installerPid, 1800000)
-} catch {
-  Write-Log ('recovery: installer wait failed: ' + $_.Exception.Message)
-  $code = -1
+} catch { Fail 'prepare' ('native helper unavailable: ' + $_.Exception.Message) }
+$openError = 0
+$handle = [MigaRecoveryNative]::Open($installerPid, [ref]$openError)
+if ($handle -eq [IntPtr]::Zero) {
+  if ($openError -eq 5) { Fail 'access_denied' 'OpenProcess access denied' }
+  if ($openError -eq 87) { Fail 'pid_missing' 'installer process does not exist' }
+  Fail 'wait_failed' ('OpenProcess failed ' + $openError)
 }
+$probe = [MigaRecoveryNative]::Probe($handle)
+if ($probe -ne 0 -and $probe -ne 258) {
+  [MigaRecoveryNative]::Close($handle)
+  Fail 'wait_failed' ('WaitForSingleObject probe failed ' + $probe)
+}
+$alreadyExited = ($probe -eq 0)
+$tickMs = Get-BootTickMs
+$bootUtc = (Get-Date).ToUniversalTime().AddMilliseconds(-$tickMs)
+$ready = [ordered]@{
+  schema = 1
+  recovery_pid = $PID
+  installer_pid = $installerPid
+  wait_ok = $true
+  already_exited = $alreadyExited
+  at = (Get-Date).ToUniversalTime().ToString('o')
+}
+if (-not (Save-Json $readyPath $ready)) {
+  [MigaRecoveryNative]::Close($handle)
+  Fail 'prepare' 'recovery.ready cannot be written'
+}
+Write-Log ('recovery: ready pid=' + $PID + ' installer=' + $installerPid + ' tick_ms=' + $tickMs)
+$marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
+$marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
+Save-Marker
+$wait = [MigaRecoveryNative]::Wait($handle, 1800000)
+if ($wait -eq -2) {
+  [MigaRecoveryNative]::Close($handle)
+  $marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
+  $marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $null -Force
+  $marker | Add-Member -NotePropertyName reboot_required -NotePropertyValue $false -Force
+  $marker | Add-Member -NotePropertyName boot_tick_ms -NotePropertyValue $tickMs -Force
+  $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
+  $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue 'wait_timeout' -Force
+  $marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
+  Save-Marker
+  exit 0
+}
+if ($wait -eq -1) {
+  [MigaRecoveryNative]::Close($handle)
+  $marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
+  $marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $null -Force
+  $marker | Add-Member -NotePropertyName reboot_required -NotePropertyValue $false -Force
+  $marker | Add-Member -NotePropertyName boot_tick_ms -NotePropertyValue $tickMs -Force
+  $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
+  $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue 'wait_failed' -Force
+  $marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
+  Save-Marker
+  exit 0
+}
+$code = [MigaRecoveryNative]::ExitCode($handle)
+[MigaRecoveryNative]::Close($handle)
 $reboot = ($code -eq 3010 -or $code -eq 1641)
 Write-Log ('recovery: installer exit=' + $code + ' reboot=' + $reboot)
-try {
-  $marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $code -Force
-  $marker | Add-Member -NotePropertyName reboot_required -NotePropertyValue $reboot -Force
-  $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ((Get-Date).ToUniversalTime().AddMilliseconds(-[Environment]::TickCount64).ToString('o')) -Force
-  Save-Marker
-} catch { Write-Log 'recovery: marker update failed' }
+$marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
+$marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $code -Force
+$marker | Add-Member -NotePropertyName reboot_required -NotePropertyValue $reboot -Force
+$marker | Add-Member -NotePropertyName boot_tick_ms -NotePropertyValue $tickMs -Force
+$marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
+$marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue $null -Force
+Save-Marker
 if ($marker.was_service_running -and -not $reboot) {
-  $deadline = (Get-Date).AddSeconds(60)
-  do {
-    Start-Service -Name 'MigaClient' -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
-  } while ((Get-Date) -lt $deadline -and (Get-Service -Name 'MigaClient' -ErrorAction SilentlyContinue).Status -ne 'Running')
-  if ((Get-Service -Name 'MigaClient' -ErrorAction SilentlyContinue).Status -ne 'Running') {
-    Write-Log 'recovery: MigaClient did not start'
-    try {
-      $marker | Add-Member -NotePropertyName service_start_error -NotePropertyValue 'MigaClient did not start' -Force
+  $service = Get-Service -Name 'MigaClient' -ErrorAction SilentlyContinue
+  if (-not $service) {
+    $marker | Add-Member -NotePropertyName service_missing -NotePropertyValue $true -Force
+    $marker | Add-Member -NotePropertyName service_start_error -NotePropertyValue 'service_missing' -Force
+    Save-Marker
+  } else {
+    $deadline = (Get-Date).AddSeconds(60)
+    $delay = 500
+    $lastError = $null
+    do {
+      try { Start-Service -Name 'MigaClient' -ErrorAction Stop } catch { $lastError = $_ }
+      $service = Get-Service -Name 'MigaClient' -ErrorAction SilentlyContinue
+      if ($service -and $service.Status -eq 'Running') { break }
+      Start-Sleep -Milliseconds $delay
+      if ($delay -lt 2000) { $delay = $delay * 2 }
+    } while ((Get-Date) -lt $deadline)
+    if (-not $service -or $service.Status -ne 'Running') {
+      $native = 0
+      if ($lastError -and $lastError.Exception -and $lastError.Exception.InnerException) {
+        $native = [int]$lastError.Exception.InnerException.NativeErrorCode
+      }
+      $reason = if ($native -eq 5) { 'access_denied' } elseif ($native -eq 1060 -or $native -eq 1072) { 'service_missing' } else { 'start_failed' }
+      $marker | Add-Member -NotePropertyName service_start_error -NotePropertyValue $reason -Force
+      if ($reason -eq 'service_missing') { $marker | Add-Member -NotePropertyName service_missing -NotePropertyValue $true -Force }
       Save-Marker
-    } catch { }
+      Write-Log ('recovery: MigaClient start failed: ' + $reason)
+    }
   }
 } elseif ($reboot) {
   Write-Log 'recovery: 3010/pending reboot, tunnel is not started'
@@ -309,6 +648,9 @@ if (-not $gui) {
     Write-Log 'recovery: GUI started'
   } catch { Write-Log 'recovery: GUI start failed' }
 }
+$marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $true -Force
+$marker | Add-Member -NotePropertyName recovery_result_at -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
+Save-Marker
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 exit 0
 """;

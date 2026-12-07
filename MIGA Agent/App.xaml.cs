@@ -56,24 +56,9 @@ namespace MIGA_Agent
             if (activationStopping.IsCancellationRequested) return;
 
             // Prove a previous update by version and hashes, then restore the service.
-            try
-            {
-                var report = UpdateRecovery.EvaluateAndApply(Services.GetRequiredService<UpdateCoordinator>().Options);
-                if (report != null)
-                {
-                    var kind = report.Outcome switch
-                    {
-                        PostLaunchOutcome.Failed => NotificationKind.Error,
-                        PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
-                        _ => NotificationKind.Success
-                    };
-                    Services.GetRequiredService<NotificationCenter>().Show(report.Title, report.Message, kind);
-                }
-            }
-            catch (Exception error)
-            {
-                UpdateLog.Error("post-launch update check failed", error);
-            }
+            // Recovery can complete after the CA relaunch; do not declare success or
+            // delete the marker before it writes its result.
+            _ = ReportUpdateRecoveryAsync();
 
             async Task OpenInvitationAsync(string invitation)
             {
@@ -102,6 +87,38 @@ namespace MIGA_Agent
             }
             if (!activationStopping.IsCancellationRequested)
                 _ = ClientFileActivation.ListenAsync(OpenInvitationAsync, activationStopping.Token);
+        }
+
+        private async Task ReportUpdateRecoveryAsync()
+        {
+            try
+            {
+                var options = Services.GetRequiredService<UpdateCoordinator>().Options;
+                PostLaunchReport? report = null;
+                var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+                while (!activationStopping.IsCancellationRequested)
+                {
+                    report = UpdateRecovery.EvaluateAndApply(options);
+                    if (report != null) break;
+                    if (!UpdateRecovery.IsRecoveryPending(options) || DateTimeOffset.UtcNow >= deadline) break;
+                    await Task.Delay(2000).ConfigureAwait(false);
+                }
+                if (report == null && UpdateRecovery.IsRecoveryPending(options))
+                    report = UpdateRecovery.EvaluateAndApply(options);
+                if (report == null) return;
+                var kind = report.Outcome switch
+                {
+                    PostLaunchOutcome.Failed => NotificationKind.Error,
+                    PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
+                    _ => NotificationKind.Success
+                };
+                await Dispatcher.InvokeAsync(() =>
+                    Services.GetRequiredService<NotificationCenter>().Show(report.Title, report.Message, kind));
+            }
+            catch (Exception error)
+            {
+                UpdateLog.Error("post-launch update check failed", error);
+            }
         }
 
         private static async Task<string?> ReadActivationAsync(string[] args) => args switch

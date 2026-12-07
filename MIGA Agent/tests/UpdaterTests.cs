@@ -335,8 +335,212 @@ internal static class UpdaterTests
             throw new Exception($"recovery script did not write installer_exit_code=0 (got {scriptState.InstallerExitCode})");
         if (scriptState.RebootRequired)
             throw new Exception("recovery script reported a false reboot requirement");
+        if (!scriptState.RecoveryComplete)
+            throw new Exception("recovery script did not write recovery_complete");
+        if (scriptState.BootTickMs is null || scriptState.BootTimeUtc is null)
+            throw new Exception("recovery script did not write boot_tick_ms/boot_time_utc");
         if (File.Exists(scriptPlan.ScriptPath))
             throw new Exception("recovery script did not remove itself");
+        cases++;
+
+        // A1: a real readiness handshake with the generated host validates the PID and
+        // proves that the host itself writes the completed marker.
+        var readyOptions = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(readyOptions.InstallDirectory);
+        using (var readyInstaller = Process.Start(new ProcessStartInfo
+               {
+                   FileName = readyOptions.RecoveryHostPath,
+                   Arguments = "-NoProfile -Command \"Start-Sleep -Milliseconds 1200\"",
+                   UseShellExecute = false,
+                   CreateNoWindow = true
+               }) ?? throw new Exception("ready installer did not start"))
+        {
+            var readyMarker = new UpdateMarker { Stage = "launched", From = "1.3.35", To = "1.3.36" };
+            var readyResult = UpdateRecoveryHost.Start(readyOptions, readyMarker, readyInstaller.Id, 1,
+                hardenDirectory: false);
+            if (!readyResult.Ok)
+                throw new Exception($"readiness handshake failed: {readyResult.WireCode} {readyResult.Detail}");
+            readyInstaller.WaitForExit(15000);
+            Thread.Sleep(1500);
+        }
+        var readyState = UpdateMarkerStore.Read(readyOptions);
+        if (readyState == null || !readyState.RecoveryComplete ||
+            readyState.InstallerExitCode != 0 || readyState.BootTickMs is null)
+            throw new Exception("recovery host did not complete its marker after readiness");
+        UpdateRecoveryHost.Cleanup(readyOptions, readyState);
+        cases++;
+
+        // A2: a wait-handle failure after readiness is a failure, not a service start.
+        var waitFailureOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36");
+        Directory.CreateDirectory(waitFailureOptions.InstallDirectory);
+        UpdateMarkerStore.Write(waitFailureOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36",
+            RecoveryPath = Path.Combine(waitFailureOptions.RecoveryRoot, "1.3.36", "recover.ps1"),
+            RecoveryComplete = false, RecoveryError = "wait_failed", StartedAt = DateTimeOffset.UtcNow,
+            WasServiceRunning = true
+        });
+        var waitFailure = UpdateRecovery.EvaluateAndApply(waitFailureOptions);
+        fixture.Equal(PostLaunchOutcome.Failed, waitFailure!.Outcome, "wait failure outcome");
+        fixture.Equal(UpdateTexts.RecoveryResultFailed, waitFailure.Message, "wait failure text");
+        cases++;
+
+        // A2: the recovery script really creates the marker consumed by post-check for
+        // 3010 (exit code, reboot flag and a PS 5.1-compatible boot tick).
+        var script3010Options = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(script3010Options.InstallDirectory);
+        var script3010Marker = new UpdateMarker { Stage = "launched", From = "1.3.35", To = "1.3.36" };
+        var script3010Plan = UpdateRecoveryHost.CreatePlan(script3010Options, script3010Marker, 1234, 1,
+            hardenDirectory: false);
+        using (var installer3010 = Process.Start(new ProcessStartInfo
+               {
+                   FileName = script3010Options.RecoveryHostPath,
+                   Arguments = "-NoProfile -Command \"exit 3010\"",
+                   UseShellExecute = false,
+                   CreateNoWindow = true
+               }) ?? throw new Exception("3010 installer did not start"))
+        {
+            var rerun3010 = UpdateRecoveryHost.CreatePlan(script3010Options,
+                new UpdateMarker { Stage = "launched", From = "1.3.35", To = "1.3.36" },
+                installer3010.Id, 1, hardenDirectory: false);
+            using var recovery3010 = Process.Start(new ProcessStartInfo
+            {
+                FileName = rerun3010.HostPath,
+                Arguments = rerun3010.Arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }) ?? throw new Exception("3010 recovery did not start");
+            if (!recovery3010.WaitForExit(30000)) throw new Exception("3010 recovery did not finish");
+        }
+        var state3010 = UpdateMarkerStore.Read(script3010Options)!;
+        fixture.Equal(3010, state3010.InstallerExitCode ?? -1, "script 3010 exit code");
+        fixture.Equal(true, state3010.RebootRequired, "script 3010 reboot flag");
+        if (state3010.BootTickMs is null)
+            throw new Exception("script 3010 did not write boot_tick_ms");
+        var afterScriptOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36",
+            currentTick: 1);
+        Directory.CreateDirectory(afterScriptOptions.InstallDirectory);
+        state3010.BootTickMs = 100000;
+        UpdateMarkerStore.Write(afterScriptOptions, state3010);
+        var afterScriptReport = UpdateRecovery.EvaluateAndApply(afterScriptOptions);
+        fixture.Equal(PostLaunchOutcome.Success, afterScriptReport!.Outcome,
+            "script-created 3010 marker after reboot");
+        cases++;
+
+        // A1: preparation, missing PID, access and readiness timeout are distinguishable.
+        var prepOptions = fixture.Options(fixture.NewRoot(),
+            recoveryHostPath: Path.Combine(fixture.NewRoot(), "missing-recovery-host.exe"));
+        var prepResult = UpdateRecoveryHost.Start(prepOptions, new UpdateMarker { To = "1.3.36" }, 1, 1,
+            hardenDirectory: false);
+        fixture.Equal("UPD_RECOVERY_PREPARE", prepResult.WireCode, "recovery preparation code");
+        fixture.Equal("UPD_RECOVERY_ACCESS", UpdateRecoveryHost.MapErrorCode("access_denied"),
+            "recovery access code");
+        fixture.Equal(UpdateTexts.RecoveryAccess, UpdateRecoveryHost.UserTextFor("UPD_RECOVERY_ACCESS"),
+            "recovery access text");
+        cases++;
+
+        var pidOptions = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(pidOptions.InstallDirectory);
+        var pidResult = UpdateRecoveryHost.Start(pidOptions, new UpdateMarker { To = "1.3.36" }, 999999, 1,
+            hardenDirectory: false);
+        fixture.Equal("UPD_RECOVERY_PID", pidResult.WireCode, "recovery missing pid code");
+        cases++;
+
+        var timeoutOptions = fixture.Options(fixture.NewRoot(), recoveryReadyTimeout: TimeSpan.FromMilliseconds(300));
+        Directory.CreateDirectory(timeoutOptions.InstallDirectory);
+        UpdateRecoveryHost.ProcessStartOverride = _ => Process.Start(new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c ping -n 5 127.0.0.1 >nul",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+        try
+        {
+            var timeoutResult = UpdateRecoveryHost.Start(timeoutOptions, new UpdateMarker { To = "1.3.36" }, 1, 1,
+                hardenDirectory: false);
+            fixture.Equal("UPD_RECOVERY_READY_TIMEOUT", timeoutResult.WireCode, "recovery readiness timeout code");
+        }
+        finally { UpdateRecoveryHost.ProcessStartOverride = null; }
+        cases++;
+
+        // A6: the CA relaunch may evaluate the marker before recovery completes. It must
+        // not declare success, start the service or delete the marker.
+        var pendingOptions = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(pendingOptions.InstallDirectory);
+        UpdateMarkerStore.Write(pendingOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36",
+            RecoveryPath = Path.Combine(pendingOptions.RecoveryRoot, "1.3.36", "recover.ps1"),
+            RecoveryComplete = false, StartedAt = DateTimeOffset.UtcNow, WasServiceRunning = false
+        });
+        if (UpdateRecovery.EvaluateAndApply(pendingOptions) != null)
+            throw new Exception("success was declared before recovery completed");
+        if (UpdateMarkerStore.Read(pendingOptions) == null)
+            throw new Exception("pending recovery marker was deleted");
+        cases++;
+
+        // A5: 3010 before reboot requires reboot; after a confirmed reboot the saved
+        // 3010 must not require it again. Detection uses the 32-bit tick counter.
+        var rebootOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36",
+            currentTick: 200000);
+        Directory.CreateDirectory(rebootOptions.InstallDirectory);
+        UpdateMarkerStore.Write(rebootOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 3010,
+            BootTickMs = 100000, RebootRequired = true, RecoveryComplete = true, WasServiceRunning = false
+        });
+        var beforeReboot = UpdateRecovery.EvaluateAndApply(rebootOptions);
+        fixture.Equal(PostLaunchOutcome.RebootRequired, beforeReboot!.Outcome, "3010 before reboot");
+        cases++;
+
+        var afterRebootOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36",
+            currentTick: 1000);
+        Directory.CreateDirectory(afterRebootOptions.InstallDirectory);
+        UpdateMarkerStore.Write(afterRebootOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 3010,
+            BootTickMs = 100000, RebootRequired = true, RecoveryComplete = true, WasServiceRunning = false
+        });
+        var afterReboot = UpdateRecovery.EvaluateAndApply(afterRebootOptions);
+        fixture.Equal(PostLaunchOutcome.Success, afterReboot!.Outcome, "3010 after reboot");
+        cases++;
+
+        // A3: a missing service after install is a distinct failure, not a silent stop.
+        var missingServiceOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36");
+        Directory.CreateDirectory(missingServiceOptions.InstallDirectory);
+        UpdateMarkerStore.Write(missingServiceOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 1603,
+            ServiceMissing = true, RecoveryComplete = true, WasServiceRunning = false
+        });
+        var missingService = UpdateRecovery.EvaluateAndApply(missingServiceOptions);
+        fixture.Equal(PostLaunchOutcome.Failed, missingService!.Outcome, "service missing outcome");
+        fixture.Equal(UpdateTexts.ServiceMissing, missingService.Message, "service missing text");
+        cases++;
+
+        // A3/A7: Win32 1060/1072 means the service is absent (not a stop error), while
+        // access denied must abort the installation before Launch.
+        if (!UpdateInstaller.IsMissingServiceError(new InvalidOperationException()) ||
+            !UpdateInstaller.IsMissingServiceError(new System.ComponentModel.Win32Exception(1060)) ||
+            !UpdateInstaller.IsMissingServiceError(new System.ComponentModel.Win32Exception(1072)) ||
+            UpdateInstaller.IsMissingServiceError(new System.ComponentModel.Win32Exception(5)))
+            throw new Exception("missing-service classification is wrong");
+        var stopProbeOptions = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(stopProbeOptions.InstallDirectory);
+        var stopCandidate = fixture.Verify(fixture.Manifest(), stopProbeOptions);
+        var stopPackage = new DownloadedPackage(Path.Combine(stopProbeOptions.UpdatesRoot, "fake.msi"), "msi",
+            "1.3.36", 1, new string('a', 64));
+        var stopProbe = new RecoveryProbeInstaller(stopProbeOptions) { ThrowOnStop = true };
+        try
+        {
+            _ = stopProbe.Install(stopPackage, stopCandidate, fixture.Installed(stopProbeOptions));
+            throw new Exception("stop error did not abort the installation");
+        }
+        catch (UpdateFailure failure) when (failure.WireCode == "UPD_SERVICE")
+        {
+        }
+        fixture.Equal(0, stopProbe.LaunchCalls, "stop error must not launch msiexec");
         cases++;
 
         // Round-1 recovery regression: an exception after StopTunnel restores the
@@ -529,17 +733,27 @@ internal static class UpdaterTests
 
         public int RestoreCount { get; private set; }
 
+        public int LaunchCalls { get; private set; }
+
         public bool ThrowAfterStop { get; init; }
+
+        public bool ThrowOnStop { get; init; }
 
         public InstallLaunchResult? Result { get; init; }
 
-        public override TunnelServices StopTunnel() => new(true, false, "Running", "Stopped");
+        public override TunnelServices StopTunnel()
+        {
+            if (ThrowOnStop)
+                throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), "access denied");
+            return new TunnelServices(true, false, "Running", "Stopped");
+        }
 
         public override void RestoreTunnel(TunnelServices previous) => RestoreCount++;
 
         public override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
             InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive)
         {
+            LaunchCalls++;
             if (ThrowAfterStop)
             {
                 File.WriteAllText(Path.Combine(options.InstallDirectory, options.ExecutableName), "replacement");
@@ -579,7 +793,8 @@ internal static class UpdaterTests
 
         public UpdateOptions Options(string baseRoot, string channel = "qa", string installedVersion = "1.3.35",
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
-            string? recoveryHostPath = null) => new()
+            string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
+            TimeSpan? recoveryReadyTimeout = null) => new()
         {
             Channel = channel,
             TrustKeyringJson = keyring ?? this.keyring,
@@ -589,6 +804,9 @@ internal static class UpdaterTests
             RecoveryHostPath = recoveryHostPath ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"),
+            RecoveryReadyTimeout = recoveryReadyTimeout ?? TimeSpan.FromSeconds(4),
+            CurrentTickOverride = currentTick,
+            CurrentBootTimeOverride = currentBoot,
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),
             InstalledVersionOverride = installedVersion,
             PendingRebootOverride = false,

@@ -30,13 +30,56 @@ namespace MIGA_Agent.Updater
                 return null;
             }
 
+            // R4.3: no success, no service change and no marker deletion before the
+            // recovery host writes its completed result. A marker older than 10 minutes
+            // is resolved by version/hashes instead of deferring forever (A6).
+            if (marker.RecoveryPath != null && !marker.RecoveryComplete)
+            {
+                var markerAge = DateTimeOffset.UtcNow -
+                                (marker.RecoveryResultAt ?? marker.StartedAt);
+                if (marker.RecoveryError == null && markerAge < TimeSpan.FromMinutes(10))
+                {
+                    UpdateLog.Info("post-launch: recovery result is not ready; report deferred");
+                    return null;
+                }
+                if (marker.RecoveryError == null)
+                    UpdateLog.Warn("post-launch: recovery marker is stuck; resolving by version/hashes");
+            }
+
             var installed = InstalledRelease.Read(options);
-            var currentBoot = DateTimeOffset.UtcNow.AddMilliseconds(-Environment.TickCount64);
-            if (marker.RebootRequired && marker.BootTimeUtc is { } boot &&
-                Math.Abs((currentBoot - boot).TotalMinutes) > 2)
+            // A5: reboot is detected by the 32-bit tick counter written by the recovery
+            // script. Wall-clock boot time is only diagnostic; CIM/access failures must
+            // not clear a saved 3010.
+            var currentTick = (uint)(options.CurrentTickOverride ?? unchecked((uint)Environment.TickCount64));
+            var bootChanged = false;
+            if (marker.BootTickMs is { } storedTickValue)
+            {
+                var storedTick = unchecked((uint)storedTickValue);
+                const uint thirtyDaysMs = 30u * 24u * 60u * 60u * 1000u;
+                var elapsed = currentTick >= storedTick
+                    ? currentTick - storedTick
+                    : (uint)(0xFFFFFFFFu - storedTick) + currentTick + 1u;
+                bootChanged = elapsed > thirtyDaysMs;
+                UpdateLog.Info($"post-launch boot ticks current={currentTick} stored={storedTick} " +
+                               $"elapsed={elapsed} reboot={bootChanged}");
+            }
+            // Secondary confirmation: after a reboot the current boot instant is later
+            // than the completed recovery result. This catches a quick reboot where the
+            // new uptime is numerically larger than the old one.
+            var currentBoot = options.CurrentBootTimeOverride ??
+                              DateTimeOffset.UtcNow.AddMilliseconds(0 - (options.CurrentTickOverride ??
+                                  Environment.TickCount64));
+            if (marker.RecoveryResultAt is { } recoveryResultAt &&
+                currentBoot > recoveryResultAt.AddMinutes(2))
+                bootChanged = true;
+            if (bootChanged)
             {
                 marker.RebootRequired = false;
-                UpdateLog.Info("post-launch: reboot detected, clearing reboot-required marker flag");
+                if (marker.InstallerExitCode is 3010 or 1641)
+                {
+                    UpdateLog.Info("post-launch: reboot detected; clearing saved 3010/1641");
+                    marker.InstallerExitCode = null;
+                }
             }
             var appHash = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.ExecutableName));
             var serviceHash = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.ServiceExecutableName));
@@ -47,19 +90,25 @@ namespace MIGA_Agent.Updater
             var appMatches = marker.AppSha256 is not { Length: > 0 } || string.Equals(appHash, marker.AppSha256, StringComparison.OrdinalIgnoreCase);
             var serviceMatches = marker.ServiceSha256 is not { Length: > 0 } || string.Equals(serviceHash, marker.ServiceSha256, StringComparison.OrdinalIgnoreCase);
             var driverMatches = marker.WindivertSha256 is not { Length: > 0 } || string.Equals(driverHash, marker.WindivertSha256, StringComparison.OrdinalIgnoreCase);
-            // The CA relaunch can race the recovery host's marker update. Do not start
-            // the tunnel or declare the service broken while recovery is still running.
-            var recoveryPending = marker.RecoveryPath != null && marker.InstallerExitCode == null;
+            var recoveryError = marker.RecoveryError;
             var pendingReboot = !driverMatches || marker.RebootRequired ||
                 marker.InstallerExitCode is 3010 or 1641 ||
                 (options.PendingRebootOverride ?? InstalledRelease.PendingReboot());
-            if (marker.WasServiceRunning && !recoveryPending && !pendingReboot)
+            if (marker.WasServiceRunning && recoveryError == null && !pendingReboot && !marker.ServiceMissing)
                 TryStartService(options.ServiceName);
 
             PostLaunchOutcome outcome;
             string title;
             string message;
-            if (versionMatches && appMatches && serviceMatches)
+            if (!string.IsNullOrEmpty(recoveryError))
+            {
+                outcome = PostLaunchOutcome.Failed;
+                title = "Обновление не завершилось";
+                message = recoveryError == "wait_timeout"
+                    ? UpdateTexts.RecoveryWaitTimeout
+                    : UpdateTexts.RecoveryResultFailed;
+            }
+            else if (versionMatches && appMatches && serviceMatches)
             {
                 if (pendingReboot)
                 {
@@ -67,7 +116,13 @@ namespace MIGA_Agent.Updater
                     title = "Требуется перезагрузка";
                     message = UpdateTexts.RebootRequired;
                 }
-                else if (!recoveryPending && marker.WasServiceRunning &&
+                else if (marker.ServiceMissing)
+                {
+                    outcome = PostLaunchOutcome.Failed;
+                    title = "Служба MIGA не найдена";
+                    message = UpdateTexts.ServiceMissing;
+                }
+                else if (marker.WasServiceRunning &&
                          (marker.ServiceStartError != null || !IsServiceRunning(options.ServiceName)))
                 {
                     outcome = PostLaunchOutcome.Failed;
@@ -122,6 +177,14 @@ namespace MIGA_Agent.Updater
             if (outcome == PostLaunchOutcome.Success) UpdateMarkerStore.Delete(options);
             else UpdateMarkerStore.Write(options, marker);
             return new PostLaunchReport(outcome, title, message, marker.To);
+        }
+
+        public static bool IsRecoveryPending(UpdateOptions options)
+        {
+            var marker = UpdateMarkerStore.Read(options);
+            return marker?.RecoveryPath != null && !marker.RecoveryComplete &&
+                   marker.RecoveryError == null &&
+                   DateTimeOffset.UtcNow - (marker.RecoveryResultAt ?? marker.StartedAt) < TimeSpan.FromMinutes(10);
         }
 
         private static bool IsServiceRunning(string name)

@@ -40,6 +40,15 @@ namespace MIGA_Agent.Updater
         public string RecoveryHostPath { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
 
+        /// <summary>How long the GUI waits for recovery.ready before refusing to close.</summary>
+        public TimeSpan RecoveryReadyTimeout { get; init; } = TimeSpan.FromSeconds(4);
+
+        /// <summary>Test seam: current 32-bit tick count used to detect a completed reboot.</summary>
+        public long? CurrentTickOverride { get; init; }
+
+        /// <summary>Test seam: current boot time used to detect a completed reboot.</summary>
+        public DateTimeOffset? CurrentBootTimeOverride { get; init; }
+
         public string InstallDirectory { get; init; } =
             (AppContext.BaseDirectory ?? "").TrimEnd(Path.DirectorySeparatorChar);
 

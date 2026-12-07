@@ -115,8 +115,8 @@ namespace MIGA_Agent.Updater
 
         public static string InstallFailed(string? fromVersion = null) =>
             string.IsNullOrEmpty(fromVersion)
-                ? "Установка не завершилась. MIGA осталась прежней версии. Запустите MIGA с ярлыка и повторите обновление."
-                : $"Установка не завершилась. MIGA осталась прежней версии {fromVersion}. Запустите MIGA с ярлыка и повторите обновление.";
+                ? "Установка не завершилась. MIGA осталась прежней версии. Нажмите «Повторить обновление» или откройте журнал."
+                : $"Установка не завершилась. MIGA осталась прежней версии {fromVersion}. Нажмите «Повторить обновление» или откройте журнал.";
 
         public static string Cancelled(string? fromVersion) =>
             $"Установка отменена. MIGA работает в прежней версии {fromVersion ?? ""}.".Replace("  ", " ").Replace(" .", ".");
@@ -151,6 +151,22 @@ namespace MIGA_Agent.Updater
             "Подпись обновления отозвана. Установка не начата. Проверьте обновления ещё раз.";
         public const string RecoveryUnavailable =
             "Не удалось запустить восстановление после установки. Установка отменена, MIGA остаётся открытой.";
+        public const string RecoveryPrepare =
+            "Не удалось подготовить восстановление после установки. Установка отменена, MIGA остаётся открытой.";
+        public const string RecoveryAccess =
+            "Нет доступа к процессу установки для контроля завершения. Установка отменена, MIGA остаётся открытой.";
+        public const string RecoveryPid =
+            "Процесс установки не найден для контроля завершения. Установка отменена, MIGA остаётся открытой.";
+        public const string RecoveryWait =
+            "Не удалось дождаться завершения установки. Установка отменена, MIGA остаётся открытой.";
+        public const string RecoveryReadyTimeout =
+            "Восстановление не подтвердило готовность вовремя. Установка отменена, MIGA остаётся открытой.";
+        public const string RecoveryResultFailed =
+            "Восстановление после установки не завершилось. Проверьте состояние службы MIGA.";
+        public const string RecoveryWaitTimeout =
+            "Установка не завершилась за отведённое время. Проверьте состояние службы MIGA и повторите обновление.";
+        public const string ServiceMissing =
+            "Служба MIGA не найдена после установки. Выполните ремонт установщика (msiexec /fa) и повторите обновление.";
         public const string Corrupt = "Файл обновления повреждён: проверка целостности не прошла. Файл удалён, установка не начата.";
         public const string WrongPackage = "Файл обновления не подходит для этой версии MIGA. Установка не начата.";
         public const string StateDivergence = "Не удалось проверить состояние обновлений. Повторите попытку.";
