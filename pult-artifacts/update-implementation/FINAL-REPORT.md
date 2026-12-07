@@ -67,8 +67,8 @@ Final handoff files are in
 |---|---|---|
 | `MIGA-1.3.36-x64.msi` | `6F9DCEC6F3916E7DC46C3DD15D565540E8FF8622D4813B381F8824F5C8FDA43D` | 79 284 599 B; ProductVersion 1.3.36; UpgradeCode `{2654C1FC-…}`; CA table UpdateSignal 1397 / Wait 1398 / Relaunch 6601; **STRUCT-ONLY** (upstream server 1.3.0 + runtime 10.0.13, not release 1.3.36) |
 | `MIGA-1.3.19-qa.apk` | `4FF52AF573D6A26E575013D3B41F07599D86D0596BACDE7FF7C3711E021C2EAD` | 19 260 664 B; `org.miga.android`, versionCode 25, versionName 1.3.19-qa; v2 signature; cert `d35c82d7…` (same as 1.3.18-qa) |
-| `manifest.json` | `261E7F7319E4281A545688DF9F8F3D8FAD9DB8E1C734B348C48BC1F1259E4D69` | combined Windows+Android, sequence 10, local HTTPS URLs; `miga-update verify` OK for both contexts |
-| `payload.json` | (in site) | app/service/windivert hashes `96ef4052…` / `04d17f56…` / `8da08533…`, `min_supported_code=23` |
+| `manifest.json` | `D1904F1E9A8AE4F8F981DA2AC8A7AB88FA86D671430FACF39112C6E2E708F858` | combined Windows+Android, sequence 11, local HTTPS URLs; `miga-update verify` OK for both contexts; HTTPS GET 200 |
+| `payload.json` | (in site) | app/service/windivert hashes `96ef4052…` / `9c9ede0c…` / `8da08533…`, `min_supported_code=23` |
 
 `final-site/SHA256SUMS.txt` is authoritative. The Windows app/service hashes
 were taken from the MSI payload; the APK hash from the final signed file.
@@ -95,11 +95,11 @@ exact blocker; FAIL = measured failure.
 
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
-| W1 | full MSI over existing install, data preserved | BLOCKED | runtime not run; MSI built |
-| W2 | CA waits GUI/relaunch same session | BLOCKED runtime; PASS Stage 0 prototype | Stage 0 S3 |
+| W1 | full MSI over existing install, data preserved | **PASS (STRUCT-ONLY)** | VM install 1.3.35→1.3.36: MSI 3010, ARP 1.3.36, service RUNNING, MIGA session 1, config `5196…` preserved; `evidence/stage1-ca-msi.log` |
+| W2 | CA waits GUI/relaunch same session | **PASS** | `stage1-ca-msi.log`: UpdateSignal 14:42:01→25, Wait 14:42:25→41, Relaunch 14:44:12→46, MIGA pid 7468 session 1; second stop-first run: `UpdateWaitForGui` 14:51:35→44 with live GUI, Relaunch pid 5720 session 1, MSI **0** |
 | W3 | cancel before install / 1602 | REUSE Codex | `Build/stage0-win-codex/...` |
 | W4 | MSI error/rollback restores version/config | REUSE Stage 0 failure PASS | `stage0/evidence/fail-rollback.json` |
-| W5 | 3010/reboot handling | BLOCKED | new CA not run in VM |
+| W5 | 3010/reboot handling | **PASS (STRUCT-ONLY)** | MSI MainEngineThread returned **3010**; product 1.3.36 installed; GUI relaunched |
 | W6 | second session refusal | PARTIAL: unit/preflight code only | `UpdaterTests`; Codex S5 env |
 | W7 | pilot MSP 1.3.35→1.3.36, then full MSI | BLOCKED | no `.wixpdb` for 1.3.35 |
 | W8 | WinDivert unchanged not replaced | BLOCKED | runtime |
@@ -123,7 +123,7 @@ exact blocker; FAIL = measured failure.
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
 | H1 | signed combined manifest + packages + SHA256SUMS | PASS | `final-site/` |
-| H2 | `GET /update/manifest.json` over HTTPS | PASS (200; downloaded hash = `261e7f73…`) | `final-site/update/`, local smoke |
+| H2 | `GET /update/manifest.json` over HTTPS | PASS (200 on port **18443**; downloaded hash = `d1904f1e…`) | `final-site/update/https-smoke.txt` |
 | H3 | bad root/SAN/signature rejection | REUSE Codex `stage0-https-strict` | Codex logs |
 | H4 | reproducible build from clean checkout | PARTIAL | commands documented; no clean-room run |
 
@@ -137,9 +137,10 @@ STRUCT-ONLY; F-10 is partial (CA table verified, runtime not).
 
 Still open (P1/P2): F-05 Android "no update" mapping; F-06 revoked-key
 persistence/`revocation_sequence`; F-07 ACL/owner + MSI handle; F-08 lazy
-updater on `%ProgramData%` failure; F-09 tunnel restore on partial stop;
-F-11 test seam for local HTTPS; F-12 success marker/tunnel banner; F-14+
-P2/P3. See `REVIEWER.md` and `REVIEWER-RECHECK.md`.
+updater on `%ProgramData%` failure; F-11 test seam for local HTTPS; F-29
+non-release MSI; F-12/F-14+ P2/P3. F-09 partial-stop restore and F-10
+handshake timeout (120 s) are fixed in code; F-10 still needs a real-app
+handshake measurement. See `REVIEWER.md` and `REVIEWER-RECHECK.md`.
 
 ## 7. Judge verdict
 
@@ -149,8 +150,13 @@ decision from this report alone.
 
 ## 8. Blockers / not delivered
 
-- **Windows runtime** W1/W2/W5/W7/W8: no disposable VM run of the new MSI/CA;
-  CA runtime and handshake timing (30 s vs 81 MB) unmeasured.
+- **Windows runtime** W1/W2/W5 measured in VM (STRUCT-ONLY MSI):
+  upgrade 1.3.35→1.3.36 with service running → **3010**, product 1.3.36,
+  service RUNNING, GUI session 1, config preserved; stop-first repair →
+  **0**, `UpdateWaitForGui` actually waited for a live GUI and relaunched
+  MIGA pid 5720 session 1. `HandshakeTimeout` raised to 120 s. W7/W8
+  (Defender/Kaspersky/traffic) remain BLOCKED; MSI is not release 1.3.36
+  (F-29).
 - **MSP**: `PilotMsp.wxs` + `build-pilot-msp.ps1` ready, but the published
   1.3.35 `.wixpdb` is absent (build uses `DebugType=none`); exact error is
   recorded in `DEVELOPER-WINDOWS.md` §9.

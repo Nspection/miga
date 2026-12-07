@@ -44,7 +44,7 @@ namespace MIGA_Agent.Updater
 
         public TimeSpan FetchTimeout { get; init; } = TimeSpan.FromSeconds(20);
 
-        public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
+        public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
         public TimeSpan ServiceStopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 

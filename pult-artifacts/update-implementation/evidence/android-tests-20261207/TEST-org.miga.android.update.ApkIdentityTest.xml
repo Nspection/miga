@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.ApkIdentityTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:47.052Z" hostname="DESKTOP-UG17GO7" time="0.025">
+  <properties/>
+  <testcase name="rejectsForeignPackage" classname="org.miga.android.update.ApkIdentityTest" time="0.011"/>
+  <testcase name="rejectsMultipleSigners" classname="org.miga.android.update.ApkIdentityTest" time="0.001"/>
+  <testcase name="rejectsSignerThatDiffersFromInstalledApp" classname="org.miga.android.update.ApkIdentityTest" time="0.0"/>
+  <testcase name="rejectsVersionCodeMismatch" classname="org.miga.android.update.ApkIdentityTest" time="0.007"/>
+  <testcase name="rejectsSignerThatDiffersFromManifest" classname="org.miga.android.update.ApkIdentityTest" time="0.001"/>
+  <testcase name="rejectsApkThatNeedsNewerSdk" classname="org.miga.android.update.ApkIdentityTest" time="0.001"/>
+  <testcase name="rejectsDebuggableApk" classname="org.miga.android.update.ApkIdentityTest" time="0.001"/>
+  <testcase name="rejectsDowngradeAgainstInstalledVersion" classname="org.miga.android.update.ApkIdentityTest" time="0.001"/>
+  <testcase name="acceptsMatchingPackage" classname="org.miga.android.update.ApkIdentityTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.ListInputTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:36.751Z" hostname="DESKTOP-UG17GO7" time="0.172">
+  <properties/>
+  <testcase name="equivalentIpv4FormsAreTheSameElement" classname="org.miga.android.ListInputTest" time="0.009"/>
+  <testcase name="domainErrorsAreAttachedToTheirLine" classname="org.miga.android.ListInputTest" time="0.074"/>
+  <testcase name="emptyInputProducesNoLines" classname="org.miga.android.ListInputTest" time="0.006"/>
+  <testcase name="wildcardIsPreservedAsPattern" classname="org.miga.android.ListInputTest" time="0.001"/>
+  <testcase name="packagesRejectExeFilesAndInvalidNames" classname="org.miga.android.ListInputTest" time="0.002"/>
+  <testcase name="excludedRangeAndIpv6HaveTheirOwnMessages" classname="org.miga.android.ListInputTest" time="0.002"/>
+  <testcase name="domainFromLinkLowercasesAndStripsTrailingDot" classname="org.miga.android.ListInputTest" time="0.001"/>
+  <testcase name="existingListElementsCountAsDuplicates" classname="org.miga.android.ListInputTest" time="0.0"/>
+  <testcase name="duplicatesOwnersAndSummaryFollowTheSpecification" classname="org.miga.android.ListInputTest" time="0.0"/>
+  <testcase name="idnDomainIsConvertedToPunycode" classname="org.miga.android.ListInputTest" time="0.039"/>
+  <testcase name="ipv4IsCanonicalizedAndRangesAcceptDashes" classname="org.miga.android.ListInputTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

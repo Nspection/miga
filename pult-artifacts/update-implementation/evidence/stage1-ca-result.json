@@ -1,0 +1,19 @@
+﻿{
+    "when":  "2026-12-07T14:41:35.1852549+03:00",
+    "session":  1,
+    "admin":  true,
+    "event_name":  "Global\\MIGAUpdate-9172-f7485d537a234e19a3ac26d7d6943b0f",
+    "arg_line":  "/i \"C:\\Users\\pultqa\\AppData\\Local\\Temp\\MIGA-1.3.36-x64.msi\" /qn /norestart /l*v \"C:\\Users\\pultqa\\AppData\\Local\\Temp\\stage1-ca-msi.log\" MIGA_WAIT_EVENT=\"Global\\MIGAUpdate-9172-f7485d537a234e19a3ac26d7d6943b0f\" MIGA_WAIT_PID=9172 MIGA_WAIT_START=0 MIGA_RELAUNCH=1 MIGA_RELAUNCH_PATH=\"C:\\Program Files\\M.I.G.A\\MIGA.exe\"",
+    "msi_pid":  3064,
+    "event_signaled":  true,
+    "msi_exit":  null,
+    "log_exists":  true,
+    "miga":  [
+
+             ],
+    "arp":  [
+                {
+                    "DisplayVersion":  "1.3.35"
+                }
+            ]
+}

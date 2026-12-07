@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.AdminCheckCacheTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:33.952Z" hostname="DESKTOP-UG17GO7" time="0.091">
+  <properties/>
+  <testcase name="onlyCompleteRepliesCanProduceHistoricalSummaries" classname="org.miga.android.AdminCheckCacheTest" time="0.048"/>
+  <testcase name="restoresOnlyLastSuccessfulCheckForItsOwnProfileAndKind" classname="org.miga.android.AdminCheckCacheTest" time="0.037"/>
+  <testcase name="revokeClearsOnlyTheAffectedHistoryAndRemovalClearsTheProfile" classname="org.miga.android.AdminCheckCacheTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

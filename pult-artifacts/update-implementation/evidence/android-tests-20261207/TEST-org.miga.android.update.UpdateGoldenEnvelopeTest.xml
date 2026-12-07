@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdateGoldenEnvelopeTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:33.496Z" hostname="DESKTOP-UG17GO7" time="0.432">
+  <properties/>
+  <testcase name="committedPayloadIsCanonicalAndSignatureIsDer" classname="org.miga.android.update.UpdateGoldenEnvelopeTest" time="0.094"/>
+  <testcase name="committedEnvelopeIsRejectedByAnotherTrustStore" classname="org.miga.android.update.UpdateGoldenEnvelopeTest" time="0.296"/>
+  <testcase name="pinnedTrustStoreAcceptsCommittedEnvelope" classname="org.miga.android.update.UpdateGoldenEnvelopeTest" time="0.032"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

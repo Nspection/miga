@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.PhysicalPathTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:38.504Z" hostname="DESKTOP-UG17GO7" time="0.007">
+  <properties/>
+  <testcase name="failedMeasurementAfterRebindDoesNotForgetTheConfirmedPath" classname="org.miga.android.PhysicalPathTest" time="0.002"/>
+  <testcase name="shortUnknownRouteMeasurementIsRetriedInsteadOfBecomingNotMobile" classname="org.miga.android.PhysicalPathTest" time="0.002"/>
+  <testcase name="ambiguousObservationDoesNotReplaceAPathAndFirstKnownPathDoes" classname="org.miga.android.PhysicalPathTest" time="0.0"/>
+  <testcase name="clatSourceIsMatchedToAnUnambiguousUnderlyingInterface" classname="org.miga.android.PhysicalPathTest" time="0.001"/>
+  <testcase name="networkHandleOrTypeChangeRebindsOnFirstObservation" classname="org.miga.android.PhysicalPathTest" time="0.0"/>
+  <testcase name="observedPathChangesWhileWifiRemainsThePreferredCandidate" classname="org.miga.android.PhysicalPathTest" time="0.001"/>
+  <testcase name="onlyOutboundAddressChangeWaitsForAStableObservation" classname="org.miga.android.PhysicalPathTest" time="0.0"/>
+  <testcase name="repeatedOutboundAddressChangesRestartTheSettleWindow" classname="org.miga.android.PhysicalPathTest" time="0.0"/>
+  <testcase name="unknownObservationInterruptsAddressSettling" classname="org.miga.android.PhysicalPathTest" time="0.0"/>
+  <testcase name="transientUnknownAfterNetworkChangeKeepsTheConfirmedPathThenRebinds" classname="org.miga.android.PhysicalPathTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

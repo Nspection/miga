@@ -1,0 +1,17 @@
+﻿
+
+SERVICE_NAME: MigaClient 
+        TYPE               : 10  WIN32_OWN_PROCESS  
+        STATE              : 1  STOPPED 
+        WIN32_EXIT_CODE    : 0  (0x0)
+        SERVICE_EXIT_CODE  : 0  (0x0)
+        CHECKPOINT         : 0x0
+        WAIT_HINT          : 0x0
+  Id ProcessName SessionId
+  -- ----------- ---------
+5720 MIGA                1
+7468 MIGA                1
+6476 msiexec             0
+
+
+

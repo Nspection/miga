@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdateVerifierTest" tests="31" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:47.602Z" hostname="DESKTOP-UG17GO7" time="0.552">
+  <properties/>
+  <testcase name="rejectsSignatureFromAnotherKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.012"/>
+  <testcase name="rejectsDuplicateJsonKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.002"/>
+  <testcase name="rejectsVersionBelowMinSupported" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsPlainHttpArtifactUrl" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsRevokedManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.052"/>
+  <testcase name="rejectsRevokedSigningKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="rejectsUnknownKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.023"/>
+  <testcase name="rejectsTamperedPayload" classname="org.miga.android.update.UpdateVerifierTest" time="0.03"/>
+  <testcase name="rejectsForeignProduct" classname="org.miga.android.update.UpdateVerifierTest" time="0.029"/>
+  <testcase name="rejectsWrongChannel" classname="org.miga.android.update.UpdateVerifierTest" time="0.026"/>
+  <testcase name="rejectsInstalledRevokedRelease" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsNonCanonicalPayloadEvenWhenSigned" classname="org.miga.android.update.UpdateVerifierTest" time="0.039"/>
+  <testcase name="rejectsUnknownPayloadField" classname="org.miga.android.update.UpdateVerifierTest" time="0.019"/>
+  <testcase name="rejectsArtifactFromForeignHost" classname="org.miga.android.update.UpdateVerifierTest" time="0.051"/>
+  <testcase name="rejectsManifestGeneratedInTheFuture" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsReplayOfOldSequence" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="acceptsValidManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.008"/>
+  <testcase name="rejectsP1363Signature" classname="org.miga.android.update.UpdateVerifierTest" time="0.001"/>
+  <testcase name="rejectsNotYetValidManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="rejectsExpiredManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.008"/>
+  <testcase name="rejectsForeignSigner" classname="org.miga.android.update.UpdateVerifierTest" time="0.133"/>
+  <testcase name="reportsNoAndroidUpdate" classname="org.miga.android.update.UpdateVerifierTest" time="0.02"/>
+  <testcase name="acceptsDualSignatureForRotation" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="rejectsWhitespaceInsideBase64" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="rejectsNonIntegerNumber" classname="org.miga.android.update.UpdateVerifierTest" time="0.013"/>
+  <testcase name="rejectsOversizedEnvelope" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="acceptsManifestWithLongerValidityWindow" classname="org.miga.android.update.UpdateVerifierTest" time="0.011"/>
+  <testcase name="rejectsNullField" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="rejectsTooHighMinSdk" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsDowngrade" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsUnsupportedEnvelopeSchema" classname="org.miga.android.update.UpdateVerifierTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

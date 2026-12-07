@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.UserPackageTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-07T11:24:44.891Z" hostname="DESKTOP-UG17GO7" time="2.12">
+  <properties/>
+  <testcase name="roundTripSubsetAndIdempotence" classname="org.miga.android.UserPackageTest" time="0.709"/>
+  <testcase name="twoSourcesCanShareOneTargetInBothModes" classname="org.miga.android.UserPackageTest" time="0.219"/>
+  <testcase name="exactIpAndDomainConflictsAreVisibleAndNeverCreateTwoOwners" classname="org.miga.android.UserPackageTest" time="0.806"/>
+  <testcase name="legacyAccessOnlyStalePreviewAndAtomicCommit" classname="org.miga.android.UserPackageTest" time="0.039"/>
+  <testcase name="portableFixtureMatchesWindowsContract" classname="org.miga.android.UserPackageTest" time="0.005"/>
+  <testcase name="automaticTargetsUseUniqueEndpointAndRequestManualChoiceForAmbiguity" classname="org.miga.android.UserPackageTest" time="0.019"/>
+  <testcase name="firstInvitationCanStartWithoutRulesAndRespectsSavedRouting" classname="org.miga.android.UserPackageTest" time="0.068"/>
+  <testcase name="scopedReplacementAndCrossScopeConflict" classname="org.miga.android.UserPackageTest" time="0.189"/>
+  <testcase name="malformedFilesAndForeignPlatform" classname="org.miga.android.UserPackageTest" time="0.062"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

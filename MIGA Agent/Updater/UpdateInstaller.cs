@@ -40,9 +40,19 @@ namespace MIGA_Agent.Updater
         public TunnelServices StopTunnel()
         {
             var previous = preflight.ReadTunnelServices();
-            StopService(options.ServiceName, allowMissing: true);
-            StopService(options.DriverServiceName, allowMissing: true);
-            return previous;
+            try
+            {
+                StopService(options.ServiceName, allowMissing: true);
+                StopService(options.DriverServiceName, allowMissing: true);
+                return previous;
+            }
+            catch
+            {
+                // F-09: a partial stop must not leave the user's tunnel off.
+                UpdateLog.Warn("tunnel stop failed; restoring previous service state");
+                RestoreTunnel(previous);
+                throw;
+            }
         }
 
         public void RestoreTunnel(TunnelServices previous)
