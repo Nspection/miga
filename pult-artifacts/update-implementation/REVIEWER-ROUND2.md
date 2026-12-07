@@ -391,3 +391,57 @@ HTTPS `/update/manifest.json` 200. Пакеты собраны из `ff9f702` (m
   остаются release-условиями.
 - **Public release — NO-GO:** F-29, MSP/1.3.35 runtime, финальный APK AVD 24→25/данные/VPN,
   Kaspersky/VPN; до получения VM/AVD-логов сквозной PASS невозможен.
+
+## 13. Новые первичные доказательства (`c268597`, код `ff9f702`)
+
+`c268597` меняет только `CODEX-HANDOFF-ROUND2.md`, `INTEGRATION-ROUND2.md` и evidence;
+`git diff ff9f702..c268597 -- MIGA Agent miga_android` пуст — код тот же `ff9f702`.
+
+**13.1. Full MSI, служба изначально Stopped.** `evidence/full-stopped.json`: exit **0**,
+ARP **1.3.36** (`{9EEC1A5F…}`), app `8009EC09…`, client/service `EAF520CD…`, driver
+`8DA08533…`, config `51963602…`; `service.Status=1` до и после (служба осталась Stopped).
+`full-stopped.log` содержит `InstallExecute`/`RemoveExistingProducts`, но
+`UpdateSignal`/`UpdateWaitForGui` **пропущены** (`condition is false` — harness без
+`MIGA_WAIT_*`). Вывод: **full MSI реально установлен**, но это install-level доказательство,
+а не app-driven CA/GUI/relaunch. Stopped-сервис — ожидаемо (был Stopped); автозапуск не
+проверялся.
+
+**13.2. Forced `1603`.** `evidence/fail1603.json`: exit **1603**, ARP остался **1.3.35**,
+app `B67186FC…` и config без изменений, `service.Status=4` (Running) до/после. `fail1603.log`:
+`UpdateSignal` вернул 1603 **до** `InstallValidate` (`MainEngineThread is returning 1603`).
+Вывод: **fail-closed PASS** для раннего сбоя; это **не** доказательство отката уже
+записанных файлов/середины транзакции (InstallExecute не начинался).
+
+**13.3. MSP.** `evidence/msp-only.json`: exit **0**, ARP до/после **1.3.35**, service
+Status 1; хэши app/config не изменились. `msp-only.log` — 317 КБ, exit 0. Вывод:
+**MSP runtime FAIL**: патч не применился, exit 0 — no-op. В коде `MsiIdentity.cs:131`
+вообще отклоняет MSP-identity; `UseMsp` по умолчанию `false` (`UpdateOptions.cs:71-72`);
+`SelectArtifact` выбирает **один** артефакт, автоматического fallback MSP→full MSI нет.
+Full MSI — поддерживаемый путь; MSP — только собран и проверен метаданными, **не установлен**.
+
+**13.4. Android final APK.** `android-final-result.txt`: version **25**, final APK
+`d5d3d70d…`; `PackageInstaller: INSTALL_FAILED_VERIFICATION_FAILURE / VerifyApps REJECT`
+(`android-final-playprotect.log`). APK **собран/подписан/верифицирован**, но **не установлен**;
+A1/A2 ранее — на предыдущем APK. Android runtime **BLOCKED/FAIL**, не PASS.
+
+**13.5. Что реально установлено vs только собрано.**
+
+| Компонент | Статус | Что реально |
+|---|---|---|
+| Full MSI 1.3.36 `DD988…` | **PASS (install)** | установлен на VM: ARP 1.3.36, app/client/driver/config совпали; служба Stopped; CA/GUI — PENDING |
+| MSI `1603` | **PASS fail-closed / PARTIAL rollback** | exit 1603 до InstallExecute; 1.3.35, app/config/service сохранены |
+| MSI `3010` | **PASS** (ранее) | установлен+reboot, хэши/ARP после reboot |
+| MSP `F5E5…` | **FAIL (runtime)** | exit 0, но 1.3.35/файлы без изменений; не установлен; fallback в коде нет |
+| APK `D5D3…` | **PASS build/sign/verify; FAIL install** | Play Protect REJECT, version 25; не установлен |
+| Manifest seq23 `0EBC…` | **PASS verify** | windows/msi, windows/msp, android; HTTPS 200 |
+
+**13.6. Последний verdict.**
+- **Код:** PASS-P2 (`ff9f702`; `c268597` код не менял).
+- **Windows full MSI:** **PASS installed** + 3010 PASS + 1603 fail-closed; **open:** app-driven
+  full-stopped (CA/GUI/relaunch не покрыты), cancel `1602`/busy `1618` — BLOCKED.
+- **MSP:** **FAIL/не выпускать**; default `UseMsp=false`; fallback только ручной.
+- **Android final APK:** **BLOCKED на установке**; сборка/подпись — PASS, runtime — нет.
+- **Merge:** **conditional GO** для кода и full-MSI Windows-пути; MSP исключить из релиза,
+  Android final не считать принятым до установки/Play Protect.
+- **Public release:** **NO-GO** (F-29 STRUCT-ONLY MSI, MSP no-op, Android final не устанавливается,
+  cancel/1618/full GUI открыты).
