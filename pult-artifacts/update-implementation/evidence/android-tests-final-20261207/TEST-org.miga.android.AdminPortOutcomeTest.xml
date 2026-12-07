@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.AdminPortOutcomeTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:24.177Z" hostname="DESKTOP-UG17GO7" time="0.012">
+  <properties/>
+  <testcase name="unknownErrorDoesNotLeakTechnicalReason" classname="org.miga.android.AdminPortOutcomeTest" time="0.002"/>
+  <testcase name="checkedRangeReportsFreeAndRequired" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="unchangedAndRecoverResultsHaveTheirOwnTexts" classname="org.miga.android.AdminPortOutcomeTest" time="0.001"/>
+  <testcase name="changedConfigAndWriteFailuresAreTranslated" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="applyRejectsWrongActiveAndReserveTypes" classname="org.miga.android.AdminPortOutcomeTest" time="0.003"/>
+  <testcase name="conflictKeepsTotalCountWhenServerTruncatesList" classname="org.miga.android.AdminPortOutcomeTest" time="0.002"/>
+  <testcase name="failedRollbackHasCriticalText" classname="org.miga.android.AdminPortOutcomeTest" time="0.001"/>
+  <testcase name="invalidActiveInPortReadIsUnknownNotStopped" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="stopRequiredExplainsManualNextStep" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="conflictShowsOnlyServerPortsAndTotalCount" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="portSnapshotSeparatesLoadedPendingAndFailed" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="rolledBackApplyIsNotReportedAsSuccess" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="reserveFailureShowsAvailableAndRequired" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="applyRequiresSuccessfulOperationAndCompleteStrictReply" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <testcase name="runningServiceBlocksApplyAndAddsStopInstruction" classname="org.miga.android.AdminPortOutcomeTest" time="0.001"/>
+  <testcase name="incompleteLoadedReplyNeverProducesRangeOrEditorData" classname="org.miga.android.AdminPortOutcomeTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.SessionIdentityTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:24.705Z" hostname="DESKTOP-UG17GO7" time="0.005">
+  <properties/>
+  <testcase name="staleHandleIsRejectedWithoutTouchingTheCurrentTunnel" classname="org.miga.android.SessionIdentityTest" time="0.002"/>
+  <testcase name="repeatedApplyWithEqualContentAndDifferentObjects" classname="org.miga.android.SessionIdentityTest" time="0.002"/>
+  <testcase name="appliedStateHasNoDerivedProjections" classname="org.miga.android.SessionIdentityTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

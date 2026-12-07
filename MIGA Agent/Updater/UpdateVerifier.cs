@@ -140,7 +140,8 @@ namespace MIGA_Agent.Updater
                 candidate.Payload.RevocationSequence,
                 candidate.SigningKeyId,
                 candidate.ManifestSha256,
-                candidate.CheckedAt));
+                candidate.CheckedAt,
+                candidate.Payload.RevokedKeys));
         }
 
         public void VerifyDownloadedArtifact(UpdateCandidate candidate, string path)

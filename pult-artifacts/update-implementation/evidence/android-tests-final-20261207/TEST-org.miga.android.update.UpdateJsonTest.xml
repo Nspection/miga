@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdateJsonTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:25.139Z" hostname="DESKTOP-UG17GO7" time="0.014">
+  <properties/>
+  <testcase name="escapesQuotesBackslashesAndControlCharacters" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="detectsNonNormalizedStrings" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsDuplicateKeys" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsFractionalNumbers" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsBase64WithoutPadding" classname="org.miga.android.update.UpdateJsonTest" time="0.0"/>
+  <testcase name="rejectsTooDeepNesting" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsTooManyObjectKeys" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsTrailingData" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsNonCanonicalObjectKey" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="keepsCyrillicAsLiterals" classname="org.miga.android.update.UpdateJsonTest" time="0.0"/>
+  <testcase name="writesKeysInByteOrderWithoutWhitespace" classname="org.miga.android.update.UpdateJsonTest" time="0.0"/>
+  <testcase name="roundTripsStrictBase64" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsNull" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsLeadingZeros" classname="org.miga.android.update.UpdateJsonTest" time="0.0"/>
+  <testcase name="canonicalBytesAreStable" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <testcase name="rejectsBase64WithWhitespace" classname="org.miga.android.update.UpdateJsonTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.SettingsRepositoryTest" tests="26" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:24.768Z" hostname="DESKTOP-UG17GO7" time="0.124">
+  <properties/>
+  <testcase name="appOnlyRoutingExcludesUnassignedPackagesEvenWithNativeAndLegacyPublicMode" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="ipOnlyProfileRulesPersistAndCannotBeDeleted" classname="org.miga.android.SettingsRepositoryTest" time="0.006"/>
+  <testcase name="renameKeepsEndpointAndSecretWithoutSshSettings" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="keysAndSelectionMustBeValid" classname="org.miga.android.SettingsRepositoryTest" time="0.006"/>
+  <testcase name="homeSelectionAndBulkRulesPersistAtomically" classname="org.miga.android.SettingsRepositoryTest" time="0.007"/>
+  <testcase name="blockingSecretWorkRunsOnDispatcherThread" classname="org.miga.android.SettingsRepositoryTest" time="0.01"/>
+  <testcase name="nativeAvailabilitySelectsCombinedCaptureRegardlessOfSavedMode" classname="org.miga.android.SettingsRepositoryTest" time="0.002"/>
+  <testcase name="cancellationDuringReplacementPreservesCommittedKey" classname="org.miga.android.SettingsRepositoryTest" time="0.013"/>
+  <testcase name="sharedUidRequiresEveryInstalledMemberOnOneProfile" classname="org.miga.android.SettingsRepositoryTest" time="0.002"/>
+  <testcase name="repeatedDeviceImportPreservesPrimaryDraftAndRunningSnapshot" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="activeSessionBlocksProfileAndLegacyMutations" classname="org.miga.android.SettingsRepositoryTest" time="0.005"/>
+  <testcase name="newFullModeWorksWithoutRulesAndHandlesChangesFromOldApk" classname="org.miga.android.SettingsRepositoryTest" time="0.004"/>
+  <testcase name="domainOnlyProfilePersistsAndCannotBeDeleted" classname="org.miga.android.SettingsRepositoryTest" time="0.004"/>
+  <testcase name="publicModeDoesNotRequireAssignedAppsButAssignedModeDoes" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="saveLoadEditSelectAndDeleteKeepIds" classname="org.miga.android.SettingsRepositoryTest" time="0.002"/>
+  <testcase name="exactTransfersAreConfirmedAtomicallyAndSurviveReopen" classname="org.miga.android.SettingsRepositoryTest" time="0.009"/>
+  <testcase name="missingPackagesRemainInDraftAndCannotExpandAnEmptyAllowlist" classname="org.miga.android.SettingsRepositoryTest" time="0.004"/>
+  <testcase name="damagedAndFutureSchemaAreNotOverwritten" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="writeFailureRollsBackNewSecretAndOldConfiguration" classname="org.miga.android.SettingsRepositoryTest" time="0.004"/>
+  <testcase name="draftSurvivesReopenAndModeChangeUsesOnlyAppliedRules" classname="org.miga.android.SettingsRepositoryTest" time="0.007"/>
+  <testcase name="failedDeleteWriteRetainsReferencedKey" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="localRemovalCascadesOnlyTheChosenIDAndRespectsLiveUse" classname="org.miga.android.SettingsRepositoryTest" time="0.005"/>
+  <testcase name="cancellationAfterCommitKeepsReferencedNewKey" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="cancellationDuringDeleteCannotLeaveReferencedKeyDeleted" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <testcase name="fullModeUsesOnlySelectedProfileAndPreservesSplitRules" classname="org.miga.android.SettingsRepositoryTest" time="0.005"/>
+  <testcase name="cancellationBeforeWriteLeavesOldStateAndNoNewKey" classname="org.miga.android.SettingsRepositoryTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

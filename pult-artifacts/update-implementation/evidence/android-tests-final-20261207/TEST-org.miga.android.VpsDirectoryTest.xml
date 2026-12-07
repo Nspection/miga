@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.VpsDirectoryTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:25.009Z" hostname="DESKTOP-UG17GO7" time="0.005">
+  <properties/>
+  <testcase name="newVpsStartsWithStandardPortValue" classname="org.miga.android.VpsDirectoryTest" time="0.005"/>
+  <testcase name="existingVpsOpensWithSavedPort" classname="org.miga.android.VpsDirectoryTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

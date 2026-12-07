@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.VpnStateTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:25.005Z" hostname="DESKTOP-UG17GO7" time="0.003">
+  <properties/>
+  <testcase name="staleReplyAndOutboundStatsDoNotClearNoResponse" classname="org.miga.android.VpnStateTest" time="0.0"/>
+  <testcase name="trafficCountersCannotClearCurrentPathNoResponse" classname="org.miga.android.VpnStateTest" time="0.0"/>
+  <testcase name="newReplyRestoresRepliedEvenWithSameClockTick" classname="org.miga.android.VpnStateTest" time="0.001"/>
+  <testcase name="republishedPriorStateKeepsTheOriginalTimestamp" classname="org.miga.android.VpnStateTest" time="0.0"/>
+  <testcase name="overallStatusPreservesServersAndUnknownOwnerDropsAcrossTransitions" classname="org.miga.android.VpnStateTest" time="0.0"/>
+  <testcase name="newTransportAndSessionDoNotInheritReply" classname="org.miga.android.VpnStateTest" time="0.0"/>
+  <testcase name="appliedStateIsTheSingleSourceOfTheInstalledSession" classname="org.miga.android.VpnStateTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

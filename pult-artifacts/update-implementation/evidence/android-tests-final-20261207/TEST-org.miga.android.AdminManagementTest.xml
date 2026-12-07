@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.AdminManagementTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:24.169Z" hostname="DESKTOP-UG17GO7" time="0.005">
+  <properties/>
+  <testcase name="versionIsNotClaimedBeforeCheckAndIsTimestampedAfterIt" classname="org.miga.android.AdminManagementTest" time="0.002"/>
+  <testcase name="serverVersionComesOnlyFromSuccessfulInstalledReply" classname="org.miga.android.AdminManagementTest" time="0.001"/>
+  <testcase name="expiredAndMissingReceiptsHaveDifferentSafeMessages" classname="org.miga.android.AdminManagementTest" time="0.0"/>
+  <testcase name="loadedCaptionAppearsOnlyWhileServerReportsMorePages" classname="org.miga.android.AdminManagementTest" time="0.0"/>
+  <testcase name="invitationAndRequestExpiryHaveDifferentLabels" classname="org.miga.android.AdminManagementTest" time="0.001"/>
+  <testcase name="removalReceiptExpiresAfterDayAndExpiryDoesNotConfirmRemoval" classname="org.miga.android.AdminManagementTest" time="0.0"/>
+  <testcase name="sessionsAreSummedOnlyOverLoadedRowsAndLimitStaysSeparate" classname="org.miga.android.AdminManagementTest" time="0.0"/>
+  <testcase name="nextCursorUsesJsonNullInsteadOfTextNull" classname="org.miga.android.AdminManagementTest" time="0.0"/>
+  <testcase name="enrollmentCodeExpiryUsesLocalTimeOrExplicitlyUnknown" classname="org.miga.android.AdminManagementTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

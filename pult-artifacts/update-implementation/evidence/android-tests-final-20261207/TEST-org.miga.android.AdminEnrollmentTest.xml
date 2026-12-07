@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.AdminEnrollmentTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:24.156Z" hostname="DESKTOP-UG17GO7" time="0.011">
+  <properties/>
+  <testcase name="stopsWaitingForEveryTerminalStateReturnedByServer" classname="org.miga.android.AdminEnrollmentTest" time="0.003"/>
+  <testcase name="pendingStatusWithoutExpiryKeepsCodeAndReportsUnknownExpiry" classname="org.miga.android.AdminEnrollmentTest" time="0.006"/>
+  <testcase name="keepsVerificationCodeAndRequiresMatchingRequestOnApproval" classname="org.miga.android.AdminEnrollmentTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.RoutingListsCodecTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-07T13:45:24.436Z" hostname="DESKTOP-UG17GO7" time="0.023">
+  <properties/>
+  <testcase name="rejectsWrongVersion" classname="org.miga.android.RoutingListsCodecTest" time="0.001"/>
+  <testcase name="roundTripKeepsEveryFieldAndIsIdempotent" classname="org.miga.android.RoutingListsCodecTest" time="0.003"/>
+  <testcase name="rejectsInvalidAndLongNames" classname="org.miga.android.RoutingListsCodecTest" time="0.0"/>
+  <testcase name="rejectsTrailingBytesAndOversizedDocuments" classname="org.miga.android.RoutingListsCodecTest" time="0.009"/>
+  <testcase name="rejectsNonCanonicalEntriesAndDuplicates" classname="org.miga.android.RoutingListsCodecTest" time="0.003"/>
+  <testcase name="corruptRoutingKeepsTheMainDocumentUntouched" classname="org.miga.android.RoutingListsCodecTest" time="0.003"/>
+  <testcase name="rejectsMoreThanOneThousandEntriesInACategory" classname="org.miga.android.RoutingListsCodecTest" time="0.0"/>
+  <testcase name="rejectsOrdinaryRulesWithNonCanonicalValues" classname="org.miga.android.RoutingListsCodecTest" time="0.002"/>
+  <testcase name="rejectsNonCanonicalUuid" classname="org.miga.android.RoutingListsCodecTest" time="0.0"/>
+  <testcase name="rejectsMoreThanOneHundredLists" classname="org.miga.android.RoutingListsCodecTest" time="0.0"/>
+  <testcase name="emptyDocumentIsOrdinaryMode" classname="org.miga.android.RoutingListsCodecTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
