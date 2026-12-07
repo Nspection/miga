@@ -103,6 +103,26 @@ namespace MIGA_Agent.Updater
                     UpdateLog.Warn("UPD_RECOVERY: " + detail);
                     return false;
                 }
+                var ready = Path.Combine(Path.GetDirectoryName(plan.ScriptPath)!, "recovery.ready");
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(4);
+                while (DateTime.UtcNow < deadline)
+                {
+                    if (process.HasExited)
+                    {
+                        detail = $"recovery process exited before readiness (code {process.ExitCode})";
+                        process.Dispose();
+                        return false;
+                    }
+                    if (File.Exists(ready)) break;
+                    Thread.Sleep(100);
+                }
+                if (!File.Exists(ready))
+                {
+                    try { process.Kill(entireProcessTree: true); } catch { }
+                    detail = "recovery process did not become ready";
+                    process.Dispose();
+                    return false;
+                }
                 UpdateLog.Info($"recovery started pid={process.Id} host={plan.HostPath} script={plan.ScriptPath} " +
                                $"sha256={plan.ScriptSha256}");
                 process.Dispose();
@@ -175,6 +195,8 @@ for ($i = 0; $i -lt $args.Count; $i++) {
     '--session' { $session = [int]$args[$i + 1]; $i++ }
   }
 }
+$ready = Join-Path (Split-Path $markerPath -Parent) 'recovery.ready'
+try { Set-Content -LiteralPath $ready -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction Stop } catch { }
 $logPath = Join-Path $env:ProgramData 'MIGA\updates\recovery.log'
 function Write-Log([string]$text) {
   try { Add-Content -LiteralPath $logPath -Value ((Get-Date).ToString('o') + ' ' + $text) -ErrorAction SilentlyContinue } catch { }
