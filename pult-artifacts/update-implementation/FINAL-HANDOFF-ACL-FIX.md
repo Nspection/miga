@@ -1,4 +1,4 @@
-# Stage 1 — ACL-fix cycle handoff
+# Stage 1 вЂ” ACL-fix cycle handoff
 
 Base `595c5af`; final code **`47d0961`**. Branch `update-mechanism-stage1`.
 No master/site/VPS/phone/release; MSP/site/UDP unchanged.
@@ -25,10 +25,10 @@ PASS and each concrete write/delete/ACL/owner right blocked.
 | final Android APK `release-android-round4/MIGA-1.3.21-qa.apk` | 19 293 432 | `9EA16EB8980100816C8ED2E215CE005776138A7D30FD4ADA22BEFA044A760766` |
 
 Baseline ProductCode `{CCB45C73-F5B2-4D0A-824D-7954EDD40DD4}`; target
-`{59FA12F2-ABCE-4F2F-AE46-6E06A6D45E50}`; app `FD63C52C…` in both; baseline service
-`309D70A0…`, target service `C83BE3F5…`; Linux 1.3.0.8, runtime 10.0.13.
+`{59FA12F2-ABCE-4F2F-AE46-6E06A6D45E50}`; app `FD63C52CвЂ¦` in both; baseline service
+`309D70A0вЂ¦`, target service `C83BE3F5вЂ¦`; Linux 1.3.0.8, runtime 10.0.13.
 MSI Authenticode: NotSigned.
-APK: v27/1.3.21-qa, **v2**, QA debug cert `d35c82d7…` compatible with baseline 25.
+APK: v27/1.3.21-qa, **v2**, QA debug cert `d35c82d7вЂ¦` compatible with baseline 25.
 Test manifest sequence 41, windows-only, `miga-update verify` OK; endpoint
 `https://localhost:18443/update/manifest.json` was served from the test site.
 
@@ -39,28 +39,28 @@ Test manifest sequence 41, windows-only, `miga-update verify` OK; endpoint
 | ACL-1 | Users ReadAndExecute passes | **PASS** | 54/54 tests; `acl-probe.txt` |
 | ACL-2 | Users write/delete/ACL/owner blocked | **PASS** | 54/54 tests |
 | ACL-3 | owner/protected/reparse preserved | **PASS** | code review + acl-probe |
-| W-BASE | install ACL-fixed 1.3.36 baseline in VM | **BLOCKED** | `/qn` started from 1.3.35, no completion/result; VM guest service unavailable; not a PASS |
-| W-APP | app-driven 1.3.36 → test 1.3.37 | **BLOCKED** | baseline install did not complete; target `2B7A…` and manifest seq41 `22B5…` prepared but not executed |
-| W-MANUAL-0898 | Codex clean 1.3.35→1.3.36 MSI `0898…` | **PASS (preserved)** | not rerun |
-| A-APK | APK `9EA1…` identity/signature | **PASS** | v27/1.3.21-qa, v2, cert matches baseline 25 |
+| W-BASE | install ACL-fixed 1.3.36 baseline in VM | **BLOCKED (VM/guest control)** | `/qn` started from clean 1.3.35, service stopped, then guest control became unavailable; no exit code/ARP/hash result. VM power-cycled, snapshot retained; not a PASS |
+| W-APP | app-driven 1.3.36 в†’ test 1.3.37 | **BLOCKED** | baseline install did not complete; target `2B7AвЂ¦` and manifest seq41 `22B5вЂ¦` prepared but not executed |
+| W-MANUAL-0898 | Codex clean 1.3.35в†’1.3.36 MSI `0898вЂ¦` | **PASS (preserved)** | not rerun |
+| A-APK | APK `9EA1вЂ¦` identity/signature | **PASS** | v27/1.3.21-qa, v2, cert matches baseline 25 |
 | A-HTTPS | exact APK via trusted HTTPS/PackageInstaller | **BLOCKED** | AVD user build, no writable system trust for test CA; no GET; Play Protect not reached |
-| A-REVOKE | cancel → signed revoked:true → Retry | **BLOCKED** | no signed revocation manifest served; TLS path blocked |
+| A-REVOKE | cancel в†’ signed revoked:true в†’ Retry | **BLOCKED** | no signed revocation manifest served; TLS path blocked |
 | REVIEW | independent ACL/diff | **PASS (code)** | reviewer verdict |
 
 ## Installed vs built
 
 - **Installed:** no final package completed installation; baseline install attempt
-  was started but not completed. Codex manual `0898…` PASS is for that package only.
-- **Built:** baseline `4DB4…`, target `2B7A…`, manifest seq41 `22B5…`, final APK `9EA1…`.
+  was started but not completed. Codex manual `0898вЂ¦` PASS is for that package only.
+- **Built:** baseline `4DB4вЂ¦`, target `2B7AвЂ¦`, manifest seq41 `22B5вЂ¦`, final APK `9EA1вЂ¦`.
 
 ## What Codex must recheck
 
 1. `git diff 595c5af..47d0961` and 54/54 tests.
-2. Reinstall the ACL-fixed baseline `4DB4…` on a clean VM, then app-driven to target
-   `2B7A…` using manifest seq41 `22B5…`; record close GUI, file replacement, new GUI
+2. Reinstall the ACL-fixed baseline `4DB4вЂ¦` on a clean VM, then app-driven to target
+   `2B7AвЂ¦` using manifest seq41 `22B5вЂ¦`; record close GUI, file replacement, new GUI
    session, service Running/Stopped, config, exit code, 3010/reboot.
 3. Android requires an AVD with writable system trust for the test CA
-   (`root-ca.der` SHA `12E57AA7…`, subject_hash_old `68593eef`) or a publicly trusted
-   endpoint; then exact APK `9EA1…` through PackageInstaller with Play Protect.
-4. Prepare/serve a signed `revoked:true` manifest seq>41 for the cancel→Retry regression.
+   (`root-ca.der` SHA `12E57AA7вЂ¦`, subject_hash_old `68593eef`) or a publicly trusted
+   endpoint; then exact APK `9EA1вЂ¦` through PackageInstaller with Play Protect.
+4. Prepare/serve a signed `revoked:true` manifest seq>41 for the cancelв†’Retry regression.
 5. Release remains NO-GO until VM/AVD, Authenticode/release key and Play Protect pass.
