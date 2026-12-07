@@ -1,20 +1,18 @@
 package org.miga.android.update
 
 import android.content.Context
-import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.util.Log
-import org.miga.android.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.miga.android.BuildConfig
 import java.io.File
 
 internal enum class UpdateStage {
@@ -49,6 +47,8 @@ internal data class UpdateUiState(
     val localApkName: String? = null,
     val artifactReady: Boolean = false,
     val busy: Boolean = false,
+    /** Persistent warning when the installed version was revoked by a saved manifest. */
+    val revokedWarning: String? = null,
 )
 
 /** Called by the UI so the coordinator can stop and restore the tunnel around install. */
@@ -59,9 +59,13 @@ internal interface TunnelControl {
 }
 
 /**
- * Update state machine for the About card: check Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ (signer/applicability gate) Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ download Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ
- * verify Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ PackageInstaller. All verification is delegated to [UpdateVerifier] and
+ * Update state machine for the About card: check -> (signer/applicability gate) -> download ->
+ * verify -> PackageInstaller. All verification is delegated to [UpdateVerifier] and
  * [ApkIdentityCheck]; the coordinator only sequences side effects.
+ *
+ * Revocation from every authenticated manifest is persisted before any policy early-return
+ * (ARCH-A-REVOCATION.md R1). The artifact `sequence` is still recorded only after the APK
+ * passed size/hash/identity (F-04/R2.4), so a retry with the same manifest is allowed.
  */
 internal class UpdateCoordinator(
     private val context: Context,
@@ -86,6 +90,7 @@ internal class UpdateCoordinator(
         scope.launch(Dispatchers.IO) {
             refreshInstalled()
             replayMarker()
+            loadStoredRevocation()
         }
         scope.launch {
             UpdateInstallEvents.events.collect { event ->
@@ -133,9 +138,14 @@ internal class UpdateCoordinator(
             try {
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
-                val stored = stateStore.readState(UpdateDefaults.CHANNEL)
                 val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(manifestUrl) }
-                val result = verifier.verify(bytes, installed, stored.sequence, now, stored.revocationSequence, stored.revokedKeys)
+                val authentic = verifier.verifyAuthentic(bytes, now)
+                recordRevocation(authentic)
+                val stored = stateStore.readState(UpdateDefaults.CHANNEL)
+                val result = verifier.verifyPolicy(authentic, installed, stored)
+                if (result.retry) {
+                    Log.i(TAG, "retry allowed seq=${result.payload.sequence} sha=${result.manifestSha256}")
+                }
                 verified = result
                 artifact = null
                 publish {
@@ -157,11 +167,7 @@ internal class UpdateCoordinator(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
-                if (exception.code == UpdateCodes.DOWNGRADE || exception.code == UpdateCodes.PLATFORM) {
-                    publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
-                    return@launch
-                }
-                fail(exception.code, exception.message)
+                handleCheckFailure(exception)
             } catch (exception: Exception) {
                 Log.w(TAG, "update check failed", exception)
                 fail(UpdateCodes.FETCH, exception.message)
@@ -180,7 +186,7 @@ internal class UpdateCoordinator(
                 var file = existing
                 if (file == null || !file.isFile) {
                     if (localManifest != null) {
-                        fail(UpdateCodes.LOCAL_SOURCE, "Р В Р Р‹Р В РЎвЂњР В Р’В Р В РІР‚В¦Р В Р’В Р вЂ™Р’В°Р В Р Р‹Р Р†Р вЂљР Р‹Р В Р’В Р вЂ™Р’В°Р В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’В° Р В Р’В Р В РІР‚В Р В Р Р‹Р Р†Р вЂљРІвЂћвЂ“Р В Р’В Р вЂ™Р’В±Р В Р’В Р вЂ™Р’ВµР В Р Р‹Р В РІР‚С™Р В Р’В Р РЋРІР‚ВР В Р Р‹Р Р†Р вЂљРЎв„ўР В Р’В Р вЂ™Р’Вµ APK Р В Р’В Р РЋРІР‚ВР В Р’В Р вЂ™Р’В· Р В Р Р‹Р Р†Р вЂљРЎвЂєР В Р’В Р вЂ™Р’В°Р В Р’В Р Р†РІР‚С›РІР‚вЂњР В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’В°")
+                        fail(UpdateCodes.LOCAL_SOURCE, "сначала выберите APK из файла")
                         return@launch
                     }
                     val space = withContext(Dispatchers.IO) { UpdateNetwork.availableBytes(context.cacheDir) }
@@ -205,7 +211,7 @@ internal class UpdateCoordinator(
                     }
                 }
                 ApkIdentityCheck.check(inspected, installedApp(), verifiedRelease.release, UpdateDefaults.PACKAGE_NAME)
-                // F-04: record the sequence only after the downloaded APK passed size/hash/identity.
+                // F-04/R2.4: record the sequence only after the downloaded APK passed size/hash/identity.
                 // A failed download or hash stays retryable with the same manifest.
                 stateStore.write(
                     UpdateDefaults.CHANNEL,
@@ -214,6 +220,7 @@ internal class UpdateCoordinator(
                     verifiedRelease.manifestSha256,
                     verifiedRelease.payload.revocationSequence,
                     verifiedRelease.payload.revokedKeys.toSet(),
+                    verifiedRelease.payload.revokedReleases.toSet(),
                 )
                 artifact = file
                 publish { it.copy(stage = UpdateStage.VERIFYING, busy = true, artifactReady = true, details = null) }
@@ -289,8 +296,10 @@ internal class UpdateCoordinator(
                 val bytes = withContext(Dispatchers.IO) { readUri(uri, UpdateManifestParser.MAX_ENVELOPE_BYTES) }
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
+                val authentic = verifier.verifyAuthentic(bytes, now)
+                recordRevocation(authentic)
                 val stored = stateStore.readState(UpdateDefaults.CHANNEL)
-                val result = verifier.verify(bytes, installed, stored.sequence, now, stored.revocationSequence, stored.revokedKeys)
+                val result = verifier.verifyPolicy(authentic, installed, stored)
                 Log.i(TAG, "local manifest accepted sequence=${result.payload.sequence} version=${result.release.versionName}")
                 verified = result
                 localManifest = bytes
@@ -300,15 +309,15 @@ internal class UpdateCoordinator(
                         stage = UpdateStage.AVAILABLE, busy = false, localSource = true,
                         localManifestName = displayName, localApkName = null, artifactReady = false,
                         installedVersionName = installed.versionName, installedVersionCode = installed.versionCode,
-                        release = result.release, releaseDate = result.payload.generatedAt, total = result.release.size, downloaded = 0, checkedAt = now,
-                        errorCode = null, details = null,
+                        release = result.release, releaseDate = result.payload.generatedAt, total = result.release.size,
+                        downloaded = 0, checkedAt = now, errorCode = null, details = null,
                     )
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
                 Log.w(TAG, "local manifest rejected code=${exception.code}: ${exception.message}")
-                fail(exception.code, exception.message)
+                handleCheckFailure(exception)
             } catch (exception: Exception) {
                 Log.w(TAG, "local manifest failed", exception)
                 fail(UpdateCodes.LOCAL_SOURCE, exception.message)
@@ -344,6 +353,7 @@ internal class UpdateCoordinator(
                     accepted.manifestSha256,
                     accepted.payload.revocationSequence,
                     accepted.payload.revokedKeys.toSet(),
+                    accepted.payload.revokedReleases.toSet(),
                 )
                 artifact = destination
                 publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
@@ -355,6 +365,56 @@ internal class UpdateCoordinator(
                 fail(UpdateCodes.LOCAL_SOURCE, exception.message)
             }
         }
+    }
+
+    /**
+     * R1: persist the authenticated revocation data before any policy check. A write failure
+     * is fatal for the check (fail-closed, `UPD_STATE`), but the status stays readable.
+     */
+    private suspend fun recordRevocation(authentic: AuthenticManifest) {
+        stateStore.recordRevocation(
+            UpdateDefaults.CHANNEL,
+            authentic.payload.revocationSequence,
+            authentic.payload.revokedKeys.toSet(),
+            authentic.payload.revokedReleases.toSet(),
+        )
+    }
+
+    private suspend fun handleCheckFailure(exception: UpdateException) {
+        when (exception.code) {
+            UpdateCodes.SEQUENCE_CONFLICT -> {
+                // R2.5: log saved/candidate SHA-256 and the sequence for diagnostics.
+                Log.w(TAG, "retry conflict: ${exception.message}")
+                fail(exception.code, exception.message)
+            }
+            UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM ->
+                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
+            UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED -> {
+                val warning = revokedWarning()
+                publish {
+                    it.copy(
+                        stage = UpdateStage.FAILED,
+                        busy = false,
+                        errorCode = exception.code,
+                        details = exception.message,
+                        revokedWarning = warning ?: it.revokedWarning,
+                    )
+                }
+            }
+            else -> fail(exception.code, exception.message)
+        }
+    }
+
+    private suspend fun revokedWarning(): String? {
+        val installed = currentInstalled() ?: return null
+        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull() ?: return null
+        return if (UpdateStateRules.isReleaseRevoked(stored.revokedReleases, installed.versionCode, installed.versionName)) {
+            UpdateTexts.revokedInstalled(installed.versionName)
+        } else null
+    }
+
+    private suspend fun loadStoredRevocation() {
+        revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
     }
 
     private suspend fun beginInstall(file: File, tunnelWasActive: Boolean) {
@@ -456,4 +516,3 @@ internal class UpdateCoordinator(
 internal object BuildConfigBinding {
     fun localSourceEnabled(): Boolean = BuildConfig.DEBUG || BuildConfig.UPDATE_LOCAL_SOURCE
 }
-

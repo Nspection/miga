@@ -1,6 +1,5 @@
 package org.miga.android.update
 
-import java.security.MessageDigest
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 
@@ -14,37 +13,42 @@ internal data class InstalledApp(
     val debuggable: Boolean,
 )
 
+/**
+ * Result of the authentication step: the payload is signed, canonical, schema-valid and
+ * inside its validity window. No policy (sequence/revocation/applicability) was applied.
+ */
+internal class AuthenticManifest(
+    val payload: UpdatePayload,
+    val manifestSha256: String,
+    val verifiedAt: Long,
+)
+
 internal class VerifiedUpdate(
     val payload: UpdatePayload,
     val release: AndroidRelease,
     val manifestSha256: String,
     val verifiedAt: Long,
+    /** True when the same manifest (sequence + SHA-256) was accepted again after a retry. */
+    val retry: Boolean = false,
 )
 
 /**
- * Fail-closed verifier for the update manifest: ARCH-A-SECURITY.md §6 steps 2–11.
+ * Fail-closed verifier for the update manifest: ARCH-A-SECURITY.md §6 and
+ * ARCH-A-REVOCATION.md §3–§4.
  *
- * Pipeline: envelope limits/base64 → bounded payload peek → key selection → signature
- * over the exact payload bytes → canonical re-serialisation → closed schema → channel →
- * monotonic sequence → validity window → revocation → platform/applicability/signer.
- * Any failure throws [UpdateException] and nothing is downloaded or installed.
+ * Verification is split so revocation can be persisted before any policy early-return:
+ *  - [verifyAuthentic]: envelope limits/base64 → bounded payload peek → key selection →
+ *    signature over the exact payload bytes → canonical re-serialisation → closed schema →
+ *    channel → validity window;
+ *  - [verifyPolicy]: replay/retry matrix → revocation → platform/applicability/signer.
+ * [verify] keeps the single-call facade used by tests.
  */
 internal class UpdateVerifier(
     private val keys: Map<String, ECPublicKey> = UpdateTrust.keys,
     private val channel: String = UpdateDefaults.CHANNEL,
     private val packageName: String = UpdateDefaults.PACKAGE_NAME,
 ) {
-    fun verify(
-        envelopeBytes: ByteArray,
-        installed: InstalledApp,
-        lastSequence: Long,
-        nowSeconds: Long,
-        lastRevocationSequence: Long = 0,
-        lastRevokedKeys: Set<String> = emptySet(),
-    ): VerifiedUpdate {
-        if (installed.packageName != packageName) {
-            updateFailure(UpdateCodes.APK_IDENTITY, "installed package is not $packageName")
-        }
+    fun verifyAuthentic(envelopeBytes: ByteArray, nowSeconds: Long): AuthenticManifest {
         val envelope = UpdateManifestParser.parseEnvelope(envelopeBytes)
         val payloadJson = UpdateManifestParser.parsePayload(envelope.payloadBytes)
         val keyId = UpdateManifestParser.peekKeyId(payloadJson)
@@ -54,25 +58,76 @@ internal class UpdateVerifier(
         val payload = UpdateManifestParser.toPayload(payloadJson)
         if (payload.keyId != keyId) updateFailure(UpdateCodes.SIG_INVALID, "envelope and payload key ids differ")
         if (payload.channel != channel) updateFailure(UpdateCodes.CHANNEL, "manifest channel differs from the build channel")
-        if (payload.sequence <= lastSequence) updateFailure(UpdateCodes.SEQUENCE, "manifest sequence is not newer")
         verifyTime(payload, nowSeconds)
-        verifyRevocation(payload, installed)
-        if (payload.revocationSequence < lastRevocationSequence) {
-            updateFailure(UpdateCodes.REVOKED, "revocation_sequence is lower than saved")
-        }
-        for (key in lastRevokedKeys) {
-            if (key !in payload.revokedKeys) {
-                updateFailure(UpdateCodes.KEY_REVOKED, "manifest drops previously revoked key $key")
-            }
-        }
-        val release = verifyApplicability(payload, installed, nowSeconds)
-        return VerifiedUpdate(
+        return AuthenticManifest(
             payload = payload,
-            release = release,
             manifestSha256 = UpdateManifestParser.sha256Hex(envelopeBytes),
             verifiedAt = nowSeconds,
         )
     }
+
+    fun verifyPolicy(
+        authentic: AuthenticManifest,
+        installed: InstalledApp,
+        stored: StoredUpdateState,
+    ): VerifiedUpdate {
+        if (installed.packageName != packageName) {
+            updateFailure(UpdateCodes.APK_IDENTITY, "installed package is not $packageName")
+        }
+        val payload = authentic.payload
+        val decision = UpdateStateRules.sequenceDecision(stored, payload.sequence, authentic.manifestSha256)
+        when (decision) {
+            SequenceDecision.REPLAY ->
+                updateFailure(UpdateCodes.SEQUENCE, "manifest sequence is lower than the saved sequence")
+            SequenceDecision.CONFLICT -> updateFailure(
+                UpdateCodes.SEQUENCE_CONFLICT,
+                "manifest changed without sequence increase: saved=${stored.manifestSha256}, " +
+                    "candidate=${authentic.manifestSha256}, sequence=${payload.sequence}",
+            )
+            SequenceDecision.ACCEPT, SequenceDecision.RETRY -> Unit
+        }
+        verifyRevocation(payload, installed, stored)
+        val release = verifyApplicability(payload, installed)
+        return VerifiedUpdate(
+            payload = payload,
+            release = release,
+            manifestSha256 = authentic.manifestSha256,
+            verifiedAt = authentic.verifiedAt,
+            retry = decision == SequenceDecision.RETRY,
+        )
+    }
+
+    fun verify(
+        envelopeBytes: ByteArray,
+        installed: InstalledApp,
+        stored: StoredUpdateState,
+        nowSeconds: Long,
+    ): VerifiedUpdate = verifyPolicy(verifyAuthentic(envelopeBytes, nowSeconds), installed, stored)
+
+    /** Facade with primitive state, kept for tests and simple call sites. */
+    fun verify(
+        envelopeBytes: ByteArray,
+        installed: InstalledApp,
+        lastSequence: Long,
+        nowSeconds: Long,
+        lastManifestSha256: String? = null,
+        lastRevocationSequence: Long = 0,
+        lastRevokedKeys: Set<String> = emptySet(),
+        lastRevokedReleases: Set<String> = emptySet(),
+        lastKeyId: String? = null,
+    ): VerifiedUpdate = verify(
+        envelopeBytes,
+        installed,
+        StoredUpdateState(
+            sequence = lastSequence,
+            manifestSha256 = lastManifestSha256,
+            keyId = lastKeyId,
+            revocationSequence = lastRevocationSequence,
+            revokedKeys = lastRevokedKeys,
+            revokedReleases = lastRevokedReleases,
+        ),
+        nowSeconds,
+    )
 
     private fun verifySignatures(envelope: UpdateEnvelope, keyId: String) {
         if (envelope.signatures.isEmpty()) updateFailure(UpdateCodes.SIG_INVALID, "manifest is not signed")
@@ -140,22 +195,35 @@ internal class UpdateVerifier(
         }
     }
 
-    private fun verifyRevocation(payload: UpdatePayload, installed: InstalledApp) {
-        if (payload.keyId in payload.revokedKeys) updateFailure(UpdateCodes.KEY_REVOKED, "signing key is revoked")
+    /**
+     * R1.4: stored revocation is authoritative — counters never decrease, the sets only
+     * grow, a manifest cannot forget a revoked key, and revoked keys/releases cannot be
+     * used again even if the payload omits them.
+     */
+    private fun verifyRevocation(payload: UpdatePayload, installed: InstalledApp, stored: StoredUpdateState) {
+        if (payload.revocationSequence < stored.revocationSequence) {
+            updateFailure(UpdateCodes.REVOKED, "revocation_sequence is lower than the saved one")
+        }
+        val droppedKeys = stored.revokedKeys - payload.revokedKeys
+        if (droppedKeys.isNotEmpty()) {
+            updateFailure(UpdateCodes.KEY_REVOKED, "manifest drops previously revoked key ${droppedKeys.first()}")
+        }
+        val effectiveKeys = stored.revokedKeys + payload.revokedKeys
+        val effectiveReleases = stored.revokedReleases + payload.revokedReleases
+        if (payload.keyId in effectiveKeys) updateFailure(UpdateCodes.KEY_REVOKED, "signing key is revoked")
         if (payload.revoked) {
-            val installedRevoked = installed.versionCode.toString() in payload.revokedReleases ||
-                installed.versionName in payload.revokedReleases
+            val installedRevoked = UpdateStateRules.isReleaseRevoked(
+                effectiveReleases, installed.versionCode, installed.versionName,
+            )
             val message = if (installedRevoked) "installed version ${installed.versionName} is revoked" else "updates are revoked"
             updateFailure(UpdateCodes.REVOKED, message)
         }
-        if (installed.versionCode.toString() in payload.revokedReleases ||
-            installed.versionName in payload.revokedReleases
-        ) {
+        if (UpdateStateRules.isReleaseRevoked(effectiveReleases, installed.versionCode, installed.versionName)) {
             updateFailure(UpdateCodes.REVOKED, "installed version ${installed.versionName} is revoked")
         }
     }
 
-    private fun verifyApplicability(payload: UpdatePayload, installed: InstalledApp, nowSeconds: Long): AndroidRelease {
+    private fun verifyApplicability(payload: UpdatePayload, installed: InstalledApp): AndroidRelease {
         val release = payload.android
             ?: updateFailure(UpdateCodes.PLATFORM, "manifest has no Android update")
         if (release.versionCode <= installed.versionCode) {

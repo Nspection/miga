@@ -15,6 +15,7 @@ internal object UpdateCodes {
     const val SCHEMA = "UPD_SCHEMA"
     const val CHANNEL = "UPD_CHANNEL"
     const val SEQUENCE = "UPD_SEQUENCE"
+    const val SEQUENCE_CONFLICT = "UPD_SEQUENCE_CONFLICT"
     const val NOT_YET = "UPD_NOT_YET"
     const val EXPIRED = "UPD_EXPIRED"
     const val REVOKED = "UPD_REVOKED"
