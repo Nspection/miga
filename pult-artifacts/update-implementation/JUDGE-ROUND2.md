@@ -1,26 +1,30 @@
 # JUDGE-ROUND2 — рамка итогового вердикта Stage 1
 
 Статус: **HOLD / FRAME ONLY**. Это не вердикт и не PASS. Финальные кодовые
-коммиты получены: Windows **`46d116a`**, Android **`aef27c9`**; заявлены
-23/23 Windows updater и 281/281 Android — это **счётчики, не PASS** до логов на
-этих коммитах. MSI/MSP собирает build-engineer; SHA пакетов, VM/AVD-логи на
-финальных коммитах ещё не получены. База: `3f7721f`, ветка
-`update-mechanism-stage1`, `D:\miga-dev`. Код, `master`, сайт, VPS, физический
-телефон не менялись; этот файл — единственное изменение.
+коммиты: Windows **`ff9f702`**, Android **`aef27c9`**. Заявлены 23/23 Windows
+updater и 281/281 Android — это **счётчики, не PASS** до логов на этих
+коммитах. Пакеты собраны: MSI **`DD98878A…`**, MSP **`F5E5B113…`**, APK
+**`D5D3D70D…`** (v26), manifest seq23 **`0EBCE71E…`**; verify
+`windows/msi` + `windows/msp` + `android` — OK, HTTPS 200. Но `verify-windows.txt`
+содержит **FAIL `UPD_SIZE`** (см. §0), а первичных VM/AVD-логов на этих
+пакетах ещё нет. База: `3f7721f`, ветка `update-mechanism-stage1`,
+`D:\miga-dev`. Код, `master`, сайт, VPS, физический телефон не менялись;
+этот файл — единственное изменение.
 
 ## 0. Текущий вход (не доказательство)
 
 | Вход | Значение | Статус для вердикта |
 |---|---|---|
-| Windows code | `46d116a` | принят как кандидат; нужен `git show --stat`, чистый diff и логи тестов на нём |
-| Android code | `aef27c9` | принят как кандидат; нужны JVM-логи 281/281 и `git status` на нём |
-| Windows updater tests | 23/23 (заявлено) | HOLD: нет первичного лога на `46d116a` |
-| Android tests | 281/281 (заявлено) | HOLD: нет XML/лога на `aef27c9` |
-| MSI/MSP | build-engineer, SHA нет | B BLOCKED: пакет не проверен |
-| APK/seq/signer | финальный SHA нет | B BLOCKED: provenance не зафиксирован |
-| VM/AVD | на финальных коммитах нет | C BLOCKED: старые прогоны не переносятся |
+| Windows code | `ff9f702` | кандидат; нужны `git show --stat`, чистый diff и логи 23/23 на нём |
+| Android code | `aef27c9` | кандидат; нужны JVM-логи 281/281 и `git status` на нём |
+| MSI | `DD98878A2ADAF4A3DF5333653640E1A2061478B4573956CF4A16CAACDF7C35A1` | B: пакет есть, verify full OK; VM-установки нет |
+| MSP | `F5E5B11325564822C9A9E53C1E62F374284A42D50E52CED90A121B65E79CBBA1` | B: пакет есть, verify MSP OK; VM-применения/fallback нет |
+| APK | `D5D3D70DB8801CFBAC7F1195DF1A0D199B7B526E084C11A8B834EC9169AF761B` | B: v26, verify Android OK; runtime A1/A2 на нём нет |
+| Manifest | seq23 `0EBCE71E0C7CE071C6481B9EABE298D0559F635E5F9899FDEB4792036F5ABFB6` | verify full/MSP/Android OK; HTTPS 200 |
+| `verify-windows.txt` | **FAIL `UPD_SIZE` 82432325 vs 9703424** | противоречие с `verify-windows-full.txt`/`verify-windows-msp.txt`; до объяснения — B не PASS |
+| VM/AVD | на финальных коммитах/пакетах нет | C BLOCKED: старые прогоны не переносятся |
 
-Итог: **ни одна ось не получает PASS**; A — HOLD, B — BLOCKED, C — BLOCKED.
+Итог: **A — HOLD, B — PARTIAL/HOLD, C — BLOCKED**; PASS нет.
 
 ## 1. Что будет оцениваться
 
@@ -131,24 +135,24 @@
 
 | ID | Блокер | Почему |
 |---|---|---|
-| Package build | MSI/MSP/APK SHA не получены | build-engineer ещё не отдал финальные пакеты; без SHA/identity ось B — BLOCKED |
-| Final-commit runtime | VM/AVD на `46d116a`/`aef27c9` не получены | прежние логи относятся к другим коммитам/пакетам; PASS не переносится |
+| Verify conflict | `verify-windows.txt` FAIL `UPD_SIZE` | `verify-windows-full`/`verify-windows-msp` OK, но старый лог противоречит; нужно объяснить/удалить/перегенерировать до B PASS |
+| VM/AVD на финале | нет логов на `ff9f702`/`aef27c9`/DD988…/D5D3… | ось C BLOCKED; старые прогоны не переносятся |
 | Test evidence | 23/23 и 281/281 — только счётчики | нужны логи/XML на точных коммитах; иначе A — HOLD |
-| F-29 | MSI STRUCT-ONLY | upstream `miga_server`/runtime, не релизный 1.3.36; нужен реальный сервер 1.3.36 + runtime 10.0.14 |
-| Android provenance | финальный APK и доказательство A1 должны быть одним артефактом | ранее v25/1.3.19 и v26/1.3.20 расходились; финальный коммит/APK/seq должны совпасть |
-| MSP | `WIX0246` | baseline `.wixpdb` не даёт transforms; MSP вне Stage 1, full MSI fallback |
+| F-29 | MSI 1.3.36, Linux 1.3.0.8, runtime 10.0.13 | пакет содержит runtime 10.0.13, не 10.0.14; нужно либо обновить, либо письменно принять политику 10.0.13; VM-установки нет |
+| Android provenance | финальный APK `D5D3D70D…` v26/seq23, A1/A2 на нём не прогнаны | доказательство на другом APK не переносится; нужен 24→25/26 именно на этом файле |
+| MSP | пакет `F5E5B113…` есть, verify MSP OK | VM-применение, `base_product_version`, fallback и `WinDivert` не проверены; MSP не PASS |
 | Kaspersky + VPN | нет артефакта | реальный трафик и AV-события не проверены |
 | F-31 | офлайн-ключ/бэкап | без ключа канал не поддерживается |
 | P1 residuals | F-05/F-06/F-07/F-08/F-11 | должны быть закрыты или явно приняты Reviewer/заказчиком; без финального отчёта — HOLD |
 
 Дополнительно: `FINAL-REPORT`/`CODEX-HANDOFF` могут быть новее базы
-`3f7721f`; до финального коммита их хэши/seq — **справочные**, не приёмочные.
+`3f7721f`; до финального отчёта их хэши/seq — **справочные**, не приёмочные.
 
 ## 5. Рамка решения
 
 ### Code merge
 
-GO только при: точный коммит (`46d116a`/`aef27c9` или следующий финальный);
+GO только при: точный коммит (`ff9f702`/`aef27c9` или следующий финальный);
 нет незакоммиченных изменений; P0 закрыты; P1 закрыты или письменно приняты;
 **логи** 23/23 и 281/281 на этих же коммитах; Reviewer recheck на них же;
 сборка воспроизводима. Счётчики без логов — HOLD, не GO. Пакетные блокеры
@@ -157,34 +161,36 @@ GO только при: точный коммит (`46d116a`/`aef27c9` или с
 ### Public release
 
 GO только при: release-grade MSI (F-29), APK/seq/подпись/identity provenance,
-MSP решён (PASS или официально вне релиза), Kaspersky/VPN PASS, F-31
-подтверждён, Android stable-ключ/Gate 2 решены. Иначе — NO-GO. Сейчас — NO-GO
-по B/C; финальный verdict не выдан.
+MSP решён (VM PASS или официально вне релиза), Kaspersky/VPN PASS, F-31
+подтверждён, Android stable-ключ/Gate 2 решены. Иначе — NO-GO. Сейчас — NO-GO:
+B PARTIAL/HOLD, C BLOCKED.
 
 ### Что изменит вердикт
 
-- Логи Windows 23/23 и Android 281/281 на `46d116a`/`aef27c9` + Reviewer report
+- Логи Windows 23/23 и Android 281/281 на `ff9f702`/`aef27c9` + Reviewer report
   на них же → ось A можно закрыть.
-- Build-engineer отдал MSI/MSP/APK с SHA-256, identity и manifest → ось B можно
-  оценивать; F-29 остаётся, если MSI STRUCT-ONLY.
-- VM/AVD-логи на финальных пакетах → ось C; без них PASS невозможен.
-- Финальный APK = доказанный A1/A2 артефакт (versionCode/seq/signer) → Android
-  provenance снят.
-- MSP baseline с transforms → MSP можно оценивать; иначе full MSI.
+- Объяснение/перегенерация `verify-windows.txt` без `UPD_SIZE`-конфликта →
+  B можно двигать к PASS.
+- VM-установка MSI/MSP и VM/AVD-логи на финальных пакетах → ось C.
+- Решение по runtime 10.0.13 (обновить до 10.0.14 или письменно принять) →
+  F-29.
+- Финальный APK `D5D3D70D…` = доказанный A1/A2 артефакт (v26/seq23) →
+  Android provenance снят.
 - Kaspersky/VPN лог → public release gate.
-- Любое расхождение коммита/хэша/seq → HOLD, не PASS.
+- Любое расхождение коммита/хэша/seq/verify → HOLD, не PASS.
 
 ## 6. Что должен содержать финальный отчёт Reviewer
 
-1. Точные коммиты `46d116a`/`aef27c9` (или финальные) и `git status`; диапазон
+1. Точные коммиты `ff9f702`/`aef27c9` (или финальные) и `git status`; диапазон
    от `3f7721f`; отсутствие незакоммиченных tracked-файлов.
 2. Логи тестов на этих коммитах: Windows 23/23, Android 281/281 (XML/лог, не
    только счётчик).
 3. Таблица PASS/FAIL/BLOCKED по сценариям с путями к логам и командами.
-4. Хэши MSI/APK/MSP и manifest; проверка provenance и F-29.
+4. Хэши MSI/APK/MSP и manifest; проверка provenance, F-29 и конфликта
+   `verify-windows.txt`.
 5. VM/AVD snapshots, сессии, версии, подписанты, retry/revocation.
 6. Открытые P1/P2 с решением: fixed / accepted / blocker.
-7. Явное решение по F-29, MSP, Kaspersky/VPN, F-31.
+7. Явное решение по F-29/runtime 10.0.13, MSP, Kaspersky/VPN, F-31.
 8. Ограничения: что не проверено и почему; что нельзя считать PASS.
 
 До получения этого отчёта итоговый статус остаётся **HOLD**. Ни один сценарий
