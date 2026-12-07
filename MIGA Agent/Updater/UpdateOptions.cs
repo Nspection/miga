@@ -19,9 +19,12 @@ namespace MIGA_Agent.Updater
 
         public string Channel { get; init; } = BuildChannel;
 
-        public Uri ManifestUri { get; init; } = new(DefaultManifestUrl);
+        public Uri ManifestUri { get; init; } = new(
+            Environment.GetEnvironmentVariable("MIGA_UPDATE_MANIFEST_URL") ?? DefaultManifestUrl);
 
-        public string[] AllowedHosts { get; init; } = { "45.90.16.221" };
+        public string[] AllowedHosts { get; init; } =
+            (Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOWED_HOSTS") ?? "45.90.16.221")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         public string UpdatesRoot { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "updates");
@@ -53,7 +56,8 @@ namespace MIGA_Agent.Updater
         public long MaxPackageBytes { get; init; } = 250L * 1024 * 1024;
 
         /// <summary>Only enabled for local test servers; production verifies TLS on 443.</summary>
-        public bool AllowNonStandardHttpsPort { get; init; }
+        public bool AllowNonStandardHttpsPort { get; init; } =
+            Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOW_LOCAL") == "1";
 
         /// <summary>Embedded trust store. Replace the development keys before a release build.</summary>
         public string TrustKeyringJson { get; init; } = UpdateTrust.DefaultKeyringJson;
@@ -80,7 +84,7 @@ namespace MIGA_Agent.Updater
     /// <summary>
     /// Development ECDSA P-256 trust anchors. Private keys live outside git
     /// (Build/update-dev-keys) and are never shipped. A production build must
-    /// provision the offline keys from ARCH-A-SECURITY §5 and replace this JSON.
+    /// provision the offline keys from ARCH-A-SECURITY В§5 and replace this JSON.
     /// </summary>
     public static class UpdateTrust
     {

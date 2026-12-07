@@ -1,4 +1,4 @@
-﻿# Stage 1 Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р В РІР‚С™Р РЋРЎС™ MIGA update mechanism: curator report
+# Stage 1 Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р В РІР‚С™Р РЋРЎС™ MIGA update mechanism: curator report
 
 Branch: `update-mechanism-stage1`
 Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report), `e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime/handshake/tunnel), `a53a70c` (final verdict/blockers), `f686b3b` (judge W2 update), `1b1f343`/`194c39e` (final CA/Android evidence), `586039c` (P1 hardening/rebuilt packages). Branch is not merged.
@@ -67,7 +67,7 @@ Final handoff files are in
 |---|---|---|
 | `MIGA-1.3.36-x64.msi` | `C773BB33…073CE3F853A85357158DB1A59156E318A48203448BE7306C` | 79 288 695 B; ProductVersion 1.3.36; UpgradeCode `{2654C1FC-Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В¦}`; CA table UpdateSignal 1397 / Wait 1398 / Relaunch 6601; **STRUCT-ONLY** (upstream server 1.3.0 + runtime 10.0.13, not release 1.3.36) |
 | `MIGA-1.3.19-qa.apk` | `F4776706…212A3D14C3AA2000BA4C1217E2EA18054A75CDFA635F788D` | 19 277 048 B; `org.miga.android`, versionCode 25, versionName 1.3.19-qa; v2 signature; cert `d35c82d7Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В¦` (same as 1.3.18-qa) |
-| `manifest.json` | `F0682AE9272B534232490E9016FEBCE3124D9BD79F6022C22ABD140CF792845B` | combined Windows+Android, sequence 15, local HTTPS URLs; `miga-update verify` OK for both contexts; HTTPS GET 200 |
+| `manifest.json` | `233F7B2EF593649E1C7FA51012F7AD845D8EC9F1942435B71205E66FAB0B58BD` | combined Windows+Android, sequence 16, local HTTPS URLs; `miga-update verify` OK for both contexts; HTTPS GET 200 |
 | `payload.json` | (in site) | app/service/windivert hashes `70D0C3D8Р Р†Р вЂљР’В¦/ `7586C6CFР Р†Р вЂљР’В¦/ `8da08533Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В¦`, `min_supported_code=23` |
 
 `final-site/SHA256SUMS.txt` is authoritative. The Windows app/service hashes
@@ -136,8 +136,8 @@ offline keypair, not in repo). F-02 is partial because the MSI is
 STRUCT-ONLY; F-10 is partial (CA table verified, runtime not).
 
 Still open (P1/P2): F-05 Android "no update" mapping; F-06 revoked-key
-persistence/`revocation_sequence`; F-07 ACL/owner + MSI handle; F-08 lazy
-updater on `%ProgramData%` failure; F-11 test seam for local HTTPS; F-29
+persistence/`revocation_sequence`; F-07 Windows ACL/owner + held MSI handle (Android/F-11 still open); F-08 lazy
+updater on `%ProgramData%` failure; F-11 Windows env seam added; Android network seam open; F-29
 non-release MSI; F-12/F-14+ P2/P3. F-09 partial-stop restore and F-10
 handshake timeout (120 s) are fixed in code; F-10 still needs a real-app
 handshake measurement. See `REVIEWER.md` and `REVIEWER-RECHECK.md`.

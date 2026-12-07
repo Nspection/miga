@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.ServiceProcess;
 using System.Threading;
 
@@ -166,6 +167,33 @@ namespace MIGA_Agent.Updater
             };
             UpdateMarkerStore.Write(options, marker);
 
+            // F-07: keep a read-only handle from the hash check through msiexec
+            // startup. A local writer cannot replace or delete the package while
+            // the installer opens it.
+            FileStream packageGuard;
+            try
+            {
+                packageGuard = new FileStream(package.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var actual = Convert.ToHexString(SHA256.HashData(packageGuard)).ToLowerInvariant();
+                if (!string.Equals(actual, package.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    packageGuard.Dispose();
+                    UpdateMarkerStore.Delete(options);
+                    handshake.Dispose();
+                    return Fail("UPD_HASH", UpdateTexts.InstallFailed(),
+                        "package hash changed before msiexec launch", null, eventName);
+                }
+                packageGuard.Position = 0;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                UpdateMarkerStore.Delete(options);
+                handshake.Dispose();
+                return Fail("UPD_HASH", UpdateTexts.InstallFailed(),
+                    "package cannot be opened for install: " + error.Message, null, eventName);
+            }
+            using (packageGuard)
+            {
             long waitStart;
             try { waitStart = Process.GetCurrentProcess().StartTime.ToUniversalTime().ToFileTimeUtc(); }
             catch { waitStart = 0; }
@@ -237,6 +265,7 @@ namespace MIGA_Agent.Updater
             finally
             {
                 if (process.HasExited) process.Dispose();
+            }
             }
         }
 
