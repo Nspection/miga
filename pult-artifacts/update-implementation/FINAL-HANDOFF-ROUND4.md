@@ -1,4 +1,4 @@
-# Stage 1 — round 4 final handoff
+# Stage 1 вЂ” round 4 final handoff
 
 Branch `update-mechanism-stage1`; base **`9c2aa46`**.
 Code: Windows **`aea9d7b`**, Android **`a494ce4`**.
@@ -11,12 +11,12 @@ MSP/site/UDP out of scope.
 |---|---:|---|
 | `release-round4-final/MIGA-1.3.36-x64.msi` | 82 456 901 | `011346F1B7A24EC903A7505E083929BF0E1F04959523B97535AB4EF1BE4BB77A` |
 | `release-android-round4/MIGA-1.3.21-qa.apk` | 19 293 432 | `9EA16EB8980100816C8ED2E215CE005776138A7D30FD4ADA22BEFA044A760766` |
-| `final-site/update/manifest.json` seq29 | — | `C970CFD4686F83CA9D273DA603A1E2D2D2D375DB7E195CFCA9414DBAA11C9045` |
+| `final-site/update/manifest.json` seq29 | вЂ” | `C970CFD4686F83CA9D273DA603A1E2D2D2D375DB7E195CFCA9414DBAA11C9045` |
 | test-only `release-round4-test1337/MIGA-1.3.37-x64.msi` | 82 452 805 | `3B1DA62BD78CAF3C504A528758C855ADEF21EFF7978042878EA2CB03238B6C8F` |
 
-MSI 1.3.36: app `03EBDA6B…`, service `258DB4C5…`, Linux 1.3.0.8, runtime 10.0.13, Authenticode **NotSigned**.
-APK: v27 / 1.3.21-qa, same QA debug cert `d35c82d7…` as baseline 25; v3-only; release key absent.
-Test MSI 1.3.37: app `03EBDA6B…`, service `2C9C92F2…`; only for app-driven stand, not public.
+MSI 1.3.36: app `03EBDA6BвЂ¦`, service `258DB4C5вЂ¦`, Linux 1.3.0.8, runtime 10.0.13, Authenticode **NotSigned**.
+APK: v27 / 1.3.21-qa, same QA debug cert `d35c82d7вЂ¦` as baseline 25; v3-only; release key absent.
+Test MSI 1.3.37: app `03EBDA6BвЂ¦`, service `2C9C92F2вЂ¦`; only for app-driven stand, not public.
 Manifest seq29 verify: OK `windows/msi` + `android`; HTTPS 200 at local stand.
 
 ## Code fixes
@@ -39,27 +39,27 @@ Manifest seq29 verify: OK `windows/msi` + `android`; HTTPS 200 at local stand.
 
 | ID | Scenario | Result | Evidence/reason |
 |---|---|---|---|
-| W-MANUAL-0898 | Codex-confirmed clean 1.3.35 → 1.3.36 MSI `0898…`, 3010, reboot | **PASS** | preserved Codex evidence; not rerun |
-| W-NEW-MSI | final MSI `0113…` on clean VM | **BLOCKED** | new hash not separately installed; old `0898` evidence does not transfer |
-| W-APP | app-driven from 1.3.36 to test 1.3.37 | **BLOCKED** | baseline 1.3.36 check stops with “Каталог обновлений имеет небезопасные права доступа” even elevated; ACL is correct per tester and manual hardening passes; harness/product blocker. Test MSI `3B1D…` built, not run |
+| W-MANUAL-0898 | Codex-confirmed clean 1.3.35 в†’ 1.3.36 MSI `0898вЂ¦`, 3010, reboot | **PASS** | preserved Codex evidence; not rerun |
+| W-NEW-MSI | final MSI `0113вЂ¦` on clean VM | **BLOCKED** | new hash not separately installed; old `0898` evidence does not transfer |
+| W-APP | app-driven from 1.3.36 to test 1.3.37 | **BLOCKED** | baseline 1.3.36 check stops with вЂњРљР°С‚Р°Р»РѕРі РѕР±РЅРѕРІР»РµРЅРёР№ РёРјРµРµС‚ РЅРµР±РµР·РѕРїР°СЃРЅС‹Рµ РїСЂР°РІР° РґРѕСЃС‚СѓРїР°вЂќ even elevated; ACL is correct per tester and manual hardening passes; harness/product blocker. Test MSI `3B1DвЂ¦` built, not run |
 | W-CANCEL/1618/1603/service | exact new MSI | **BLOCKED** | not run on new package |
-| A-FINAL | final APK `9EA1…` via HTTPS/PackageInstaller | **BLOCKED** | runtime not completed in this cycle; previous `6C1D…` Play Protect FAIL is a different package and not acceptance |
-| A-REVOKE-PAUSE | cancel → signed revoked:true → Retry | **PASS (unit)** | 15 pause/handoff tests; AVD runtime BLOCKED |
+| A-FINAL | final APK `9EA1вЂ¦` via HTTPS/PackageInstaller | **BLOCKED** | runtime not completed in this cycle; previous `6C1DвЂ¦` Play Protect FAIL is a different package and not acceptance |
+| A-REVOKE-PAUSE | cancel в†’ signed revoked:true в†’ Retry | **PASS (unit)** | 15 pause/handoff tests; AVD runtime BLOCKED |
 | A-SINGLEFLIGHT | settings return/continue double-tap/session | **PASS (unit)** | 316 tests; AVD BLOCKED |
 | PACKAGE | build/identity/hash/verify | **PASS** | build logs + manifest verify |
-| MSP/site | out of cycle | unchanged | — |
+| MSP/site | out of cycle | unchanged | вЂ” |
 
 A PASS on unit tests is not a package runtime PASS. A FAIL/BLOCKED row is not converted to PASS.
 
 ## Installed vs built
 
-- **Installed:** only test/build activity; final MSI `0113…` and APK `9EA1…` were **not installed** in this cycle.
-- **Built:** MSI `0113…`, APK `9EA1…`, test MSI `3B1D…`, manifest seq29.
-- **Preserved:** Codex clean manual MSI `0898…` PASS (different hash; use only for that package).
+- **Installed:** only test/build activity; final MSI `0113вЂ¦` and APK `9EA1вЂ¦` were **not installed** in this cycle.
+- **Built:** MSI `0113вЂ¦`, APK `9EA1вЂ¦`, test MSI `3B1DвЂ¦`, manifest seq29.
+- **Preserved:** Codex clean manual MSI `0898вЂ¦` PASS (different hash; use only for that package).
 - App-driven Windows is blocked by the catalog ACL check, not by missing target MSI; target test MSI exists.
 
 ## Review
 
-Reviewer (`REVIEWER-ROUND3.md` §16): Windows `aea9d7b` + Android `a494ce4` **GO / PASS-P2**; packages PENDING; public release NO-GO. Residual P2: null-session routing, pause invalidation direct call, 10-min defer, 30-day boot threshold, `InvalidOperationException` classification.
+Reviewer (`REVIEWER-ROUND3.md` В§16): Windows `aea9d7b` + Android `a494ce4` **GO / PASS-P2**; packages PENDING; public release NO-GO. Residual P2: null-session routing, pause invalidation direct call, 10-min defer, 30-day boot threshold, `InvalidOperationException` classification.
 
-Codex must recheck exact diff `9c2aa46..aea9d7b` / `..a494ce4`, run clean VM app-driven with a synthetic baseline version, resolve the catalog ACL blocker, and test APK `9EA1…` on AVD with Play Protect. Release remains NO-GO until these and Authenticode/release-key conditions are met.
+Codex must recheck exact diff `9c2aa46..aea9d7b` / `..a494ce4`, run clean VM app-driven with a synthetic baseline version, resolve the catalog ACL blocker, and test APK `9EA1вЂ¦` on AVD with Play Protect. Release remains NO-GO until these and Authenticode/release-key conditions are met.
