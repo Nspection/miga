@@ -13,7 +13,7 @@ import java.security.MessageDigest
 
 /**
  * HTTPS-only transport for the manifest and the artifact: host allowlist, no redirects,
- * bounded responses and timeouts (ARCH-A-SECURITY.md В§6.1). TLS chain and host name are
+ * bounded responses and timeouts (ARCH-A-SECURITY.md §6.1). TLS chain and host name are
  * validated by the platform default trust manager.
  */
 internal object UpdateNetwork {

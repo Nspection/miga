@@ -7,7 +7,7 @@ import java.util.Base64
 
 /**
  * Signed manifest (envelope + payload) for the Android update channel.
- * Wire format and validation order: ARCH-A-SECURITY.md В§2вЂ“В§6.
+ * Wire format and validation order: ARCH-A-SECURITY.md §2–§6.
  */
 internal class UpdateEnvelope(
     val schema: Int,
@@ -273,7 +273,7 @@ internal object UpdateManifestParser {
 }
 
 internal object UpdateDefaults {
-    /** Production update host from ARCH-A-SECURITY.md В§6.1; nothing is published in Stage 1. */
+    /** Production update host from ARCH-A-SECURITY.md §6.1; nothing is published in Stage 1. */
     val ALLOWED_HOSTS = if (org.miga.android.BuildConfig.UPDATE_LOCAL_SOURCE) {
         setOf("45.90.16.221", "localhost", "10.0.2.2")
     } else {
