@@ -8,7 +8,7 @@
       <UpgradeVersion Maximum="$(var.ProductVersion)" IncludeMaximum="yes" Property="WIX_UPGRADE_DETECTED" />
       <UpgradeVersion Minimum="$(var.ProductVersion)" IncludeMinimum="no" OnlyDetect="yes" Property="WIX_DOWNGRADE_DETECTED" />
     </Upgrade>
-    <Launch Condition="NOT WIX_DOWNGRADE_DETECTED" Message="Уже установлена более новая версия M.I.G.A." />
+    <Launch Condition="NOT WIX_DOWNGRADE_DETECTED" Message="Р Р€Р В¶Р Вµ РЎС“РЎРѓРЎвЂљР В°Р Р…Р С•Р Р†Р В»Р ВµР Р…Р В° Р В±Р С•Р В»Р ВµР Вµ Р Р…Р С•Р Р†Р В°РЎРЏ Р Р†Р ВµРЎР‚РЎРѓР С‘РЎРЏ M.I.G.A." />
     <Binary Id="MigaServiceState" SourceFile="$(var.ServiceStateDll)" />
     <Binary Id="MigaUpdateCA" SourceFile="$(var.UpdateCADll)" />
     <CustomAction Id="CaptureMigaServiceState" BinaryRef="MigaServiceState" DllEntry="CaptureServiceState" />
@@ -62,7 +62,7 @@
                       Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
     </Property>
     <Launch Condition="Installed OR (VersionNT64 AND WINDOWSBUILDNUMBER &gt;= 19041)"
-            Message="Требуется Windows 10 x64 версии 2004 или новее." />
+            Message="Р СћРЎР‚Р ВµР В±РЎС“Р ВµРЎвЂљРЎРѓРЎРЏ Windows 10 x64 Р Р†Р ВµРЎР‚РЎРѓР С‘Р С‘ 2004 Р С‘Р В»Р С‘ Р Р…Р С•Р Р†Р ВµР Вµ." />
     <Icon Id="MigaIcon.exe" SourceFile="..\MIGA Agent\Icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="MigaIcon.exe" />
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -78,10 +78,10 @@
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
     <WixVariable Id="WixUIBannerBmp" Value="TopBanner.png" />
     <WixVariable Id="WixUIDialogBmp" Value="DialogBackground.png" />
-    <Feature Id="Common" Title="Общие компоненты" Level="1" Display="hidden" AllowAbsent="no">
+    <Feature Id="Common" Title="Р С›Р В±РЎвЂ°Р С‘Р Вµ Р С”Р С•Р СР С—Р С•Р Р…Р ВµР Р…РЎвЂљРЎвЂ№" Level="1" Display="hidden" AllowAbsent="no">
       <ComponentGroupRef Id="CommonPayload" />
     </Feature>
-    <Feature Id="Client" Title="MIGA" Description="Туннель VPN, правила перенаправления и управление VPS по SSH." Level="1" AllowAbsent="no">
+    <Feature Id="Client" Title="MIGA" Description="Р СћРЎС“Р Р…Р Р…Р ВµР В»РЎРЉ VPN, Р С—РЎР‚Р В°Р Р†Р С‘Р В»Р В° Р С—Р ВµРЎР‚Р ВµР Р…Р В°Р С—РЎР‚Р В°Р Р†Р В»Р ВµР Р…Р С‘РЎРЏ Р С‘ РЎС“Р С—РЎР‚Р В°Р Р†Р В»Р ВµР Р…Р С‘Р Вµ VPS Р С—Р С• SSH." Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="ClientPayload" />
       <ComponentGroupRef Id="ServerPayload" />
     </Feature>
@@ -109,13 +109,16 @@
       <Component Id="Diagnostics" Guid="*" Bitness="always64">
         <File Id="DiagnosticsExe" Source="$(var.PayloadDir)\Diagnostics\miga_diagnostics.exe" KeyPath="yes" />
       </Component>
+      <Component Id="PilotMarker" Guid="*" Bitness="always64">
+        <File Id="PilotMarkerFile" Source="patch\pilot-marker.txt" KeyPath="yes" />
+      </Component>
       <Component Id="ClientGui" Guid="*" Bitness="always64">
         <File Id="ClientGuiExe" Source="$(var.ClientPublishDir)\MIGA.exe" KeyPath="yes">
           <Shortcut Id="MigaStartMenuShortcut" Directory="ProgramMenuFolder" Name="MIGA" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="MigaIcon.exe" />
         </File>
-        <ProgId Id="MIGA.Client.Invitation.2" Description="Приглашение MIGA" Icon="ClientGuiExe" Advertise="no">
+        <ProgId Id="MIGA.Client.Invitation.2" Description="Р СџРЎР‚Р С‘Р С–Р В»Р В°РЎв‚¬Р ВµР Р…Р С‘Р Вµ MIGA" Icon="ClientGuiExe" Advertise="no">
           <Extension Id="miga" ContentType="application/vnd.miga.invitation" Advertise="no">
-            <Verb Id="open" Command="Открыть в MIGA" TargetFile="ClientGuiExe" Argument="&quot;%1&quot;" />
+            <Verb Id="open" Command="Р С›РЎвЂљР С”РЎР‚РЎвЂ№РЎвЂљРЎРЉ Р Р† MIGA" TargetFile="ClientGuiExe" Argument="&quot;%1&quot;" />
           </Extension>
         </ProgId>
       </Component>
