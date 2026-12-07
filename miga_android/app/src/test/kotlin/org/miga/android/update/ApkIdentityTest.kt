@@ -81,21 +81,14 @@ class ApkIdentityTest {
 class UpdateSequenceTest {
     @Test
     fun witnessWinsOnDivergence() {
-        assertEquals(7, SequenceGuard.effective(7, 3))
-        assertEquals(9, SequenceGuard.effective(3, 9))
+        assertEquals(7, UpdateStateRules.effective(7, 3))
+        assertEquals(9, UpdateStateRules.effective(3, 9))
         expectDivergence(true, 3, 5)
         expectDivergence(false, 5, 5)
         expectDivergence(false, null, 5)
     }
 
-    @Test
-    fun requiresStrictlyNewerSequences() {
-        org.junit.Assert.assertTrue(SequenceGuard.isNewer(5, 6))
-        org.junit.Assert.assertFalse(SequenceGuard.isNewer(5, 5))
-        org.junit.Assert.assertFalse(SequenceGuard.isNewer(5, 4))
-    }
-
     private fun expectDivergence(expected: Boolean, primary: Long?, witness: Long?) {
-        assertEquals(expected, SequenceGuard.diverges(primary, witness))
+        assertEquals(expected, UpdateStateRules.diverges(primary, witness))
     }
 }

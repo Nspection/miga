@@ -122,6 +122,13 @@ class UpdateVerifierTest {
     @Test
     fun rejectsReplayOfOldSequence() {
         expect(UpdateCodes.SEQUENCE) {
+            verifierForTests().verify(ManifestFixture(sequence = 2).build(), UpdateFixture.installed(), 3, now)
+        }
+    }
+
+    @Test
+    fun rejectsEqualSequenceWithUnknownSavedHash() {
+        expect(UpdateCodes.SEQUENCE_CONFLICT) {
             verifierForTests().verify(ManifestFixture(sequence = 2).build(), UpdateFixture.installed(), 2, now)
         }
     }
@@ -272,5 +279,135 @@ class UpdateVerifierTest {
         val fixture = ManifestFixture(notBefore = now - 86_400, notAfter = now + 30 * 86_400L, generatedAt = now - 3_600)
         val result = verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now)
         assertEquals(2, result.payload.sequence)
+    }
+
+    // ===== R1: revocation is authentic data and must be persistable before any early return =====
+
+    @Test
+    fun revocationIsAvailableForManifestWithoutAndroidUpdate() {
+        val fixture = ManifestFixture(
+            includeAndroid = false,
+            revokedKeys = listOf(UpdateFixture.ROTATION_KEY_ID),
+            revocationSequence = 5,
+        )
+        val authentic = verifierForTests().verifyAuthentic(fixture.build(), now)
+        assertEquals(5, authentic.payload.revocationSequence)
+        assertEquals(UpdateFixture.KEY_ID, authentic.payload.keyId)
+        assertEquals(setOf(UpdateFixture.ROTATION_KEY_ID), authentic.payload.revokedKeys.toSet())
+        // The coordinator records the revocation here; only then does policy refuse "no update".
+        expect(UpdateCodes.PLATFORM) {
+            verifierForTests().verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        }
+        val merged = UpdateStateRules.mergeRevocation(StoredUpdateState(), authentic.payload)
+        assertEquals(5, merged.revocationSequence)
+        assertEquals(setOf(UpdateFixture.ROTATION_KEY_ID), merged.revokedKeys)
+        // R1.3: revocation must not move the artifact sequence.
+        assertEquals(0, merged.sequence)
+    }
+
+    @Test
+    fun revokedManifestExposesRevocationBeforeRefusal() {
+        val fixture = ManifestFixture(
+            revoked = true,
+            revokedReleases = listOf("24"),
+            revocationSequence = 7,
+        )
+        val authentic = verifierForTests().verifyAuthentic(fixture.build(), now)
+        expect(UpdateCodes.REVOKED) {
+            verifierForTests().verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        }
+        val merged = UpdateStateRules.mergeRevocation(StoredUpdateState(), authentic.payload)
+        assertEquals(7, merged.revocationSequence)
+        assertEquals(setOf("24"), merged.revokedReleases)
+    }
+
+    @Test
+    fun storedRevocationBlocksManifestThatForgetsTheKey() {
+        val stored = StoredUpdateState(
+            revocationSequence = 5,
+            revokedKeys = setOf(UpdateFixture.ROTATION_KEY_ID),
+        )
+        val fixture = ManifestFixture(revocationSequence = 5)
+        expect(UpdateCodes.KEY_REVOKED) {
+            verifierForTests().verify(fixture.build(), UpdateFixture.installed(), stored, now)
+        }
+    }
+
+    @Test
+    fun storedRevokedKeyRejectsManifestSignedByIt() {
+        val stored = StoredUpdateState(
+            revocationSequence = 5,
+            revokedKeys = setOf(UpdateFixture.KEY_ID),
+        )
+        val fixture = ManifestFixture(
+            revocationSequence = 5,
+            revokedKeys = listOf(UpdateFixture.KEY_ID),
+        )
+        expect(UpdateCodes.KEY_REVOKED) {
+            verifierForTests().verify(fixture.build(), UpdateFixture.installed(), stored, now)
+        }
+    }
+
+    @Test
+    fun storedRevokedReleaseBlocksInstall() {
+        val stored = StoredUpdateState(revokedReleases = setOf("24"))
+        expect(UpdateCodes.REVOKED) {
+            verifierForTests().verify(ManifestFixture().build(), UpdateFixture.installed(), stored, now)
+        }
+    }
+
+    @Test
+    fun rejectsRevocationSequenceRegression() {
+        val stored = StoredUpdateState(revocationSequence = 9)
+        expect(UpdateCodes.REVOKED) {
+            verifierForTests().verify(ManifestFixture(revocationSequence = 8).build(), UpdateFixture.installed(), stored, now)
+        }
+    }
+
+    // ===== R2: retry with the same manifest is idempotent, anything else is refused =====
+
+    @Test
+    fun allowsRetryWithSameSequenceAndSameManifest() {
+        val envelope = ManifestFixture(sequence = 5).build()
+        val stored = StoredUpdateState(
+            sequence = 5,
+            manifestSha256 = UpdateManifestParser.sha256Hex(envelope),
+        )
+        val result = verifierForTests().verify(envelope, UpdateFixture.installed(), stored, now)
+        org.junit.Assert.assertTrue(result.retry)
+        assertEquals(5, result.payload.sequence)
+    }
+
+    @Test
+    fun rejectsSameSequenceWithDifferentManifest() {
+        val firstEnvelope = ManifestFixture(sequence = 5, generatedAt = now - 120).build()
+        val secondEnvelope = ManifestFixture(sequence = 5, generatedAt = now - 60).build()
+        val savedSha = UpdateManifestParser.sha256Hex(firstEnvelope)
+        val candidateSha = UpdateManifestParser.sha256Hex(secondEnvelope)
+        val stored = StoredUpdateState(sequence = 5, manifestSha256 = savedSha)
+        val error = assertThrows(UpdateException::class.java) {
+            verifierForTests().verify(secondEnvelope, UpdateFixture.installed(), stored, now)
+        }
+        assertEquals(UpdateCodes.SEQUENCE_CONFLICT, error.code)
+        val message = error.message.orEmpty()
+        org.junit.Assert.assertTrue(message.contains(savedSha))
+        org.junit.Assert.assertTrue(message.contains(candidateSha))
+        org.junit.Assert.assertTrue(message.contains("sequence=5"))
+    }
+
+    @Test
+    fun acceptsHigherSequenceWithoutRetryFlag() {
+        val stored = StoredUpdateState(sequence = 5, manifestSha256 = "0".repeat(64))
+        val result = verifierForTests().verify(ManifestFixture(sequence = 6).build(), UpdateFixture.installed(), stored, now)
+        assertEquals(6, result.payload.sequence)
+        org.junit.Assert.assertFalse(result.retry)
+    }
+
+    @Test
+    fun noUpdateWhenInstalledVersionIsLatest() {
+        val authentic = verifierForTests().verifyAuthentic(ManifestFixture(versionCode = 24).build(), now)
+        expect(UpdateCodes.DOWNGRADE) {
+            verifierForTests().verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        }
     }
 }
