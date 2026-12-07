@@ -1,4 +1,4 @@
-package org.miga.android.update
+﻿package org.miga.android.update
 
 import android.content.Context
 import android.content.pm.PackageInstaller
@@ -59,8 +59,8 @@ internal interface TunnelControl {
 }
 
 /**
- * Update state machine for the About card: check РІвЂ вЂ™ (signer/applicability gate) РІвЂ вЂ™ download РІвЂ вЂ™
- * verify РІвЂ вЂ™ PackageInstaller. All verification is delegated to [UpdateVerifier] and
+ * Update state machine for the About card: check Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ (signer/applicability gate) Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ download Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ
+ * verify Р В Р вЂ Р Р†Р вЂљР’В Р Р†Р вЂљРІвЂћСћ PackageInstaller. All verification is delegated to [UpdateVerifier] and
  * [ApkIdentityCheck]; the coordinator only sequences side effects.
  */
 internal class UpdateCoordinator(
@@ -133,9 +133,9 @@ internal class UpdateCoordinator(
             try {
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
-                val stored = stateStore.read(UpdateDefaults.CHANNEL)
+                val stored = stateStore.readState(UpdateDefaults.CHANNEL)
                 val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(manifestUrl) }
-                val result = verifier.verify(bytes, installed, stored, now)
+                val result = verifier.verify(bytes, installed, stored.sequence, now, stored.revocationSequence, stored.revokedKeys)
                 verified = result
                 artifact = null
                 publish {
@@ -180,7 +180,7 @@ internal class UpdateCoordinator(
                 var file = existing
                 if (file == null || !file.isFile) {
                     if (localManifest != null) {
-                        fail(UpdateCodes.LOCAL_SOURCE, "РЎРѓР Р…Р В°РЎвЂЎР В°Р В»Р В° Р Р†РЎвЂ№Р В±Р ВµРЎР‚Р С‘РЎвЂљР Вµ APK Р С‘Р В· РЎвЂћР В°Р в„–Р В»Р В°")
+                        fail(UpdateCodes.LOCAL_SOURCE, "Р В Р Р‹Р В РЎвЂњР В Р’В Р В РІР‚В¦Р В Р’В Р вЂ™Р’В°Р В Р Р‹Р Р†Р вЂљР Р‹Р В Р’В Р вЂ™Р’В°Р В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’В° Р В Р’В Р В РІР‚В Р В Р Р‹Р Р†Р вЂљРІвЂћвЂ“Р В Р’В Р вЂ™Р’В±Р В Р’В Р вЂ™Р’ВµР В Р Р‹Р В РІР‚С™Р В Р’В Р РЋРІР‚ВР В Р Р‹Р Р†Р вЂљРЎв„ўР В Р’В Р вЂ™Р’Вµ APK Р В Р’В Р РЋРІР‚ВР В Р’В Р вЂ™Р’В· Р В Р Р‹Р Р†Р вЂљРЎвЂєР В Р’В Р вЂ™Р’В°Р В Р’В Р Р†РІР‚С›РІР‚вЂњР В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’В°")
                         return@launch
                     }
                     val space = withContext(Dispatchers.IO) { UpdateNetwork.availableBytes(context.cacheDir) }
@@ -207,7 +207,14 @@ internal class UpdateCoordinator(
                 ApkIdentityCheck.check(inspected, installedApp(), verifiedRelease.release, UpdateDefaults.PACKAGE_NAME)
                 // F-04: record the sequence only after the downloaded APK passed size/hash/identity.
                 // A failed download or hash stays retryable with the same manifest.
-                stateStore.write(UpdateDefaults.CHANNEL, verifiedRelease.payload.sequence, verifiedRelease.payload.keyId, verifiedRelease.manifestSha256)
+                stateStore.write(
+                    UpdateDefaults.CHANNEL,
+                    verifiedRelease.payload.sequence,
+                    verifiedRelease.payload.keyId,
+                    verifiedRelease.manifestSha256,
+                    verifiedRelease.payload.revocationSequence,
+                    verifiedRelease.payload.revokedKeys.toSet(),
+                )
                 artifact = file
                 publish { it.copy(stage = UpdateStage.VERIFYING, busy = true, artifactReady = true, details = null) }
                 if (!installer.canInstallPackages()) {
@@ -282,8 +289,8 @@ internal class UpdateCoordinator(
                 val bytes = withContext(Dispatchers.IO) { readUri(uri, UpdateManifestParser.MAX_ENVELOPE_BYTES) }
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
-                val stored = stateStore.read(UpdateDefaults.CHANNEL)
-                val result = verifier.verify(bytes, installed, stored, now)
+                val stored = stateStore.readState(UpdateDefaults.CHANNEL)
+                val result = verifier.verify(bytes, installed, stored.sequence, now, stored.revocationSequence, stored.revokedKeys)
                 verified = result
                 localManifest = bytes
                 artifact = null
@@ -327,7 +334,14 @@ internal class UpdateCoordinator(
                 val inspected = withContext(Dispatchers.IO) { inspector.inspect(destination) }
                 ApkIdentityCheck.check(inspected, installedApp(), release, UpdateDefaults.PACKAGE_NAME)
                 val accepted = verified ?: return@launch
-                stateStore.write(UpdateDefaults.CHANNEL, accepted.payload.sequence, accepted.payload.keyId, accepted.manifestSha256)
+                stateStore.write(
+                    UpdateDefaults.CHANNEL,
+                    accepted.payload.sequence,
+                    accepted.payload.keyId,
+                    accepted.manifestSha256,
+                    accepted.payload.revocationSequence,
+                    accepted.payload.revokedKeys.toSet(),
+                )
                 artifact = destination
                 publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
             } catch (exception: CancellationException) {
@@ -439,3 +453,4 @@ internal class UpdateCoordinator(
 internal object BuildConfigBinding {
     fun localSourceEnabled(): Boolean = BuildConfig.DEBUG || BuildConfig.UPDATE_LOCAL_SOURCE
 }
+

@@ -1,0 +1,25 @@
+﻿1.3.36
+A2AFAD8F5ED123B588E387B0AB99A369EEAABD60A90BA59725AED9865F79AB35
+D1D34A875AD4574A58AD7A2670DE0C9BECF04BDBD4113609F860230121B17268
+8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2
+
+SERVICE_NAME: MigaClient 
+        TYPE               : 10  WIN32_OWN_PROCESS  
+        STATE              : 1  STOPPED 
+        WIN32_EXIT_CODE    : 0  (0x0)
+        SERVICE_EXIT_CODE  : 0  (0x0)
+        CHECKPOINT         : 0x0
+        WAIT_HINT          : 0x0
+
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9341:UpdateRelaunch: started MIGA pid 7564
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9342:???????? ????????? 15:28:11: UpdateRelaunch. ??? ???????? 1.
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9490:MSI (s) (F4:78) [15:28:11:749]: Windows Installer installed 
+the product. Product Name: M.I.G.A.. Product Version: 1.3.36. Product Language: 1049. Manufacturer: Exzod. 
+Installation success or error status: 0.
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9493:MSI (s) (F4:78) [15:28:11:756]: MainEngineThread is 
+returning 0
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9513:MSI (c) (00:FC) [15:28:13:851]: MainEngineThread is 
+returning 0
+
+
+

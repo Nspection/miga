@@ -39,6 +39,8 @@ internal class UpdateVerifier(
         installed: InstalledApp,
         lastSequence: Long,
         nowSeconds: Long,
+        lastRevocationSequence: Long = 0,
+        lastRevokedKeys: Set<String> = emptySet(),
     ): VerifiedUpdate {
         if (installed.packageName != packageName) {
             updateFailure(UpdateCodes.APK_IDENTITY, "installed package is not $packageName")
@@ -55,6 +57,14 @@ internal class UpdateVerifier(
         if (payload.sequence <= lastSequence) updateFailure(UpdateCodes.SEQUENCE, "manifest sequence is not newer")
         verifyTime(payload, nowSeconds)
         verifyRevocation(payload, installed)
+        if (payload.revocationSequence < lastRevocationSequence) {
+            updateFailure(UpdateCodes.REVOKED, "revocation_sequence is lower than saved")
+        }
+        for (key in lastRevokedKeys) {
+            if (key !in payload.revokedKeys) {
+                updateFailure(UpdateCodes.KEY_REVOKED, "manifest drops previously revoked key $key")
+            }
+        }
         val release = verifyApplicability(payload, installed, nowSeconds)
         return VerifiedUpdate(
             payload = payload,

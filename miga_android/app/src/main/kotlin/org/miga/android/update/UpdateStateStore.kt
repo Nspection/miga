@@ -18,6 +18,12 @@ import javax.crypto.SecretKey
 
 private val Context.updateDataStore by preferencesDataStore(name = "miga_update")
 
+internal data class StoredUpdateState(
+    val sequence: Long,
+    val revocationSequence: Long = 0,
+    val revokedKeys: Set<String> = emptySet(),
+)
+
 /** Replay protection decision, kept pure so it is covered by JVM tests. */
 internal object SequenceGuard {
     /** ARCH-A-SECURITY.md §9: on divergence the maximum of both stores wins. */
@@ -37,22 +43,41 @@ internal object SequenceGuard {
 internal class UpdateStateStore(private val context: Context) {
     private val witness = Witness(context)
 
-    suspend fun read(channel: String): Long {
-        val primary = context.updateDataStore.data.first()[longPreferencesKey("sequence_$channel")]
+    suspend fun readState(channel: String): StoredUpdateState {
+        val preferences = context.updateDataStore.data.first()
+        val primary = preferences[longPreferencesKey("sequence_$channel")]
+        val revocation = preferences[longPreferencesKey("revocation_sequence_$channel")] ?: 0L
+        val revoked = (preferences[stringPreferencesKey("revoked_keys_$channel")] ?: "")
+            .split('\n').filter { it.isNotBlank() }.toSet()
         val secondary = runCatching { witness.read(channel) }.getOrNull()
         if (SequenceGuard.diverges(primary, secondary)) {
             Log.w(TAG, "update state divergence for channel $channel; using the higher sequence")
         }
-        return SequenceGuard.effective(primary, secondary)
+        return StoredUpdateState(SequenceGuard.effective(primary, secondary), revocation, revoked)
     }
 
-    suspend fun write(channel: String, sequence: Long, keyId: String, manifestSha256: String) {
-        val stored = read(channel)
-        if (!SequenceGuard.isNewer(stored, sequence) && stored != sequence) {
+    suspend fun read(channel: String): Long = readState(channel).sequence
+
+    suspend fun write(
+        channel: String,
+        sequence: Long,
+        keyId: String,
+        manifestSha256: String,
+        revocationSequence: Long = 0,
+        revokedKeys: Set<String> = emptySet(),
+    ) {
+        val stored = readState(channel)
+        if (!SequenceGuard.isNewer(stored.sequence, sequence) && stored.sequence != sequence) {
             updateFailure(UpdateCodes.STATE, "refusing to lower the stored update sequence")
         }
+        if (revocationSequence < stored.revocationSequence) {
+            updateFailure(UpdateCodes.STATE, "refusing to lower the stored revocation sequence")
+        }
+        val merged = (stored.revokedKeys + revokedKeys).sorted().joinToString("\n")
         context.updateDataStore.edit { preferences ->
             preferences[longPreferencesKey("sequence_$channel")] = sequence
+            preferences[longPreferencesKey("revocation_sequence_$channel")] = revocationSequence
+            preferences[stringPreferencesKey("revoked_keys_$channel")] = merged
             preferences[stringPreferencesKey("key_id_$channel")] = keyId
             preferences[stringPreferencesKey("manifest_sha256_$channel")] = manifestSha256
         }
