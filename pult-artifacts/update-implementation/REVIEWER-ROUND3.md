@@ -473,3 +473,65 @@ code-verdict: PASS-P2, code-блокеров нет.**
 **Вердикт:** **код — GO (PASS-P2)** для Windows `aea9d7b` и Android `a494ce4`; **пакеты —
 PENDING** до SHA/сборки; **public release — NO-GO** до пакетов, VM/AVD, Authenticode/release-key
 и закрытия P2. MSP/сайт не менялись.
+
+## 17. ONE-CYCLE ACL FIX (`595c5af`): code PASS, deliverable BLOCKED
+
+**Факт:** ACL-фикс **не входит в `595c5af`/HEAD**; он лежит **незакоммиченным** в рабочем дереве:
+`MIGA Agent/Updater/UpdateStateStore.cs` и `MIGA Agent/tests/UpdaterTests.cs` (`git status M`).
+`595c5af` — только `FINAL-HANDOFF-ROUND4.md`, tester evidence, test-site 1.3.37 MSI.
+
+**Код-фикс — PASS по логике.** `GrantsUntrustedWrite` использует только concrete mutation rights:
+`WriteData/AppendData/WriteExtendedAttributes/WriteAttributes/DeleteSubdirectoriesAndFiles/Delete/
+ChangePermissions/TakeOwnership`; `FullControl`/`Modify` **не маски**. `ReadAndExecute`/`Read`
+проходят; `Write/Delete/ChangePermissions/TakeOwnership` блокируются; `FindUntrustedWriter`
+пропускает SYSTEM/Administrators/TrustedInstaller. Owner/`SetAccessRuleProtection`/reparse code
+не менялся; `acl-probe.txt`: owner Administrators, `PROTECTED=True`, Users
+ReadAndExecute, папки `MIGA`/`updates` — PASS. Тесты добавлены (`UpdaterTests.cs:708-746`),
+но **не в собранном 53/53 binary** (bin 21:46:45 до правки 22:40; 53/53 — старый набор).
+
+**Пакеты — FAIL/ BLOCKED как deliverable.** Baseline 1.3.36 `011346F1…` 82 456 901 B и
+test target 1.3.37 `3B1DA62…` 82 452 805 B имеют **одинаковый app `03EBDA6B…`**; target
+собран 22:03, ACL-фикс появился после (файл 22:40). Значит **ни baseline, ни target не
+содержат ACL-фикс**; app-driven baseline 1.3.36 всё ещё падает на каталоге обновлений.
+Tester `TESTER-WINDOWS-APPDRIVEN-RESULT.md`: W-EVID target identity PASS; W-APP **BLOCKED by
+ACL**, W-MANIFEST **BLOCKED** (exact seq28 `49E4F0DC…` отсутствует; reconstructed `3038169A…`
+не exact), W-CANCEL/1618/3010/session/data **BLOCKED**. Manual ACL hardening проходит, но
+приложение — нет.
+
+**Android.** APK `9EA16E…` 1.3.21-qa собран; AVD runtime **не запускался** (`ANDROID-ROUND4.md`);
+TLS-trust/Play Protect остаются блокерами. AVD PASS нет.
+
+**Вердикт:** **ACL code — PASS**, но **deliverable/one-cycle — BLOCKED/NO-GO**: фикс не
+закоммичен, packages собраны до фикса (app hash одинаковый), app-driven update baseline→target
+невозможен, exact manifest отсутствует, Android AVD не прогнан. Нужно: commit ACL fix,
+пересобрать baseline 1.3.36 + target 1.3.37 из commit, подписать exact manifest, повторить
+app-driven VM и AVD; только затем package verdict. MSP/site не менялись.
+
+## 18. ACL COMMIT `47d0961` + rebuilt packages
+
+**ACL code — PASS.** `47d0961` коммитит `GrantsUntrustedWrite`/`FindUntrustedWriter` и ACL-тесты;
+маска только concrete mutation rights (`WriteData/AppendData/WriteExtendedAttributes/
+WriteAttributes/DeleteSubdirectoriesAndFiles/Delete/ChangePermissions/TakeOwnership`), без
+`FullControl/Modify`; `ReadAndExecute`/`Read` PASS, `Write/Delete/ChangePermissions/
+TakeOwnership/Modify/FullControl` BLOCK. Owner/protected/reparse code не менялся;
+`acl-probe.txt` — owner Administrators, `PROTECTED=True`, Users `ReadAndExecute` на MIGA и
+updates, PASS. **Я запустил** `InvitationTests.exe --updater-only`: **54/54 PASS**.
+
+**Packages — build/provenance PASS.** Baseline 1.3.36 `4DB48DD4…` 82 456 901 B; target test
+1.3.37 `2B7AF964…` 82 452 805 B; обе собраны из `47d0961`. Target extract: app
+`FD63C52C…`, service `C83BE3F5…`; baseline extract app тоже `FD63C52C…` (ACL fix вошёл).
+Test manifest seq41 `DE9A6728…` — `miga-update verify` windows/msi **OK**; target URL/size/hash
+совпадают. Это уже не старые 0113/3B1D с app `03EBDA6B`.
+
+**VM app-driven — BLOCKED (running).** `integration-round6/baseline-acl-result.json` на
+22:58:49 содержит только `msi_started` baseline 1.3.36 `/qn`; target 1.3.37 не запускался,
+результата/PASS нет. Testers продолжают; package runtime **не принят**.
+
+**Android — BLOCKED.** exact APK `9EA16E…` (1.3.21-qa); `final-round4/android/manual-9ea16eb/
+90-result`: HTTPS не дошёл (`test_ca_present=false`, AVD user build, no writable system trust),
+TLS trust blocker; AVD runtime/Play Protect не завершены. Это infrastructure BLOCKED, не PASS.
+
+**Package verdict:** **BLOCKED**, не PASS. ACL code GO; пакеты provenance/identity PASS;
+Windows app-driven target и Android AVD не доказаны. Для закрытия: завершить baseline→target
+1.3.37 app-driven на VM с seq41/exact logs и AVD с trusted TLS/Play Protect; затем package
+verdict. Public release — **NO-GO** (Authenticode/release-key/AVD/VM). MSP/site не менялись.
