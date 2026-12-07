@@ -35,7 +35,7 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
-    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р вЂ™Р’В§9):
+    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р В РІР‚в„ўР вЂ™Р’В§9):
     /// an ACL-protected JSON file, a DPAPI+HMAC witness and an optional HKLM mirror.
     /// The maximum of all readable sources wins; a damaged witness is rebuilt.
     /// </summary>
@@ -347,6 +347,8 @@ namespace MIGA_Agent.Updater
                 // an explicit SYSTEM/Administrators owner and drop inherited writers.
                 security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
                 security.SetOwner(admins);
+                foreach (FileSystemAccessRule existing in security.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                    security.RemoveAccessRule(existing);
                 security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                 security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl,
@@ -386,7 +388,8 @@ namespace MIGA_Agent.Updater
                     if (identity == null) continue;
                     var write = (rule.FileSystemRights & (FileSystemRights.Write | FileSystemRights.Modify |
                         FileSystemRights.FullControl | FileSystemRights.TakeOwnership | FileSystemRights.ChangePermissions)) != 0;
-                    if (write && (identity.Equals(users) || identity.Equals(authenticated) || identity.Equals(everyone)))
+                    var trustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+                    if (write && !identity.Equals(system) && !identity.Equals(admins) && !identity.Equals(trustedInstaller))
                         throw new UpdateFailure("UPD_DIR_UNTRUSTED", UpdateTexts.DirectoryUntrusted,
                             $"update directory grants write to {identity.Value}");
                 }

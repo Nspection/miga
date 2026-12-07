@@ -175,6 +175,8 @@ namespace MIGA_Agent.Updater
                     "recovery marker cannot be saved: " + markerError, null, eventName);
             }
 
+            // F-07: re-verify the directory ACL immediately before msiexec opens it.
+            FileUpdateStateStore.TrustedDirectory.Ensure(Path.GetDirectoryName(package.Path)!);
             // F-07: keep a read-only handle from the hash check through msiexec
             // startup. A local writer cannot replace or delete the package while
             // the installer opens it.
@@ -261,7 +263,9 @@ namespace MIGA_Agent.Updater
                     var code = SafeExitCode(process);
                     UpdateLog.Warn($"msiexec exited before the handshake with {code}");
                     UpdateMarkerStore.WriteResult(options, marker, "install-exited-early", $"exit_code={code}");
-                    UpdateMarkerStore.Delete(options);
+                    // Keep the marker for 0/3010/1603: the service or reboot state may still
+                    // need recovery; the GUI is still open and will restore it otherwise.
+                    if (code is not 0 and not 3010 and not 1603) UpdateMarkerStore.Delete(options);
                     handshake.Dispose();
                     var failure = ClassifyExitCode(code ?? -1, installed.ReleaseVersion);
                     return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code, failure, eventName, process.Id);
