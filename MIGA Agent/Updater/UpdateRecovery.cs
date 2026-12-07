@@ -47,23 +47,28 @@ namespace MIGA_Agent.Updater
             var appMatches = marker.AppSha256 is not { Length: > 0 } || string.Equals(appHash, marker.AppSha256, StringComparison.OrdinalIgnoreCase);
             var serviceMatches = marker.ServiceSha256 is not { Length: > 0 } || string.Equals(serviceHash, marker.ServiceSha256, StringComparison.OrdinalIgnoreCase);
             var driverMatches = marker.WindivertSha256 is not { Length: > 0 } || string.Equals(driverHash, marker.WindivertSha256, StringComparison.OrdinalIgnoreCase);
-
-            if (marker.WasServiceRunning) TryStartService(options.ServiceName);
+            // The CA relaunch can race the recovery host's marker update. Do not start
+            // the tunnel or declare the service broken while recovery is still running.
+            var recoveryPending = marker.RecoveryPath != null && marker.InstallerExitCode == null;
+            var pendingReboot = !driverMatches || marker.RebootRequired ||
+                marker.InstallerExitCode is 3010 or 1641 ||
+                (options.PendingRebootOverride ?? InstalledRelease.PendingReboot());
+            if (marker.WasServiceRunning && !recoveryPending && !pendingReboot)
+                TryStartService(options.ServiceName);
 
             PostLaunchOutcome outcome;
             string title;
             string message;
             if (versionMatches && appMatches && serviceMatches)
             {
-                var pendingReboot = !driverMatches || marker.RebootRequired ||
-                    (options.PendingRebootOverride ?? InstalledRelease.PendingReboot());
                 if (pendingReboot)
                 {
                     outcome = PostLaunchOutcome.RebootRequired;
                     title = "Требуется перезагрузка";
                     message = UpdateTexts.RebootRequired;
                 }
-                else if (marker.WasServiceRunning && !IsServiceRunning(options.ServiceName))
+                else if (!recoveryPending && marker.WasServiceRunning &&
+                         (marker.ServiceStartError != null || !IsServiceRunning(options.ServiceName)))
                 {
                     outcome = PostLaunchOutcome.Failed;
                     title = "Обновление не завершилось";
@@ -82,11 +87,23 @@ namespace MIGA_Agent.Updater
                 title = "Требуется перезагрузка";
                 message = UpdateTexts.FilesMismatch;
             }
+            else if (marker.InstallerExitCode == 1602)
+            {
+                outcome = PostLaunchOutcome.Failed;
+                title = "Установка отменена";
+                message = UpdateTexts.Cancelled(marker.From);
+            }
+            else if (marker.InstallerExitCode is 1603 or 1618 or 1622 or 1625)
+            {
+                outcome = PostLaunchOutcome.Failed;
+                title = "Обновление не завершилось";
+                message = UpdateTexts.InstallFailed(marker.From);
+            }
             else
             {
                 outcome = PostLaunchOutcome.Failed;
                 title = "Обновление не завершилось";
-                message = UpdateTexts.InstallFailed();
+                message = UpdateTexts.InstallFailed(marker.From);
             }
 
             UpdateLog.Info($"post-launch outcome={outcome} from={marker.From} to={marker.To} " +

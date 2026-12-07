@@ -80,7 +80,8 @@ namespace MIGA_Agent.Updater
                 var manifest = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
                 var candidate = Verifier.Verify(manifest, installed);
                 UpdateLog.Info($"manifest verified sequence={candidate.Payload.Sequence} key={candidate.SigningKeyId} " +
-                               $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind}");
+                               $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind} " +
+                               $"installed_revoked={candidate.InstalledReleaseRevoked}");
                 return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
             }
             catch (UpdateFailure failure) when (failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")

@@ -113,8 +113,10 @@ namespace MIGA_Agent.Updater
         public const string RebootRequired = "Обновление установлено. Для работы туннеля нужна перезагрузка.";
         public const string NotAvailableUntilReboot = "Доступно после перезагрузки";
 
-        public static string InstallFailed() =>
-            "Установка не завершилась. MIGA осталась прежней версии. Запустите MIGA с ярлыка и повторите обновление.";
+        public static string InstallFailed(string? fromVersion = null) =>
+            string.IsNullOrEmpty(fromVersion)
+                ? "Установка не завершилась. MIGA осталась прежней версии. Запустите MIGA с ярлыка и повторите обновление."
+                : $"Установка не завершилась. MIGA осталась прежней версии {fromVersion}. Запустите MIGA с ярлыка и повторите обновление.";
 
         public static string Cancelled(string? fromVersion) =>
             $"Установка отменена. MIGA работает в прежней версии {fromVersion ?? ""}.".Replace("  ", " ").Replace(" .", ".");
@@ -137,6 +139,18 @@ namespace MIGA_Agent.Updater
             "Каталог обновлений имеет небезопасные права доступа. Обновление отключено до устранения причины.";
         public const string ServiceNotStarted =
             "Файлы обновления установлены, но служба MIGA не запустилась. Перезагрузите Windows и проверьте состояние службы.";
+        public const string ReleaseRevokedOffered =
+            "Предлагаемая версия обновления отозвана. Установка не начата. Установите исправленную версию с сайта MIGA.";
+        public const string ReleaseRevokedBoth =
+            "И установленная, и предлагаемая версии отозваны. Обновление недоступно, обратитесь в поддержку.";
+        public const string ContradictoryRevocation =
+            "Данные обновления противоречивы: отзыв вместе с предложением релиза. Установка отменена.";
+        public const string InstalledReleaseRevokedNote =
+            "Установленная версия отозвана. Доступно исправленное обновление.";
+        public const string RevokedSigningKey =
+            "Подпись обновления отозвана. Установка не начата. Проверьте обновления ещё раз.";
+        public const string RecoveryUnavailable =
+            "Не удалось запустить восстановление после установки. Установка отменена, MIGA остаётся открытой.";
         public const string Corrupt = "Файл обновления повреждён: проверка целостности не прошла. Файл удалён, установка не начата.";
         public const string WrongPackage = "Файл обновления не подходит для этой версии MIGA. Установка не начата.";
         public const string StateDivergence = "Не удалось проверить состояние обновлений. Повторите попытку.";

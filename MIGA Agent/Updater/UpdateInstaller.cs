@@ -20,14 +20,15 @@ namespace MIGA_Agent.Updater
         int? ExitCode,
         UpdateFailure? Failure,
         string? EventName,
-        int InstallerProcessId);
+        int InstallerProcessId,
+        TunnelServices? PreviousTunnel = null);
 
     /// <summary>
     /// Stops MigaClient/WinDivert, writes the marker, starts msiexec as one quoted
     /// argument line and waits for the CA handshake. The GUI closes only after the
     /// handshake, so an early 1618/1602/1603 keeps the user in the app.
     /// </summary>
-    public sealed class UpdateInstaller
+    public class UpdateInstaller
     {
         private readonly UpdateOptions options;
         private readonly UpdatePreflight preflight;
@@ -38,7 +39,7 @@ namespace MIGA_Agent.Updater
             this.preflight = preflight;
         }
 
-        public TunnelServices StopTunnel()
+        public virtual TunnelServices StopTunnel()
         {
             var previous = preflight.ReadTunnelServices();
             try
@@ -56,10 +57,45 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        public void RestoreTunnel(TunnelServices previous)
+        public virtual void RestoreTunnel(TunnelServices previous)
         {
             if (previous.ClientRunning) StartService(options.ServiceName);
             else if (previous.DriverRunning) StartService(options.DriverServiceName);
+        }
+
+        /// <summary>
+        /// R4.5/round-1 recovery: runs the whole stop → launch sequence. Any exception or
+        /// unsuccessful launch restores the original service state before the GUI sees the
+        /// result; 3010/1641 keeps the tunnel stopped until reboot.
+        /// </summary>
+        public InstallLaunchResult Install(DownloadedPackage package, UpdateCandidate candidate,
+            InstalledProduct installed)
+        {
+            var previous = StopTunnel();
+            InstallLaunchResult result;
+            try
+            {
+                result = Launch(package, candidate, installed, previous.ClientRunning, previous.ClientRunning);
+            }
+            catch (Exception error)
+            {
+                UpdateLog.Error("install launch threw; restoring the previous service state", error);
+                RestoreTunnel(previous);
+                return new InstallLaunchResult(InstallLaunchOutcome.LaunchFailed, null,
+                    new UpdateFailure("UPD_LAUNCH", UpdateTexts.InstallFailed(), error.Message, error),
+                    null, 0, previous);
+            }
+            result = result with { PreviousTunnel = previous };
+            if (result.Outcome == InstallLaunchOutcome.Handshake) return result;
+            var reboot = result.ExitCode is 3010 or 1641 ||
+                         result.Failure?.WireCode == "UPD_INSTALL_REBOOT_REQUIRED";
+            if (reboot)
+            {
+                UpdateLog.Info("3010: the tunnel is not restarted before the reboot");
+                return result;
+            }
+            RestoreTunnel(previous);
+            return result;
         }
 
         private void StopService(string name, bool allowMissing)
@@ -128,7 +164,7 @@ namespace MIGA_Agent.Updater
             return arguments;
         }
 
-        public InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
+        public virtual InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
             InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive)
         {
             UpdateLog.Info($"install start kind={package.Kind} target={candidate.Windows.ProductVersion} " +
@@ -241,16 +277,17 @@ namespace MIGA_Agent.Updater
                     if (handshake.WaitOne(100))
                     {
                         UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
-                        // The GUI is about to exit. A short-lived watcher restores the
-                        // previous service state and the GUI in this session if msiexec
-                        // fails after CloseForUpdate.
-                        if (!TryStartWatchdog(process.Id, out var watchdogError))
+                        // R4: the GUI is about to exit. A detached recovery host outside
+                        // INSTALLFOLDER restores the service/GUI if msiexec fails after
+                        // this point. If it cannot be started, abort before the GUI closes.
+                        if (!UpdateRecoveryHost.TryStart(options, marker, process.Id,
+                                UpdatePreflight.CurrentSessionId, out var recoveryError))
                         {
                             TryKill(process);
                             UpdateMarkerStore.Delete(options);
                             handshake.Dispose();
-                            return Fail("UPD_WATCHDOG", UpdateTexts.InstallFailed(),
-                                "recovery watcher cannot be started: " + watchdogError, null, eventName);
+                            return Fail("UPD_RECOVERY", UpdateTexts.RecoveryUnavailable,
+                                "recovery cannot be started: " + recoveryError, null, eventName);
                         }
                         handshake.Dispose();
                         return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
@@ -290,41 +327,6 @@ namespace MIGA_Agent.Updater
             {
                 if (process.HasExited) process.Dispose();
             }
-            }
-        }
-
-        /// <summary>
-        /// Starts a detached copy of MIGA.exe that waits for msiexec and restores the
-        /// service/GUI if the installation fails after the GUI exited. It inherits the
-        /// initiator session, so a relaunched GUI appears on the same desktop.
-        /// </summary>
-        private bool TryStartWatchdog(int installerPid, out string? detail)
-        {
-            detail = null;
-            try
-            {
-                var executable = Path.Combine(options.InstallDirectory, options.ExecutableName);
-                var markerPath = UpdateMarkerStore.PathFor(options);
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = executable,
-                    Arguments = $"--update-watch --marker \"{markerPath}\" --installer-pid {installerPid} " +
-                                $"--session {UpdatePreflight.CurrentSessionId}",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = options.InstallDirectory
-                };
-                var watcher = Process.Start(startInfo);
-                if (watcher is null) throw new InvalidOperationException("Process.Start returned null");
-                UpdateLog.Info($"recovery watcher pid={watcher.Id} session={UpdatePreflight.CurrentSessionId}");
-                watcher.Dispose();
-                return true;
-            }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
-                or IOException or UnauthorizedAccessException)
-            {
-                detail = error.Message;
-                return false;
             }
         }
 

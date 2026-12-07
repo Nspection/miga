@@ -25,6 +25,13 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("event")] public string? Event { get; set; }
         [JsonPropertyName("pid")] public int Pid { get; set; }
         [JsonPropertyName("session_id")] public int SessionId { get; set; }
+        [JsonPropertyName("install_dir")] public string? InstallDir { get; set; }
+        [JsonPropertyName("recovery_path")] public string? RecoveryPath { get; set; }
+        [JsonPropertyName("recovery_sha256")] public string? RecoverySha256 { get; set; }
+        [JsonPropertyName("recovery_host_path")] public string? RecoveryHostPath { get; set; }
+        [JsonPropertyName("recovery_host_sha256")] public string? RecoveryHostSha256 { get; set; }
+        [JsonPropertyName("recovery_release")] public string? RecoveryRelease { get; set; }
+        [JsonPropertyName("service_start_error")] public string? ServiceStartError { get; set; }
         [JsonPropertyName("installer_exit_code")] public int? InstallerExitCode { get; set; }
         [JsonPropertyName("reboot_required")] public bool RebootRequired { get; set; }
         [JsonPropertyName("boot_time_utc")] public DateTimeOffset? BootTimeUtc { get; set; }

@@ -83,8 +83,11 @@ namespace MIGA_Agent.Views
             AvailableCard.Visibility = Visibility.Visible;
             AvailableText.Text = UpdateTexts.Available(value.Windows.ProductVersion);
             MetaText.Text = UpdateTexts.Meta(value.Artifact.Size, value.Payload.GeneratedAt);
-            NotesText.Text = value.Windows.NotesRu ?? "";
-            NotesText.Visibility = string.IsNullOrWhiteSpace(value.Windows.NotesRu) ? Visibility.Collapsed : Visibility.Visible;
+            var notes = value.Windows.NotesRu ?? "";
+            if (value.InstalledReleaseRevoked)
+                notes = UpdateTexts.InstalledReleaseRevokedNote + (notes.Length > 0 ? "\n" + notes : "");
+            NotesText.Text = notes;
+            NotesText.Visibility = string.IsNullOrWhiteSpace(notes) ? Visibility.Collapsed : Visibility.Visible;
             ImportantText.Visibility = Visibility.Collapsed;
             InstallButton.Content = UpdateTexts.UpdateButton(value.Windows.ProductVersion);
             InstallButton.Visibility = Visibility.Visible;
@@ -233,11 +236,12 @@ namespace MIGA_Agent.Views
             InstallNote.Visibility = Visibility.Visible;
             CloseButton.Visibility = Visibility.Collapsed;
 
-            TunnelServices previous;
+            InstallLaunchResult result;
             try
             {
                 coordinator.BackupConfiguration(coordinator.Installed.ReleaseVersion, selected.Windows.ProductVersion);
-                previous = coordinator.Installer.StopTunnel();
+                result = await Task.Run(() =>
+                    coordinator.Installer.Install(downloaded, selected, coordinator.Installed));
             }
             catch (UpdateFailure failure)
             {
@@ -254,8 +258,6 @@ namespace MIGA_Agent.Views
                 return;
             }
 
-            var result = await Task.Run(() => coordinator.Installer.Launch(downloaded, selected,
-                coordinator.Installed, previous.ClientRunning, previous.ClientRunning));
             if (result.Outcome == InstallLaunchOutcome.Handshake)
             {
                 // Recheck immediately before the GUI exits: another session or unsaved
@@ -265,7 +267,8 @@ namespace MIGA_Agent.Views
                 {
                     UpdateLog.Warn($"late pre-close guard: sessions={lateOthers.Count} unsaved={model.HasUnsavedChanges}");
                     coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
-                    coordinator.Installer.RestoreTunnel(previous);
+                    if (result.PreviousTunnel is { } previous)
+                        coordinator.Installer.RestoreTunnel(previous);
                     StatusText.Text = lateOthers.Count > 0 ? UpdateTexts.SecondSession : UpdateTexts.UnsavedChanges;
                     FinishInstallFailure(selected);
                     return;
@@ -275,7 +278,6 @@ namespace MIGA_Agent.Views
                 return;
             }
 
-            coordinator.Installer.RestoreTunnel(previous);
             UpdateLog.Warn($"install launch failed outcome={result.Outcome} exit={result.ExitCode} " +
                            $"code={result.Failure?.WireCode}");
             StatusText.Text = result.Failure?.UserText ?? UpdateTexts.InstallFailed();

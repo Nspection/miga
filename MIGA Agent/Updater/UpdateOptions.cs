@@ -32,6 +32,14 @@ namespace MIGA_Agent.Updater
         public string BackupRoot { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "backup");
 
+        /// <summary>R4.1: recovery lives outside INSTALLFOLDER, under ProgramData.</summary>
+        public string RecoveryRoot { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "recovery");
+
+        /// <summary>Recovery host executable; never MIGA.exe from the install directory.</summary>
+        public string RecoveryHostPath { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+
         public string InstallDirectory { get; init; } =
             (AppContext.BaseDirectory ?? "").TrimEnd(Path.DirectorySeparatorChar);
 

@@ -15,7 +15,8 @@ namespace MIGA_Agent.Updater
         UpdateArtifact Artifact,
         string ManifestSha256,
         string SigningKeyId,
-        DateTimeOffset CheckedAt);
+        DateTimeOffset CheckedAt,
+        bool InstalledReleaseRevoked = false);
 
     /// <summary>Manifest that passed envelope, signature, canonical, schema, channel and time.</summary>
     public sealed record AuthenticManifest(
@@ -91,13 +92,41 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>
+        /// R1.2/R1.3: authority is decided only from the saved revocation state, before
+        /// any state write. A manifest signed by a key that was already revoked is
+        /// rejected with zero mutations (no revocation, sequence, key_id, hash or
+        /// checked_at change). R1.5: a key that declares itself revoked may publish a
+        /// revocation-only manifest, but may never authorize an installation.
+        /// </summary>
+        private void AuthorityGate(AuthenticManifest authentic, UpdateSequenceState? state)
+        {
+            var alreadyRevoked = authentic.SignatureKeyIds
+                .Distinct(StringComparer.Ordinal)
+                .FirstOrDefault(key => (state?.RevokedKeys ?? Array.Empty<string>())
+                    .Contains(key, StringComparer.Ordinal));
+            if (alreadyRevoked != null)
+                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.RevokedSigningKey,
+                    $"signing key '{alreadyRevoked}' is already revoked; manifest refused without state changes");
+            var selfRevoked = authentic.SignatureKeyIds
+                .Distinct(StringComparer.Ordinal)
+                .FirstOrDefault(key => authentic.Payload.RevokedKeys.Contains(key, StringComparer.Ordinal));
+            if (selfRevoked != null && OffersInstall(authentic.Payload))
+                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.RevokedSigningKey,
+                    $"key '{selfRevoked}' revokes itself but the manifest offers a release; no state was written");
+        }
+
+        private static bool OffersInstall(UpdatePayload payload) => payload.Windows is not null;
+
+        /// <summary>
         /// R1: persists revocation from an authenticated manifest before applicability and
         /// before <c>revoked:true</c> is answered. It never advances the artifact sequence.
+        /// The authority gate runs first and is strictly read-only.
         /// </summary>
         public void RecordRevocation(AuthenticManifest authentic)
         {
             var payload = authentic.Payload;
             var state = store.Read(payload.Channel);
+            AuthorityGate(authentic, state);
             if (state != null)
             {
                 if (payload.RevocationSequence < state.RevocationSequence)
@@ -106,7 +135,7 @@ namespace MIGA_Agent.Updater
                 foreach (var revoked in state.RevokedKeys ?? Array.Empty<string>())
                 {
                     if (!payload.RevokedKeys.Contains(revoked, StringComparer.Ordinal))
-                        throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale,
+                        throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.RevokedSigningKey,
                             $"manifest drops previously revoked key '{revoked}'");
                 }
                 foreach (var release in state.RevokedReleases ?? Array.Empty<string>())
@@ -144,22 +173,28 @@ namespace MIGA_Agent.Updater
                 }
             }
 
-            if (payload.Revoked)
-                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "manifest is revoked");
-            if (!string.IsNullOrEmpty(installed.ReleaseVersion) &&
-                payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal))
-                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "the installed release is revoked");
-            if (authentic.SignatureKeyIds.Any(key => payload.RevokedKeys.Contains(key, StringComparer.Ordinal)))
-                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale, "a signing key is revoked");
-            if (payload.RevokedKeys.Contains(payload.KeyId, StringComparer.Ordinal))
-                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale, "the payload key is revoked");
-            if (state != null && payload.RevocationSequence < state.RevocationSequence)
-                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale,
-                    "revocation_sequence is lower than saved");
-
             var windows = payload.Windows ??
                 throw new UpdateFailure("UPD_PLATFORM", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),
                     "manifest has no windows block");
+
+            // R2.5: revoked:true is a kill switch and never offers an installation. A
+            // kill switch that carries a Windows release is contradictory and is refused
+            // after its revocations were saved by RecordRevocation.
+            if (payload.Revoked)
+                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.ContradictoryRevocation,
+                    "revoked:true manifest also offers a Windows release");
+
+            // R2.1: two independent predicates. Installed-revoked is not a refusal
+            // reason (R2.3); the offered version is checked separately (R2.2/R2.4).
+            var installedRevoked = !string.IsNullOrEmpty(installed.ReleaseVersion) &&
+                                   payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal);
+            var offeredRevoked = payload.RevokedReleases.Contains(windows.ProductVersion, StringComparer.Ordinal);
+            if (offeredRevoked)
+            {
+                var text = installedRevoked ? UpdateTexts.ReleaseRevokedBoth : UpdateTexts.ReleaseRevokedOffered;
+                throw new UpdateFailure("UPD_REVOKED_OFFERED", text,
+                    $"offered version {windows.ProductVersion} is revoked (installed_revoked={installedRevoked})");
+            }
 
             var osBuild = InstalledRelease.CurrentOsBuild();
             if (osBuild > 0 && osBuild < windows.MinOsBuild)
@@ -171,7 +206,9 @@ namespace MIGA_Agent.Updater
                     "installed release version is unknown");
 
             var installedVersion = Version.Parse(installed.ReleaseVersion);
-            if (installedVersion < Version.Parse(windows.MinSupported))
+            // R2.6: min_supported stays a hard gate, except that a revoked installed
+            // release may move forward to a higher trusted fixed release.
+            if (!installedRevoked && installedVersion < Version.Parse(windows.MinSupported))
                 throw new UpdateFailure("UPD_APPLICABILITY", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),
                     $"installed {installed.ReleaseVersion} is below min_supported {windows.MinSupported}");
             if (installedVersion >= Version.Parse(windows.ProductVersion))
@@ -180,7 +217,8 @@ namespace MIGA_Agent.Updater
 
             var artifact = SelectArtifact(windows, installed, options.UseMsp);
             ValidateArtifactUrl(artifact.Url);
-            return new UpdateCandidate(payload, windows, artifact, manifestSha256, payload.KeyId, authentic.CheckedAt);
+            return new UpdateCandidate(payload, windows, artifact, manifestSha256, payload.KeyId,
+                authentic.CheckedAt, installedRevoked);
         }
 
         /// <summary>Test/consumer facade: authentic → revocation → policy.</summary>
