@@ -72,6 +72,9 @@ namespace MIGA_Agent.Updater
 
         public long MaxPackageBytes { get; init; } = 250L * 1024 * 1024;
 
+        /// <summary>Test seam: skip ACL hardening only for a temporary test directory.</summary>
+        public bool HardenDownloadStaging { get; init; } = true;
+
         /// <summary>Only enabled for local test servers; production verifies TLS on 443.</summary>
         public bool AllowNonStandardHttpsPort { get; init; } =
             Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOW_LOCAL") == "1";

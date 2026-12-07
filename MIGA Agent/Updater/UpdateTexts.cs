@@ -170,6 +170,8 @@ namespace MIGA_Agent.Updater
         public const string Corrupt = "Файл обновления повреждён: проверка целостности не прошла. Файл удалён, установка не начата.";
         public const string WrongPackage = "Файл обновления не подходит для этой версии MIGA. Установка не начата.";
         public const string StateDivergence = "Не удалось проверить состояние обновлений. Повторите попытку.";
+        public const string FileWriteFailed =
+            "Не удалось сохранить файл обновления. Проверьте свободное место и права на каталог обновлений.";
 
         public static string ForCode(UpdateErrorCode code) => code switch
         {

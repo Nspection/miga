@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -18,19 +20,19 @@ internal static class UpdaterTests
     private static readonly DateTimeOffset Now = new(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
     private const string KeyId = "stage1-client-test-2026a";
 
-    public static Task RunAsync()
+    public static async Task RunAsync()
     {
         using var fixture = new Fixture();
         var cases = 0;
 
-        // A valid manifest selects the full MSI for 1.3.35 РІвЂ вЂ™ 1.3.36.
+        // A valid manifest selects the full MSI for 1.3.35 Р В Р’В Р В РІР‚В Р В Р вЂ Р В РІР‚С™Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р Р†РІР‚С›РЎС› 1.3.36.
         var candidate = fixture.Verify(fixture.Manifest());
         fixture.Equal("1.3.36", candidate.Windows.ProductVersion, "selected version");
         fixture.Equal("msi", candidate.Artifact.Kind, "artifact kind");
         fixture.Equal(42L, candidate.Payload.Sequence, "sequence");
         cases++;
 
-        // A tampered payload keeps the old signature РІвЂ вЂ™ UPD_SIG_INVALID.
+        // A tampered payload keeps the old signature Р В Р’В Р В РІР‚В Р В Р вЂ Р В РІР‚С™Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р Р†РІР‚С›РЎС› UPD_SIG_INVALID.
         var payloadBytes = fixture.PayloadBytes();
         var tamperedPayload = Encoding.UTF8.GetBytes(
             Encoding.UTF8.GetString(payloadBytes).Replace("\"1.3.36\"", "\"1.3.37\""));
@@ -751,8 +753,92 @@ internal static class UpdaterTests
             throw new Exception("update texts are inconsistent");
         cases++;
 
+        cases += DownloaderTestsAsync(fixture).GetAwaiter().GetResult();
         Console.WriteLine($"Updater core: {cases} cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight)");
-        return Task.CompletedTask;
+        return;
+    }
+
+    /// <summary>
+    /// Real downloader regressions: the FileStream must be closed before File.Move,
+    /// valid bytes publish exactly one MSI with the manifest SHA, a wrong hash publishes
+    /// nothing, and a local rename failure is UPD_FILE (not UPD_FETCH) with .partial removed.
+    /// </summary>
+    private static async Task<int> DownloaderTestsAsync(Fixture fixture)
+    {
+        var added = 0;
+        var bytes = Encoding.UTF8.GetBytes("MIGA-1.3.36-downloader-test");
+        var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var baseCandidate = fixture.Verify(fixture.Manifest());
+        var candidate = baseCandidate with
+        {
+            Artifact = new UpdateArtifact("msi",
+                "https://45.90.16.221/miga-1336/MIGA-1.3.36-x64.msi", bytes.Length, sha, null)
+        };
+
+        var options = fixture.Options(fixture.NewRoot());
+        var target = Path.Combine(options.UpdatesRoot, "1.3.36", "MIGA-1.3.36-x64.msi");
+        using (var http = new HttpClient(new BytesHandler(bytes)))
+        {
+            var downloader = new PackageDownloader(options, http);
+            var package = await downloader.DownloadAsync(candidate, null, CancellationToken.None);
+            fixture.Equal(target, package.Path, "download package path");
+            fixture.Equal(bytes.Length, package.Size, "download package size");
+            fixture.Equal(sha, package.Sha256, "download package sha256");
+            if (!File.Exists(target))
+                throw new Exception("downloaded package was not published");
+            fixture.Equal(sha, InstalledRelease.HashFile(target), "published file sha256");
+            if (File.Exists(target + ".partial"))
+                throw new Exception(".partial remained after a successful publish");
+        }
+        added++;
+
+        var badOptions = fixture.Options(fixture.NewRoot());
+        var badTarget = Path.Combine(badOptions.UpdatesRoot, "1.3.36", "MIGA-1.3.36-x64.msi");
+        var badCandidate = candidate with { Artifact = candidate.Artifact with { Sha256 = new string('f', 64) } };
+        using (var http = new HttpClient(new BytesHandler(bytes)))
+        {
+            var downloader = new PackageDownloader(badOptions, http);
+            try
+            {
+                _ = await downloader.DownloadAsync(badCandidate, null, CancellationToken.None);
+                throw new Exception("download accepted a wrong hash");
+            }
+            catch (UpdateFailure failure) when (failure.WireCode == "UPD_HASH") { }
+        }
+        if (File.Exists(badTarget))
+            throw new Exception("wrong-hash download left a final package");
+        if (File.Exists(badTarget + ".partial"))
+            throw new Exception("wrong-hash download left a .partial file");
+        added++;
+
+        var fileOptions = fixture.Options(fixture.NewRoot());
+        var blockedTarget = Path.Combine(fileOptions.UpdatesRoot, "1.3.36", "MIGA-1.3.36-x64.msi");
+        Directory.CreateDirectory(blockedTarget);
+        using (var http = new HttpClient(new BytesHandler(bytes)))
+        {
+            var downloader = new PackageDownloader(fileOptions, http);
+            try
+            {
+                _ = await downloader.DownloadAsync(candidate, null, CancellationToken.None);
+                throw new Exception("download accepted a rename onto a directory");
+            }
+            catch (UpdateFailure failure) when (failure.WireCode == "UPD_FILE") { }
+        }
+        if (File.Exists(blockedTarget + ".partial"))
+            throw new Exception("local file failure left a .partial file");
+        added++;
+        return added;
+    }
+
+    private sealed class BytesHandler(byte[] data) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var content = new ByteArrayContent(data);
+            content.Headers.ContentLength = data.Length;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
     }
 
     private static string? FindRepositoryFile(string relative)
@@ -852,6 +938,7 @@ internal static class UpdaterTests
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),
             InstalledVersionOverride = installedVersion,
             PendingRebootOverride = false,
+            HardenDownloadStaging = false,
             AllowNonStandardHttpsPort = false
         };
 
@@ -948,7 +1035,7 @@ internal static class UpdaterTests
                 WindivertSha256: new string('d', 64),
                 MinOsBuild: 19041,
                 MinSupported: "1.3.30",
-                NotesRu: "РСЃРїСЂР°РІР»РµРЅРёСЏ Рё РѕР±РЅРѕРІР»РµРЅРёРµ РјРµС…Р°РЅРёР·РјР°.",
+                NotesRu: "Р В Р’В Р вЂ™Р’ВР В Р Р‹Р В РЎвЂњР В Р’В Р РЋРІР‚вЂќР В Р Р‹Р В РІР‚С™Р В Р’В Р вЂ™Р’В°Р В Р’В Р В РІР‚В Р В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’ВµР В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚ВР В Р Р‹Р В Р РЏ Р В Р’В Р РЋРІР‚В Р В Р’В Р РЋРІР‚СћР В Р’В Р вЂ™Р’В±Р В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚СћР В Р’В Р В РІР‚В Р В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’ВµР В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚ВР В Р’В Р вЂ™Р’Вµ Р В Р’В Р РЋР’ВР В Р’В Р вЂ™Р’ВµР В Р Р‹Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В°Р В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚ВР В Р’В Р вЂ™Р’В·Р В Р’В Р РЋР’ВР В Р’В Р вЂ™Р’В°.",
                 Msp: null);
             var effectiveNotAfter = notAfter ?? Now.AddDays(30);
             var generatedAt = Now.AddMinutes(-5);

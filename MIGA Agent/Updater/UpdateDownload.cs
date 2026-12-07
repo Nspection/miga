@@ -159,8 +159,17 @@ namespace MIGA_Agent.Updater
             var uri = new Uri(candidate.Artifact.Url);
             UpdateHttp.Validate(uri, options, artifact: true);
             var staging = Path.Combine(options.UpdatesRoot, SafeSegment(candidate.Windows.ProductVersion));
-            Directory.CreateDirectory(staging);
-            FileUpdateStateStore.TrustedDirectory.Ensure(staging);
+            try
+            {
+                Directory.CreateDirectory(staging);
+                if (options.HardenDownloadStaging)
+                    FileUpdateStateStore.TrustedDirectory.Ensure(staging);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
+                    "cannot prepare download directory: " + error.Message, error);
+            }
             var extension = candidate.Artifact.Kind == "msp" ? "msp" : "msi";
             var fileName = $"MIGA-{SafeSegment(candidate.Windows.ProductVersion)}-x64.{extension}";
             var target = Path.Combine(staging, fileName);
@@ -193,29 +202,56 @@ namespace MIGA_Agent.Updater
                         $"package content-length {total} exceeds {options.MaxPackageBytes}");
 
                 await using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-                await using var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                    128 * 1024, FileOptions.SequentialScan);
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var buffer = new byte[128 * 1024];
                 long received = 0;
                 var lastReport = 0L;
-                while (true)
+                await using (var output = OpenPartial(partial))
                 {
-                    var read = await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
-                    if (read == 0) break;
-                    received += read;
-                    if (received > options.MaxPackageBytes)
-                        throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt,
-                            $"package exceeds {options.MaxPackageBytes} bytes");
-                    hash.AppendData(buffer, 0, read);
-                    await output.WriteAsync(buffer.AsMemory(0, read), timeout.Token).ConfigureAwait(false);
-                    if (progress != null && received - lastReport >= 256 * 1024)
+                    while (true)
                     {
-                        lastReport = received;
-                        progress.Report(new UpdateDownloadProgress(received, total));
+                        int read;
+                        try
+                        {
+                            read = await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                        }
+                        catch (Exception error) when (error is IOException or HttpRequestException or SocketException)
+                        {
+                            throw UpdateHttp.Map(error, "UPD_FETCH", UpdateTexts.Network);
+                        }
+                        if (read == 0) break;
+                        received += read;
+                        if (received > options.MaxPackageBytes)
+                            throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt,
+                                $"package exceeds {options.MaxPackageBytes} bytes");
+                        hash.AppendData(buffer, 0, read);
+                        try
+                        {
+                            await output.WriteAsync(buffer.AsMemory(0, read), timeout.Token).ConfigureAwait(false);
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                        {
+                            throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
+                                "cannot write the package file: " + error.Message, error);
+                        }
+                        if (progress != null && received - lastReport >= 256 * 1024)
+                        {
+                            lastReport = received;
+                            progress.Report(new UpdateDownloadProgress(received, total));
+                        }
+                    }
+                    try
+                    {
+                        await output.FlushAsync(timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
+                            "cannot flush the package file: " + error.Message, error);
                     }
                 }
-                await output.FlushAsync(timeout.Token).ConfigureAwait(false);
+                // The FileStream is closed here. Only now may the verified file be moved:
+                // an open FileShare.None handle would make File.Move fail on Windows.
                 var digest = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
                 progress?.Report(new UpdateDownloadProgress(received, total));
                 if (received != candidate.Artifact.Size)
@@ -224,11 +260,25 @@ namespace MIGA_Agent.Updater
                 if (!string.Equals(digest, candidate.Artifact.Sha256, StringComparison.Ordinal))
                     throw new UpdateFailure("UPD_HASH", UpdateTexts.Corrupt,
                         $"downloaded sha256 {digest} differs from manifest");
-                File.Move(partial, target, overwrite: true);
+                try
+                {
+                    File.Move(partial, target, overwrite: true);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
+                        "cannot publish the verified package: " + error.Message, error);
+                }
                 if (!File.Exists(target))
                     throw new UpdateFailure("UPD_HASH", UpdateTexts.DefenderRemoved, "the package disappeared after verification");
                 return new DownloadedPackage(target, candidate.Artifact.Kind, candidate.Windows.ProductVersion,
                     received, digest);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Delete(partial);
+                throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
+                    "local package file operation failed: " + error.Message, error);
             }
             catch (Exception error) when (error is not OperationCanceledException || cancellationToken.IsCancellationRequested)
             {
@@ -257,9 +307,24 @@ namespace MIGA_Agent.Updater
             return new string(chars);
         }
 
+        private static FileStream OpenPartial(string path)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    128 * 1024, FileOptions.SequentialScan);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
+                    "cannot create the package file: " + error.Message, error);
+            }
+        }
+
         private static void Delete(string path)
         {
-            try { if (File.Exists(path)) File.Delete(path); } catch (IOException) { }
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 }
