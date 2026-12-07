@@ -20,13 +20,18 @@ namespace MIGA_Agent.Updater
         string KeyId,
         string ManifestSha256,
         DateTimeOffset CheckedAt,
-        IReadOnlyList<string>? RevokedKeys = null);
+        IReadOnlyList<string>? RevokedKeys = null,
+        IReadOnlyList<string>? RevokedReleases = null);
 
     public interface IUpdateStateStore
     {
         UpdateSequenceState? Read(string channel);
 
         void Record(string channel, UpdateSequenceState state);
+
+        /// <summary>R1: revocation is recorded independently of artifact acceptance (sequence).</summary>
+        void RecordRevocation(string channel, long revocationSequence,
+            IReadOnlyList<string> revokedKeys, IReadOnlyList<string> revokedReleases);
     }
 
     /// <summary>
@@ -93,32 +98,67 @@ namespace MIGA_Agent.Updater
                 var current = Read(channel);
                 if (current != null)
                 {
-                    var merged = (current.RevokedKeys ?? new List<string>())
-                        .Concat(state.RevokedKeys ?? new List<string>())
-                        .Distinct(StringComparer.Ordinal)
-                        .OrderBy(value => value, StringComparer.Ordinal)
-                        .ToList();
-                    state = state with { RevokedKeys = merged };
+                    var mergedKeys = Merge(current.RevokedKeys, state.RevokedKeys);
+                    var mergedReleases = Merge(current.RevokedReleases, state.RevokedReleases);
+                    state = state with { RevokedKeys = mergedKeys, RevokedReleases = mergedReleases };
                     if (state.Sequence < current.Sequence)
                         throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
                             $"sequence must not decrease: {state.Sequence} < {current.Sequence}");
+                    if (state.Sequence == current.Sequence &&
+                        !string.Equals(state.ManifestSha256, current.ManifestSha256, StringComparison.Ordinal))
+                        throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
+                            $"sequence {state.Sequence} is already bound to a different manifest");
                     if (state.RevocationSequence < current.RevocationSequence)
                         throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
                             $"revocation_sequence must not decrease: {state.RevocationSequence} < {current.RevocationSequence}");
                 }
-                var document = new StateDocument
-                {
-                    Schema = 1,
-                    Channels = new Dictionary<string, ChannelState>(StringComparer.Ordinal)
-                    {
-                        [channel] = ChannelState.From(state)
-                    }
-                };
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Json);
-                WriteAtomic(StatePath, bytes);
-                WriteWitness(bytes);
-                if (useRegistry) WriteRegistry(channel, state);
+                WriteState(channel, state);
             }
+        }
+
+        public void RecordRevocation(string channel, long revocationSequence,
+            IReadOnlyList<string> revokedKeys, IReadOnlyList<string> revokedReleases)
+        {
+            lock (gate)
+            {
+                var current = Read(channel);
+                if (current != null && revocationSequence < current.RevocationSequence)
+                    throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
+                        $"revocation_sequence must not decrease: {revocationSequence} < {current.RevocationSequence}");
+                // R1.3: a revocation write must not advance or roll back the artifact sequence.
+                var state = new UpdateSequenceState(
+                    current?.Sequence ?? 0,
+                    Math.Max(revocationSequence, current?.RevocationSequence ?? 0),
+                    current?.KeyId ?? string.Empty,
+                    current?.ManifestSha256 ?? string.Empty,
+                    current?.CheckedAt ?? DateTimeOffset.UtcNow,
+                    Merge(current?.RevokedKeys, revokedKeys),
+                    Merge(current?.RevokedReleases, revokedReleases));
+                WriteState(channel, state);
+            }
+        }
+
+        private static List<string> Merge(IReadOnlyList<string>? left, IReadOnlyList<string>? right) =>
+            (left ?? Array.Empty<string>())
+            .Concat(right ?? Array.Empty<string>())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToList();
+
+        private void WriteState(string channel, UpdateSequenceState state)
+        {
+            var document = new StateDocument
+            {
+                Schema = 1,
+                Channels = new Dictionary<string, ChannelState>(StringComparer.Ordinal)
+                {
+                    [channel] = ChannelState.From(state)
+                }
+            };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Json);
+            WriteAtomic(StatePath, bytes);
+            WriteWitness(bytes);
+            if (useRegistry) WriteRegistry(channel, state);
         }
 
         private UpdateSequenceState? ReadJson(string path)
@@ -218,8 +258,10 @@ namespace MIGA_Agent.Updater
                 var checkedAt = key.GetValue("CheckedAt") as string;
                 var revoked = (key.GetValue("RevokedKeys") as string ?? "")
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var revokedReleases = (key.GetValue("RevokedReleases") as string ?? "")
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 return new UpdateSequenceState(sequence, revocation, keyId, manifest,
-                    DateTimeOffset.TryParse(checkedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow, revoked);
+                    DateTimeOffset.TryParse(checkedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow, revoked, revokedReleases);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
@@ -239,6 +281,7 @@ namespace MIGA_Agent.Updater
                 key.SetValue("Sequence", state.Sequence, RegistryValueKind.QWord);
                 key.SetValue("RevocationSequence", state.RevocationSequence, RegistryValueKind.QWord);
                 key.SetValue("RevokedKeys", string.Join('\n', state.RevokedKeys ?? new List<string>()), RegistryValueKind.String);
+                key.SetValue("RevokedReleases", string.Join('\n', state.RevokedReleases ?? new List<string>()), RegistryValueKind.String);
                 key.SetValue("KeyId", state.KeyId, RegistryValueKind.String);
                 key.SetValue("ManifestSha256", state.ManifestSha256, RegistryValueKind.String);
                 key.SetValue("CheckedAt", state.CheckedAt.ToUniversalTime().ToString("O"), RegistryValueKind.String);
@@ -336,6 +379,7 @@ namespace MIGA_Agent.Updater
             [JsonPropertyName("sequence")] public long Sequence { get; set; }
             [JsonPropertyName("revocation_sequence")] public long RevocationSequence { get; set; }
             [JsonPropertyName("revoked_keys")] public List<string>? RevokedKeys { get; set; }
+            [JsonPropertyName("revoked_releases")] public List<string>? RevokedReleases { get; set; }
             [JsonPropertyName("key_id")] public string? KeyId { get; set; }
             [JsonPropertyName("manifest_sha256")] public string? ManifestSha256 { get; set; }
             [JsonPropertyName("checked_at")] public string? CheckedAt { get; set; }
@@ -345,6 +389,7 @@ namespace MIGA_Agent.Updater
                 Sequence = state.Sequence,
                 RevocationSequence = state.RevocationSequence,
                 RevokedKeys = state.RevokedKeys?.Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToList(),
+                RevokedReleases = state.RevokedReleases?.Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToList(),
                 KeyId = state.KeyId,
                 ManifestSha256 = state.ManifestSha256,
                 CheckedAt = state.CheckedAt.ToUniversalTime().ToString("O")
@@ -356,7 +401,8 @@ namespace MIGA_Agent.Updater
                 KeyId ?? "",
                 ManifestSha256 ?? "",
                 DateTimeOffset.TryParse(CheckedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow,
-                RevokedKeys ?? new List<string>());
+                RevokedKeys ?? new List<string>(),
+                RevokedReleases ?? new List<string>());
         }
 
         private sealed class WitnessDocument

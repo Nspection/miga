@@ -207,5 +207,10 @@ namespace MIGA_Agent.Updater
         public void Record(string channel, UpdateSequenceState state) =>
             throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
                 "update state is unavailable");
+
+        public void RecordRevocation(string channel, long revocationSequence,
+            IReadOnlyList<string> revokedKeys, IReadOnlyList<string> revokedReleases) =>
+            throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
+                "update state is unavailable");
     }
 }

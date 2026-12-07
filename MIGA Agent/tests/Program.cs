@@ -5,6 +5,11 @@ string B(byte[] data) => Convert.ToBase64String(data).TrimEnd('=').Replace('+','
 string Wrap(string json) => "miga2:" + B(Encoding.UTF8.GetBytes(json));
 string key = B(new byte[32]), id = B(new byte[16]);
 string json = "{\"v\":2,\"host\":\"vpn.example.com\",\"ports\":[10000,15000],\"server_key\":\"" + key + "\",\"server_secret\":\"" + key + "\",\"client_id\":\"" + id + "\",\"client_secret\":\"" + key + "\"}";
+if (args.Length == 1 && args[0] == "--updater-only")
+{
+    await MIGA_Agent.Tests.UpdaterTests.RunAsync();
+    return;
+}
 if (args.Length == 2 && args[0] == "--admin-editor-lock")
 {
     try { using var editor = new AdminConfigService(args[1]).AcquireEditorLock(); }

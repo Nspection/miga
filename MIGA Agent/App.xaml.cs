@@ -24,6 +24,12 @@ namespace MIGA_Agent
         protected override async void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            if (UpdateWatchdog.IsWatchdogInvocation(e.Args))
+            {
+                UpdateWatchdog.Run(e.Args);
+                Shutdown();
+                return;
+            }
             using var identity = WindowsIdentity.GetCurrent();
             instance = new Mutex(false, @"Local\MIGA.Client.Gui.v2-" + identity.User?.Value);
             try { ownsInstance = instance.WaitOne(0); } catch (AbandonedMutexException) { ownsInstance = true; }

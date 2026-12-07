@@ -24,6 +24,7 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("was_tunnel_active")] public bool WasTunnelActive { get; set; }
         [JsonPropertyName("event")] public string? Event { get; set; }
         [JsonPropertyName("pid")] public int Pid { get; set; }
+        [JsonPropertyName("session_id")] public int SessionId { get; set; }
         [JsonPropertyName("started_at")] public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
         [JsonPropertyName("outcome")] public string? Outcome { get; set; }
         [JsonPropertyName("detail")] public string? Detail { get; set; }
@@ -41,11 +42,12 @@ namespace MIGA_Agent.Updater
 
         public static string PathFor(UpdateOptions options) => Path.Combine(options.UpdatesRoot, "state.json");
 
-        public static UpdateMarker? Read(UpdateOptions options)
+        public static UpdateMarker? Read(UpdateOptions options) => ReadFile(PathFor(options));
+
+        public static UpdateMarker? ReadFile(string path)
         {
             try
             {
-                var path = PathFor(options);
                 if (!File.Exists(path)) return null;
                 return JsonSerializer.Deserialize<UpdateMarker>(File.ReadAllBytes(path), Json);
             }
@@ -58,17 +60,36 @@ namespace MIGA_Agent.Updater
 
         public static void Write(UpdateOptions options, UpdateMarker marker)
         {
+            if (!TryWrite(options, marker, out var detail))
+                UpdateLog.Warn("marker write failed: " + detail);
+        }
+
+        /// <summary>
+        /// Durable marker write. Installation must not start unless this returns true:
+        /// after the GUI exits the marker is the only memory of the previous service state.
+        /// </summary>
+        public static bool TryWrite(UpdateOptions options, UpdateMarker marker, out string? detail)
+        {
+            detail = null;
             try
             {
                 Directory.CreateDirectory(options.UpdatesRoot);
                 var path = PathFor(options);
                 var temporary = path + ".tmp";
-                File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(marker, Json));
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(marker, Json);
+                using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None,
+                           4096, FileOptions.WriteThrough))
+                {
+                    stream.Write(bytes);
+                    stream.Flush(flushToDisk: true);
+                }
                 File.Move(temporary, path, overwrite: true);
+                return true;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
             {
-                UpdateLog.Warn("marker write failed: " + error.Message);
+                detail = error.Message;
+                return false;
             }
         }
 

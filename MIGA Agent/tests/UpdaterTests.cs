@@ -52,7 +52,7 @@ internal static class UpdaterTests
         var replayOptions = fixture.Options(fixture.NewRoot());
         var replayStore = fixture.Store(replayOptions);
         replayStore.Record("qa", new UpdateSequenceState(42, 0, KeyId, new string('a', 64), Now));
-        fixture.ExpectWith(replayOptions, fixture.Manifest(), "UPD_SEQUENCE", replayStore);
+        fixture.ExpectWith(replayOptions, fixture.Manifest(), "UPD_SEQUENCE_CONFLICT", replayStore);
         cases++;
 
         fixture.Expect(fixture.Manifest(notAfter: Now.AddDays(-2), notBefore: Now.AddDays(-5)), "UPD_EXPIRED");

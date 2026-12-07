@@ -131,6 +131,12 @@ namespace MIGA_Agent.Updater
         public const string Tls = "Не удалось установить защищённое соединение с сервером обновлений. Повторите позже.";
         public const string Authenticity = "Подлинность данных об обновлении не подтверждена. Установка не начата.";
         public const string Stale = "Данные об обновлении устарели. Проверьте обновления ещё раз.";
+        public const string SequenceConflict =
+            "Манифест изменён без увеличения версии. Обновление отменено по требованию безопасности.";
+        public const string DirectoryUntrusted =
+            "Каталог обновлений имеет небезопасные права доступа. Обновление отключено до устранения причины.";
+        public const string ServiceNotStarted =
+            "Файлы обновления установлены, но служба MIGA не запустилась. Перезагрузите Windows и проверьте состояние службы.";
         public const string Corrupt = "Файл обновления повреждён: проверка целостности не прошла. Файл удалён, установка не начата.";
         public const string WrongPackage = "Файл обновления не подходит для этой версии MIGA. Установка не начата.";
         public const string StateDivergence = "Не удалось проверить состояние обновлений. Повторите попытку.";

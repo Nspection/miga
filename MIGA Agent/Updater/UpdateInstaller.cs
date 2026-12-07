@@ -163,9 +163,17 @@ namespace MIGA_Agent.Updater
                 WasTunnelActive = wasTunnelActive,
                 Event = eventName,
                 Pid = Environment.ProcessId,
+                SessionId = UpdatePreflight.CurrentSessionId,
                 StartedAt = DateTimeOffset.UtcNow
             };
-            UpdateMarkerStore.Write(options, marker);
+            // A marker that cannot be flushed is not a reliable recovery record: do not
+            // stop the service or start msiexec in that case.
+            if (!UpdateMarkerStore.TryWrite(options, marker, out var markerError))
+            {
+                handshake.Dispose();
+                return Fail("UPD_MARKER", UpdateTexts.InstallFailed(),
+                    "recovery marker cannot be saved: " + markerError, null, eventName);
+            }
 
             // F-07: keep a read-only handle from the hash check through msiexec
             // startup. A local writer cannot replace or delete the package while
@@ -231,6 +239,18 @@ namespace MIGA_Agent.Updater
                     if (handshake.WaitOne(100))
                     {
                         UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
+                        // The GUI is about to exit. A short-lived watcher restores the
+                        // previous service state and the GUI in this session if msiexec
+                        // fails after CloseForUpdate.
+                        if (!TryStartWatchdog(process.Id, out var watchdogError))
+                        {
+                            TryKill(process);
+                            UpdateMarkerStore.Delete(options);
+                            handshake.Dispose();
+                            return Fail("UPD_WATCHDOG", UpdateTexts.InstallFailed(),
+                                "recovery watcher cannot be started: " + watchdogError, null, eventName);
+                        }
+                        handshake.Dispose();
                         return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
                     }
                     if (process.HasExited) break;
@@ -267,6 +287,64 @@ namespace MIGA_Agent.Updater
                 if (process.HasExited) process.Dispose();
             }
             }
+        }
+
+        /// <summary>
+        /// Starts a detached copy of MIGA.exe that waits for msiexec and restores the
+        /// service/GUI if the installation fails after the GUI exited. It inherits the
+        /// initiator session, so a relaunched GUI appears on the same desktop.
+        /// </summary>
+        private bool TryStartWatchdog(int installerPid, out string? detail)
+        {
+            detail = null;
+            try
+            {
+                var executable = Path.Combine(options.InstallDirectory, options.ExecutableName);
+                var markerPath = UpdateMarkerStore.PathFor(options);
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = executable,
+                    Arguments = $"--update-watch --marker \"{markerPath}\" --installer-pid {installerPid} " +
+                                $"--session {UpdatePreflight.CurrentSessionId}",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = options.InstallDirectory
+                };
+                var watcher = Process.Start(startInfo);
+                if (watcher is null) throw new InvalidOperationException("Process.Start returned null");
+                UpdateLog.Info($"recovery watcher pid={watcher.Id} session={UpdatePreflight.CurrentSessionId}");
+                watcher.Dispose();
+                return true;
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                or IOException or UnauthorizedAccessException)
+            {
+                detail = error.Message;
+                return false;
+            }
+        }
+
+        /// <summary>Cancels an installation whose CA handshake already succeeded.</summary>
+        public void AbortPendingInstall(int installerProcessId)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(installerProcessId);
+                if (!process.HasExited)
+                {
+                    UpdateLog.Warn($"aborting msiexec pid={installerProcessId} before InstallValidate");
+                    process.Kill(entireProcessTree: false);
+                    process.WaitForExit(5000);
+                }
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException
+                or System.ComponentModel.Win32Exception)
+            {
+                UpdateLog.Warn("abort msiexec failed: " + error.Message);
+            }
+            // The watcher reads the marker after msiexec exits; removing it first makes
+            // a deliberate abort a no-op for the watcher.
+            UpdateMarkerStore.Delete(options);
         }
 
         public static UpdateFailure ClassifyExitCode(int code, string? fromVersion) => code switch

@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 using Miga.UpdateManifest;
 
@@ -18,10 +17,18 @@ namespace MIGA_Agent.Updater
         string SigningKeyId,
         DateTimeOffset CheckedAt);
 
+    /// <summary>Manifest that passed envelope, signature, canonical, schema, channel and time.</summary>
+    public sealed record AuthenticManifest(
+        UpdatePayload Payload,
+        string ManifestSha256,
+        DateTimeOffset CheckedAt,
+        IReadOnlyList<string> SignatureKeyIds);
+
     /// <summary>
-    /// Fail-closed verification pipeline from ARCH-A-SECURITY §6 for the Windows client:
-    /// envelope → bounded payload → all signatures → canonical bytes → closed schema
-    /// → channel → sequence → time → revocation → applicability → artifact URL.
+    /// Fail-closed verification pipeline from ARCH-A-SECURITY §6 and ARCH-A-REVOCATION:
+    /// Authentic (envelope → signatures → canonical → schema → channel → time) →
+    /// RecordRevocation (before any early return) → Policy (sequence/retry → revocation
+    /// markers → applicability → artifact URL).
     /// </summary>
     public sealed class UpdateVerifier
     {
@@ -39,11 +46,10 @@ namespace MIGA_Agent.Updater
             this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         }
 
-        public UpdateCandidate Verify(byte[] manifestBytes, InstalledProduct installed)
+        public AuthenticManifest VerifyAuthentic(byte[] manifestBytes)
         {
             using var trust = TrustStore.LoadKeyring(UpdateOptions.KeyringBytes(options));
             var now = clock();
-
             var envelope = EnvelopeCodec.Parse(manifestBytes);
             var preview = CanonicalJson.ReadPreview(envelope.PayloadBytes);
             if (preview.Schema != envelope.Schema)
@@ -67,15 +73,9 @@ namespace MIGA_Agent.Updater
                 throw new UpdateFailure("UPD_CANONICAL", UpdateTexts.Authenticity, "payload is not canonical");
 
             var payload = PayloadCodec.Parse(canonical);
-
             if (!string.Equals(payload.Channel, options.Channel, StringComparison.Ordinal))
                 throw new UpdateFailure("UPD_CHANNEL", UpdateTexts.Stale,
                     $"manifest channel '{payload.Channel}' does not match build channel '{options.Channel}'");
-
-            var state = store.Read(payload.Channel);
-            if (state != null && payload.Sequence <= state.Sequence)
-                throw new UpdateFailure("UPD_SEQUENCE", UpdateTexts.Stale,
-                    $"sequence {payload.Sequence} is not newer than saved {state.Sequence}");
 
             var skew = TimeSpan.FromMinutes(10);
             if (now < payload.NotBefore - skew)
@@ -85,13 +85,19 @@ namespace MIGA_Agent.Updater
             if (payload.GeneratedAt > now + TimeSpan.FromHours(1))
                 throw new UpdateFailure("UPD_NOT_YET", UpdateTexts.Stale, "generated_at is in the future");
 
-            if (payload.Revoked)
-                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "manifest is revoked");
-            if (!string.IsNullOrEmpty(installed.ReleaseVersion) &&
-                payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal))
-                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "the installed release is revoked");
-            if (envelope.Signatures.Any(signature => payload.RevokedKeys.Contains(signature.KeyId, StringComparer.Ordinal)))
-                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale, "a signing key is revoked");
+            var manifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
+            return new AuthenticManifest(payload, manifestSha256, now,
+                envelope.Signatures.Select(signature => signature.KeyId).ToArray());
+        }
+
+        /// <summary>
+        /// R1: persists revocation from an authenticated manifest before applicability and
+        /// before <c>revoked:true</c> is answered. It never advances the artifact sequence.
+        /// </summary>
+        public void RecordRevocation(AuthenticManifest authentic)
+        {
+            var payload = authentic.Payload;
+            var state = store.Read(payload.Channel);
             if (state != null)
             {
                 if (payload.RevocationSequence < state.RevocationSequence)
@@ -103,7 +109,53 @@ namespace MIGA_Agent.Updater
                         throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale,
                             $"manifest drops previously revoked key '{revoked}'");
                 }
+                foreach (var release in state.RevokedReleases ?? Array.Empty<string>())
+                {
+                    if (!payload.RevokedReleases.Contains(release, StringComparer.Ordinal))
+                        throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale,
+                            $"manifest drops previously revoked release '{release}'");
+                }
             }
+            store.RecordRevocation(payload.Channel, payload.RevocationSequence, payload.RevokedKeys,
+                payload.RevokedReleases);
+            UpdateLog.Info($"revocation saved channel={payload.Channel} seq={payload.RevocationSequence} " +
+                           $"keys={payload.RevokedKeys.Count} releases={payload.RevokedReleases.Count}");
+        }
+
+        public UpdateCandidate VerifyPolicy(AuthenticManifest authentic, InstalledProduct installed)
+        {
+            var payload = authentic.Payload;
+            var manifestSha256 = authentic.ManifestSha256;
+            var state = store.Read(payload.Channel);
+            if (state != null)
+            {
+                // R2: key is (channel, sequence, manifest_sha256). Equal sequence is a
+                // retry only for the same signed bytes; a different manifest is a conflict.
+                if (payload.Sequence < state.Sequence)
+                    throw new UpdateFailure("UPD_SEQUENCE", UpdateTexts.Stale,
+                        $"sequence {payload.Sequence} is below saved {state.Sequence}");
+                if (payload.Sequence == state.Sequence &&
+                    !string.Equals(manifestSha256, state.ManifestSha256, StringComparison.Ordinal))
+                {
+                    UpdateLog.Warn($"retry conflict seq={payload.Sequence} saved={state.ManifestSha256} " +
+                                   $"candidate={manifestSha256}");
+                    throw new UpdateFailure("UPD_SEQUENCE_CONFLICT", UpdateTexts.SequenceConflict,
+                        $"sequence {payload.Sequence} is reused by a different manifest");
+                }
+            }
+
+            if (payload.Revoked)
+                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "manifest is revoked");
+            if (!string.IsNullOrEmpty(installed.ReleaseVersion) &&
+                payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal))
+                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "the installed release is revoked");
+            if (authentic.SignatureKeyIds.Any(key => payload.RevokedKeys.Contains(key, StringComparer.Ordinal)))
+                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale, "a signing key is revoked");
+            if (payload.RevokedKeys.Contains(payload.KeyId, StringComparer.Ordinal))
+                throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale, "the payload key is revoked");
+            if (state != null && payload.RevocationSequence < state.RevocationSequence)
+                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale,
+                    "revocation_sequence is lower than saved");
 
             var windows = payload.Windows ??
                 throw new UpdateFailure("UPD_PLATFORM", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),
@@ -128,11 +180,18 @@ namespace MIGA_Agent.Updater
 
             var artifact = SelectArtifact(windows, installed, options.UseMsp);
             ValidateArtifactUrl(artifact.Url);
-
-            var manifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
-            return new UpdateCandidate(payload, windows, artifact, manifestSha256, payload.KeyId, now);
+            return new UpdateCandidate(payload, windows, artifact, manifestSha256, payload.KeyId, authentic.CheckedAt);
         }
 
+        /// <summary>Test/consumer facade: authentic → revocation → policy.</summary>
+        public UpdateCandidate Verify(byte[] manifestBytes, InstalledProduct installed)
+        {
+            var authentic = VerifyAuthentic(manifestBytes);
+            RecordRevocation(authentic);
+            return VerifyPolicy(authentic, installed);
+        }
+
+        /// <summary>Artifact acceptance (F-04): sequence advances only after hash and identity.</summary>
         public void Record(UpdateCandidate candidate)
         {
             store.Record(candidate.Payload.Channel, new UpdateSequenceState(
@@ -141,7 +200,8 @@ namespace MIGA_Agent.Updater
                 candidate.SigningKeyId,
                 candidate.ManifestSha256,
                 candidate.CheckedAt,
-                candidate.Payload.RevokedKeys));
+                candidate.Payload.RevokedKeys,
+                candidate.Payload.RevokedReleases));
         }
 
         public void VerifyDownloadedArtifact(UpdateCandidate candidate, string path)
