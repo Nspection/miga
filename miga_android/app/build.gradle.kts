@@ -29,8 +29,8 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = 25
-        versionName = "1.3.19"
+        versionCode = providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 25
+        versionName = providers.gradleProperty("migaVersionName").orNull ?: "1.3.19"
         testInstrumentationRunner = if (providers.gradleProperty("routingScaleTest").orNull == "true")
             "org.miga.android.RoutingScaleInstrumentation" else "org.miga.android.NativeLoadInstrumentation"
         buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
