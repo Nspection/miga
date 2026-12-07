@@ -1,0 +1,190 @@
+﻿{
+    "schema":  1,
+    "mode":  "check",
+    "started":  "2026-12-08T01:31:55.3294952+03:00",
+    "finished":  null,
+    "admin":  true,
+    "session":  1,
+    "env":  {
+                "MIGA_UPDATE_MANIFEST_URL":  null,
+                "MIGA_UPDATE_ALLOWED_HOSTS":  null,
+                "MIGA_UPDATE_ALLOW_LOCAL":  null
+            },
+    "old_pid":  6728,
+    "new_pid":  null,
+    "old_session":  1,
+    "new_session":  null,
+    "msiexec":  [
+
+                ],
+    "before":  {
+                   "at":  "2026-12-08T01:32:26.0159143+03:00",
+                   "arp":  [
+                               {
+                                   "DisplayName":  "M.I.G.A.",
+                                   "DisplayVersion":  "1.3.36",
+                                   "PSChildName":  "{967F8FD3-B6D4-49C2-BBBE-4A0DF26D6CF8}"
+                               }
+                           ],
+                   "service":  {
+                                   "status":  "Running",
+                                   "start_type":  "Automatic"
+                               },
+                   "driver":  {
+                                  "status":  "Running",
+                                  "start_type":  "Disabled"
+                              },
+                   "files":  [
+                                 {
+                                     "name":  "MIGA.exe",
+                                     "exists":  true,
+                                     "sha256":  "00e4f1e66eee3d6fd4904698474329c5aab475e8590c5e22021fac49b7e18567",
+                                     "file_version":  "1.3.5.0"
+                                 },
+                                 {
+                                     "name":  "miga_client.exe",
+                                     "exists":  true,
+                                     "sha256":  "aa0a4e11aa65436f526686f9e29ce2c7d4b03e1eb33650296f183e953b1d143d",
+                                     "file_version":  "1.3.0.0"
+                                 },
+                                 {
+                                     "name":  "WinDivert64.sys",
+                                     "exists":  true,
+                                     "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                     "file_version":  "2.2"
+                                 },
+                                 {
+                                     "name":  "config.json",
+                                     "exists":  true,
+                                     "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                     "file_version":  null
+                                 }
+                             ],
+                   "miga":  [
+
+                            ],
+                   "marker":  null,
+                   "updater_log_tail":  [
+
+                                        ],
+                   "ca_log_tail":  [
+
+                                   ]
+               },
+    "after":  {
+                  "at":  "2026-12-08T01:35:30.4675935+03:00",
+                  "arp":  [
+                              {
+                                  "DisplayName":  "M.I.G.A.",
+                                  "DisplayVersion":  "1.3.36",
+                                  "PSChildName":  "{967F8FD3-B6D4-49C2-BBBE-4A0DF26D6CF8}"
+                              }
+                          ],
+                  "service":  {
+                                  "status":  "Running",
+                                  "start_type":  "Automatic"
+                              },
+                  "driver":  {
+                                 "status":  "Running",
+                                 "start_type":  "Disabled"
+                             },
+                  "files":  [
+                                {
+                                    "name":  "MIGA.exe",
+                                    "exists":  true,
+                                    "sha256":  "00e4f1e66eee3d6fd4904698474329c5aab475e8590c5e22021fac49b7e18567",
+                                    "file_version":  "1.3.5.0"
+                                },
+                                {
+                                    "name":  "miga_client.exe",
+                                    "exists":  true,
+                                    "sha256":  "aa0a4e11aa65436f526686f9e29ce2c7d4b03e1eb33650296f183e953b1d143d",
+                                    "file_version":  "1.3.0.0"
+                                },
+                                {
+                                    "name":  "WinDivert64.sys",
+                                    "exists":  true,
+                                    "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                    "file_version":  "2.2"
+                                },
+                                {
+                                    "name":  "config.json",
+                                    "exists":  true,
+                                    "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                    "file_version":  null
+                                }
+                            ],
+                  "miga":  [
+                               {
+                                   "Id":  6728,
+                                   "SessionId":  1,
+                                   "StartTime":  "\/Date(1796682762229)\/",
+                                   "MainWindowTitle":  "MIGA"
+                               }
+                           ],
+                  "marker":  null,
+                  "updater_log_tail":  [
+                                           "2026-12-08 01:33:00.936 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                           "2026-12-08 01:33:58.438 +03:00 [WARN] check failed UPD_FETCH: No connection could be made because the target machine actively refused it. (localhost:18443)"
+                                       ],
+                  "ca_log_tail":  [
+
+                                  ]
+              },
+    "steps":  [
+                  {
+                      "at":  "2026-12-08T01:31:59.1414804+03:00",
+                      "name":  "started",
+                      "data":  {
+                                   "session":  1,
+                                   "admin":  true,
+                                   "mode":  "check"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:33:06.6698432+03:00",
+                      "name":  "miga-started",
+                      "data":  {
+                                   "hwnd":  196982,
+                                   "pid":  6728,
+                                   "session":  1
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:33:14.8853359+03:00",
+                      "name":  "invoked-GearButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "GearButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:33:17.8083663+03:00",
+                      "name":  "invoked-UpdatesEntryButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "UpdatesEntryButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:33:53.9056273+03:00",
+                      "name":  "invoked-CheckButton",
+                      "data":  {
+                                   "name":  "Проверить обновления",
+                                   "auto":  "CheckButton"
+                               }
+                  }
+              ],
+    "ui_dumps":  [
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\check\\ui-main.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\check\\ui-update-window.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\check\\ui-no-install-button.txt"
+                 ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\check\\screens\\update-window.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\check\\screens\\no-install-button.png"
+                    ],
+    "errors":  [
+                   "InstallButton not found (check failed or TLS/updater error)"
+               ]
+}

@@ -1,61 +1,69 @@
-# TESTER-WINDOWS-APPDRIVEN-RESULT — target 1.3.37 (3B1DA62…)
+# TESTER-WINDOWS-APPDRIVEN-RESULT — baseline 26BF / target 2B7A / manifest 22B5
 
-Дата: 2026-12-07, ~22:20 MSK. Роль: Integration tester (Windows). База цикла `9c2aa46`; target — **test-only MSI 1.3.37**.
+Дата: 2026-12-08, ~01:45 MSK. Роль: Integration tester (Windows). База цикла `d8fe80c`; DownloadAsync fix; ACL-fix baseline.
 Работа только в `D:\miga-dev`; Windows — только VM `MIGA-Stage0-20261206`; host-установок нет. MSP/public site не менялись.
-**PASS не заявлен.**
+**PASS заявлен только для фактически выполненного app-driven success; остальные строки — NOT RUN/BLOCKED.**
 
-## 1. Target identity
+## 1. Точные входы
 
-| Объект | Значение |
+| Объект | SHA-256 / размер |
 |---|---|
-| MSI | `release-round4-test1337/MIGA-1.3.37-x64.msi`, 82 452 805 B, SHA-256 `3B1DA62BD78CAF3C504A528758C855ADEF21EFF7978042878EA2CB03238B6C8F` |
-| ProductVersion / ProductCode | **1.3.37** / `{9F8772AB-BC71-4E32-855E-AEB5EDC2868B}` |
-| App / service hashes (extracted from MSI) | `03EBDA6B…` / `2C9C92F271833DBBF2A59B787F2614FA8A05B1F324AA2C7556CBFB1A417C07D3` |
-| Baseline VM | 1.3.36, ProductCode `{042C20BC-45D1-4B0B-B347-16D3C0BF57BF}`, `MigaClient` Running |
+| Baseline QA 1.3.36 (ACL + DownloadAsync) | `26BF3273B13C111A4B36A761A25FC65650A3F23E13B93D96DF3D8AE585FC18A5`, 82 456 901 B, `release-download-baseline1336/MIGA-1.3.36-x64.msi` |
+| Target test 1.3.37 | `2B7AF9646F3FB826E8EF8ADE5C0CB035FF51BC3D290BBAAD65FB07F41F53D009`, 82 452 805 B, `release-acl-target1337/MIGA-1.3.37-x64.msi` |
+| Canonical test manifest seq41 | `22B5FA07DB7181A1656C0B6B92C14C592C670C92B5BD8FF4630175040BD49DDF`, 1 320 B |
+| Site | canonical `evidence/acl-fix-stand/seq41`, served as `https://localhost:18443/update/manifest.json` |
 
-## 2. Manifest blocker
+Файлы: [inputs.sha256](inputs.sha256), [manifest-downloaded.json](logs/manifest-downloaded.json).
 
-- Заявленный **seq28** `49E4F0DC1F6EB51FD890EF6A49E598DBD6A0A443102E63F14408B2F740F084FF` **не найден по URL** `https://localhost:18443/update/manifest.json`.
-- На момент проверки `final-site/update/manifest.json` имел **seq29** `C970CFD4…` с `product_version 1.3.36` и MSI `011346F1…` — это **не target 1.3.37**.
-- Для проверки harness/ACL был собран **reconstructed test manifest** seq28: target 1.3.37, target SHA, app/service hashes, URL `MIGA-1.3.37-x64-test.msi`, подпись `miga-upd-2026a`. Его SHA-256 `3038169A…`, `miga-update verify` — **OK**. Это **не** заявленный seq28 `49E4…`; для приёмки нужен точный manifest от build-engineer.
-- Файлы: [reconstructed-test-manifest.json ](evidence/integration-round4/windows/runs/appdriven-target-3b1da62/reconstructed-test-manifest.json), [verify-target.txt ](evidence/integration-round4/windows/runs/appdriven-target-3b1da62/verify-target.txt), [hashes.txt ](evidence/integration-round4/windows/runs/appdriven-target-3b1da62/hashes.txt).
+## 2. Baseline install
 
-## 3. App-driven attempt — BLOCKED by ACL
+- Установка `26BF…` на чистую 1.3.34: exit **3010**, ARP **1.3.36** `{967F8FD3-B6D4-49C2-BBBE-4A0DF26D6CF8}`, service Running; app `00E4F1E6…`, service `AA0A4E11…`.
+- 3010 обработан reboot’ом; после reboot ARP 1.3.36, service Running, app hash совпал.
+- Первый запуск установки дал 1618 из-за stuck MSI; после reboot/снятия lock установка завершилась 3010. Это учтено как baseline setup, не app-driven.
+- Результат: [baseline-result2.json](baseline-result2.json).
 
-Baseline 1.3.36, GUI запущен elevated через scheduled task `/RL HIGHEST /IT` (session 1), env `MIGA_UPDATE_MANIFEST_URL=https://localhost:18443/update/manifest.json`, `MIGA_UPDATE_ALLOWED_HOSTS=localhost`, `MIGA_UPDATE_ALLOW_LOCAL=1`, test site на 18443.
+## 3. ACL check — фикс подтверждён
 
-Проверка `CheckButton` сразу возвращает:
-`Каталог обновлений имеет небезопасные права доступа. Обновление отключено до устранения причины.`
-Никакого сетевого запроса/скачивания/установки не было; InstallButton не появился.
+Baseline 1.3.36, GUI elevated (scheduled task `/RL HIGHEST /IT`, session 1), canonical seq41:
+- `CheckButton` → **нет** сообщения об unsafe ACL;
+- manifest seq41 проверен: `sequence=41 key=miga-upd-2026a target=1.3.37 kind=msi`;
+- UI показал доступное обновление, `InstallButton` найден.
+- Первый check до восстановления portproxy падал `UPD_FETCH` (localhost:18443), после восстановления CA/portproxy — успешно. Это стенд, не ACL.
+- UI: [ui-available.txt](runs/app-1336-to-1337/workdir/ui-available.txt), [ui-update-window.txt](runs/app-1336-to-1337/workdir/ui-update-window.txt).
 
-Первичка: [check-result.json ](evidence/integration-round4/windows/runs/appdriven-target-3b1da62/check-result.json), [ui-check.txt ](evidence/integration-round4/windows/runs/appdriven-target-3b1da62/ui-check.txt). ACL/ручной hardening — [acl-harden.txt ](evidence/integration-round4/windows/logs/acl-harden.txt) (ручной аналог проходит; приложение — нет).
+## 4. App-driven success — PASS
 
-Это **BLOCKED**: app-driven обновление на target 1.3.37 не началось, PASS/FAIL установки отсутствует.
+| Проверка | Факт |
+|---|---|
+| check/download | manifest seq41, target SHA `2B7A…`, download MSI |
+| install | msiexec CA handshake `pid=6548`; installer exit **0** |
+| old GUI | pid **2844**, session **1**, закрыт после handshake |
+| new GUI | pid **2232**, session **1**, запущен recovery |
+| ARP | **1.3.37** `{59FA12F2-ABCE-4F2F-AE46-6E06A6D45E50}` |
+| app/service hashes | `FD63C52C…` / `C83BE3F5…` — target |
+| service | **Running** (Automatic), WinDivert Running |
+| config | hash `5196360295E5324025371481254E6A87C150615F8F15D75AF6B9B033AD003748` — **до = после** |
+| marker | `installer_exit_code=0`, `recovery_complete=true`, `reboot_required=false`, `was_service_running=true` |
+| GUI session | old/new обе session **1** |
 
-## 4. Матрица
+Result: [install-result.json](runs/app-1336-to-1337/workdir/app-result.json), [updater.log](runs/app-1336-to-1337/updater.log), [install-1.3.37.log](runs/app-1336-to-1337/install-1.3.37.log), screenshots/UI в `runs/app-1336-to-1337/workdir/`.
 
-| ID | Сценарий | Статус | Причина |
-|---|---|---|---|
-| W-APP-01 | App-driven success, service Running | **BLOCKED** | ACL fail-closed до check; target manifest reconstructed не exact; установки нет |
-| W-APP-02 | App-driven success, service Stopped | **BLOCKED** | то же; не запускался |
-| W-APP-03 | App-driven cancel 1602 | **BLOCKED** | то же |
-| W-APP-04 | App-driven 1618/retry | **BLOCKED** | то же |
-| W-APP-05 | Forced failure after transaction | **BLOCKED** | то же |
-| W-APP-06 | 3010/reboot | **BLOCKED** | то же |
-| W-APP-07 | Session/relaunch | **BLOCKED** | то же |
-| W-DATA | Config/lists | **BLOCKED** | установки нет |
-| W-EVID | Target package identity | **PASS** | MSI SHA/ProductVersion 1.3.37 проверены |
-| W-MANIFEST | Exact seq28 manifest | **BLOCKED** | 49E4… отсутствует; public seq29 — target 1.3.36; reconstructed 3038… — не exact |
+## 5. Не выполнено / не заявлять PASS
 
-## 5. Ограничения
+| Сценарий | Статус | Причина |
+|---|---|---|
+| target 3010 + reboot | **NOT OBSERVED** | фактический installer exit 0, `reboot_required=false`; отдельный 3010-прогон target не выполнялся |
+| service Running→Stopped | **NOT RUN** | baseline/after service Running; stopped-сценарий не запускался |
+| cancel 1602 | **NOT RUN** | — |
+| 1618/retry | **NOT RUN** | — |
+| forced failure after transaction | **NOT RUN** | — |
+| manual 0898 | **NOT REPEATED** | запрещено; не запускался |
 
-- Manual 0898 на 1.3.35 **не повторялся**.
-- MSP/public site не менялись; для проверки использован отдельный test-site в evidence, не public final-site.
-- Public HTTPS stand возвращён на final-site после проверки.
-- App-driven install не запускался; target 1.3.37 в VM не устанавливался.
+Baseline setup сам дал 3010 и reboot, но это **не** target app-driven 3010; не переношу его на target.
 
-## 6. Что нужно для продолжения
+## 6. Итог
 
-1. Точный signed manifest seq28 `49E4…` (target 1.3.37) или подтверждение, что reconstructed manifest допустим для механической проверки.
-2. Устранение ACL/токен-блокера в baseline 1.3.36 (или подтверждение, что test MSI 1.3.37 исправляет trusted-dir проверку — тогда app-driven возможен только после установки target, что уже не проверка обновления).
-3. После этого — один app-driven прогон с exact SHA/логами; без этого PASS невозможен.
+- **W-APP-SUCCESS (check→download→installer→close old GUI→new GUI session 1→1.3.37/service/config)** — **PASS** с первичными логами.
+- ACL/DownloadAsync baseline — проверен, check не блокируется.
+- Target 3010/reboot, stopped-service, cancel/1618/failure — **NOT RUN**, не PASS.
+- Manual 0898 не повторял; MSP/public site не менял.

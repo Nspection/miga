@@ -1,0 +1,86 @@
+﻿at=2026-12-08T01:38:59.9177723+03:00 label=update-window
+0 type=ControlType.Pane name= auto=TaskbarFrame enabled=True
+1 type=ControlType.Button name=Widgets 23°F Cloudy auto=WidgetsButton enabled=True
+2 type=ControlType.Group name=23°F Cloudy auto= enabled=True
+3 type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
+4 type=ControlType.Text name=23°F auto= enabled=True
+5 type=ControlType.Text name=Cloudy auto= enabled=True
+6 type=ControlType.Group name=23°F Cloudy auto= enabled=True
+7 type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
+8 type=ControlType.Text name=23°F auto= enabled=True
+9 type=ControlType.Text name=Cloudy auto= enabled=True
+10 type=ControlType.Button name=Start auto=StartButton enabled=True
+11 type=ControlType.Button name=Search auto=SearchButton enabled=True
+12 type=ControlType.Text name=Search auto=SearchBoxTextBlock enabled=True
+13 type=ControlType.Button name=Search - Lapland, Finland auto=SearchGleamButton enabled=True
+14 type=ControlType.Image name= auto=DynamicSearchBoxGleamImage enabled=True
+15 type=ControlType.Button name=Task View auto=TaskViewButton enabled=True
+16 type=ControlType.Button name=File Explorer pinned auto=Appid: Microsoft.Windows.Explorer enabled=True
+17 type=ControlType.Button name=Microsoft Edge pinned auto=Appid: MSEdge enabled=True
+18 type=ControlType.Button name=Microsoft Store pinned auto=Appid: Microsoft.WindowsStore_8wekyb3d8bbwe!App enabled=True
+19 type=ControlType.Button name=Command Prompt - 1 running window auto=Appid: {1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe enabled=True
+20 type=ControlType.Button name=MIGA - 1 running window auto=Appid: {6D809377-6AF0-444B-8957-A3773F02200E}\M.I.G.A\MIGA.exe enabled=True
+21 type=ControlType.Button name=Show Hidden Icons auto=SystemTrayIcon enabled=True
+22 type=ControlType.Button name= OneDrive - Personal
+Not signed in auto=NotifyItemIcon enabled=True
+23 type=ControlType.Button name=Network Network
+Internet access
+
+Unidentified network
+No internet access auto=SystemTrayIcon enabled=True
+24 type=ControlType.Button name=Volume No audio device is installed auto=SystemTrayIcon enabled=True
+25 type=ControlType.Button name=Clock 1:38 AM
+‎12/‎8/‎2026 auto=SystemTrayIcon enabled=True
+26 type=ControlType.Button name=Show Desktop auto=SystemTrayIcon enabled=True
+27 type=ControlType.Pane name= auto=40965 enabled=True
+28 type=ControlType.Pane name=Running applications auto= enabled=True
+29 type=ControlType.Window name=MIGA auto= enabled=True
+30 type=ControlType.Window name=Версия и обновления auto= enabled=True
+31 type=ControlType.Text name=Версия и обновления auto= enabled=True
+32 type=ControlType.Text name=Установлена версия 1.3.36 auto=InstalledText enabled=True
+33 type=ControlType.Text name=Сборка приложения 1.3.5.0 · канал QA auto=BuildText enabled=True
+34 type=ControlType.Text name=Проверено сегодня в 01:37 auto=CheckedText enabled=True
+35 type=ControlType.Button name=Проверить обновления auto=CheckButton enabled=True
+36 type=ControlType.Text name=Проверить обновления auto= enabled=True
+37 type=ControlType.Button name=Закрыть auto=CloseButton enabled=True
+38 type=ControlType.Text name=Закрыть auto= enabled=True
+39 type=ControlType.Text name= auto=StatusText enabled=True
+40 type=ControlType.Text name=M auto= enabled=True
+41 type=ControlType.Text name=M I G A auto= enabled=True
+42 type=ControlType.Button name= auto=GearButton enabled=True
+43 type=ControlType.Text name= auto= enabled=True
+44 type=ControlType.Text name=Настройки auto= enabled=True
+45 type=ControlType.Button name=Свернуть auto= enabled=True
+46 type=ControlType.Text name=─ auto= enabled=True
+47 type=ControlType.Button name=Размер окна auto= enabled=True
+48 type=ControlType.Text name=□ auto= enabled=True
+49 type=ControlType.Button name=Закрыть auto= enabled=True
+50 type=ControlType.Text name=× auto= enabled=True
+51 type=ControlType.RadioButton name= auto=NavTunnel enabled=True
+52 type=ControlType.Text name=⏻ auto= enabled=True
+53 type=ControlType.Text name=Туннель auto= enabled=True
+54 type=ControlType.RadioButton name= auto=NavServers enabled=True
+55 type=ControlType.Text name=▤ auto= enabled=True
+56 type=ControlType.Text name=Серверы auto= enabled=True
+57 type=ControlType.RadioButton name= auto=NavShare enabled=True
+58 type=ControlType.Text name=↗ auto= enabled=True
+59 type=ControlType.Text name=Обмен auto= enabled=True
+60 type=ControlType.RadioButton name= auto=NavRoutes enabled=True
+61 type=ControlType.Text name=⑂ auto= enabled=True
+62 type=ControlType.Text name=Маршрутизация auto= enabled=True
+63 type=ControlType.Text name=Настройки auto= enabled=True
+64 type=ControlType.CheckBox name=Маршруты по спискам auto=ListsModeToggle enabled=True
+65 type=ControlType.Text name=Маршруты по спискам auto= enabled=True
+66 type=ControlType.Text name=Выключено. Раздел „Маршрутизация“ строится по серверам, как сейчас. auto=ListsModeDetail enabled=True
+67 type=ControlType.Text name=DNS auto= enabled=True
+68 type=ControlType.Text name=Встроенный резолвер auto= enabled=True
+69 type=ControlType.Text name=Диагностика auto= enabled=True
+70 type=ControlType.Text name=Служба, проверка трафика и журнал auto= enabled=True
+71 type=ControlType.Button name= auto=UpdatesEntryButton enabled=True
+72 type=ControlType.Text name=Версия и обновления auto= enabled=True
+73 type=ControlType.Text name=1.3.36 · проверка и установка auto=UpdatesEntryDetail enabled=True
+74 type=ControlType.List name= auto=NotificationList enabled=True
+75 type=ControlType.Window name=Administrator: C:\WINDOWS\SYSTEM32\cmd.exe auto=Console Window enabled=True
+76 type=ControlType.Document name=Text Area auto=Text Area enabled=True
+77 type=ControlType.Pane name=Program Manager auto= enabled=True
+78 type=ControlType.Pane name=FolderView auto=1 enabled=True

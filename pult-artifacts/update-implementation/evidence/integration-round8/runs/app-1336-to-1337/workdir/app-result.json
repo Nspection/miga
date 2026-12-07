@@ -1,0 +1,348 @@
+﻿{
+    "schema":  1,
+    "mode":  "install",
+    "started":  "2026-12-08T01:38:13.9989189+03:00",
+    "finished":  null,
+    "admin":  true,
+    "session":  1,
+    "env":  {
+                "MIGA_UPDATE_MANIFEST_URL":  null,
+                "MIGA_UPDATE_ALLOWED_HOSTS":  null,
+                "MIGA_UPDATE_ALLOW_LOCAL":  null
+            },
+    "old_pid":  2844,
+    "new_pid":  2232,
+    "old_session":  1,
+    "new_session":  1,
+    "msiexec":  [
+                    {
+                        "Id":  6980,
+                        "StartTime":  "\/Date(1796683163565)\/",
+                        "MainWindowTitle":  ""
+                    }
+                ],
+    "before":  {
+                   "at":  "2026-12-08T01:38:14.5059029+03:00",
+                   "arp":  [
+                               {
+                                   "DisplayName":  "M.I.G.A.",
+                                   "DisplayVersion":  "1.3.36",
+                                   "PSChildName":  "{967F8FD3-B6D4-49C2-BBBE-4A0DF26D6CF8}"
+                               }
+                           ],
+                   "service":  {
+                                   "status":  "Running",
+                                   "start_type":  "Automatic"
+                               },
+                   "driver":  {
+                                  "status":  "Running",
+                                  "start_type":  "Disabled"
+                              },
+                   "files":  [
+                                 {
+                                     "name":  "MIGA.exe",
+                                     "exists":  true,
+                                     "sha256":  "00e4f1e66eee3d6fd4904698474329c5aab475e8590c5e22021fac49b7e18567",
+                                     "file_version":  "1.3.5.0"
+                                 },
+                                 {
+                                     "name":  "miga_client.exe",
+                                     "exists":  true,
+                                     "sha256":  "aa0a4e11aa65436f526686f9e29ce2c7d4b03e1eb33650296f183e953b1d143d",
+                                     "file_version":  "1.3.0.0"
+                                 },
+                                 {
+                                     "name":  "WinDivert64.sys",
+                                     "exists":  true,
+                                     "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                     "file_version":  "2.2"
+                                 },
+                                 {
+                                     "name":  "config.json",
+                                     "exists":  true,
+                                     "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                     "file_version":  null
+                                 }
+                             ],
+                   "miga":  [
+                                {
+                                    "Id":  4008,
+                                    "SessionId":  1,
+                                    "StartTime":  "\/Date(1796683007629)\/",
+                                    "MainWindowTitle":  "MIGA"
+                                }
+                            ],
+                   "marker":  null,
+                   "updater_log_tail":  [
+                                            "2026-12-08 01:33:00.936 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                            "2026-12-08 01:33:58.438 +03:00 [WARN] check failed UPD_FETCH: No connection could be made because the target machine actively refused it. (localhost:18443)",
+                                            "2026-12-08 01:36:47.993 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                            "2026-12-08 01:37:30.863 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0",
+                                            "2026-12-08 01:37:31.193 +03:00 [INFO] manifest verified sequence=41 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False"
+                                        ],
+                   "ca_log_tail":  [
+
+                                   ]
+               },
+    "after":  {
+                  "at":  "2026-12-08T01:40:38.9006961+03:00",
+                  "arp":  [
+                              {
+                                  "DisplayName":  "M.I.G.A.",
+                                  "DisplayVersion":  "1.3.37",
+                                  "PSChildName":  "{59FA12F2-ABCE-4F2F-AE46-6E06A6D45E50}"
+                              }
+                          ],
+                  "service":  {
+                                  "status":  "Running",
+                                  "start_type":  "Automatic"
+                              },
+                  "driver":  {
+                                 "status":  "Running",
+                                 "start_type":  "Disabled"
+                             },
+                  "files":  [
+                                {
+                                    "name":  "MIGA.exe",
+                                    "exists":  true,
+                                    "sha256":  "fd63c52ce3c2a9e1158dff7d3394d7abf5eb85e7fc2579f6c00157bc1aeb65e4",
+                                    "file_version":  "1.3.5.0"
+                                },
+                                {
+                                    "name":  "miga_client.exe",
+                                    "exists":  true,
+                                    "sha256":  "c83be3f5ec1b747753367f179ac75fdfc1c41fb3863c336b7d2b85b8fbeed106",
+                                    "file_version":  "1.3.0.0"
+                                },
+                                {
+                                    "name":  "WinDivert64.sys",
+                                    "exists":  true,
+                                    "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                    "file_version":  "2.2"
+                                },
+                                {
+                                    "name":  "config.json",
+                                    "exists":  true,
+                                    "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                    "file_version":  null
+                                }
+                            ],
+                  "miga":  [
+                               {
+                                   "Id":  2232,
+                                   "SessionId":  1,
+                                   "StartTime":  "\/Date(1796683220314)\/",
+                                   "MainWindowTitle":  "MIGA"
+                               }
+                           ],
+                  "marker":  "{\r\n    \"schema\":  1,\r\n    \"stage\":  \"launched\",\r\n    \"from\":  \"1.3.36\",\r\n    \"to\":  \"1.3.37\",\r\n    \"package\":  \"C:\\\\ProgramData\\\\MIGA\\\\updates\\\\1.3.37\\\\MIGA-1.3.37-x64.msi\",\r\n    \"package_sha256\":  \"2b7af9646f3fb826e8ef8ade5c0cb035ff51bc3d290bbaad65fb07f41f53d009\",\r\n    \"app_sha256\":  \"fd63c52ce3c2a9e1158dff7d3394d7abf5eb85e7fc2579f6c00157bc1aeb65e4\",\r\n    \"service_sha256\":  \"c83be3f5ec1b747753367f179ac75fdfc1c41fb3863c336b7d2b85b8feedd106\",\r\n    \"windivert_sha256\":  \"8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2\",\r\n    \"was_service_running\":  true,\r\n    \"was_tunnel_active\":  true,\r\n    \"event\":  \"Global\\\\MIGAUpdate-2844-057d91c276fa487982404e67861d783d\",\r\n    \"pid\":  2844,\r\n    \"session_id\":  1,\r\n    \"install_dir\":  \"C:\\\\Program Files\\\\M.I.G.A\",\r\n    \"recovery_path\":  \"C:\\\\ProgramData\\\\MIGA\\\\recovery\\\\1.3.37\\\\recover.ps1\",\r\n    \"recovery_sha256\":  \"83d17ad2539226cde44179014fef7d3230344ed9a9f1eac83ddd8b0aadac9059\",\r\n    \"recovery_host_path\":  \"C:\\\\WINDOWS\\\\system32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\r\n    \"recovery_host_sha256\":  \"d8f182560210d43baaf767d482ad1dc1207372522e91413b9d5e515a875e552d\",\r\n    \"recovery_release\":  \"1.3.37\",\r\n    \"service_missing\":  false,\r\n    \"started_at\":  \"2026-12-07T22:39:23.0729383+00:00\",\r\n    \"recovery_pid\":  6872,\r\n    \"installer_exit_code\":  0,\r\n    \"reboot_required\":  false,\r\n    \"boot_tick_ms\":  767984,\r\n    \"boot_time_utc\":  \"2026-12-07T22:26:47.9961794Z\",\r\n    \"recovery_error\":  null,\r\n    \"recovery_complete\":  true,\r\n    \"recovery_result_at\":  \"2026-12-07T22:40:30.5123475Z\"\r\n}",
+                  "updater_log_tail":  [
+                                           "2026-12-08 01:33:00.936 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                           "2026-12-08 01:33:58.438 +03:00 [WARN] check failed UPD_FETCH: No connection could be made because the target machine actively refused it. (localhost:18443)",
+                                           "2026-12-08 01:36:47.993 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                           "2026-12-08 01:37:30.863 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0",
+                                           "2026-12-08 01:37:31.193 +03:00 [INFO] manifest verified sequence=41 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False",
+                                           "2026-12-08 01:38:17.831 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                           "2026-12-08 01:39:03.829 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0",
+                                           "2026-12-08 01:39:03.891 +03:00 [INFO] manifest verified sequence=41 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False",
+                                           "2026-12-08 01:39:22.871 +03:00 [INFO] MSI identity ok ProductVersion=1.3.37 ProductCode={59FA12F2-ABCE-4F2F-AE46-6E06A6D45E50} UpgradeCode={2654C1FC-1389-4A26-8E91-7BC1FEF638DC}",
+                                           "2026-12-08 01:39:22.896 +03:00 [INFO] backup C:\\Program Files\\M.I.G.A\\config.json -\u003e C:\\ProgramData\\MIGA\\backup\\1.3.36-1.3.37-20261207T223922Z\\config.json",
+                                           "2026-12-08 01:39:22.898 +03:00 [INFO] backup C:\\Program Files\\M.I.G.A\\config.applied.sha256 -\u003e C:\\ProgramData\\MIGA\\backup\\1.3.36-1.3.37-20261207T223922Z\\config.applied.sha256",
+                                           "2026-12-08 01:39:22.901 +03:00 [INFO] stopping service MigaClient",
+                                           "2026-12-08 01:39:23.060 +03:00 [INFO] service MigaClient stopped",
+                                           "2026-12-08 01:39:23.060 +03:00 [INFO] stopping service WinDivert",
+                                           "2026-12-08 01:39:23.070 +03:00 [WARN] service WinDivert is not installed: Cannot open \u0027WinDivert\u0027 service on computer \u0027.\u0027.",
+                                           "2026-12-08 01:39:23.071 +03:00 [INFO] install start kind=msi target=1.3.37 installed=1.3.36",
+                                           "2026-12-08 01:39:23.294 +03:00 [INFO] msiexec /i \"C:\\ProgramData\\MIGA\\updates\\1.3.37\\MIGA-1.3.37-x64.msi\" /qb /norestart /l*v \"C:\\ProgramData\\MIGA\\updates\\install-1.3.37.log\" MIGA_WAIT_EVENT=\"Global\\MIGAUpdate-2844-057d91c276fa487982404e67861d783d\" MIGA_WAIT_PID=2844 MIGA_WAIT_START=134411566972642887 MIGA_RELAUNCH=1 MIGA_RELAUNCH_PATH=\"C:\\Program Files\\M.I.G.A\\MIGA.exe\"",
+                                           "2026-12-08 01:39:34.538 +03:00 [INFO] CA handshake received; msiexec pid=6548",
+                                           "2026-12-08 01:39:36.167 +03:00 [INFO] recovery ready pid=6872 installer=6548 host=C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\powershell.exe script=C:\\ProgramData\\MIGA\\recovery\\1.3.37\\recover.ps1 sha256=83d17ad2539226cde44179014fef7d3230344ed9a9f1eac83ddd8b0aadac9059",
+                                           "2026-12-08 01:39:36.180 +03:00 [INFO] handshake complete; closing the GUI for the installer",
+                                           "2026-12-08 01:40:36.804 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A"
+                                       ],
+                  "ca_log_tail":  [
+                                      "2\u00000\u00002\u00006\u0000-\u00001\u00002\u0000-\u00000\u00008\u0000 \u00000\u00001\u0000:\u00003\u00009\u0000:\u00003\u00004\u0000 \u0000U\u0000p\u0000d\u0000a\u0000t\u0000e\u0000C\u0000A\u0000:\u0000 \u0000G\u0000U\u0000I\u0000 \u0000h\u0000a\u0000n\u0000d\u0000s\u0000h\u0000a\u0000k\u0000e\u0000 \u0000s\u0000i\u0000g\u0000n\u0000a\u0000l\u0000e\u0000d\u0000",
+                                      "\u0000",
+                                      "\u00002\u00000\u00002\u00006\u0000-\u00001\u00002\u0000-\u00000\u00008\u0000 \u00000\u00001\u0000:\u00003\u00009\u0000:\u00003\u00004\u0000 \u0000U\u0000p\u0000d\u0000a\u0000t\u0000e\u0000C\u0000A\u0000:\u0000 \u0000w\u0000a\u0000i\u0000t\u0000i\u0000n\u0000g\u0000 \u0000f\u0000o\u0000r\u0000 \u0000t\u0000h\u0000e\u0000 \u0000o\u0000l\u0000d\u0000 \u0000G\u0000U\u0000I\u0000 \u0000t\u0000o\u0000 \u0000e\u0000x\u0000i\u0000t\u0000",
+                                      "\u0000",
+                                      "\u00002\u00000\u00002\u00006\u0000-\u00001\u00002\u0000-\u00000\u00008\u0000 \u00000\u00001\u0000:\u00003\u00009\u0000:\u00003\u00006\u0000 \u0000U\u0000p\u0000d\u0000a\u0000t\u0000e\u0000C\u0000A\u0000:\u0000 \u0000o\u0000l\u0000d\u0000 \u0000G\u0000U\u0000I\u0000 \u0000e\u0000x\u0000i\u0000t\u0000e\u0000d\u0000;\u0000 \u0000c\u0000o\u0000n\u0000t\u0000i\u0000n\u0000u\u0000i\u0000n\u0000g\u0000 \u0000i\u0000n\u0000s\u0000t\u0000a\u0000l\u0000l\u0000a\u0000t\u0000i\u0000o\u0000n\u0000",
+                                      "\u0000",
+                                      "\u00002\u00000\u00002\u00006\u0000-\u00001\u00002\u0000-\u00000\u00008\u0000 \u00000\u00001\u0000:\u00004\u00000\u0000:\u00001\u00008\u0000 \u0000U\u0000p\u0000d\u0000a\u0000t\u0000e\u0000R\u0000e\u0000l\u0000a\u0000u\u0000n\u0000c\u0000h\u0000:\u0000 \u0000c\u0000u\u0000r\u0000r\u0000e\u0000n\u0000t\u0000 \u0000s\u0000e\u0000s\u0000s\u0000i\u0000o\u0000n\u0000 \u00001\u0000,\u0000 \u0000a\u0000c\u0000t\u0000i\u0000v\u0000e\u0000 \u0000c\u0000o\u0000n\u0000s\u0000o\u0000l\u0000e\u0000 \u00001\u0000",
+                                      "\u0000",
+                                      "\u00002\u00000\u00002\u00006\u0000-\u00001\u00002\u0000-\u00000\u00008\u0000 \u00000\u00001\u0000:\u00004\u00000\u0000:\u00002\u00000\u0000 \u0000U\u0000p\u0000d\u0000a\u0000t\u0000e\u0000R\u0000e\u0000l\u0000a\u0000u\u0000n\u0000c\u0000h\u0000:\u0000 \u0000s\u0000t\u0000a\u0000r\u0000t\u0000e\u0000d\u0000 \u0000M\u0000I\u0000G\u0000A\u0000 \u0000p\u0000i\u0000d\u0000 \u00002\u00002\u00003\u00002\u0000",
+                                      "\u0000",
+                                      "\u0000"
+                                  ],
+                  "msiexec":  [
+                                  {
+                                      "Id":  6980,
+                                      "StartTime":  "\/Date(1796683163565)\/",
+                                      "MainWindowTitle":  ""
+                                  }
+                              ]
+              },
+    "steps":  [
+                  {
+                      "at":  "2026-12-08T01:38:14.0327122+03:00",
+                      "name":  "started",
+                      "data":  {
+                                   "session":  1,
+                                   "admin":  true,
+                                   "mode":  "install"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:38:18.6130005+03:00",
+                      "name":  "miga-started",
+                      "data":  {
+                                   "hwnd":  328062,
+                                   "pid":  2844,
+                                   "session":  1
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:38:22.7803572+03:00",
+                      "name":  "invoked-GearButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "GearButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:38:26.0501227+03:00",
+                      "name":  "invoked-UpdatesEntryButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "UpdatesEntryButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:39:01.6206863+03:00",
+                      "name":  "invoked-CheckButton",
+                      "data":  {
+                                   "name":  "Проверить обновления",
+                                   "auto":  "CheckButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:39:05.9497942+03:00",
+                      "name":  "update-available",
+                      "data":  {
+                                   "install_enabled":  true
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:39:06.0770590+03:00",
+                      "name":  "invoked-InstallButton",
+                      "data":  {
+                                   "name":  "Обновить до 1.3.37",
+                                   "auto":  "InstallButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:39:09.6945485+03:00",
+                      "name":  "invoked-confirm-accept",
+                      "data":  {
+                                   "name":  "Скачать и установить",
+                                   "auto":  ""
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:39:36.3078775+03:00",
+                      "name":  "old-gui-exited",
+                      "data":  {
+                                   "old_pid":  2844,
+                                   "still_running":  false
+                               }
+                  },
+                  {
+                      "at":  "2026-12-08T01:40:38.6171764+03:00",
+                      "name":  "new-gui",
+                      "data":  {
+                                   "session":  1,
+                                   "pid":  2232
+                               }
+                  }
+              ],
+    "ui_dumps":  [
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\ui-main.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\ui-update-window.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\ui-available.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\ui-confirm-dialog.txt"
+                 ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\screens\\update-window.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\screens\\confirm-dialog.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\screens\\after-confirm.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound8\\install\\screens\\new-gui.png"
+                    ],
+    "errors":  [
+
+               ],
+    "after_check":  {
+                        "at":  "2026-12-08T01:39:04.6148935+03:00",
+                        "arp":  [
+                                    {
+                                        "DisplayName":  "M.I.G.A.",
+                                        "DisplayVersion":  "1.3.36",
+                                        "PSChildName":  "{967F8FD3-B6D4-49C2-BBBE-4A0DF26D6CF8}"
+                                    }
+                                ],
+                        "service":  {
+                                        "status":  "Running",
+                                        "start_type":  "Automatic"
+                                    },
+                        "driver":  {
+                                       "status":  "Running",
+                                       "start_type":  "Disabled"
+                                   },
+                        "files":  [
+                                      {
+                                          "name":  "MIGA.exe",
+                                          "exists":  true,
+                                          "sha256":  "00e4f1e66eee3d6fd4904698474329c5aab475e8590c5e22021fac49b7e18567",
+                                          "file_version":  "1.3.5.0"
+                                      },
+                                      {
+                                          "name":  "miga_client.exe",
+                                          "exists":  true,
+                                          "sha256":  "aa0a4e11aa65436f526686f9e29ce2c7d4b03e1eb33650296f183e953b1d143d",
+                                          "file_version":  "1.3.0.0"
+                                      },
+                                      {
+                                          "name":  "WinDivert64.sys",
+                                          "exists":  true,
+                                          "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                          "file_version":  "2.2"
+                                      },
+                                      {
+                                          "name":  "config.json",
+                                          "exists":  true,
+                                          "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                          "file_version":  null
+                                      }
+                                  ],
+                        "miga":  [
+                                     {
+                                         "Id":  2844,
+                                         "SessionId":  1,
+                                         "StartTime":  "\/Date(1796683097264)\/",
+                                         "MainWindowTitle":  "MIGA"
+                                     }
+                                 ],
+                        "marker":  null,
+                        "updater_log_tail":  [
+                                                 "2026-12-08 01:33:00.936 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                                 "2026-12-08 01:33:58.438 +03:00 [WARN] check failed UPD_FETCH: No connection could be made because the target machine actively refused it. (localhost:18443)",
+                                                 "2026-12-08 01:36:47.993 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                                 "2026-12-08 01:37:30.863 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0",
+                                                 "2026-12-08 01:37:31.193 +03:00 [INFO] manifest verified sequence=41 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False",
+                                                 "2026-12-08 01:38:17.831 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                                 "2026-12-08 01:39:03.829 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0",
+                                                 "2026-12-08 01:39:03.891 +03:00 [INFO] manifest verified sequence=41 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False"
+                                             ],
+                        "ca_log_tail":  [
+
+                                        ]
+                    }
+}
