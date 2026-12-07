@@ -1,0 +1,2 @@
+﻿windows: exit=0 :: OK windows/msi channel=qa sequence=21 key=miga-upd-2026a sha256=722d712e9ff5a8a9d97862e66d8d7fe00630d383b17a248087f80b50b6a83b89
+android: exit=0 :: OK android/apk channel=qa sequence=21 key=miga-upd-2026a sha256=722d712e9ff5a8a9d97862e66d8d7fe00630d383b17a248087f80b50b6a83b89

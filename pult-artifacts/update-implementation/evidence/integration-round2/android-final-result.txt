@@ -1,0 +1,5 @@
+﻿version=25
+final APK=d5d3d70db8801cfbac7f1195df1a0d199b7b526e084c11a8b834ec9169af761b
+PackageInstaller: INSTALL_FAILED_VERIFICATION_FAILURE / VerifyApps REJECT
+UI: android-final-*.xml
+

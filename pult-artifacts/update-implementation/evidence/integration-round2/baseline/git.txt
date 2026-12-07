@@ -1,0 +1,20 @@
+﻿branch=update-mechanism-stage1
+head=aef27c9a776677c6a7c56b9e7d27da3a1123bd06
+head_committed_at=2026-12-07T17:40:08+03:00
+requested_commit=aef27c9
+base=3f7721f
+tracked_dirty_count=3
+untracked_count=80
+
+commits 3f7721f..HEAD:
+aef27c9 stage1(android): JVM tests for revocation persistence and retry matrix
+be8c065 stage1(android): restore UTF-8 Russian texts in the updater UI
+25c66c9 stage1(android): persist revocation before policy and allow same-manifest retry (R1/R2)
+8e2a484 stage1: fail-closed trusted state dir, 3010 marker, late pre-close guard, revocation tests
+7186a9d stage1: revocation-before-applicability, retry binding and Windows recovery watchdog
+9d201ad stage1: fix installer RU encoding and author MSP PatchBaseline
+928f5c8 designer: round2 UX review of update screens
+92f2613 stage1: ARCH-B compatibility and recovery conditions
+9549744 stage1: unified revocation, retry and trusted-dir security rules
+5fffdec stage1: reviewer round2 checklist
+c8f5492 stage1: judge round2 verdict frame

@@ -1,0 +1,9 @@
+﻿{
+    "product_version":  "1.3.36",
+    "app_sha256":  "8009ec09b776b148675b274cc134f512f686f9d1fee0274bc0b4ab8380827756",
+    "service_sha256":  "eaf520cda5ab08776f18f833fa0f1f5216785707577ff4aeb25d1905485c5292",
+    "windivert_sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+    "msi_sha256":  "dd98878a2adaf4a3df5333653640e1a2061478b4573956cf4a16caacdf7c35a1",
+    "sequence":  23,
+    "key_id":  "miga-upd-2026a"
+}

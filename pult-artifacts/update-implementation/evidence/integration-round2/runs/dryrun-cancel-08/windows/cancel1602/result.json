@@ -1,0 +1,38 @@
+﻿{
+    "schema":  1,
+    "case":  "cancel1602",
+    "started":  "2026-12-07T17:49:38.6487179+03:00",
+    "finished":  "2026-12-07T17:49:40.0266193+03:00",
+    "when":  "2026-12-07T17:49:40.0266193+03:00",
+    "session":  1,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "admin":  true,
+    "work_dir":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound2\\dryrun-cancel-08\\cancel1602",
+    "msi":  null,
+    "msi_sha256":  null,
+    "exit_code":  null,
+    "duration_seconds":  null,
+    "before":  null,
+    "after":  null,
+    "checks":  [
+
+               ],
+    "events":  [
+                   {
+                       "at":  "2026-12-07T17:49:39.0090252+03:00",
+                       "name":  "started",
+                       "data":  {
+                                    "admin":  true,
+                                    "case":  "cancel1602",
+                                    "session":  1
+                                }
+                   }
+               ],
+    "screenshots":  [
+
+                    ],
+    "msi_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound2\\dryrun-cancel-08\\cancel1602\\msi.log",
+    "errors":  [
+                   "MSI not found: C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound2\\dryrun-cancel-08\\MIGA-final.msi"
+               ]
+}

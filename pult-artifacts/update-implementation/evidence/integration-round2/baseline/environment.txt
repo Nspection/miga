@@ -1,0 +1,11 @@
+﻿recorded_at=2026-12-07T17:42:07.8324201+03:00
+vbox=7.1.4r165100
+vm=MIGA-Stage0-20261206
+vm_state=VMState="running"
+vm_snapshot=SnapshotName="S0-1.3.35-installed"
+adb=Android Debug Bridge version 1.0.41
+Version 37.0.1-15733141
+Installed as C:\Users\buglo\AppData\Local\Android\Sdk\platform-tools\adb.exe
+Running on Windows 10.0.26300
+avd=MigaStage0Updater
+api=34

@@ -1,0 +1,13 @@
+﻿manifest sha256 = 0EBCE71E0C7CE071C6481B9EABE298D0559F635E5F9899FDEB4792036F5ABFB6
+MSI sha256 = DD98878A2ADAF4A3DF5333653640E1A2061478B4573956CF4A16CAACDF7C35A1
+MSP sha256 = F5E5B11325564822C9A9E53C1E62F374284A42D50E52CED90A121B65E79CBBA1
+APK sha256 = D5D3D70DB8801CFBAC7F1195DF1A0D199B7B526E084C11A8B834EC9169AF761B
+
+--- windows/msi (context installed_version=1.3.34) ---
+OK windows/msi channel=qa sequence=23 key=miga-upd-2026a sha256=0ebce71e0c7ce071c6481b9eabe298d0559f635e5f9899fdeb4792036f5abfb6
+
+--- windows/msp (context installed_version=1.3.35) ---
+OK windows/msp channel=qa sequence=23 key=miga-upd-2026a sha256=0ebce71e0c7ce071c6481b9eabe298d0559f635e5f9899fdeb4792036f5abfb6
+
+--- android/apk ---
+OK android/apk channel=qa sequence=23 key=miga-upd-2026a sha256=0ebce71e0c7ce071c6481b9eabe298d0559f635e5f9899fdeb4792036f5abfb6

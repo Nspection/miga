@@ -1,0 +1,48 @@
+﻿{
+    "case":  "probe",
+    "started":  "2026-12-07T18:03:04.8625954+03:00",
+    "launch":  {
+                   "exit":  0,
+                   "output":  ""
+               },
+    "result":  {
+                   "schema":  1,
+                   "case":  "probe",
+                   "started":  "2026-12-07T18:03:08.5264008+03:00",
+                   "finished":  "2026-12-07T18:03:08.8332534+03:00",
+                   "when":  "2026-12-07T18:03:08.8353019+03:00",
+                   "session":  1,
+                   "user":  "PULT-QA-WINDOWS\\pultqa",
+                   "admin":  true,
+                   "work_dir":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound2\\win-probe-final-01\\probe",
+                   "msi":  null,
+                   "msi_sha256":  null,
+                   "exit_code":  null,
+                   "duration_seconds":  null,
+                   "before":  null,
+                   "after":  null,
+                   "checks":  [
+
+                              ],
+                   "events":  [
+                                  {
+                                      "at":  "2026-12-07T18:03:08.5687745+03:00",
+                                      "name":  "started",
+                                      "data":  {
+                                                   "admin":  true,
+                                                   "case":  "probe",
+                                                   "session":  1
+                                               }
+                                  }
+                              ],
+                   "screenshots":  [
+
+                                   ],
+                   "msi_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound2\\win-probe-final-01\\probe\\msi.log",
+                   "errors":  [
+                                  "The property \u0027DisplayName\u0027 cannot be found on this object. Verify that the property exists."
+                              ]
+               },
+    "extra":  null,
+    "finished":  "2026-12-07T18:03:14.8073403+03:00"
+}

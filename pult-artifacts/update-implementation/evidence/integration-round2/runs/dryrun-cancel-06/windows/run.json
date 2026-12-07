@@ -1,0 +1,60 @@
+﻿{
+    "schema":  1,
+    "run_id":  "dryrun-cancel-06",
+    "started":  "2026-12-07T17:47:50.5468694+03:00",
+    "commit":  "dryrun-cancel",
+    "host_package":  {
+                         "path":  "D:\\miga-dev\\pult-artifacts\\update-implementation\\final-site\\update\\MIGA-1.3.36-x64.msi",
+                         "sha256":  "99b96fbac6bc5ae8bd4621dfd4c09ebbbbad79e24fe9f38ccd21c5c1dce84407",
+                         "size":  79297283,
+                         "last_write":  "2026-12-07T16:51:19.0820000+03:00"
+                     },
+    "manifest":  {
+                     "path":  "D:\\miga-dev\\pult-artifacts\\update-implementation\\final-site\\update\\manifest.json",
+                     "sha256":  "722d712e9ff5a8a9d97862e66d8d7fe00630d383b17a248087f80b50b6a83b89",
+                     "sequence":  21,
+                     "key_id":  "miga-upd-2026a",
+                     "windows":  {
+                                     "app_sha256":  "d4626fe2a001c513b63824edd7561a6e49559dc0482c6af352d9f8b768e2cbf3",
+                                     "min_os_build":  19041,
+                                     "min_supported":  "1.3.34",
+                                     "notes_ru":  "Stage 1 QA update",
+                                     "product_version":  "1.3.36",
+                                     "service_sha256":  "2e6e3b143b57767db113f727d239c578b8df3d5a8060fa0836802b5af50d0690",
+                                     "sha256":  "99b96fbac6bc5ae8bd4621dfd4c09ebbbbad79e24fe9f38ccd21c5c1dce84407",
+                                     "size":  79297283,
+                                     "url":  "https://localhost:18443/update/MIGA-1.3.36-x64.msi",
+                                     "windivert_sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2"
+                                 },
+                     "android":  {
+                                     "min_sdk":  29,
+                                     "min_supported_code":  23,
+                                     "notes_ru":  "Stage 1 QA update",
+                                     "sha256":  "6eec66807b439563d19dcba95876120ea018f0fd7c88312ccbcf1ed68193d123",
+                                     "signer_sha256":  "d35c82d75ece6f1e69d035934c5603a18d8a78a4a01ef69968005f34aeea1e04",
+                                     "size":  19277052,
+                                     "url":  "https://localhost:18443/update/MIGA-1.3.19-qa.apk",
+                                     "version_code":  26,
+                                     "version_name":  "1.3.20-qa"
+                                 },
+                     "msi_hash_matches":  true
+                 },
+    "vm":  {
+               "name":  "MIGA-Stage0-20261206",
+               "base_snapshot":  "S0-1.3.35-installed",
+               "restored":  false
+           },
+    "cases":  [
+
+              ],
+    "commands":  [
+
+                 ],
+    "notes":  [
+                  "Only the disposable VM was used; no host installation.",
+                  "Results are measurements; PASS/FAIL is decided by the reviewer from logs.",
+                  "UAC was approved by sending Alt+Y to the disposable VM console."
+              ],
+    "error":  "Oracle VirtualBox Command Line Management Interface Version 7.1.4",
+    "finished":  "2026-12-07T17:48:19.1073271+03:00"
+}
