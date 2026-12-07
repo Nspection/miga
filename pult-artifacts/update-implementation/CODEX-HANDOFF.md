@@ -1,0 +1,65 @@
+# Codex handoff — MIGA update mechanism Stage 1
+
+Branch: `update-mechanism-stage1` (HEAD at handoff: `112f8d8`).
+Do **not** merge to `master` and do **not** publish. This is a STRUCT-ONLY
+prototype with conditions, not a release.
+
+## Packages (authoritative hashes)
+
+| Artifact | SHA-256 |
+|---|---|
+| `packages/MIGA-1.3.36-x64.msi` | `02CA9EF67D940F3B35107EEF3AC88043668D74A692BE16A8FFDE9B68D3DA620D` |
+| `packages/MIGA-1.3.19-qa.apk` | `E2B718467EF8B186A93FC595E935497092198E0F5065E583B23B9B1A4DB98AD1` |
+| `final-site/update/manifest.json` (seq 19) | `7658E30501673835D8BF1CD24FBC3B94B40E57F297AC588FCA1E1BE87FEB3FD9` |
+
+Payload: app `D4626FE2…`, service `2E6E3B14…`, driver `8DA08533…`.
+Android APK: `versionCode 25`, QA build, local-source URL
+`https://localhost:18443/update/manifest.json`.
+MSI: **STRUCT-ONLY** — upstream `miga_server` 1.3.0 + runtime 10.0.13,
+not release 1.3.36 (F-29).
+
+## Already verified
+
+- **Windows VM** (snapshot `S0-1.3.35-installed`): MSI upgrade → 3010;
+  stop-first repair → 0; CA `UpdateSignal`/`UpdateWaitForGui`/`UpdateRelaunch`;
+  new MIGA session 1; service/config preserved.
+  Evidence `evidence/stage1-ca5-msi.log`, `stage1-ca5-final.txt`.
+- **Android AVD** (`MigaStage0Updater`, snapshot `stage0-ready`): v25 →
+  v26 through in-app local manifest/APK and PackageInstaller system dialog;
+  cancel keeps v25; data “1 из 1” preserved.
+  Evidence `evidence/android-packageinstaller/`.
+- Manifest/tool trust: `check-trust` PASS; `miga-update verify` OK for
+  Windows and Android; HTTPS GET 200; tools 46/46; Android 260/260;
+  Windows updater 20 cases + GUI build.
+
+## Required independent acceptance before merge
+
+1. Rebuild a **release MSI** with real server 1.3.36 + runtime 10.0.14
+   (F-29) and repeat W1/W2/W5 on the release package.
+2. Install MSI on a disposable elevated VM only; never on the host.
+   Verify 3010 vs 0, service/GUI session, config/backup.
+3. Restore AVD snapshot, install v25, repeat 24→25/PackageInstaller
+   success **and** cancel, permission UI, VPN/data preservation.
+4. Close or explicitly accept F-06/F-07/F-08/F-11 residuals; re-run
+   reviewer recheck and judge.
+5. Pilot MSP: needs a real published 1.3.35 baseline with symbols;
+   current `.wixpdb` probe ends in `WIX0246` (no transforms), so MSP is
+   BLOCKED. Full MSI is the fallback.
+6. Kaspersky + real VPN traffic remain BLOCKED.
+7. Do not hand off private keys: `D:\miga-update-keys` is outside repo.
+
+## Local stand
+
+- HTTPS: `tools/update-publish/serve.py --root final-site --port 18443`
+  with the Stage-0 test leaf; `/update/manifest.json` returns 200.
+- Point clients via `MIGA_UPDATE_MANIFEST_URL` /
+  `MIGA_UPDATE_ALLOWED_HOSTS` / `MIGA_UPDATE_ALLOW_LOCAL=1` (Windows)
+  or the Android local-source Gradle property.
+- Release/site/VPS/DNS/certificates were not touched.
+
+## Stop conditions
+
+Stop and escalate if the release MSI requires changing UpgradeCode/ProductCode
+semantics, if CA relaunch fails on the release MSI, if PackageInstaller
+does not show a system dialog, or if any change would touch `master`,
+the production site/VPS, or a physical phone.
