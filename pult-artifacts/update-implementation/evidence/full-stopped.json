@@ -1,0 +1,33 @@
+﻿{
+    "when":  "2026-12-07T18:51:49.4974204+03:00",
+    "exit":  0,
+    "before":  {
+                   "arp":  [
+                               {
+                                   "DisplayVersion":  "1.3.35",
+                                   "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+                               }
+                           ],
+                   "service":  {
+                                   "Status":  1
+                               },
+                   "app":  "B67186FCB7B1121670A354F7D791B80F2D62B053D75CE4094D4CC8B50AB3DBEA"
+               },
+    "after":  {
+                  "arp":  [
+                              {
+                                  "DisplayVersion":  "1.3.36",
+                                  "PSChildName":  "{9EEC1A5F-20A8-4140-B814-1D0349D15C69}"
+                              }
+                          ],
+                  "service":  {
+                                  "Status":  1
+                              },
+                  "app":  "8009EC09B776B148675B274CC134F512F686F9D1FEE0274BC0B4AB8380827756",
+                  "client":  "EAF520CDA5AB08776F18F833FA0F1F5216785707577FF4AEB25D1905485C5292",
+                  "driver":  "8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2",
+                  "config":  "5196360295E5324025371481254E6A87C150615F8F15D75AF6B9B033AD003748"
+              },
+    "log_exists":  true,
+    "log_size":  3018118
+}

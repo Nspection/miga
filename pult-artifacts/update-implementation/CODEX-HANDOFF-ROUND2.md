@@ -1,4 +1,4 @@
-# Codex handoff — round 2 (review fixes)
+# Codex handoff вЂ” round 2 (review fixes)
 
 Branch: `update-mechanism-stage1`
 Base for this round: `3f7721f`
@@ -12,7 +12,7 @@ No merge into `master`; no release, site, VPS, physical phone, or host MSI/APK i
 | `pult-artifacts/update-implementation/release-1336/MIGA-1.3.36-x64.msi` | 82 432 325 | `DD98878A2ADAF4A3DF5333653640E1A2061478B4573956CF4A16CAACDF7C35A1` |
 | `.../release-1336/MIGA-1.3.36-x64.msp` | 9 703 424 | `F5E5B11325564822C9A9E53C1E62F374284A42D50E52CED90A121B65E79CBBA1` |
 | `.../final-android/MIGA-1.3.20-qa.apk` | 19 286 747 | `D5D3D70DB8801CFBAC7F1195DF1A0D199B7B526E084C11A8B834EC9169AF761B` |
-| `.../final-site/update/manifest.json` seq 23 | — | `0EBCE71E0C7CE071C6481B9EABE298D0559F635E5F9899FDEB4792036F5ABFB6` |
+| `.../final-site/update/manifest.json` seq 23 | вЂ” | `0EBCE71E0C7CE071C6481B9EABE298D0559F635E5F9899FDEB4792036F5ABFB6` |
 
 MSI identity: ProductVersion `1.3.36`, ProductCode `{9EEC1A5F-20A8-4140-B814-1D0349D15C69}`,
 UpgradeCode `{2654C1FC-1389-4A26-8E91-7BC1FEF638DC}`, language 1049, CA sequence
@@ -34,11 +34,11 @@ local-source permission.
 - TLS stand: `GET https://localhost:18443/update/manifest.json` = 200; downloaded hash matches.
 - Tools: 46/46.
 - Windows updater after `ff9f702`: 23/23; Android after `aef27c9`: 281/281 (32 suites, 82 update tests).
-- Windows VM (integration round 2, exact MSI `DD988…`, base 1.3.35):
-  3010 upgrade PASS: ARP 1.3.36, app `8009EC09…`, service `EAF520CD…`,
-  WinDivert `8DA08533…`, config `51963602…` preserved, service/driver Running.
+- Windows VM (integration round 2, exact MSI `DD988вЂ¦`, base 1.3.35):
+  3010 upgrade PASS: ARP 1.3.36, app `8009EC09вЂ¦`, service `EAF520CDвЂ¦`,
+  WinDivert `8DA08533вЂ¦`, config `51963602вЂ¦` preserved, service/driver Running.
   Evidence: `evidence/integration-round2/runs/win-final-3010-01/`.
-- Cancel/1618/retry, MSI failure/service recovery, MSP chain: **BLOCKED** — VM
+- Cancel/1618/retry, MSI failure/service recovery, MSP chain: **BLOCKED** вЂ” VM
   harness runs did not complete; see `INTEGRATION-ROUND2.md`. Windows 3010 is
   the only exact-package runtime PASS.
 - Android final APK: PackageInstaller attempt was rejected by **Play Protect**
@@ -66,11 +66,11 @@ local-source permission.
 
 ## Remaining blockers / conditions
 
-1. **Runtime 10.0.13 vs 10.0.14** — build host has no 10.0.14; either accept 10.0.13
+1. **Runtime 10.0.13 vs 10.0.14** вЂ” build host has no 10.0.14; either accept 10.0.13
    explicitly or rebuild with 10.0.14.
-2. **MSP runtime chain** (1.3.35 -> MSP -> full 1.3.36 over MSP) — metadata verified,
+2. **MSP runtime chain** (1.3.35 -> MSP -> full 1.3.36 over MSP) вЂ” metadata verified,
    VM chain pending.
-3. **Android final APK** — Play Protect rejects `D5D3D70D…`; need allowlist/upload or a
+3. **Android final APK** вЂ” Play Protect rejects `D5D3D70DвЂ¦`; need allowlist/upload or a
    reproducible test environment policy. A1/A2 final-APK provenance is not established.
 4. **Windows W1 full app path / W5 rollback** on final package; integration runs pending.
 5. Kaspersky and real VPN were excluded by the owner.
@@ -80,13 +80,13 @@ local-source permission.
 
 ## Role artifacts
 
-- `ARCH-A-REVOCATION.md` — security rules and final PASS/FAIL for R1/R2; R3 residual list.
-- `ARCH-B-COMPAT-RECOVERY.md` — compatibility matrix and recovery scenarios.
-- `DESIGNER-ROUND2.md` — UX audit (P0 sequence burn, 3010, service failure, Android text).
-- `BUILD-ENGINEER-ROUND2.md` — exact MSI/MSP commands, ELF/runtime/encoding checks.
-- `REVIEWER-ROUND2.md` — independent checklist and verdict.
-- `JUDGE-ROUND2.md` — three-axis verdict frame/final.
-- `INTEGRATION-ROUND2.md` — VM/AVD runs, hashes, PASS/FAIL/BLOCKED.
+- `ARCH-A-REVOCATION.md` вЂ” security rules and final PASS/FAIL for R1/R2; R3 residual list.
+- `ARCH-B-COMPAT-RECOVERY.md` вЂ” compatibility matrix and recovery scenarios.
+- `DESIGNER-ROUND2.md` вЂ” UX audit (P0 sequence burn, 3010, service failure, Android text).
+- `BUILD-ENGINEER-ROUND2.md` вЂ” exact MSI/MSP commands, ELF/runtime/encoding checks.
+- `REVIEWER-ROUND2.md` вЂ” independent checklist and verdict.
+- `JUDGE-ROUND2.md` вЂ” three-axis verdict frame/final.
+- `INTEGRATION-ROUND2.md` вЂ” VM/AVD runs, hashes, PASS/FAIL/BLOCKED.
 
 ## Stop rule
 

@@ -1,0 +1,33 @@
+﻿{
+    "when":  "2026-12-07T18:55:09.2942932+03:00",
+    "exit":  1603,
+    "event":  "Global\\MIGA-Fail-aae8d402bfe647849f516621d4c8859f",
+    "before":  {
+                   "arp":  [
+                               {
+                                   "DisplayVersion":  "1.3.35",
+                                   "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+                               }
+                           ],
+                   "service":  {
+                                   "Status":  4
+                               },
+                   "config":  "5196360295E5324025371481254E6A87C150615F8F15D75AF6B9B033AD003748",
+                   "app":  "B67186FCB7B1121670A354F7D791B80F2D62B053D75CE4094D4CC8B50AB3DBEA"
+               },
+    "after":  {
+                  "arp":  [
+                              {
+                                  "DisplayVersion":  "1.3.35",
+                                  "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+                              }
+                          ],
+                  "service":  {
+                                  "Status":  4
+                              },
+                  "config":  "5196360295E5324025371481254E6A87C150615F8F15D75AF6B9B033AD003748",
+                  "app":  "B67186FCB7B1121670A354F7D791B80F2D62B053D75CE4094D4CC8B50AB3DBEA"
+              },
+    "log_exists":  true,
+    "log_size":  100582
+}
