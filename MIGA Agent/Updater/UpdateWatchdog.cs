@@ -48,6 +48,7 @@ namespace MIGA_Agent.Updater
 
             marker.InstallerExitCode = exitCode;
             marker.RebootRequired = exitCode == 3010;
+            marker.BootTimeUtc = DateTimeOffset.UtcNow.AddMilliseconds(-Environment.TickCount64);
             UpdateMarkerStore.TryWrite(options, marker, out _);
             if (marker.WasServiceRunning) TryStartService(options.ServiceName);
             if (exitCode is 0 or 3010)

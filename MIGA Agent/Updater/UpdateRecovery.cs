@@ -15,7 +15,7 @@ namespace MIGA_Agent.Updater
 
     /// <summary>
     /// Success is proven by the installed version and file hashes, never by an exit
-    /// code alone (ARCH-B-PRODUCT В§2.2). Runs right after the new GUI starts.
+    /// code alone (ARCH-B-PRODUCT Р’В§2.2). Runs right after the new GUI starts.
     /// </summary>
     public static class UpdateRecovery
     {
@@ -31,6 +31,13 @@ namespace MIGA_Agent.Updater
             }
 
             var installed = InstalledRelease.Read(options);
+            var currentBoot = DateTimeOffset.UtcNow.AddMilliseconds(-Environment.TickCount64);
+            if (marker.RebootRequired && marker.BootTimeUtc is { } boot &&
+                Math.Abs((currentBoot - boot).TotalMinutes) > 2)
+            {
+                marker.RebootRequired = false;
+                UpdateLog.Info("post-launch: reboot detected, clearing reboot-required marker flag");
+            }
             var appHash = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.ExecutableName));
             var serviceHash = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.ServiceExecutableName));
             var driverHash = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.DriverFileName));
@@ -53,7 +60,7 @@ namespace MIGA_Agent.Updater
                     // Re-evaluate after the reboot: the marker stays until the pending
                     // flag is clear, then the same checks can report success.
                     outcome = PostLaunchOutcome.RebootRequired;
-                    title = "РўСЂРµР±СѓРµС‚СЃСЏ РїРµСЂРµР·Р°РіСЂСѓР·РєР°";
+                    title = "Р СћРЎР‚Р ВµР В±РЎС“Р ВµРЎвЂљРЎРѓРЎРЏ Р С—Р ВµРЎР‚Р ВµР В·Р В°Р С–РЎР‚РЎС“Р В·Р С”Р В°";
                     message = UpdateTexts.RebootRequired;
                 }
                 else
@@ -61,27 +68,27 @@ namespace MIGA_Agent.Updater
                     if (marker.WasServiceRunning && !IsServiceRunning(options.ServiceName))
                     {
                         outcome = PostLaunchOutcome.Failed;
-                        title = "РћР±РЅРѕРІР»РµРЅРёРµ РЅРµ Р·Р°РІРµСЂС€РёР»РѕСЃСЊ";
+                        title = "Р С›Р В±Р Р…Р С•Р Р†Р В»Р ВµР Р…Р С‘Р Вµ Р Р…Р Вµ Р В·Р В°Р Р†Р ВµРЎР‚РЎв‚¬Р С‘Р В»Р С•РЎРѓРЎРЉ";
                         message = UpdateTexts.ServiceNotStarted;
                     }
                     else
                     {
                         outcome = PostLaunchOutcome.Success;
                         title = UpdateTexts.Success(marker.To ?? "");
-                        message = marker.WasTunnelActive ? UpdateTexts.TunnelWasOff : "РќР°СЃС‚СЂРѕР№РєРё Рё РјР°СЂС€СЂСѓС‚С‹ СЃРѕС…СЂР°РЅРµРЅС‹.";
+                        message = marker.WasTunnelActive ? UpdateTexts.TunnelWasOff : "Р СњР В°РЎРѓРЎвЂљРЎР‚Р С•Р в„–Р С”Р С‘ Р С‘ Р СР В°РЎР‚РЎв‚¬РЎР‚РЎС“РЎвЂљРЎвЂ№ РЎРѓР С•РЎвЂ¦РЎР‚Р В°Р Р…Р ВµР Р…РЎвЂ№.";
                     }
                 }
             }
             else if (versionMatches && !appMatches)
             {
                 outcome = PostLaunchOutcome.RebootRequired;
-                title = "РўСЂРµР±СѓРµС‚СЃСЏ РїРµСЂРµР·Р°РіСЂСѓР·РєР°";
+                title = "Р СћРЎР‚Р ВµР В±РЎС“Р ВµРЎвЂљРЎРѓРЎРЏ Р С—Р ВµРЎР‚Р ВµР В·Р В°Р С–РЎР‚РЎС“Р В·Р С”Р В°";
                 message = UpdateTexts.FilesMismatch;
             }
             else
             {
                 outcome = PostLaunchOutcome.Failed;
-                title = "РћР±РЅРѕРІР»РµРЅРёРµ РЅРµ Р·Р°РІРµСЂС€РёР»РѕСЃСЊ";
+                title = "Р С›Р В±Р Р…Р С•Р Р†Р В»Р ВµР Р…Р С‘Р Вµ Р Р…Р Вµ Р В·Р В°Р Р†Р ВµРЎР‚РЎв‚¬Р С‘Р В»Р С•РЎРѓРЎРЉ";
                 message = UpdateTexts.InstallFailed();
             }
 
