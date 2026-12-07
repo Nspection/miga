@@ -104,6 +104,7 @@ namespace MIGA_Agent.Updater
                     return false;
                 }
                 var ready = Path.Combine(Path.GetDirectoryName(plan.ScriptPath)!, "recovery.ready");
+                try { File.Delete(ready); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(4);
                 while (DateTime.UtcNow < deadline)
                 {
@@ -195,8 +196,6 @@ for ($i = 0; $i -lt $args.Count; $i++) {
     '--session' { $session = [int]$args[$i + 1]; $i++ }
   }
 }
-$ready = Join-Path (Split-Path $markerPath -Parent) 'recovery.ready'
-try { Set-Content -LiteralPath $ready -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction Stop } catch { }
 $logPath = Join-Path $env:ProgramData 'MIGA\updates\recovery.log'
 function Write-Log([string]$text) {
   try { Add-Content -LiteralPath $logPath -Value ((Get-Date).ToString('o') + ' ' + $text) -ErrorAction SilentlyContinue } catch { }
@@ -234,6 +233,8 @@ $selfHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.To
 if ($marker.recovery_sha256 -and $selfHash -ne ([string]$marker.recovery_sha256).ToLower()) {
   Write-Log 'recovery: script hash mismatch'; exit 5
 }
+$ready = Join-Path $PSScriptRoot 'recovery.ready'
+try { Set-Content -LiteralPath $ready -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction Stop } catch { exit 6 }
 Write-Log ('recovery: waiting installer pid=' + $installerPid)
 $code = -1
 try {
