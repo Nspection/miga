@@ -1,10 +1,13 @@
-# TESTER-ANDROID-PLAN — Stage 1, цикл от `9c2aa46` (round 1)
+# TESTER-ANDROID-PLAN — Stage 1, цикл от `595c5af` (round 4, root AVD)
 
-Дата: **2026-12-07 21:35 MSK**. Роль: Android tester. База цикла:
-`9c2aa467bfc9963955130b769cc6065e506e28fa`.
-Статус: **ROUND 1 / PLAN ONLY.** Нового APK, финального HTTPS-манифеста под него
-и signed `revoked:true` манифеста ещё нет; runtime не начинался. PASS не заявлен.
-План и результат предыдущего цикла сохранены отдельно:
+Дата: **2026-12-07 23:55 MSK**. Роль: Android tester. База цикла:
+`595c5af0083c569dfd28c971551c4cfd65a3a818`.
+Статус: **ROUND 4 / ROOT AVD RUN.** Exact APK `9EA16EB8…` (v27/1.3.21-qa,
+**v2**, Android Debug) установлен через HTTPS updater и штатный
+`PackageInstaller` на userdebug AVD с системным тестовым CA. A4-01…A4-06,
+A4-08, A4-10 — PASS. A4-07 — **PARTIAL/BLOCKED**: signed `revoked:true`
+принят и аннулирует cached install, но cancel→retry на новом коде требует
+target >27; отдельный signed v28 не предоставлен. План предыдущего цикла:
 [TESTER-ANDROID-PLAN-ROUND3.md](TESTER-ANDROID-PLAN-ROUND3.md).
 
 Работа только в `D:\miga-dev`; Android — только AVD (не физический телефон).
@@ -220,3 +223,86 @@ Play Protect, установка старого APK или «похожего» 
 
 **До появления этих входов runtime не запускается; PASS/BLOCKED не
 выдумывается.**
+
+---
+
+## 10. Round 2 preflight (2026-12-07 22:10 MSK) — BLOCKED
+
+Final APK `9EA16EB8…` v27/1.3.21-qa identity, manifest binding (served seq29
+`C970…`, lead seq28 `49E4…`; both bind the APK) and cert (`d35c82d7…`) —
+**PASS**. HTTPS path is **BLOCKED**: app «Проверить обновления» without local
+import returned «Нет подключения к интернету»; server received no GET; TCP
+reverse works; AVD system CA store (134 roots) lacks the stand test CA
+`MIGA Stage0 Offline Test CA`; app targetSdk 37 has no networkSecurityConfig
+and uses platform trust. Root/system CA install is not possible on the
+production AVD. PackageInstaller/Play Protect/confirm/cancel/data/version and
+the revoked:true Retry regression were not reached. `revoked:true` manifest is
+also unavailable.
+
+Evidence: `evidence/final-round4/android/manual-9ea16eb/` (`RESULT.md`,
+`result.json`, `02-https/`). Dependency: trusted TLS certificate/CA for AVD;
+signed revoked:true manifest; exact intended manifest sequence (28 vs 29).
+
+---
+
+## 11. Round 4 root-AVD run (2026-12-07 23:55 MSK) — PASS, A4-07 partial
+
+### 11.1. Что изменено в окружении
+
+Production AVD `MigaStage0Updater` (user, `adb root` denied) заменён на
+**userdebug** AVD `MigaStage0UpdaterRoot` (API 34, `google_apis/x86_64`,
+`ro.build.type=userdebug`, `ro.debuggable=1`, запуск с `-writable-system`).
+Тестовый CA `MIGA ACL Fix Test CA` (SHA-256
+`12E57AA787AA8829132EBC8D5F9D99393EE203638658E452E68F16AB188DC9DE`)
+установлен в system trust store как `68593eef.0`; Conscrypt APEX CA store
+`/apex/com.android.conscrypt/cacerts` также содержит CA. `adb root` +
+`adb remount`; TLS **не отключался**, Play Protect/verifier **не отключались**.
+Стенд: `https://localhost:18443/update/manifest.json`, `adb reverse
+tcp:18443 tcp:18444`, test root `Build/round4-test-site` (финальный
+`final-site` не менялся).
+
+### 11.2. Входы
+
+- APK: `release-android-round4/MIGA-1.3.21-qa.apk`, 19 293 432 B,
+  SHA-256 `9EA16EB8980100816C8ED2E215CE005776138A7D30FD4ADA22BEFA044A760766`.
+- `apksigner`: **v2=true, v3=false, v3.1=false**; `CN=Android Debug`;
+  cert SHA-256 `d35c82d7…`, совпадает с baseline 25. Это **v2**, не v3-only.
+- Signed test manifest seq100/1002 (Android block = exact APK) и signed
+  `revoked:true` seq1001 (без platform block). Final-site seq41 —
+  **windows-only**, для Android-пакета не использовался.
+
+### 11.3. Результаты
+
+| ID | Итог | Первичка |
+|---|---|---|
+| A4-01 | **PASS** | SHA/размер/versionCode 27/Name 1.3.21-qa/package/cert/v2; manifest binding |
+| A4-02 | **PASS** | без local import: HTTPS GET 200, UI «Доступна версия 1.3.21-qa» |
+| A4-03 | **PASS** | appops deny → «Открыть настройки» → allow; системный `com.google.android.packageinstaller` |
+| A4-04 | **PASS** | `Update` → versionCode 27/1.3.21; installed `base.apk` SHA = `9EA16EB8…`; `firstInstallTime` 20:16:32 сохранён; тема «Тёмная» цела |
+| A4-05 | **PASS** | `Cancel` → versionCode 25/1.3.19; тема «Тёмная»; сообщение об отмене |
+| A4-06 | **PASS** | verifier `null` (default enabled), `verifier_verify_adb_installs=0`; reject не было; установка разрешена |
+| A4-07 | **PARTIAL / BLOCKED** | signed seq1001 принят на v27: `signed pause recorded seq=1001; cached install invalidated`; повторный check — paused, PackageInstaller не открылся. Cancel→Retry с **target >27** не выполнен: нет signed v28/test target |
+| A4-08 | **PASS** | pause пережил force-stop/restart; UI «Обновления приостановлены подписанным манифестом» |
+| A4-09 | **NOT RUN** | stale permission после success не проверялся (success достигнут, но отдельный сценарий не выполнен) |
+| A4-10 | **PASS** | `pm path` + SHA установленного `base.apk` = `9EA16EB8…` |
+
+### 11.4. Точная зависимость A4-07
+
+Для cancel→signed revoked→Retry на **новом коде** нужен подписанный target
+APK с `versionCode > 27` (v28/test) и манифест под него. Без target приложение
+v27 не создаёт cached artifact, который можно отменить и затем Retry;
+подмена на revoked seq1001 проверена отдельно и **не передаёт** cached install.
+Если достаточно доказать pause/invalidation без cancel→retry, A4-07 можно
+зачесть частично; для полного PASS нужен v28/test target.
+
+### 11.5. Evidence
+
+`pult-artifacts/update-implementation/evidence/final-round4/android/manual-9ea16eb/root-avd/`
+
+- `00-inputs/` — APK SHA/badging/apksigner (v2), test manifests.
+- `03-https/` — available UI, screenshot.
+- `04-cancel/` — cancel XML/PNG, package 25.
+- `05-confirm/` — system dialog, installed 27, installed SHA, UI version/theme.
+- `06-revoked/` — signed seq1001, pause UI, invalidation log, pause after restart.
+- `06-playprotect/` — verifier settings.
+- `90-result/RESULT.md`, `result.json`, `SHA256SUMS.txt`.

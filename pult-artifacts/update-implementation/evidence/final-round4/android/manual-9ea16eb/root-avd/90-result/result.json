@@ -1,0 +1,88 @@
+{
+  "cycle_base": "595c5af0083c569dfd28c971551c4cfd65a3a818",
+  "date": "2026-12-07T23:55:00+03:00",
+  "role": "tester-android",
+  "verdict": "PASS_WITH_A4_07_PARTIAL_BLOCKED",
+  "apk": {
+    "path": "pult-artifacts/update-implementation/release-android-round4/MIGA-1.3.21-qa.apk",
+    "size": 19293432,
+    "sha256": "9ea16eb8980100816c8ed2e215ce005776138a7d30fd4ada22befa044a760766",
+    "package": "org.miga.android",
+    "version_code": 27,
+    "version_name": "1.3.21-qa",
+    "signature_scheme": "v2",
+    "v2": true,
+    "v3": false,
+    "v31": false,
+    "certificate_sha256": "d35c82d75ece6f1e69d035934c5603a18d8a78a4a01ef69968005f34aeea1e04",
+    "certificate_dn": "CN=Android Debug, O=Android, C=US",
+    "debuggable": false
+  },
+  "baseline": {
+    "version_code": 25,
+    "version_name": "1.3.19-qa",
+    "sha256": "d95a9fdf76e2cfd07e047e1db0eff2e88e628ee111a7c0169a2e59d907b40720"
+  },
+  "environment": {
+    "avd": "MigaStage0UpdaterRoot",
+    "api": 34,
+    "image": "system-images;android-34;google_apis;x86_64",
+    "build_type": "userdebug",
+    "root": true,
+    "writable_system": true,
+    "test_ca_subject": "CN=MIGA ACL Fix Test CA",
+    "test_ca_sha256": "12e57aa787aa8829132ebc8d5f9d99393ee203638658e452e68f16ab188dc9de",
+    "test_ca_system_file": "/system/etc/security/cacerts/68593eef.0",
+    "tls_disabled": false,
+    "play_protect_disabled": false,
+    "package_verifier_enable": null,
+    "verifier_verify_adb_installs": 0
+  },
+  "https": {
+    "manifest_url": "https://localhost:18443/update/manifest.json",
+    "test_stand": "https://localhost:18444/update (adb reverse 18443->18444)",
+    "local_import": false,
+    "manifest_sequence_used": 1002,
+    "manifest_sha256": "fec1147de4852015571319ee9b889375dfa87c967d46b92ac0b6ed366c9da9e5",
+    "revoked_manifest_sequence": 1001,
+    "revoked_manifest_sha256": "cbdd752aebb091aef80ff1c17abd759e3bfe0f4fa3710fbacbf0ab01db916e35",
+    "final_site_seq41": "windows-only; not used for Android"
+  },
+  "checks": {
+    "A4-01": "PASS",
+    "A4-02": "PASS",
+    "A4-03": "PASS",
+    "A4-04": "PASS",
+    "A4-05": "PASS",
+    "A4-06": "PASS",
+    "A4-07": "PARTIAL_BLOCKED",
+    "A4-08": "PASS",
+    "A4-09": "NOT_RUN",
+    "A4-10": "PASS"
+  },
+  "installed": {
+    "version_code": 27,
+    "version_name": "1.3.21-qa",
+    "base_apk_sha256": "9ea16eb8980100816c8ed2e215ce005776138a7d30fd4ada22befa044a760766",
+    "first_install_time": "2026-12-07 20:16:32",
+    "last_update_time": "2026-12-07 20:46:54",
+    "theme": "dark",
+    "data_preserved": true
+  },
+  "cancel": {
+    "version_after": "25 / 1.3.19-qa",
+    "theme_after": "dark",
+    "package_installer": "com.google.android.packageinstaller",
+    "result": "PASS"
+  },
+  "revoked": {
+    "accepted_by": "27 / 1.3.21-qa",
+    "pause_sequence": 1001,
+    "log": "signed pause recorded seq=1001; cached install invalidated",
+    "package_installer_opened": false,
+    "pause_after_restart": true,
+    "cancel_retry_on_new_code": "BLOCKED_NO_TARGET_ABOVE_27"
+  },
+  "blocked_dependency": "signed target APK v28/test (>27) plus its signed manifest for cancel->retry on new code",
+  "evidence_root": "pult-artifacts/update-implementation/evidence/final-round4/android/manual-9ea16eb/root-avd"
+}

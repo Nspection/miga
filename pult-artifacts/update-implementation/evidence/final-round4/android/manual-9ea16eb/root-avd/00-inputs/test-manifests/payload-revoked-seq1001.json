@@ -1,0 +1,19 @@
+{
+    "schema":  1,
+    "purpose":  "miga-update-manifest-v1",
+    "product":  "miga",
+    "channel":  "qa",
+    "key_id":  "miga-upd-2026a",
+    "sequence":  1001,
+    "generated_at":  "2026-12-07T20:02:15Z",
+    "not_before":  "2026-12-07T19:57:15Z",
+    "not_after":  "2027-01-06T20:02:15Z",
+    "revoked":  true,
+    "revoked_releases":  [
+
+                         ],
+    "revoked_keys":  [
+
+                     ],
+    "revocation_sequence":  1
+}
