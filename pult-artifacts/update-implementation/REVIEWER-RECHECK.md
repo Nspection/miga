@@ -1,106 +1,116 @@
-# REVIEWER-RECHECK — повторное ревью исправлений (`update-mechanism-stage1`)
+# REVIEWER-RECHECK — финальное ревью Stage 1 (`update-mechanism-stage1`)
 
-Дата: 2026-12-07, ~14:30 MSK (финальная версия после P0-исправлений). Роль: независимый
-ревьюер. Проверял **текущее рабочее дерево** (не закоммичено); код/MSI/APK не менял; писал только
-в `pult-artifacts/update-implementation/`. Установка на хост не выполнялась.
+Дата: 2026-12-07, ~15:00 MSK. Роль: независимый ревьюер. Проверял текущее рабочее дерево и
+приложенные VM-логи; **код/MSI/APK не менял**, писал только в `pult-artifacts/update-implementation/`.
+На хосте не устанавливал; VM-прогоны — по приложенным логам.
 
-## 0. Что перепроверено запуском (не по отчётам)
+## 0. Проверено запуском/чтением
 
 | Проверка | Результат |
 |---|---|
-| Пины: `UpdateOptions.cs:95,103` vs `UpdateTrust.kt:24,29` | `c2f6bad3…` / `251c8989…` — **совпадают** |
-| `tools/update-manifest/check-trust.ps1` | **PASS** (pins match; `git grep` по tracked-файлам не находит `private_key_pkcs8`; `Build/update-dev-keys` нет) |
-| `D:\miga-update-keys\stage1-final.key.json` | `spki_sha256 = c2f6bad3…` — приватный ключ соответствует вшитому пину, лежит **вне repo** |
-| `miga-update verify` финального манифеста (`final-site/manifest.json`, sha256 `261e7f73…`, seq 10) с `stage1-final.keyring.json`, `--allowed-host localhost` | **OK windows/msi** и **OK android/apk** (воспроизвёл сам) |
-| Payload финального манифеста | `app_sha256=96ef4052…`, `service_sha256=04d17f56…`, `windivert_sha256=8da08533…` — **не нули**; MSI `6f9dcec6…` (79 284 599 B), APK `4ff52af5…` (19 260 664 B) |
-| Сверка хэшей с реальными файлами сборки | `MIGA.exe` = `96ef4052…` (21 709 084 B, `Build/.work/449b…/payload/Client/MIGA.exe`); `WinDivert64.sys` = `8da08533…` (94 144 B, `…/windivert/WinDivert64.sys`); `miga_client.exe` = `04d17f56…` (1 091 072 B) — **все три совпали** |
-| MSI (`final-site/MIGA-1.3.36-x64.msi`, COM) | `ProductVersion=1.3.36`, `UpgradeCode={2654C1FC…}`; CA `UpdateSignal` type 1 seq **1397**, `UpdateWaitForGui` type 1 seq **1398**, `UpdateRelaunch` type **65** seq **6601**; `InstallValidate=1400`, `InstallFinalize=6600` |
-| APK `final-site/MIGA-1.3.19-qa.apk` | `versionCode 25`, `1.3.19-qa`, `minSdk 29`, подписант `d35c82d7…`, **v2** (v3 нет), SHA-256 `4ff52af5…` |
-| tools-тесты | **46/46 PASS** (пересобрал и прогнал) |
-| Windows GUI | `Build/MIGA Agent/bin/Debug/net10.0-windows/MIGA.dll` 14:21:03 содержит `UpdateWindow`/`CloseForUpdate` — собран **после** смены пинов (14:20:27) |
-| `Build/updater-tests-output.txt` | `Updater core: 20 cases passed` (лог 14:00; см. F-33 о свежести) |
-| Android unit-тесты | XML-отчёты `TEST-org.miga.android.update.*.xml` — **13:42:06**, а пины/золотой конверт изменены **14:20:27/14:20:37**; прогон после смены ключей не подтверждён (F-33) |
-| `git status` | `VerifyPackage.ps1` не изменён |
+| Пины `UpdateOptions.cs:95,103` / `UpdateTrust.kt:24,29` | `c2f6bad3…`/`251c8989…`; `check-trust.ps1` PASS |
+| `D:\miga-update-keys\stage1-final{,-b}.key.json` | SPKI = `c2f6bad3…`/`251c8989…` — соответствуют пинам, вне repo |
+| `miga-update verify` манифеста `final-site/update/manifest.json` (sha256 `d1904f1e…`, seq 11) | **OK windows/msi + OK android/apk** (воспроизвёл с `stage1-final.keyring.json`) |
+| Payload seq 11 | app `96ef4052…`, service `9c9ede0c…`, driver `8da08533…`; MSI `6f9dcec6…`, APK `4ff52af5…` |
+| `final-site/update/https-smoke.txt` (14:54) | `GET https://localhost:18443/update/manifest.json → 200`, скачанный sha256 = файл = `d1904f1e…` |
+| `HandshakeTimeout` | `UpdateOptions.cs:47` = **120 с** (было 30) |
+| `UpdateInstaller.StopTunnel` | `try/catch` — при сбое `RestoreTunnel(previous)` и `throw` (`:40-56`) |
+| **VM run 1** `evidence/stage1-ca-final.txt`, `stage1-ca-msi.log` | `3010`; ARP 1.3.36; `MigaClient RUNNING`; MIGA pid 7468 session 1; хэши app `96EF4052…`, service `9C9EDE0C…`, driver `8DA08533…`; config `5196…`; `UpdateSignal` 14:42:01 (старт msiexec 14:41:35 → **26 с**), `UpdateWaitForGui` 14:42:25 («GUI already exited» — харнесс с `MIGA_WAIT_START=0`), `UpdateRelaunch` 14:44:12 → pid 7468, return 3010 |
+| **VM run 2** `evidence/stage1-ca2-final.txt`, `stage1-ca2-msi.log`, `stage1-ca2-result.json` | `MigaClient` **STOPPED до MSI** (stop-first), `WinDivert` service не найден (1060); `start_filetime=134411178899199372` (реальный); `UpdateSignal` 14:51:34.9 → `WaitForGui` 14:51:35.4 **«waiting for the old GUI to exit»** → «old GUI exited» 14:51:45.6 (**≈10 с**, харнесс спал 8 с); `UpdateRelaunch` 14:51:45.6 → MIGA **pid 5720 session 1**; **MSI exit 0** 14:51:46.6 |
+| MSI CA table (COM) | `UpdateSignal` type 1 seq 1397, `WaitForGui` type 1 seq 1398, `Relaunch` type 65 seq 6601; `InstallValidate=1400`, `InstallFinalize=6600` |
+| APK | `versionCode 25`, `1.3.19-qa`, cert `d35c82d7…`, **v2** |
+| Publisher guard | `publish.ps1:58-61` — отказ при нулевых/невалидных app/service/windivert SHA-256 |
+| Windows GUI / updater tests | Debug `MIGA.dll` 14:21:03 содержит `UpdateWindow`/`CloseForUpdate`; `updater-tests-output.txt` — 20 cases |
+| Android tests | `evidence/android-tests-20261207/` — **31 suite, 260 тестов, 0 падений, 61 update**; XML 14:24:50 (после пинов 14:20:27 и golden 14:20:37); `UpdateGoldenEnvelopeTest` 3/3, `UpdateVerifierTest` 31/31 |
 
 ## 1. Статус по ID
 
-| ID | Статус | Доказательство |
+| ID | Статус | Комментарий |
 |---|---|---|
-| **F-01** | **FIXED** | `c2f6bad3…`/`251c8989…` в обоих клиентах; `check-trust` PASS; CLI-verify финального манифеста обоими контекстами OK. |
-| **F-02** | **FIXED (пайплайн)** | Combined-манифест seq 10, windows+android, `min_supported_code=23`, единый `/update/qa/manifest.json`; CLI-verify OK. Остаточные F-29/F-30 — про релизность артефакта, не про формат. |
-| **F-03** | **FIXED** | `Build/update-dev-keys` нет; `git grep` не находит приватных ключей в tracked-файлах; ключи в `D:\miga-update-keys` вне repo. |
-| **F-04** | **FIXED** | Windows: `Record` только в `VerifyDownloadedPackage` после hash+MSI identity (`UpdateCoordinator.cs:104-114`); Android: `stateStore.write` после hash/`ApkIdentityCheck` — сеть (`UpdateCoordinator.kt:198-205`), локальный APK (`:317-325`). Повтор после `UPD_HASH` разблокирован. Остаток P2: sequence списывается после скачивания, до установки — сбой `StopTunnel/Launch` после перезапуска не повторить. |
-| **F-05** | **PARTIAL** | Windows исправлен (`UpdateCoordinator.cs:73-79` → `UpToDate`). **Android:** `UpdateVerifier.kt:152` бросает `DOWNGRADE`, `UpdateSection.kt:76` показывает его как ошибку «Файл не подходит…»; «Обновлений нет» — только для `PLATFORM` (`:208`). |
-| **F-06** | **OPEN (P1)** | `UpdateVerifier.kt:134` — только `revoked_keys` текущего payload; `revocation_sequence` не используется; `UpdateStateStore.kt:40-61` не хранит revoked-список. Windows: `UpdateVerifier.cs:95-98` — только `>0`; `UpdateStateStore.cs` список не хранит. Отзыв ключа не переживает перезапуск. |
-| **F-07** | **OPEN (P1)** | `UpdateStateStore.cs:280-301`, `UpdateCoordinator.cs:154-…` — только `AddAccessRule`; нет `SetOwner`/`RemoveAccessRule`/проверки owner; MSI не удерживается handle (`UpdateDownload.cs` закрывает файл; `InstalledRelease.cs:97` открывает с `FileShare.ReadWrite|Delete`; `UpdateInstaller.cs` передаёт путь без handle). |
-| **F-08** | **OPEN (P1)** | `UpdateStateStore.cs:63,266-275` бросает `UPD_IO` из конструктора; `App.xaml.cs:126` создаёт `UpdateCoordinator` в DI — при недоступном `%ProgramData%` MIGA не стартует. |
-| **F-09** | **OPEN (P1)** | `UpdateWindow.xaml.cs:236-255` — catch вокруг `Backup+StopTunnel` вызывает `FinishInstallFailure` и `return` без `RestoreTunnel(previous)`; `UpdateInstaller.cs:40-46,82-85` останавливает службу до драйвера и бросает по таймауту. |
-| **F-10** | **PARTIAL** | Размещение CA в реальном MSI подтверждено (1397/1398/6601, type 1/1/65). **Но** `VerifyPackage.ps1` не расширен (новые CA не проверяются), CA runtime в VM не прогнан, `HandshakeTimeout=30s` (`UpdateOptions.cs:47`) на 81 МБ не измерен. |
-| **F-11** | **OPEN (P1)** | Артефакты в манифесте — `https://localhost:18443/...`; `UpdateHttp.Validate`/Android `requireUpdateUrl` разрешают только `45.90.16.221:443`; seam для стенда нет. CLI-verify — не клиент; сетевой путь клиентов не проверен. |
-| **F-12** | **OPEN (P2)** | `UpdateCoordinator.kt:105` — `marker.clear()` на `Succeeded`; `:402-404` — `STAGE_COMMITTED` без смены версии не разрешается. |
-| **F-13** | **FIXED** | GUI Debug 14:21:03 (после пинов) содержит `UpdateWindow`/`CloseForUpdate`; лог 20 updater-кейсов есть (с оговоркой F-33). |
-| **F-28** | **FIXED (артефакт)** | Финальный payload содержит реальные `96ef4052…`/`04d17f56…`/`8da08533…`, сверенные с файлами сборки; `publish.ps1:12-14,55-57` принимает эти значения. Остаток — F-34 (нет guard от нулей). |
-| **F-31** | **FIXED** | Приватные ключи в `D:\miga-update-keys`; SPKI приватного ключа = `c2f6bad3…` (вшитый пин); в handoff не входят. |
-| **F-30** | **OPEN (P2)** | `Build/update-msi/MIGA-1.3.36-x64.msi` = `05eec247…`, финальный `final-site/…` = `6f9dcec6…` (оба 79 284 599 B); отчёт `DEVELOPER-WINDOWS.md:253` ссылается на `05eec247…`. Манифест описывает `6f9dcec6…` — provenance нужно свести к одному файлу. |
-| **F-29** | **OPEN (P1, release)** | Финальный MSI `6f9dcec6…` — тот же, что собран с upstream-сервером 1.3.0 и рантаймом 10.0.13 (`DEVELOPER-WINDOWS.md:233-242`); не релизный 1.3.36. Для структурной проверки CA допустим, для W1/приёмки — нет. |
-| **F-32** | **P3 (уточнён)** | `check-trust.ps1:9-15` теперь `git grep` только по tracked-файлам: приватный ключ в untracked `pult-artifacts`/`Build` не поймает (ключи по политике вне repo — ок, но проверка уже́, чем кажется). |
+| **F-01** | **FIXED** | Единые пины; verify обоих контекстов; `check-trust` PASS. |
+| **F-02** | **FIXED** | Combined-манифест seq 11, единый `/update/qa/manifest.json`, HTTPS 200 + байтовое совпадение. |
+| **F-03** | **FIXED** | Ключи вне repo; tracked-файлы без приватных ключей. |
+| **F-04** | **FIXED** | Sequence после hash/identity; повтор после `UPD_HASH` разблокирован. Остаток P2: sequence списывается до установки. |
+| **F-05** | **PARTIAL** | Windows → `UpToDate`; **Android** `DOWNGRADE` → «Файл не подходит…» (`UpdateVerifier.kt:152`, `UpdateSection.kt:76`). |
+| **F-06** | **OPEN (P1)** | Revoked-ключи не персистятся; Android не проверяет `revocation_sequence`. |
+| **F-07** | **OPEN (P1)** | ACL только добавляется, owner не проверяется; MSI не удерживается handle. |
+| **F-08** | **OPEN (P1)** | `UpdateStateStore.cs:266-275` бросает `UPD_IO` из конструктора; `App.xaml.cs:126` — DI. |
+| **F-09** | **FIXED** | `UpdateInstaller.StopTunnel:43-55` — `catch { RestoreTunnel(previous); throw; }`; в run 2 служба после харнесса STOPPED — это ожидаемо (нет маркера/приложения, которое её поднимет), а не дефект. Остаток P2: в `UpdateWindow.InstallAsync` нет внешнего `try/finally` вокруг `Launch` — исключение вне внутренних catch оставит службу остановленной. |
+| **F-10** | **FIXED** | `HandshakeTimeout=120` (`UpdateOptions.cs:47`); run 1 дал 26 с до `UpdateSignal` (при 30 с был бы провал); run 2 — `UpdateSignal` ~0,5 с. Остаток P2: `VerifyPackage.ps1` не расширен, `UpdateSignal` в run 1 занял ~24 с — причину стоит зафиксировать. |
+| **F-11** | **OPEN (P1)** | Артефакты — `localhost:18443`; клиенты разрешают только `45.90.16.221:443`; seam нет. |
+| **F-12** | **OPEN (P2)** | `marker.clear()` на успехе; `STAGE_COMMITTED` без смены версии не разрешается. |
+| **F-13** | **FIXED** | GUI собран после пинов; 20 updater-кейсов. |
+| **F-28** | **FIXED** | Seq 11 service `9c9ede0c…` = установленный; app/driver совпадают; verify OK. |
+| **F-29** | **OPEN (P1, release)** | MSI `6f9dcec6…` — upstream-сервер 1.3.0 + рантайм 10.0.13 (`DEVELOPER-WINDOWS.md:233-242`), не релизный 1.3.36. |
+| **F-30** | **OPEN (P2)** | `Build/update-msi` `05eec247…` vs финальный `6f9dcec6…`; отчёт ссылается на `05eec247…`. |
+| **F-31** | **FIXED** | Ключи в `D:\miga-update-keys`, SPKI = пины. |
+| **F-32** | **P3** | `check-trust` — только tracked-файлы (`git grep`). |
+| **F-33** | **FIXED** | `evidence/android-tests-20261207/` — 31 suite/260 тестов/0 падений/61 update, XML 14:24:50 (после смены пинов и golden); `UpdateGoldenEnvelopeTest` 3/3 PASS. |
+| **F-34** | **FIXED** | `publish.ps1:58-61` — guard. |
+| **F-36** | **FIXED** | `https-smoke.txt` теперь `https://localhost:18443/update/manifest.json → 200`, sha256 = `d1904f1e…` (совпадает с файлом). |
+| **F-35** | **OPEN (P2)** | Service-хэш seq 10 (`04d17f56…`) был неверным, правильный получен измерением на VM; publisher не сверяет хэши с содержимым MSI. |
 
-## 2. Новые находки финального прогона
+## 2. W1/W2/W5 — что теперь доказано
 
-### F-33. P1 (доказательность). Android-тесты не перезапускались после смены ключей/золотого конверта
-**Где.** `UpdateTrust.kt` — 14:20:27, `app/src/test/resources/update-stage1-envelope.json` —
-14:20:37, а XML-отчёты `Build/.work/update-stage1/app/test-results/testDebugUnitTest/TEST-org.miga.android.update.*.xml` — **13:42:05–06** (до смены).
-**Почему плохо.** Заявление «Android 260/260» относится к старому keypair; `UpdateGoldenEnvelopeTest`
-и проверки пинов на новом конверте не прогонялись. Новый APK собран (14:25) только компиляцией; риск,
-что golden-конверт не соответствует новым пинам, не закрыт. Windows-лог 20 кейсов (14:00) тоже старше
-смены пинов, но updater-тесты используют тестовый keyring и от вшитых пинов не зависят — для них это
-допустимо.
-**Что сделать.** Прогнать `:app:testDebugUnitTest` после 14:20:37, приложить XML с датой; при
-необходимости пересобрать golden-конверт новым ключом и проверить `verify` на устройстве/в JVM.
+**W2 (CA wait) — PASS STRUCT-ONLY.** Run 2: `UpdateSignal` 14:51:34.9, `UpdateWaitForGui`
+14:51:35.4 → «waiting for the old GUI to exit» → «old GUI exited» 14:51:45.6 (**≈9-10 с**; харнесс
+спал 8 с), `UpdateRelaunch` 14:51:45.6 → MIGA pid 5720 session 1, MSI exit 0. Реальный
+`MIGA_WAIT_START=134411178899199372` — проверка PID+времени прошла (иначе был бы 1603). Wait-путь
+**выполнен** (не «already exited»), это закрывает прежнюю дыру; **но** «GUI» — процесс харнесса, а
+не `MIGA.exe`; закрытие реального приложения по handshake (`CloseForUpdate`) по-прежнему не проверено.
 
-### F-34. P2. Publisher не падает на нулевых post-install хэшах — F-28 может вернуться молча
-**Где.** `tools/update-publish/publish.ps1:12-14,55-57` — параметры опциональны, проверки
-`^0{64}$`/`-notmatch` нет; `Payload.cs:243-246` проверяет только формат hex, не «ненулевость».
-**Почему плохо.** Публикация без `-AppSha256`/`-ServiceSha256`/`-WindivertSha256` снова даст нули;
-клиент это примет, а `UpdateRecovery` после успешной установки покажет «файлы не совпадают».
-**Что сделать.** Требовать три параметра для windows-пакета и падать при `000…0`; тест пайплайна.
+**W1/3010.** Run 1 (1.3.35→1.3.36, служба RUNNING, харнесс `/qn` без stop-first): **3010**, ARP
+1.3.36, служба RUNNING, хэши/конфиг совпали — это подтверждает причину 3010 (занятая служба/драйвер)
+и корректную обработку `3010` как успеха+reboot. Run 2 (repair 1.3.36 поверх 1.3.36, служба STOPPED
+до MSI): **0** — stop-first подтверждён. **Однако** апгрейд 1.3.35→1.3.36 с stop-first (полный W1)
+всё ещё не выполнен: run 2 — repair той же версии.
 
-## 3. Остаточные P2/P3 (без изменений)
+**W5 (rollback) — не выполнялся.** Остаётся Stage 0 REUSE; в этой сессии отката нет.
 
-F-14 (`ReleaseVersion` не пишется MSI), F-15 (`HomeShowApply`), F-16 (error-диалог `UpdateRelaunch`
-после успеха), F-17 (ошибки маркера), F-18 (нет `Date`-сверки), F-19 (BAL), F-20 (баннер
-перезагрузки один раз), F-21 (`tunnel_active` = служба), F-22 (нет restore из backup), F-23–F-27,
-F-32 — см. `REVIEWER.md`; в этой итерации не менялись.
+**Оговорки к evidence:** в run 2 `MigaClient` после завершения **STOPPED** (ожидаемо для харнесса без
+маркера/приложения); в списке процессов остались **две** MIGA (7468 от run 1 и 5720 от run 2),
+msiexec 6476 в session 0. Для реального потока это артефакт харнесса, но показывает, что
+`UpdateRelaunch` не проверяет уже запущенный экземпляр — в реальном сценарии старый GUI обязан
+выйти по handshake.
 
-## 4. Что нельзя проверить (BLOCKED)
+## 3. Остаточные находки
 
-1. **CA runtime в VM:** `Test-UpdateCA.ps1` требует disposable VM; результата нет. W1–W10 на
-   реальном MSI, `3010/1602/1618` с новым CA — не проверены.
-2. **Время `UpdateSignal` на 81 МБ / 30 с** — не измерено.
-3. **Android runtime:** системный диалог, возврат из «неизвестных источников», смерть процесса,
-   VPN, установка 24→25 — нет устройства/AVD; сетевой путь — F-11.
-4. **Мой прогон `InvitationTests.exe`** снова обрывается на `ConfigMigrationTests`
-   (`File.Replace`, ACL среды) — 20 updater-кейсов принимаю только по логу
-   `Build/updater-tests-output.txt`, не как свой прогон.
-5. **MSP:** `.wixpdb` 1.3.35 отсутствует — BLOCKED (подтверждаю).
-6. **Kaspersky/реальный VPN-трафик** — BLOCKED по лицензии/VM (подтверждаю).
+- **F-35 (P2).** Хэши app/service/driver должны вычисляться из MSI/установленного образа; seq 10
+  содержал `04d17f56…` вместо `9c9ede0c…`, ошибка поймана только VM. Добавить в publisher проверку
+  «hash из MSI» (File table/stream) и запрет значений из произвольного `Build/*`.
+- **F-37 (P3).** В `stage1-ca-final.txt` только config-hash «после»; сравнение «до/после» не
+  приложено.
+- **F-38 (P3).** `stage1-ca2-final.txt` не содержит ARP/хэшей/конфига (только службу и процессы);
+  для run 2 доказательство успеха — лог MSI (`MainEngineThread returning 0`) и `stage1-ca2-result.json`
+  (ARP 1.3.36), но хэши после run 2 не зафиксированы.
+
+## 4. BLOCKED (не PASS)
+
+1. **W1 в полном смысле:** апгрейд 1.3.35→1.3.36 через реальное приложение (handshake → закрытие
+   `MIGA.exe` → CA wait → возврат) с stop-first; run 2 — repair, а не апгрейд.
+2. **W5 (rollback)** на финальном MSI — не выполнялся.
+3. **Релизный MSI** (F-29) — текущий STRUCT-ONLY.
+4. **Android runtime:** системный диалог, возврат из настроек, смерть процесса, VPN, 24→25 —
+   нет устройства/AVD; сетевой путь — F-11.
+5. **MSP:** `.wixpdb` 1.3.35 отсутствует — BLOCKED.
+6. **Kaspersky/реальный VPN-трафик** — BLOCKED.
+7. Мой прогон `InvitationTests.exe` обрывается на `ConfigMigrationTests` (ACL среды) — 20
+   updater-кейсов принимаю по логу, не как свой прогон.
 
 ## 5. Финальный вердикт
 
-**P0 нет.** Все четыре исходных P0 закрыты: F-01 (единые пины, проверено CLI для обоих
-контекстов), F-02 (combined-манифест seq 10, единый URL, реальные хэши), F-03/F-31 (ключи вне
-repo, SPKI совпадает), F-04 (sequence после hash/identity). F-28 закрыт по артефакту: хэши
-`96ef4052…`/`04d17f56…`/`8da08533…` сверены с файлами сборки, не нули.
+**P0 нет.** Закрыты F-01–F-04, F-09, F-10 (120 с), F-13, F-28, F-31, F-33, F-34, F-36; F-02/H2
+подтверждены. VM-прогоны закрывают ключевую неопределённость Stage 0: stop-first даёт `0`, `3010`
+объяснён занятой службой; CA реально ждёт процесс с проверкой времени и перезапускает GUI в
+session 1.
 
-- **Stage 1 (прототип, без публикации/раздачи): go with conditions.** Условия — закрыть
-  F-05 Android, F-06, F-07, F-08, F-09, F-11 (или письменно принять F-07/F-11 для прототипа) и
-  получить свежий Android-прогон (F-33).
-- **Публичный релиз/раздача: no-go.** Блокеры: F-29 (MSI не релизный 1.3.36), F-06 (отзыв
-  ключей), F-07 (ACL/TOCTOU в привилегированном пути), F-09 (потеря туннеля при сбое),
-  F-10 (CA runtime + `VerifyPackage`), F-11 (сетевой путь не проверяем на стенде), а также
-  невыполненные VM-сценарии W1–W10 и MSP.
+- **Stage 1 (STRUCT-ONLY, без раздачи): go with conditions.** Осталось: F-05 Android; F-06; F-08;
+  F-11 (seam/стенд); F-07 или письменное принятие риска; F-35 (хэши из MSI); внешний `try/finally`
+  вокруг `Launch` (F-09 residual). F-33/F-36 закрыты — XML 31/260/61 и HTTPS 18443 приложены.
+- **Публичный релиз/раздача: no-go.** Блокеры: F-29 (не релизный MSI), F-06 (отзыв ключей),
+  F-07 (ACL/TOCTOU), F-11 (сетевой путь не проверяем), W1 в полном смысле и W5, Android runtime,
+  MSP.
 
-**Точные блокеры для снятия no-go:** (1) релизный MSI 1.3.36 (сервер 1.3.36 + рантайм 10.0.14);
-(2) CA runtime + W1/W5/W9 в VM с логами; (3) F-06 persistence; (4) F-07 owner/DACL+handle;
-(5) F-09 restore в `finally`; (6) F-05 Android + F-11 seam/стендовая проверка; (7) свежий
-Android-прогон после смены ключей; (8) MSP `.wixpdb` или явный отказ от MSP.
+**Точные блокеры снятия no-go:** релизный MSI (сервер 1.3.36 + рантайм 10.0.14); W1 (апгрейд через
+реальное приложение) и W5 в VM с логами; F-06; F-07; F-11; Android runtime 24→25; MSP `.wixpdb` или
+явный отказ.

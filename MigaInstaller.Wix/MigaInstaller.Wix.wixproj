@@ -1,4 +1,4 @@
-<Project Sdk="WixToolset.Sdk/7.0.0">
+﻿<Project Sdk="WixToolset.Sdk/7.0.0">
   <PropertyGroup>
     <OutputType>Package</OutputType>
     <DebugType>none</DebugType>
@@ -44,3 +44,5 @@
     <Error Condition="!Exists('$(PayloadDir)\Runtime\host\fxr\$(DotNetRuntimeVersion)\hostfxr.dll') Or !Exists('$(PayloadDir)\Runtime\shared\Microsoft.NETCore.App\$(DotNetRuntimeVersion)\coreclr.dll') Or !Exists('$(PayloadDir)\Runtime\shared\Microsoft.WindowsDesktop.App\$(DotNetRuntimeVersion)\PresentationFramework.dll')" Text="Private Core/Desktop runtime missing. Run build.ps1." />
   </Target>
 </Project>
+
+
