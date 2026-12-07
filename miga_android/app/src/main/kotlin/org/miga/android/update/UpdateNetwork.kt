@@ -13,7 +13,7 @@ import java.security.MessageDigest
 
 /**
  * HTTPS-only transport for the manifest and the artifact: host allowlist, no redirects,
- * bounded responses and timeouts (ARCH-A-SECURITY.md §6.1). TLS chain and host name are
+ * bounded responses and timeouts (ARCH-A-SECURITY.md В§6.1). TLS chain and host name are
  * validated by the platform default trust manager.
  */
 internal object UpdateNetwork {
@@ -26,7 +26,8 @@ internal object UpdateNetwork {
         if (!uri.scheme.equals("https", ignoreCase = true)) updateFailure(UpdateCodes.TLS, "only HTTPS is allowed")
         val host = uri.host?.lowercase() ?: updateFailure(UpdateCodes.URL, "URL has no host")
         if (host !in UpdateDefaults.ALLOWED_HOSTS) updateFailure(UpdateCodes.URL, "host is not allowed")
-        if (uri.port != -1 && uri.port != 443) updateFailure(UpdateCodes.URL, "port 443 is required")
+        val localPort = org.miga.android.BuildConfig.UPDATE_LOCAL_SOURCE && uri.port == 18443 && host in setOf("localhost", "10.0.2.2")
+        if (uri.port != -1 && uri.port != 443 && !localPort) updateFailure(UpdateCodes.URL, "port 443 is required")
         if (!uri.userInfo.isNullOrEmpty() || !uri.fragment.isNullOrEmpty()) {
             updateFailure(UpdateCodes.URL, "URL must not carry user info or a fragment")
         }

@@ -14,6 +14,8 @@ val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWOR
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull == "true"
 val adminAssets = providers.gradleProperty("migaAdminAssets").map { file(it) }
 val releaseSigningValues = listOf(releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+val updateManifestUrl = providers.gradleProperty("migaUpdateManifestUrl")
+    .orElse("https://45.90.16.221/update/qa/manifest.json")
 val releaseSigningEnabled = releaseSigningValues.all { !it.isNullOrBlank() }
 check(releaseSigningValues.none { !it.isNullOrBlank() } || releaseSigningEnabled) {
     "Set all four MIGA_RELEASE_* environment variables to sign the release APK."
@@ -33,6 +35,7 @@ android {
             "org.miga.android.RoutingScaleInstrumentation" else "org.miga.android.NativeLoadInstrumentation"
         buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
             (providers.gradleProperty("migaUpdateLocalSource").orNull == "true").toString())
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
     }
     sourceSets.getByName("androidTest").kotlin.directories.add(layout.buildDirectory.dir("generated/directTests").get().asFile.absolutePath)
     adminAssets.orNull?.let {
