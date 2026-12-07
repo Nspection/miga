@@ -55,6 +55,12 @@ if ($WindowsPackage) {
     if ($AppSha256) { $payload.windows.app_sha256 = $AppSha256 }
     if ($ServiceSha256) { $payload.windows.service_sha256 = $ServiceSha256 }
     if ($WindivertSha256) { $payload.windows.windivert_sha256 = $WindivertSha256 }
+    foreach ($field in @('app_sha256','service_sha256','windivert_sha256')) {
+        $value = [string]$payload.windows.$field
+        if ($value -notmatch '^[0-9a-f]{64}$' -or $value -eq ('0' * 64)) {
+            throw "windows.$field must be a non-zero SHA-256; refusing to publish a manifest that would fail post-install recovery"
+        }
+    }
 }
 if ($AndroidPackage) {
     $a = Publish-Package $AndroidPackage 'android'
