@@ -20,6 +20,10 @@ internal object UpdateCodes {
     const val EXPIRED = "UPD_EXPIRED"
     const val REVOKED = "UPD_REVOKED"
     const val KEY_REVOKED = "UPD_KEY_REVOKED"
+    /** R2.2: the version offered for installation is revoked. */
+    const val REVOKED_OFFERED = "UPD_REVOKED_OFFERED"
+    /** R3.4: cached verification is older than MAX_VERIFICATION_AGE. */
+    const val VERIFICATION_STALE = "UPD_VERIFICATION_STALE"
     const val PLATFORM = "UPD_PLATFORM"
     const val APPLICABILITY = "UPD_APPLICABILITY"
     const val DOWNGRADE = "UPD_DOWNGRADE"

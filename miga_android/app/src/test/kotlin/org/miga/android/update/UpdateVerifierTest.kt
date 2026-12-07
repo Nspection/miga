@@ -212,9 +212,46 @@ class UpdateVerifierTest {
     }
 
     @Test
-    fun rejectsInstalledRevokedRelease() {
+    fun installedRevokedAllowsTransitionToTrustedFix() {
+        // R2.3: a revoked installed release is not a refusal; a non-revoked, newer offer is allowed.
         val fixture = ManifestFixture(revokedReleases = listOf("24"))
-        expect(UpdateCodes.REVOKED) { verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now) }
+        val result = verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now)
+        org.junit.Assert.assertTrue(result.installedRevoked)
+        org.junit.Assert.assertFalse(result.offeredRevoked)
+        assertEquals(25, result.release.versionCode)
+    }
+
+    @Test
+    fun rejectsOfferedRevokedVersion() {
+        val fixture = ManifestFixture(revokedReleases = listOf("25"))
+        expect(UpdateCodes.REVOKED_OFFERED) {
+            verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now)
+        }
+    }
+
+    @Test
+    fun rejectsWhenBothInstalledAndOfferedAreRevoked() {
+        val fixture = ManifestFixture(revokedReleases = listOf("24", "25"))
+        val error = assertThrows(UpdateException::class.java) {
+            verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now)
+        }
+        assertEquals(UpdateCodes.REVOKED_OFFERED, error.code)
+        org.junit.Assert.assertTrue(error.message.orEmpty().contains("installed and offered"))
+    }
+
+    @Test
+    fun revokedInstalledBelowMinSupportedMayMoveToFix() {
+        // R2.6: the min_supported gate is relaxed only for a revoked installed release.
+        val fixture = ManifestFixture(revokedReleases = listOf("24"), minSupportedCode = 30)
+        val result = verifierForTests().verify(fixture.build(), UpdateFixture.installed(), 0, now)
+        org.junit.Assert.assertTrue(result.installedRevoked)
+    }
+
+    @Test
+    fun minSupportedStillBlocksWhenInstalledIsTrusted() {
+        expect(UpdateCodes.APPLICABILITY) {
+            verifierForTests().verify(ManifestFixture(minSupportedCode = 30).build(), UpdateFixture.installed(), 0, now)
+        }
     }
 
     @Test
@@ -222,6 +259,93 @@ class UpdateVerifierTest {
         expect(UpdateCodes.KEY_REVOKED) {
             verifierForTests().verify(ManifestFixture(revokedKeys = listOf(UpdateFixture.KEY_ID)).build(), UpdateFixture.installed(), 0, now)
         }
+    }
+
+    // ===== R1: signer authority before any revocation write =====
+
+    @Test
+    fun revocationOnlySelfRevocationIsAuthorizedButOffersNoInstall() {
+        // R1.5: self-revocation without a platform block is a revocation-only manifest.
+        val fixture = ManifestFixture(
+            includeAndroid = false,
+            revokedKeys = listOf(UpdateFixture.KEY_ID),
+            revocationSequence = 3,
+        )
+        val authentic = verifierForTests().verifyAuthentic(fixture.build(), now)
+        verifierForTests().verifySignerAuthority(authentic, StoredUpdateState()) // authorized
+        val merged = UpdateStateRules.mergeRevocation(StoredUpdateState(), authentic.payload)
+        assertEquals(3, merged.revocationSequence)
+        org.junit.Assert.assertTrue(merged.revokedKeys.contains(UpdateFixture.KEY_ID))
+        // Still no install from a self-revoked key.
+        expect(UpdateCodes.KEY_REVOKED) {
+            verifierForTests().verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        }
+    }
+
+    @Test
+    fun selfRevocationWithOfferedReleaseIsRejectedBeforeWrite() {
+        // R1.5: a self-revoked key may not authorize an install — the gate refuses first.
+        val fixture = ManifestFixture(revokedKeys = listOf(UpdateFixture.KEY_ID), revocationSequence = 3)
+        val authentic = verifierForTests().verifyAuthentic(fixture.build(), now)
+        val stored = StoredUpdateState(revocationSequence = 2)
+        expect(UpdateCodes.KEY_REVOKED) { verifierForTests().verifySignerAuthority(authentic, stored) }
+        // The coordinator only writes after the gate, so `stored` stays untouched here.
+        assertEquals(2, stored.revocationSequence)
+        org.junit.Assert.assertTrue(stored.revokedKeys.isEmpty())
+    }
+
+    @Test
+    fun activeKeyMayPublishRevocations() {
+        val fixture = ManifestFixture(
+            revokedKeys = listOf(UpdateFixture.ROTATION_KEY_ID),
+            revocationSequence = 4,
+        )
+        val authentic = verifierForTests().verifyAuthentic(fixture.build(), now)
+        verifierForTests().verifySignerAuthority(authentic, StoredUpdateState())
+        val result = verifierForTests().verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        assertEquals(25, result.release.versionCode)
+        val merged = UpdateStateRules.mergeRevocation(StoredUpdateState(), authentic.payload)
+        org.junit.Assert.assertTrue(merged.revokedKeys.contains(UpdateFixture.ROTATION_KEY_ID))
+    }
+
+    @Test
+    fun revokedSecondarySignatureKeyBlocksManifest() {
+        // R1.3: the gate checks every signer key id, not only payload.key_id.
+        val fixture = ManifestFixture()
+        val payload = fixture.payloadBytes()
+        val envelope = fixture.envelopeOf(
+            payload,
+            listOf(
+                Triple("ES256-DER", UpdateFixture.KEY_ID, UpdateFixture.sign(payload)),
+                Triple("ES256-DER", UpdateFixture.ROTATION_KEY_ID, UpdateFixture.sign(payload, UpdateFixture.rotationKeyPair)),
+            ),
+        )
+        val authentic = verifierForTests().verifyAuthentic(envelope, now)
+        val stored = StoredUpdateState(revokedKeys = setOf(UpdateFixture.ROTATION_KEY_ID), revocationSequence = 5)
+        expect(UpdateCodes.KEY_REVOKED) { verifierForTests().verifySignerAuthority(authentic, stored) }
+    }
+
+    @Test
+    fun revokedOnlyKillSwitchSavesRevocationsWithoutInstall() {
+        // R2.4: revoked:true without a platform block is a kill switch, not an install.
+        val fixture = ManifestFixture(revoked = true, includeAndroid = false, revokedReleases = listOf("24"))
+        val authentic = verifierForTests().verifyAuthentic(fixture.build(), now)
+        verifierForTests().verifySignerAuthority(authentic, StoredUpdateState())
+        val merged = UpdateStateRules.mergeRevocation(StoredUpdateState(), authentic.payload)
+        org.junit.Assert.assertTrue(merged.revokedReleases.contains("24"))
+        expect(UpdateCodes.REVOKED) {
+            verifierForTests().verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        }
+    }
+
+    @Test
+    fun revokedTrueWithOfferedReleaseIsRejected() {
+        // R2.5: revoked:true plus a release for the platform is contradictory.
+        val error = assertThrows(UpdateException::class.java) {
+            verifierForTests().verify(ManifestFixture(revoked = true).build(), UpdateFixture.installed(), 0, now)
+        }
+        assertEquals(UpdateCodes.REVOKED, error.code)
+        org.junit.Assert.assertTrue(error.message.orEmpty().contains("contradicts"))
     }
 
     @Test
@@ -349,11 +473,11 @@ class UpdateVerifierTest {
     }
 
     @Test
-    fun storedRevokedReleaseBlocksInstall() {
+    fun storedRevokedReleaseOfInstalledVersionNoLongerBlocks() {
+        // Was "storedRevokedReleaseBlocksInstall": R2.3 flipped this to an allowed fix.
         val stored = StoredUpdateState(revokedReleases = setOf("24"))
-        expect(UpdateCodes.REVOKED) {
-            verifierForTests().verify(ManifestFixture().build(), UpdateFixture.installed(), stored, now)
-        }
+        val result = verifierForTests().verify(ManifestFixture().build(), UpdateFixture.installed(), stored, now)
+        org.junit.Assert.assertTrue(result.installedRevoked)
     }
 
     @Test

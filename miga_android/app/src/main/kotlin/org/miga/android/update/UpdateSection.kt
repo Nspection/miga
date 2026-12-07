@@ -66,7 +66,10 @@ internal object UpdateTexts {
     }
 
     fun revokedInstalled(versionName: String): String =
-        "Установленная версия $versionName отозвана. Установка обновлений недоступна."
+        "Установленная версия $versionName отозвана."
+
+    fun revokedInstalledFix(versionName: String, offeredVersion: String): String =
+        "Установленная версия $versionName отозвана — предлагается исправленная версия $offeredVersion."
 
     fun error(code: String, release: AndroidRelease?): String = when (code) {
         UpdateCodes.TLS, UpdateCodes.FETCH -> "Нет подключения к интернету. Проверьте сеть и повторите."
@@ -77,14 +80,19 @@ internal object UpdateTexts {
         UpdateCodes.LOCAL_SOURCE -> "Не удалось прочитать выбранный файл. Повторите выбор."
         UpdateCodes.REVOKED -> "Обновления отозваны. Установка не начата."
         UpdateCodes.KEY_REVOKED -> "Ключ подписи отозван. Установка не начата."
+        UpdateCodes.REVOKED_OFFERED ->
+            "Предлагаемая версия отозвана. Если отозвана и установленная версия, обновление недоступно — обратитесь в поддержку."
+        UpdateCodes.VERIFICATION_STALE -> "Данные об обновлении устарели. Проверьте обновления ещё раз."
         UpdateCodes.SEQUENCE_CONFLICT ->
             "Манифест изменён без увеличения версии. Обновление отменено по требованию безопасности."
         UpdateCodes.SEQUENCE -> "Данные об обновлении устарели. Установка не начата."
         UpdateCodes.APPLICABILITY, UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM, UpdateCodes.APK_IDENTITY ->
             "Файл обновления не подходит для этого приложения. Установка не начата."
-        UpdateCodes.HASH, UpdateCodes.SIZE, UpdateCodes.ENVELOPE, UpdateCodes.BASE64,
-        UpdateCodes.CANONICAL, UpdateCodes.SIG_INVALID, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SCHEMA,
-        UpdateCodes.CHANNEL, UpdateCodes.STATE ->
+        UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.CANONICAL, UpdateCodes.SIG_INVALID,
+        UpdateCodes.KEY_UNKNOWN, UpdateCodes.SCHEMA ->
+            "Подпись обновления не подтверждена. Установка не начата."
+        UpdateCodes.HASH, UpdateCodes.SIZE -> "Файл обновления повреждён. Установка не начата."
+        UpdateCodes.EXPIRED, UpdateCodes.NOT_YET, UpdateCodes.CHANNEL, UpdateCodes.STATE ->
             "Файл обновления повреждён или данные об обновлении устарели. Установка не начата."
         else -> "Установка не завершилась. MIGA осталась прежней версии. Повторите обновление."
     }
@@ -148,7 +156,8 @@ internal fun UpdateSection(
                     else -> if (state.installedVersionName.isEmpty()) null
                     else UpdateTexts.installed(state.installedVersionName)
                 },
-                enabled = state.stage != UpdateStage.CHECKING && !state.busy,
+                enabled = state.stage != UpdateStage.CHECKING &&
+                    state.stage != UpdateStage.NEEDS_PERMISSION && !state.busy,
                 onClick = { coordinator.check() },
             )
             if (coordinator.allowLocalSource()) {
@@ -198,8 +207,9 @@ internal fun UpdateSection(
                     }
                 }
                 UpdateStage.NEEDS_PERMISSION -> {
-                    Text("Установка не началась: MIGA не разрешено устанавливать приложения. Обновление уже скачано — его можно установить позже.",
+                    Text("Обновление уже скачано и проверено. Разрешите MIGA установку приложений и нажмите «Продолжить установку» — повторная загрузка не нужна.",
                         style = MaterialTheme.typography.bodyMedium)
+                    VariantPrimaryButton("Продолжить установку", onClick = { coordinator.continueInstall() })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { coordinator.openInstallPermissionSettings() }) { Text("Открыть настройки") }
                         TextButton(onClick = { showPermission = false; coordinator.dismiss() }) { Text("Позже") }
@@ -214,11 +224,19 @@ internal fun UpdateSection(
                     TextButton(onClick = { coordinator.consumeSuccess() }) { Text("Закрыть") }
                 }
                 UpdateStage.NO_UPDATE -> {
-                    Text("Обновлений нет. Установлена последняя версия.", style = MaterialTheme.typography.bodyMedium)
+                    val version = state.installedVersionName
+                    Text(
+                        if (version.isEmpty()) "Обновлений нет. Установлена последняя версия."
+                        else "Обновлений нет. Установлена последняя версия $version.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 UpdateStage.FAILED -> {
                     if (state.errorCode == UpdateCodes.PLATFORM) {
                         Text("Обновлений нет. Установлена последняя версия ${state.installedVersionName}.",
+                            style = MaterialTheme.typography.bodyMedium)
+                    } else if (state.errorCode == UpdateCodes.CANCELLED) {
+                        Text("Установка отменена. MIGA работает в прежней версии ${state.installedVersionName}.",
                             style = MaterialTheme.typography.bodyMedium)
                     } else {
                         Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)

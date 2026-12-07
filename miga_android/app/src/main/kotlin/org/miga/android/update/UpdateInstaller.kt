@@ -115,7 +115,7 @@ internal class UpdateInstaller(private val context: Context) {
         false
     }
 
-    suspend fun install(apk: File): Int = withContext(Dispatchers.IO) {
+    suspend fun install(apk: File, beforeCommit: suspend () -> Unit = {}): Int = withContext(Dispatchers.IO) {
         if (!canInstallPackages()) updateFailure(UpdateCodes.NOT_ALLOWED, "install permission is missing")
         val installer = context.packageManager.packageInstaller
         val parameters = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -133,6 +133,8 @@ internal class UpdateInstaller(private val context: Context) {
                     apk.inputStream().use { input -> input.copyTo(output) }
                     session.fsync(output)
                 }
+                // R3.1 path 4: revalidate immediately before the session is committed.
+                beforeCommit()
                 val callback = Intent(context, UpdateInstallReceiver::class.java)
                     .setAction(UpdateInstallReceiver.ACTION_RESULT)
                 val pending = android.app.PendingIntent.getBroadcast(
@@ -151,6 +153,11 @@ internal class UpdateInstaller(private val context: Context) {
             updateFailure(UpdateCodes.INSTALL, exception.message ?: "install session failed")
         }
         sessionId
+    }
+
+    /** Drops a created session when a pre-install re-check rejects the hand-off. */
+    fun abandon(sessionId: Int) {
+        runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
     }
 
     private companion object {

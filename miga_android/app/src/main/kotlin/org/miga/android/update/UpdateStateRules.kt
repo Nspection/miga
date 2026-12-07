@@ -76,3 +76,30 @@ internal object UpdateStateRules {
         versionName: String,
     ): Boolean = versionCode.toString() in revokedReleases || versionName in revokedReleases
 }
+
+/**
+ * B: state of a pending hand-off to PackageInstaller. It is armed only after the pre-install
+ * gate accepted the manifest and the artifact; any rejection (expiry, revocation,
+ * applicability, binding mismatch) resets it together with the cached artifact and session,
+ * so a stale install permission or a saved APK can never be reused.
+ */
+internal class UpdateHandoff {
+    private var update: VerifiedUpdate? = null
+    private var boundSha256: String? = null
+
+    val armed: Boolean get() = update != null && boundSha256 != null
+
+    fun arm(update: VerifiedUpdate, artifactSha256: String) {
+        this.update = update
+        this.boundSha256 = artifactSha256
+    }
+
+    fun current(): VerifiedUpdate? = update
+
+    fun boundArtifactSha256(): String? = boundSha256
+
+    fun reset() {
+        update = null
+        boundSha256 = null
+    }
+}

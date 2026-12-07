@@ -21,6 +21,8 @@ internal class AuthenticManifest(
     val payload: UpdatePayload,
     val manifestSha256: String,
     val verifiedAt: Long,
+    /** Every key id that signed the envelope; the authority gate checks all of them. */
+    val signerKeyIds: Set<String> = emptySet(),
 )
 
 internal class VerifiedUpdate(
@@ -30,6 +32,10 @@ internal class VerifiedUpdate(
     val verifiedAt: Long,
     /** True when the same manifest (sequence + SHA-256) was accepted again after a retry. */
     val retry: Boolean = false,
+    /** True when the installed release is revoked: updating to a trusted fix is still allowed. */
+    val installedRevoked: Boolean = false,
+    /** True when the offered release is revoked: installation is refused. */
+    val offeredRevoked: Boolean = false,
 )
 
 /**
@@ -63,7 +69,28 @@ internal class UpdateVerifier(
             payload = payload,
             manifestSha256 = UpdateManifestParser.sha256Hex(envelopeBytes),
             verifiedAt = nowSeconds,
+            signerKeyIds = envelope.signatures.map { it.keyId }.toSet(),
         )
+    }
+
+    /**
+     * R1 authority gate (read-only). It uses only already saved revocation state:
+     *  - any signer key id in saved `revokedKeys` → `UPD_KEY_REVOKED`, nothing may be written;
+     *  - a manifest that revokes its own signing key is allowed only as a revocation-only
+     *    manifest (no platform block); if it offers an install it is refused with no writes.
+     * A still-trusted key is allowed to publish new revocations.
+     */
+    fun verifySignerAuthority(authentic: AuthenticManifest, stored: StoredUpdateState) {
+        val payload = authentic.payload
+        val signers = authentic.signerKeyIds + payload.keyId
+        val revokedSigners = signers.filter { it in stored.revokedKeys }
+        if (revokedSigners.isNotEmpty()) {
+            updateFailure(UpdateCodes.KEY_REVOKED, "manifest signer is already revoked: ${revokedSigners.first()}")
+        }
+        val selfRevoked = signers.any { it in payload.revokedKeys }
+        if (selfRevoked && payload.android != null) {
+            updateFailure(UpdateCodes.KEY_REVOKED, "a self-revoked key cannot offer an install")
+        }
     }
 
     fun verifyPolicy(
@@ -74,6 +101,7 @@ internal class UpdateVerifier(
         if (installed.packageName != packageName) {
             updateFailure(UpdateCodes.APK_IDENTITY, "installed package is not $packageName")
         }
+        verifySignerAuthority(authentic, stored)
         val payload = authentic.payload
         val decision = UpdateStateRules.sequenceDecision(stored, payload.sequence, authentic.manifestSha256)
         when (decision) {
@@ -86,15 +114,57 @@ internal class UpdateVerifier(
             )
             SequenceDecision.ACCEPT, SequenceDecision.RETRY -> Unit
         }
-        verifyRevocation(payload, installed, stored)
-        val release = verifyApplicability(payload, installed)
+        val effectiveReleases = stored.revokedReleases + payload.revokedReleases
+        val installedRevoked = UpdateStateRules.isReleaseRevoked(
+            effectiveReleases, installed.versionCode, installed.versionName,
+        )
+        verifyRevocation(payload, stored)
+        val release = verifyApplicability(payload, installed, installedRevoked)
+        val offeredRevoked = UpdateStateRules.isReleaseRevoked(
+            effectiveReleases, release.versionCode, release.versionName,
+        )
+        if (offeredRevoked) {
+            val both = if (installedRevoked) "installed and offered versions are revoked" else "offered version is revoked"
+            updateFailure(UpdateCodes.REVOKED_OFFERED, both)
+        }
         return VerifiedUpdate(
             payload = payload,
             release = release,
             manifestSha256 = authentic.manifestSha256,
             verifiedAt = authentic.verifiedAt,
             retry = decision == SequenceDecision.RETRY,
+            installedRevoked = installedRevoked,
+            offeredRevoked = false,
         )
+    }
+
+    /**
+     * R3: single revalidation entry before PackageInstaller. Re-runs authentication (TTL,
+     * signature), the signer authority, current key/version revocation, applicability,
+     * sequence/retry binding and the artifact binding against freshly read state, and
+     * rejects a verification older than [MAX_VERIFICATION_AGE_SECONDS].
+     *
+     * @param verifiedAt the moment the manifest was first accepted by `check()`.
+     */
+    fun verifyInstall(
+        envelopeBytes: ByteArray,
+        installed: InstalledApp,
+        stored: StoredUpdateState,
+        artifactSha256: String,
+        artifactSize: Long,
+        verifiedAt: Long,
+        nowSeconds: Long,
+    ): VerifiedUpdate {
+        if (nowSeconds - verifiedAt > MAX_VERIFICATION_AGE_SECONDS) {
+            updateFailure(UpdateCodes.VERIFICATION_STALE, "verification is older than ${MAX_VERIFICATION_AGE_SECONDS / 60} minutes")
+        }
+        val authentic = verifyAuthentic(envelopeBytes, nowSeconds)
+        val release = authentic.payload.android
+            ?: updateFailure(UpdateCodes.PLATFORM, "manifest has no Android update")
+        if (release.sha256 != artifactSha256 || release.size != artifactSize) {
+            updateFailure(UpdateCodes.HASH, "artifact is not bound to the signed manifest")
+        }
+        return verifyPolicy(authentic, installed, stored)
     }
 
     fun verify(
@@ -196,11 +266,11 @@ internal class UpdateVerifier(
     }
 
     /**
-     * R1.4: stored revocation is authoritative — counters never decrease, the sets only
-     * grow, a manifest cannot forget a revoked key, and revoked keys/releases cannot be
-     * used again even if the payload omits them.
+     * R1.7/R2.5: monotonic revocation and the "no forgotten revocation" rule stay in force.
+     * The candidate release is checked separately by the caller (R2.1 `offeredRevoked`), and
+     * a revoked installed release is never a refusal by itself (R2.3).
      */
-    private fun verifyRevocation(payload: UpdatePayload, installed: InstalledApp, stored: StoredUpdateState) {
+    private fun verifyRevocation(payload: UpdatePayload, stored: StoredUpdateState) {
         if (payload.revocationSequence < stored.revocationSequence) {
             updateFailure(UpdateCodes.REVOKED, "revocation_sequence is lower than the saved one")
         }
@@ -209,27 +279,25 @@ internal class UpdateVerifier(
             updateFailure(UpdateCodes.KEY_REVOKED, "manifest drops previously revoked key ${droppedKeys.first()}")
         }
         val effectiveKeys = stored.revokedKeys + payload.revokedKeys
-        val effectiveReleases = stored.revokedReleases + payload.revokedReleases
         if (payload.keyId in effectiveKeys) updateFailure(UpdateCodes.KEY_REVOKED, "signing key is revoked")
         if (payload.revoked) {
-            val installedRevoked = UpdateStateRules.isReleaseRevoked(
-                effectiveReleases, installed.versionCode, installed.versionName,
-            )
-            val message = if (installedRevoked) "installed version ${installed.versionName} is revoked" else "updates are revoked"
+            val message = if (payload.android != null) {
+                "revoked:true contradicts an offered release for this platform"
+            } else {
+                "updates are revoked"
+            }
             updateFailure(UpdateCodes.REVOKED, message)
-        }
-        if (UpdateStateRules.isReleaseRevoked(effectiveReleases, installed.versionCode, installed.versionName)) {
-            updateFailure(UpdateCodes.REVOKED, "installed version ${installed.versionName} is revoked")
         }
     }
 
-    private fun verifyApplicability(payload: UpdatePayload, installed: InstalledApp): AndroidRelease {
+    private fun verifyApplicability(payload: UpdatePayload, installed: InstalledApp, installedRevoked: Boolean): AndroidRelease {
         val release = payload.android
             ?: updateFailure(UpdateCodes.PLATFORM, "manifest has no Android update")
         if (release.versionCode <= installed.versionCode) {
             updateFailure(UpdateCodes.DOWNGRADE, "manifest version is not newer than the installed version")
         }
-        if (installed.versionCode < release.minSupportedCode) {
+        // R2.6: a revoked installed release may move to a non-revoked fix even below min_supported.
+        if (!installedRevoked && installed.versionCode < release.minSupportedCode) {
             updateFailure(UpdateCodes.APPLICABILITY, "installed version is below min_supported_code")
         }
         if (installed.sdkInt < release.minSdk) {
@@ -245,5 +313,7 @@ internal class UpdateVerifier(
     companion object {
         const val CLOCK_SKEW_SECONDS = 600L
         const val GENERATED_FUTURE_SECONDS = 3600L
+        /** R3.4: a cached verification older than this must be replaced by a full check. */
+        const val MAX_VERIFICATION_AGE_SECONDS = 900L
     }
 }
