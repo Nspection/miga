@@ -1,0 +1,9 @@
+SUCCESS: The scheduled task "MIGARound4Task" has successfully been created.
+
+
+Folder: \
+HostName:      PULT-QA-WINDOWS
+TaskName:      \MIGARound4Task
+Next Run Time: 12/7/2026 11:59:00 PM
+Status:        Ready
+Logon Mode:    Interactive/Background

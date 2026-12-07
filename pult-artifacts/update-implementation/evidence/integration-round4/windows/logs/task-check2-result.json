@@ -1,0 +1,138 @@
+﻿{
+    "schema":  1,
+    "mode":  "check",
+    "started":  "2026-12-07T22:10:42.5651980+03:00",
+    "finished":  null,
+    "admin":  true,
+    "session":  1,
+    "env":  {
+                "MIGA_UPDATE_MANIFEST_URL":  null,
+                "MIGA_UPDATE_ALLOWED_HOSTS":  null,
+                "MIGA_UPDATE_ALLOW_LOCAL":  null
+            },
+    "old_pid":  6440,
+    "new_pid":  null,
+    "old_session":  1,
+    "new_session":  null,
+    "msiexec":  [
+
+                ],
+    "before":  {
+                   "at":  "2026-12-07T22:10:42.9901198+03:00",
+                   "arp":  [
+                               {
+                                   "DisplayName":  "M.I.G.A.",
+                                   "DisplayVersion":  "1.3.36",
+                                   "PSChildName":  "{042C20BC-45D1-4B0B-B347-16D3C0BF57BF}"
+                               }
+                           ],
+                   "service":  {
+                                   "status":  "Running",
+                                   "start_type":  "Automatic"
+                               },
+                   "driver":  {
+                                  "status":  "Running",
+                                  "start_type":  "Disabled"
+                              },
+                   "files":  [
+                                 {
+                                     "name":  "MIGA.exe",
+                                     "exists":  true,
+                                     "sha256":  "1cd0300030520e03f36b4fdbb5d3439160b0abbb6d88db4fc9f47d72b564fe38",
+                                     "file_version":  "1.3.5.0"
+                                 },
+                                 {
+                                     "name":  "miga_client.exe",
+                                     "exists":  true,
+                                     "sha256":  "76e1297c36f0bd822d3f3a5d99529468d9cc2845e5df8ac83b63be6f2e6557f9",
+                                     "file_version":  "1.3.0.0"
+                                 },
+                                 {
+                                     "name":  "WinDivert64.sys",
+                                     "exists":  true,
+                                     "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                     "file_version":  "2.2"
+                                 },
+                                 {
+                                     "name":  "config.json",
+                                     "exists":  true,
+                                     "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                     "file_version":  null
+                                 }
+                             ],
+                   "miga":  [
+                                {
+                                    "Id":  8988,
+                                    "SessionId":  1,
+                                    "StartTime":  "\/Date(1796669759005)\/",
+                                    "MainWindowTitle":  "MIGA"
+                                }
+                            ],
+                   "marker":  null,
+                   "updater_log_tail":  [
+                                            "2026-12-07 21:30:39.327 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                            "2026-12-07 21:32:11.591 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                            "2026-12-07 21:34:09.637 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                            "2026-12-07 21:40:13.703 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A",
+                                            "2026-12-07 21:55:59.839 +03:00 [INFO] updater started channel=qa install_dir=C:\\Program Files\\M.I.G.A"
+                                        ],
+                   "ca_log_tail":  [
+
+                                   ]
+               },
+    "after":  null,
+    "steps":  [
+                  {
+                      "at":  "2026-12-07T22:10:42.5835905+03:00",
+                      "name":  "started",
+                      "data":  {
+                                   "session":  1,
+                                   "admin":  true,
+                                   "mode":  "check"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-07T22:10:47.4195687+03:00",
+                      "name":  "miga-started",
+                      "data":  {
+                                   "hwnd":  787030,
+                                   "pid":  6440,
+                                   "session":  1
+                               }
+                  },
+                  {
+                      "at":  "2026-12-07T22:10:50.8769057+03:00",
+                      "name":  "invoked-GearButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "GearButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-07T22:10:53.5377539+03:00",
+                      "name":  "invoked-UpdatesEntryButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "UpdatesEntryButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-07T22:11:29.8683212+03:00",
+                      "name":  "invoked-CheckButton",
+                      "data":  {
+                                   "name":  "Проверить обновления",
+                                   "auto":  "CheckButton"
+                               }
+                  }
+              ],
+    "ui_dumps":  [
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound4\\task-check\\ui-main.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound4\\task-check\\ui-update-window.txt"
+                 ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound4\\task-check\\screens\\update-window.png"
+                    ],
+    "errors":  [
+
+               ]
+}

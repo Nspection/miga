@@ -1,0 +1,9 @@
+admin=True session=1
+PATH=C:\ProgramData\MIGA OWNER=BUILTIN\Administrators PROTECTED=True
+  NT AUTHORITY\SYSTEM Allow FullControl inherited=False
+  BUILTIN\Administrators Allow FullControl inherited=False
+PATH=C:\ProgramData\MIGA\updates OWNER=BUILTIN\Administrators PROTECTED=True
+  NT AUTHORITY\SYSTEM Allow FullControl inherited=False
+  BUILTIN\Administrators Allow FullControl inherited=False
+  BUILTIN\Users Allow ReadAndExecute, Synchronize inherited=False
+done

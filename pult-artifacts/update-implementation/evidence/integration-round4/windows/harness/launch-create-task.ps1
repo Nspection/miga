@@ -1,0 +1,1 @@
+﻿Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File C:\Users\pultqa\AppData\Local\Temp\create-round4-task.ps1' -Verb RunAs

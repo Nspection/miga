@@ -1,0 +1,1 @@
+﻿OK windows/msi channel=qa sequence=28 key=miga-upd-2026a sha256=3038169ad324857b2d9e47ebb6599066e4cb0486746967915d08a1e763c13b71

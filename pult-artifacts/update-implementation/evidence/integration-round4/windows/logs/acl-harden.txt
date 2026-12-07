@@ -1,0 +1,6 @@
+admin=True
+protect ok
+setowner ok
+setacl ok
+probe ok
+done
