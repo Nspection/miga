@@ -1,0 +1,90 @@
+﻿12-07 17:15:30.683   764   819 V WindowManagerShell: Transition requested: android.os.BinderProxy@170f5f4 TransitionRequestInfo { type = CLOSE, triggerTask = TaskInfo{userId=0 taskId=39 displayId=0 isRunning=false baseIntent=Intent { act=android.content.pm.action.CONFIRM_INSTALL flg=0x10800000 pkg=com.google.android.packageinstaller cmp=com.google.android.packageinstaller/com.android.packageinstaller.InstallStart } baseActivity=null topActivity=null origActivity=null realActivity=ComponentInfo{com.google.android.packageinstaller/com.android.packageinstaller.InstallStart} numActivities=0 lastActiveTime=1994293 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{android.window.IWindowContainerToken$Stub$Proxy@6c1411d} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=null topActivityInfo=null launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=true isVisible=true isVisibleRequested=true isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-07 17:15:30.710  3005  3005 I Finsky  : [2] VerifyApps: Install-time verification requested for package org.miga.android, PackageManager id = 10, Verifier id = 8cc0ee65-ced7-4e87-8014-483a150f95c7
+12-07 17:15:30.714   561   579 V WindowManager: Sent Transition #98 createdAt=12-07 17:15:30.681 via request=TransitionRequestInfo { type = CLOSE, triggerTask = TaskInfo{userId=0 taskId=39 displayId=0 isRunning=false baseIntent=Intent { act=android.content.pm.action.CONFIRM_INSTALL flg=0x10800000 pkg=com.google.android.packageinstaller cmp=com.google.android.packageinstaller/com.android.packageinstaller.InstallStart } baseActivity=null topActivity=null origActivity=null realActivity=ComponentInfo{com.google.android.packageinstaller/com.android.packageinstaller.InstallStart} numActivities=0 lastActiveTime=1994293 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{RemoteToken{1b417bc Task{b4046de #39 type=standard A=10086:com.google.android.packageinstaller}}} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=null topActivityInfo=null launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=true isVisible=true isVisibleRequested=true isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-07 17:15:30.715   561   579 V WindowManager:     info={id=98 t=CLOSE f=0x0 trk=0 r=[0@Point(0, 0)] c=[{WCT{RemoteToken{1b417bc Task{b4046de #39 type=standard A=10086:com.google.android.packageinstaller}}} m=CLOSE f=TRANSLUCENT leash=Surface(name=Task=39)/@0x567b953 sb=Rect(0, 0 - 720, 1280) eb=Rect(0, 0 - 720, 1280) d=0}]}
+12-07 17:15:30.725   561   616 I PackageManager: Integrity check passed for file:///data/app/vmdl909738534.tmp
+12-07 17:15:30.733   561  2724 D CoreBackPreview: Window{dc853b6 u0 com.google.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}: Setting back callback null
+12-07 17:15:30.734   561  2724 W InputManager-JNI: Input channel object 'dc853b6 com.google.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity (client)' was disposed without first being removed with the input manager!
+12-07 17:15:30.762  3005  3082 W Finsky  : [56] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.763  3005  3082 W Finsky  : [56] VerifyApps: [ADV] No verification policy was set for user 0. Using default policy.
+12-07 17:15:30.763  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Initial fallback verdict decided: 1
+12-07 17:15:30.764  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Starting verification task for org.miga.android (id=10)
+12-07 17:15:30.764  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Calling Verifier app for org.miga.android
+12-07 17:15:30.866  3005  3077 W Finsky  : [54] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.866  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Calling Verifier app for org.miga.android
+12-07 17:15:30.867  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Call Strategy for org.miga.android (id=10): CALL_VERIFIER_APP
+12-07 17:15:30.870  3005  3077 W Finsky  : [54] VerifyApps: [ADV] No verification policy was set for user 0. Using default policy.
+12-07 17:15:30.871  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Calling Verifier app for org.miga.android (id=10)
+12-07 17:15:30.876  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Added the Verifier app to the temp allowlist for PT30S
+12-07 17:15:30.897  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Verifier app is not installed. Passing by default for org.miga.android (id=10)
+12-07 17:15:30.898  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Scan finished for org.miga.android (id=10) with verdict 0
+12-07 17:15:30.898  3005  3082 W Finsky  : [56] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.898  3005  3082 W Finsky  : [56] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.898  3005  3082 W Finsky  : [56] VerifyApps: [ADV] No verification policy was set for user 0. Using default policy.
+12-07 17:15:30.899  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Enforcing policy 0 for org.miga.android. Scan verdict: 0
+12-07 17:15:30.899  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Enforced verdict for org.miga.android: VERIFICATION_ALLOW
+12-07 17:15:30.899  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Policy enforced for org.miga.android (id=10). Verdict: VERIFICATION_ALLOW
+12-07 17:15:30.899  3005 14144 I Finsky  : [340] VerifyApps: Anti-malware verification task started for package=org.miga.android
+12-07 17:15:31.010  3005  3072 E Finsky  : [53] VerifyApps: error checking enhanced confirmation mode app op
+12-07 17:15:31.026  3005 14144 I Finsky  : [340] VerifyApps: APK is not malformed
+12-07 17:15:31.041  3005 14144 I Finsky  : [340] VerifyApps: Installer app: org.miga.android
+12-07 17:15:31.147  3005 14144 I Finsky  : [340] VerifyApps: chooseScanResult for package=org.miga.android with timeout=15000ms
+12-07 17:15:31.149  3005  3105 I Finsky  : [57] VerifyApps: Starting APK Analysis scan for org.miga.android.
+12-07 17:15:31.190  3005  3105 E Finsky  : [57] VerifyApps: APK Analysis scan failed for org.miga.android
+12-07 17:15:31.190  3005  3105 I Finsky  : [57] VerifyApps: APK Analysis scan finished for org.miga.android. Verdict: 0
+12-07 17:15:31.193  3005 14144 I Finsky  : [340] VerifyApps: firstScanResult for package=org.miga.android: 0
+12-07 17:15:31.193  3005 14144 I Finsky  : [340] VerifyApps: firstScanResult verdict is 0. Checking for extended timeout.
+12-07 17:15:31.193  3005 14144 I Finsky  : [340] VerifyApps: Timeout for second result: 14953ms
+12-07 17:15:33.357  3005 14145 I Finsky  : [341] VerifyApps: Verification package=org.miga.android, id=10, response=9, upload_requested=false, enable_ecm=false
+12-07 17:15:33.442  3005 14144 I Finsky  : [340] VerifyApps: overallScanResult for package=org.miga.android: 9
+12-07 17:15:33.442  3005 14144 I Finsky  : [340] VerifyApps: chooseScanResult returning verdict 9 for package=org.miga.android
+12-07 17:15:33.445  3005 14144 I Finsky  : [340] VerifyApps: Preparing for JIT scan
+12-07 17:15:30.683   764   819 V WindowManagerShell: Transition requested: android.os.BinderProxy@170f5f4 TransitionRequestInfo { type = CLOSE, triggerTask = TaskInfo{userId=0 taskId=39 displayId=0 isRunning=false baseIntent=Intent { act=android.content.pm.action.CONFIRM_INSTALL flg=0x10800000 pkg=com.google.android.packageinstaller cmp=com.google.android.packageinstaller/com.android.packageinstaller.InstallStart } baseActivity=null topActivity=null origActivity=null realActivity=ComponentInfo{com.google.android.packageinstaller/com.android.packageinstaller.InstallStart} numActivities=0 lastActiveTime=1994293 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{android.window.IWindowContainerToken$Stub$Proxy@6c1411d} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=null topActivityInfo=null launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=true isVisible=true isVisibleRequested=true isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-07 17:15:30.710  3005  3005 I Finsky  : [2] VerifyApps: Install-time verification requested for package org.miga.android, PackageManager id = 10, Verifier id = 8cc0ee65-ced7-4e87-8014-483a150f95c7
+12-07 17:15:30.714   561   579 V WindowManager: Sent Transition #98 createdAt=12-07 17:15:30.681 via request=TransitionRequestInfo { type = CLOSE, triggerTask = TaskInfo{userId=0 taskId=39 displayId=0 isRunning=false baseIntent=Intent { act=android.content.pm.action.CONFIRM_INSTALL flg=0x10800000 pkg=com.google.android.packageinstaller cmp=com.google.android.packageinstaller/com.android.packageinstaller.InstallStart } baseActivity=null topActivity=null origActivity=null realActivity=ComponentInfo{com.google.android.packageinstaller/com.android.packageinstaller.InstallStart} numActivities=0 lastActiveTime=1994293 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{RemoteToken{1b417bc Task{b4046de #39 type=standard A=10086:com.google.android.packageinstaller}}} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=null topActivityInfo=null launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=true isVisible=true isVisibleRequested=true isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-07 17:15:30.715   561   579 V WindowManager:     info={id=98 t=CLOSE f=0x0 trk=0 r=[0@Point(0, 0)] c=[{WCT{RemoteToken{1b417bc Task{b4046de #39 type=standard A=10086:com.google.android.packageinstaller}}} m=CLOSE f=TRANSLUCENT leash=Surface(name=Task=39)/@0x567b953 sb=Rect(0, 0 - 720, 1280) eb=Rect(0, 0 - 720, 1280) d=0}]}
+12-07 17:15:30.725   561   616 I PackageManager: Integrity check passed for file:///data/app/vmdl909738534.tmp
+12-07 17:15:30.733   561  2724 D CoreBackPreview: Window{dc853b6 u0 com.google.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}: Setting back callback null
+12-07 17:15:30.734   561  2724 W InputManager-JNI: Input channel object 'dc853b6 com.google.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity (client)' was disposed without first being removed with the input manager!
+12-07 17:15:30.762  3005  3082 W Finsky  : [56] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.763  3005  3082 W Finsky  : [56] VerifyApps: [ADV] No verification policy was set for user 0. Using default policy.
+12-07 17:15:30.763  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Initial fallback verdict decided: 1
+12-07 17:15:30.764  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Starting verification task for org.miga.android (id=10)
+12-07 17:15:30.764  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Calling Verifier app for org.miga.android
+12-07 17:15:30.866  3005  3077 W Finsky  : [54] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.866  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Calling Verifier app for org.miga.android
+12-07 17:15:30.867  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Call Strategy for org.miga.android (id=10): CALL_VERIFIER_APP
+12-07 17:15:30.870  3005  3077 W Finsky  : [54] VerifyApps: [ADV] No verification policy was set for user 0. Using default policy.
+12-07 17:15:30.871  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Calling Verifier app for org.miga.android (id=10)
+12-07 17:15:30.876  3005  3077 I Finsky  : [54] VerifyApps: [ADV] Added the Verifier app to the temp allowlist for PT30S
+12-07 17:15:30.897  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Verifier app is not installed. Passing by default for org.miga.android (id=10)
+12-07 17:15:30.898  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Scan finished for org.miga.android (id=10) with verdict 0
+12-07 17:15:30.898  3005  3082 W Finsky  : [56] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.898  3005  3082 W Finsky  : [56] VerifyApps: [ADV] AdvReportCollector not found in coroutine context.
+12-07 17:15:30.898  3005  3082 W Finsky  : [56] VerifyApps: [ADV] No verification policy was set for user 0. Using default policy.
+12-07 17:15:30.899  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Enforcing policy 0 for org.miga.android. Scan verdict: 0
+12-07 17:15:30.899  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Enforced verdict for org.miga.android: VERIFICATION_ALLOW
+12-07 17:15:30.899  3005  3082 I Finsky  : [56] VerifyApps: [ADV] Policy enforced for org.miga.android (id=10). Verdict: VERIFICATION_ALLOW
+12-07 17:15:30.899  3005 14144 I Finsky  : [340] VerifyApps: Anti-malware verification task started for package=org.miga.android
+12-07 17:15:31.010  3005  3072 E Finsky  : [53] VerifyApps: error checking enhanced confirmation mode app op
+12-07 17:15:31.026  3005 14144 I Finsky  : [340] VerifyApps: APK is not malformed
+12-07 17:15:31.041  3005 14144 I Finsky  : [340] VerifyApps: Installer app: org.miga.android
+12-07 17:15:31.147  3005 14144 I Finsky  : [340] VerifyApps: chooseScanResult for package=org.miga.android with timeout=15000ms
+12-07 17:15:31.149  3005  3105 I Finsky  : [57] VerifyApps: Starting APK Analysis scan for org.miga.android.
+12-07 17:15:31.190  3005  3105 E Finsky  : [57] VerifyApps: APK Analysis scan failed for org.miga.android
+12-07 17:15:31.190  3005  3105 I Finsky  : [57] VerifyApps: APK Analysis scan finished for org.miga.android. Verdict: 0
+12-07 17:15:31.193  3005 14144 I Finsky  : [340] VerifyApps: firstScanResult for package=org.miga.android: 0
+12-07 17:15:31.193  3005 14144 I Finsky  : [340] VerifyApps: firstScanResult verdict is 0. Checking for extended timeout.
+12-07 17:15:31.193  3005 14144 I Finsky  : [340] VerifyApps: Timeout for second result: 14953ms
+12-07 17:15:33.357  3005 14145 I Finsky  : [341] VerifyApps: Verification package=org.miga.android, id=10, response=9, upload_requested=false, enable_ecm=false
+12-07 17:15:33.442  3005 14144 I Finsky  : [340] VerifyApps: overallScanResult for package=org.miga.android: 9
+12-07 17:15:33.442  3005 14144 I Finsky  : [340] VerifyApps: chooseScanResult returning verdict 9 for package=org.miga.android
+12-07 17:15:33.445  3005 14144 I Finsky  : [340] VerifyApps: Preparing for JIT scan
+12-07 17:15:58.323  3005  3077 I Finsky  : [54] VerifyApps: JIT scan starting
+12-07 17:15:58.381  3005  3077 I Finsky  : [54] VerifyApps: Stripped APK Bundle upload starting
+12-07 17:16:02.650  3005  3082 I Finsky  : [56] VerifyApps: SAB build time PT4.267459673S
+12-07 17:16:10.022  3005 14204 I Finsky  : [349] VerifyApps: JIT scan response: {"verdict":"POTENTIALLY_UNWANTED","moreInfo":{"description":"This app may be harmful.","threatType":"generic_malware"},"upload":true}
+12-07 17:16:10.033  3005 14204 I Finsky  : [349] VerifyApps: JIT scan completed successfully with response code: 200
+12-07 17:16:10.033  3005 14204 I Finsky  : [349] VerifyApps: Error tracking SAB build time
+12-07 17:16:10.033  3005 14204 I Finsky  : [349] VerifyApps: Error tracking SAB upload time
+12-07 17:16:10.088  3005 14204 I Finsky  : [349] VerifyApps: JIT latency: Latency(buildAndUploadSabTime=PT0S, scanTime=PT11.704777523S)

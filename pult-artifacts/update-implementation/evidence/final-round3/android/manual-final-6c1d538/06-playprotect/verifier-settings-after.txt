@@ -1,0 +1,4 @@
+﻿package_verifier_enable=null
+verifier_verify_adb_installs=0
+upload_apk_enable=1
+note=recorded after reject; no verifier setting was changed during the run

@@ -1,0 +1,2 @@
+﻿host  6c1d5381058cc148c376a0f0eef5b60dd34a5736f0765c8a9f88ce85c4bf9586  D:\miga-dev\pult-artifacts\update-implementation\release-android-round3\MIGA-1.3.20-qa.apk
+device 6c1d5381058cc148c376a0f0eef5b60dd34a5736f0765c8a9f88ce85c4bf9586  /sdcard/Download/MIGA-1.3.20-qa.apk

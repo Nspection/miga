@@ -1,0 +1,8 @@
+﻿avd=MigaStage0Updater
+sdk=34
+release=14
+fingerprint=google/sdk_gphone64_x86_64/emu64xa:14/UE1A.230829.036.A4/12096271:user/release-keys
+size=Physical size: 720x1280
+density=Physical density: 280
+gms=    versionName=26.46.33 (190800-1025939565)
+

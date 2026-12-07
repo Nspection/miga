@@ -1,0 +1,3 @@
+﻿D:\miga-dev\pult-artifacts\update-implementation\final-site\update\manifest.json: 1 file pushed, 0 skipped. 8.7 MB/s (1771 bytes in 0.000s)
+D:\miga-dev\pult-artifacts\update-implementation\release-android-round3\MIGA-1.3.20-qa.apk: 1 file pushed, 0 skipped. 111.9 MB/s (19262171 bytes in 0.164s)
+

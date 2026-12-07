@@ -1,0 +1,337 @@
+﻿Activity Resolver Table:
+  Full MIME Types:
+      application/vnd.miga:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+      application/json:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+      text/plain:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+      application/octet-stream:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+
+  Base MIME Types:
+      text:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+      application:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+
+  Schemes:
+      content:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+
+  Non-Data Actions:
+      android.intent.action.MAIN:
+        ac0ef56 org.miga.android/.MainActivity filter f964bd7
+          Action: "android.intent.action.MAIN"
+          Category: "android.intent.category.LAUNCHER"
+
+  MIME Typed Actions:
+      android.intent.action.SEND:
+        ac0ef56 org.miga.android/.MainActivity filter e2e87ad
+          Action: "android.intent.action.SEND"
+          Category: "android.intent.category.DEFAULT"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+      android.intent.action.VIEW:
+        ac0ef56 org.miga.android/.MainActivity filter d63fcc4
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Scheme: "content"
+          StaticType: "application/vnd.miga"
+          StaticType: "application/octet-stream"
+          StaticType: "application/json"
+          StaticType: "text/plain"
+
+Receiver Resolver Table:
+  Non-Data Actions:
+      androidx.profileinstaller.action.SAVE_PROFILE:
+        3f4aae2 org.miga.android/androidx.profileinstaller.ProfileInstallReceiver filter d8f1a9
+          Action: "androidx.profileinstaller.action.SAVE_PROFILE"
+      androidx.profileinstaller.action.INSTALL_PROFILE:
+        3f4aae2 org.miga.android/androidx.profileinstaller.ProfileInstallReceiver filter 809ce73
+          Action: "androidx.profileinstaller.action.INSTALL_PROFILE"
+      androidx.profileinstaller.action.SKIP_FILE:
+        3f4aae2 org.miga.android/androidx.profileinstaller.ProfileInstallReceiver filter 9062130
+          Action: "androidx.profileinstaller.action.SKIP_FILE"
+      androidx.profileinstaller.action.BENCHMARK_OPERATION:
+        3f4aae2 org.miga.android/androidx.profileinstaller.ProfileInstallReceiver filter 7b6932e
+          Action: "androidx.profileinstaller.action.BENCHMARK_OPERATION"
+
+Service Resolver Table:
+  Non-Data Actions:
+      android.net.VpnService:
+        d28decf org.miga.android/.MigaVpnService filter 164205c permission android.permission.BIND_VPN_SERVICE
+          Action: "android.net.VpnService"
+
+Domain verification status:
+
+Permissions:
+  Permission [org.miga.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION] (88b47a8):
+    sourcePackage=org.miga.android
+    uid=10199 gids=[] type=0 prot=signature
+    perm=PermissionInfo{712e2c1 org.miga.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION}
+    flags=0x0
+
+Registered ContentProviders:
+  org.miga.android/androidx.startup.InitializationProvider:
+    Provider{6678a66 org.miga.android/androidx.startup.InitializationProvider}
+
+ContentProvider Authorities:
+  [org.miga.android.androidx-startup]:
+    Provider{6678a66 org.miga.android/androidx.startup.InitializationProvider}
+      applicationInfo=ApplicationInfo{72531a7 org.miga.android}
+
+Key Set Manager:
+  [org.miga.android]
+      Signing KeySets: 56
+
+Packages:
+  Package [org.miga.android] (a360fc8):
+    appId=10199
+    pkg=Package{e213654 org.miga.android}
+    codePath=/data/app/~~baEP4QwvZf28il9YiibSEw==/org.miga.android-sEi-_Rv95OyaCKyJjSmfAQ==
+    resourcePath=/data/app/~~baEP4QwvZf28il9YiibSEw==/org.miga.android-sEi-_Rv95OyaCKyJjSmfAQ==
+    legacyNativeLibraryDir=/data/app/~~baEP4QwvZf28il9YiibSEw==/org.miga.android-sEi-_Rv95OyaCKyJjSmfAQ==/lib
+    extractNativeLibs=false
+    primaryCpuAbi=x86_64
+    secondaryCpuAbi=null
+    cpuAbiOverride=null
+    versionCode=25 minSdk=29 targetSdk=37
+    minExtensionVersions=[]
+    versionName=1.3.19-qa
+    usesNonSdkApi=false
+    splits=[base]
+    apkSigningVersion=3
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION ALLOW_AUDIO_PLAYBACK_CAPTURE PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
+    forceQueryable=false
+    queriesIntents=[Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] }]
+    dataDir=/data/user/0/org.miga.android
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
+    usesOptionalLibraries:
+      androidx.window.extensions
+      androidx.window.sidecar
+    usesLibraryFiles:
+      /system_ext/framework/androidx.window.extensions.jar
+      /system_ext/framework/androidx.window.sidecar.jar
+    timeStamp=2026-12-07 17:08:46
+    lastUpdateTime=2026-12-07 17:08:46
+    installerPackageName=null
+    installerPackageUid=-1
+    initiatingPackageName=com.android.shell
+    originatingPackageName=null
+    packageSource=1
+    appMetadataFilePath=null
+    signatures=PackageSignatures{ba9e9fd version:3, signatures:[5db704cb], past signatures:[]}
+    installPermissionsFixed=true
+    pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    privatePkgFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION ALLOW_AUDIO_PLAYBACK_CAPTURE PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
+    apexModuleName=null
+    declared permissions:
+      org.miga.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: prot=signature
+    requested permissions:
+      android.permission.INTERNET
+      android.permission.CAMERA
+      android.permission.ACCESS_NETWORK_STATE
+      android.permission.FOREGROUND_SERVICE
+      android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+      android.permission.REQUEST_INSTALL_PACKAGES
+      android.permission.QUERY_ALL_PACKAGES
+      org.miga.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+    install permissions:
+      android.permission.FOREGROUND_SERVICE: granted=true
+      android.permission.FOREGROUND_SERVICE_SPECIAL_USE: granted=true
+      android.permission.INTERNET: granted=true
+      android.permission.ACCESS_NETWORK_STATE: granted=true
+      org.miga.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: granted=true
+      android.permission.REQUEST_INSTALL_PACKAGES: granted=false
+      android.permission.QUERY_ALL_PACKAGES: granted=true
+    User 0: ceDataInode=311939 installed=true hidden=false suspended=false distractionFlags=0 stopped=true notLaunched=true enabled=0 instant=false virtual=false
+      installReason=0
+      firstInstallTime=2026-12-07 17:08:46
+      uninstallReason=0
+      overlay paths:
+        /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk
+        /data/resource-cache/com.android.systemui-neutral-8BTv.frro
+        /data/resource-cache/com.android.systemui-accent-hKo3.frro
+        /data/resource-cache/com.android.systemui-dynamic-CVRm.frro
+      legacy overlay paths:
+        /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk
+      gids=[3003]
+      runtime permissions:
+        android.permission.CAMERA: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+
+Queries:
+  system apps queryable: false
+  queries via forceQueryable:
+  queries via package name:
+  queries via component:
+    com.google.android.settings.intelligence:
+      org.miga.android
+    com.google.android.youtube:
+      org.miga.android
+    com.google.android.gm:
+      org.miga.android
+    com.google.android.apps.maps:
+      org.miga.android
+    com.google.android.apps.photos:
+      org.miga.android
+    com.google.android.apps.youtube.music:
+      org.miga.android
+    com.google.android.apps.docs:
+      org.miga.android
+    org.miga.android:
+      com.google.android.documentsui
+      com.google.android.projection.gearhead
+      com.google.android.dialer
+      com.google.android.apps.messaging
+      com.google.android.googlequicksearchbox
+      com.google.android.contacts
+      com.google.android.calendar
+      com.google.android.youtube
+      com.google.android.deskclock
+      com.android.chrome
+      com.google.android.gm
+      com.google.android.apps.maps
+      com.google.android.apps.photos
+      com.android.camera2
+      com.google.android.apps.youtube.music
+      com.google.android.apps.docs
+      com.google.android.inputmethod.latin
+      com.google.android.cellbroadcastreceiver
+  queryable via interaction:
+    User 0:
+  queryable via uses-library:
+
+Dexopt state:
+  [org.miga.android]
+    path: /data/app/~~baEP4QwvZf28il9YiibSEw==/org.miga.android-sEi-_Rv95OyaCKyJjSmfAQ==/base.apk
+      x86_64: [status=verify] [reason=install] [primary-abi]
+        [location is /data/app/~~baEP4QwvZf28il9YiibSEw==/org.miga.android-sEi-_Rv95OyaCKyJjSmfAQ==/oat/x86_64/base.odex]
+
+Compiler stats:
+  [org.miga.android]
+     base.apk - 455
