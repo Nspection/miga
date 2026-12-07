@@ -442,4 +442,3 @@ release нельзя** — Windows MSI runtime **BLOCKED** без VM-лога, A
 Это не «PASS с оговоркой»: по правилам приёмки отсутствие первичного VM-лога = BLOCKED, а
 Play Protect reject = FAIL. Дальнейших code changes не требуется для этих вердиктов; нужны
 VM-лог нового MSI и решение по Android release-подписи/Play Protect.
- 
