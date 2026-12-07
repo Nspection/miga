@@ -2,11 +2,13 @@
 
 Branch: `update-mechanism-stage1`
 Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report),
-`e86220a` (judge verdict/final hashes/HTTPS smoke). Branch is not merged.
-Status: **conditional no-go for merge/release** — P0 fixes are in the branch,
-but the independent reviewer still has 7 P1 findings and the Windows/Android
-runtime matrix is not run. This branch is for Codex independent acceptance,
-not a release.
+`e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime,
+handshake/tunnel fixes). Branch is not merged.
+Status: **Stage 1 prototype (STRUCT-ONLY) — go with conditions; public
+release — no-go.** P0 findings are closed, W1/W2/W5 passed on the VM
+(STRUCT-ONLY MSI), but F-29 (non-release MSI), Android runtime, F-06/F-07/F-11,
+MSP and Kaspersky/VPN remain open. This branch is for Codex independent
+acceptance, not a release.
 
 ## 1. Scope and constraints
 
@@ -150,13 +152,25 @@ decision from this report alone.
 
 ## 8. Blockers / not delivered
 
-- **Windows runtime** W1/W2/W5 measured in VM (STRUCT-ONLY MSI):
-  upgrade 1.3.35→1.3.36 with service running → **3010**, product 1.3.36,
-  service RUNNING, GUI session 1, config preserved; stop-first repair →
-  **0**, `UpdateWaitForGui` actually waited for a live GUI and relaunched
-  MIGA pid 5720 session 1. `HandshakeTimeout` raised to 120 s. W7/W8
-  (Defender/Kaspersky/traffic) remain BLOCKED; MSI is not release 1.3.36
-  (F-29).
+- **F-29 / W1:** MSI `6F9D…` is STRUCT-ONLY (upstream server 1.3.0, runtime
+  10.0.13); W1/W2/W5 are valid only as structural/CA runtime proof, not a
+  release-1.3.36 acceptance. Need server 1.3.36 + runtime 10.0.14.
+- **W1 full app path / W5:** upgrade through the real app (stop-first +
+  handshake + CloseForUpdate) and rollback on the final MSI are not measured;
+  Stage 0 rollback remains REUSE.
+- **Android runtime**: 24→25 in-app, unknown-source permission, `STATUS_*`,
+  process death and VPN around install are not run; 260 unit tests are not a
+  device acceptance.
+- **F-06:** revoked keys/`revocation_sequence` do not persist across restart.
+- **F-07:** ACL/owner and MSI handle TOCTOU remain; local-user LPE risk in the
+  elevated path.
+- **F-11:** client allowlists are production-only; the local HTTPS manifest
+  URLs (`localhost:18443`) are not consumed end-to-end; F-05/F-08 remain P1.
+- **MSP**: `.wixpdb` for 1.3.35 absent (`WIX0246`); pilot project/script ready,
+  not built.
+- **Kaspersky + real VPN traffic**: no license/VM evidence.
+- **QA→stable key migration**: separate release-key migration remains
+  BLOCKED.
 - **MSP**: `PilotMsp.wxs` + `build-pilot-msp.ps1` ready, but the published
   1.3.35 `.wixpdb` is absent (build uses `DebugType=none`); exact error is
   recorded in `DEVELOPER-WINDOWS.md` §9.
