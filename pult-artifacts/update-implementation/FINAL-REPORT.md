@@ -1,4 +1,4 @@
-﻿# Stage 1 вЂ” MIGA update mechanism: curator report
+# Stage 1 вЂ” MIGA update mechanism: curator report
 
 Branch: `update-mechanism-stage1`
 Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report), `e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime/handshake/tunnel), `a53a70c` (final verdict/blockers), `f686b3b` (judge W2 update). Branch is not merged.
@@ -110,7 +110,7 @@ exact blocker; FAIL = measured failure.
 
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
-| A1 | same signer, higher versionCode, data preserve | REUSE Codex 1.3.17в†’1.3.18 | `Build/stage0-codex-followup/android-native-final.log` |
+| A1 | same signer, higher versionCode, data preserve | **PASS (adb only)** / REUSE Codex system dialog | Final APK installed over 1.3.18 (24) on AVD MigaStage0Updater: versionCode **25**; AVD restored to snapshot stage0-ready (24). In-app/system dialog runtime still BLOCKED. Evidence `android-runtime/after.xml`, `after.png`. |
 | A2 | system dialog deny preserves version/data | REUSE Codex | `.../android-cancel.log` |
 | A3 | different signer rejected | REUSE Stage 0 / negative candidate | Stage 0 `android-results.txt` |
 | A4 | in-app updater permission/PackageInstaller callbacks | BLOCKED runtime | code + 260 tests; system dialog not automated |
