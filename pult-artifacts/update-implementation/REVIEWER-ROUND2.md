@@ -1,0 +1,271 @@
+# REVIEWER-ROUND2 — чек-лист приёмки исправлений Codex
+
+Ветка: `update-mechanism-stage1`, база `3f7721f`. Дата подготовки: 2026-12-07, ~17:20 MSK.
+Роль: независимый Reviewer. **Код, MSI, APK, сайт, VPS и телефон не менялись**; этот файл — только
+чек-лист. **Результаты не выдуманы:** по каждому пункту стоит `PENDING` до финального коммита,
+куратор пришлёт его SHA и артефакты; после этого чек-лист заполняется по первичным логам.
+
+## 0. Правила приёмки
+
+1. **Один финальный коммит.** Все проверки выполняются на `FINAL_COMMIT` (SHA фиксируется в
+   отчёте). Рабочее дерево должно быть чистым (`git status --porcelain` пуст), кроме
+   `pult-artifacts/`; иначе результат недействителен.
+2. **Только первичные доказательства.** Для каждого PASS — команда, её вывод/лог, SHA-256
+   артефакта, время и машина/снимок. Скриншот без лога, отчёт без команды или «по словам
+   разработчика» = **BLOCKED**, не PASS.
+3. **Никакой установки на хост.** Windows MSI — только disposable elevated VM (снимок
+   `S0-1.3.35-installed`), Android — только AVD (снимок `stage0-ready`). На хосте допустимы
+   `dotnet build/test`, `gradlew test`, `apksigner`, `aapt2`, COM-чтение MSI, `Get-FileHash`.
+4. **Fail-closed:** любое нарушение инварианта (секрет, downgrade, неподписанный пакет, потеря
+   данных) = FAIL, даже если «основной сценарий работает».
+5. **Один PASS = один сценарий.** Нельзя объединять success/cancel/retry в один PASS.
+
+## 1. Отзыв ключей (revocation) без обновления
+
+### C-01. Windows: `revoked_keys` сохраняются и применяются после перезапуска
+**Codex finding:** отзыв ключа без выпуска новой версии не должен «забываться» после рестарта.
+**Как.** В `UpdateVerifier.Record` проверить передачу `payload.RevokedKeys` в `UpdateSequenceState`
+(сейчас в базе `3f7721f` — передаётся, `UpdateVerifier.cs:135-143`); `UpdateStateStore.Record`
+должен объединять список, `UpdateVerifier` — отклонять манифест, если ранее отозванный ключ
+отсутствует в `payload.revoked_keys`.
+**Сценарий.** (1) Подписать манифест seq N ключом B с `revoked_keys:["miga-upd-2026a"]`,
+`revocation_sequence:1`; подать клиенту через локальный HTTPS (env `MIGA_UPDATE_MANIFEST_URL`,
+`MIGA_UPDATE_ALLOWED_HOSTS=localhost`, `MIGA_UPDATE_ALLOW_LOCAL=1`). (2) Проверить, что запись
+появилась в HKLM `SOFTWARE\MIGA\Client\Update\RevokedKeys` и в
+`%ProgramData%\MIGA\updates\sequence.json`/witness. (3) Перезапустить GUI. (4) Подсунуть seq N+1,
+подписанный ключом A **без** списка `revoked_keys` — ожидать отказ `UPD_KEY_REVOKED`/`UPD_REVOKED`.
+**Доказательства:** `%ProgramData%\MIGA\updates\updater.log` (коды), дамп ветки реестра, файл
+`sequence.json` + `sequence.witness`, оба манифеста и их SHA-256, `Get-FileHash` ключей/подписей.
+**PASS:** (4) отклонён, запись отозванного ключа сохранилась и не исчезла после рестарта.
+**FAIL:** seq N+1 принят; или после рестарта `RevokedKeys` пуст; или отказ только по сети.
+
+### C-02. Android: `revoked_keys`/`revocation_sequence` сохраняются и применяются
+**Codex finding:** то же на Android, с учётом DataStore+witness.
+**Как.** В `UpdateCoordinator.kt` проверить, что `stateStore.write(..., revocationSequence,
+revokedKeys)` вызывается после hash/identity (сейчас вызывает, `:209-216`), а `UpdateVerifier`
+принимает `lastRevokedKeys` и требует присутствия всех ранее отозванных ключей.
+**Сценарий.** AVD `stage0-ready`; local-source manifest/APK; (1) seq N ключом B с
+`revoked_keys:["miga-upd-2026a"]`; (2) перезапуск приложения; (3) seq N+1 ключом A без списка →
+ожидать `UPD_KEY_REVOKED`; (4) проверить `DataStore` файл `miga_update.preferences_pb` и
+`noBackupFilesDir/update/state.bin` (adb `run-as` только если сборка debuggable; иначе — UI/лог).
+**Доказательства:** logcat `MigaUpdate`, `dumpsys package org.miga.android` (versionCode), файлы
+DataStore/witness (или их наличие и mtime), манифесты.
+**PASS:** отказ после рестарта; состояние revocation не откатилось.
+**FAIL:** принят; или состояние сброшено.
+
+### C-03. Отзыв ключа «без обновления» на обеих платформах
+**Codex finding:** отзыв не должен требовать выпуска новой версии приложения.
+**Как.** Повторить C-01/C-02 без установки нового APK/MSI — только новый подписанный манифест.
+**Доказательства:** версия приложения до/после (`ARP`/`PackageInfo`), манифесты, логи.
+**PASS:** отзыв применён на текущей версии; версия приложения не менялась.
+**FAIL:** для отзыва требуется обновление/переустановка.
+
+## 2. Retry same sequence/hash после cancel/1618
+
+### C-04. Windows: повтор того же манифеста после отмены MSI (`1602`)
+**Codex finding:** после отмены/сбоя установки тот же манифест должен оставаться пригодным для
+повтора, а не блокироваться `UPD_SEQUENCE`.
+**Как.** В `UpdateCoordinator.VerifyDownloadedPackage` запись sequence выполняется до `StopTunnel`;
+проверить, что повторный `CheckAsync` с **тем же** `manifest_sha256` и `sequence` разрешён
+(исключение same-manifest) либо состояние не продвигается до подтверждённой установки.
+**Сценарий (VM).** 1.3.35→1.3.36; в окне MSI `/qb` нажать «Отмена» (или закрыть окно) → `1602`;
+GUI не вернулся; проверить `sequence.json`/реестр; запустить MIGA, «Проверить обновления» с тем же
+манифестом → ожидать «Доступно 1.3.36»/повтор, не «Данные устарели».
+**Доказательства:** `msiexec` exit 1602, `stage1-ca-*.log`, `updater.log` (нет `UPD_SEQUENCE`),
+`sequence.json` до/после, SHA-256 манифеста.
+**PASS:** повтор того же манифеста предлагается; состояние не потеряно.
+**FAIL:** `UPD_SEQUENCE`/«устарело»; или требуется новый seq.
+
+### C-05. Windows: повтор после `1618`/таймаута handshake
+**Codex finding:** 1618/таймаут не должны «сжигать» манифест.
+**Как.** Запустить параллельную длинную установку (или подделать занятость MSI) → `msiexec`
+возвращает 1618 до handshake; приложение остаётся открытым, `UPD_INSTALL_BUSY`; затем повторить
+тот же манифест. Отдельно — таймаут 120 с (искусственная задержка CA).
+**Доказательства:** `updater.log` (`UPD_INSTALL_BUSY`), `msiexec` exit 1618, `sequence.json`,
+маркер `state.json`, отсутствие `UPD_SEQUENCE` при повторе.
+**PASS:** повтор проходит, запись sequence не возрастает/разрешается same-manifest.
+**FAIL:** повтор блокируется; или GUI закрылся до handshake.
+
+### C-06. Android: повтор после отмены системного диалога
+**Codex finding:** A2-cancel не должен делать манифест непригодным.
+**Как.** AVD `stage0-ready`, v25, local manifest/APK; в системном диалоге «Отмена» → versionCode 25;
+затем «Проверить обновления»/«Повторить» с тем же манифестом; отдельно — убить процесс после
+`commit` и запустить снова.
+**Доказательства:** `ui-cancel-*.xml`, logcat `PackageInstaller`/`MigaUpdate`, `dumpsys package`
+(versionCode 25), DataStore sequence, SHA-256 манифеста.
+**PASS:** повтор предлагает то же обновление; данные целы.
+**FAIL:** `UPD_SEQUENCE`/«устарело»; или данные потеряны.
+
+### C-07. Retry после сетевого сбоя/битого hash (обе платформы)
+**Codex finding:** после `UPD_HASH`/`UPD_SIZE`/обрыва тот же манифест должен приниматься повторно.
+**Как.** Оборвать загрузку на 50 %, затем повторить; подменить байт в скачанном файле (не в
+манифесте) → `UPD_HASH`, файл удалён; повторить тот же манифест.
+**Доказательства:** `updater.log`/logcat с кодами, размер/хэш файла, `sequence.json` до/после,
+повторная загрузка.
+**PASS:** после ошибки повтор с тем же seq/hash проходит; состояние не продвинуто.
+**FAIL:** `UPD_SEQUENCE`; или файл не удалён.
+
+## 3. Отказ lower/different hash
+
+### C-08. Lower sequence (replay)
+**Как.** После успешной проверки seq N подать seq N−1 (валидно подписанный) — ожидать
+`UPD_SEQUENCE`; установка/скачивание не начинаются; состояние не меняется.
+**Доказательства:** `updater.log`/logcat, manifest SHA-256, `sequence.json`/DataStore, отсутствие
+новых файлов в `%ProgramData%\MIGA\updates`.
+**PASS:** отказ до скачивания; состояние прежнее. **FAIL:** принят/скачан.
+
+### C-09. Different artifact hash/size
+**Как.** В манифесте seq N+1 указать hash/размер, не совпадающий с реальным MSI/APK; ожидать
+`UPD_SIZE`/`UPD_HASH`; файл удалён; sequence не записан; повтор с исправленным манифестом проходит.
+**Доказательства:** логи, `Get-FileHash` артефакта, `sequence.json`, отсутствие `.partial`.
+**PASS:** отказ; файл удалён; состояние не продвинуто. **FAIL:** установка начата/sequence записан.
+
+### C-10. APK identity mismatch
+**Как.** Подменить package/versionCode/подписанта/`debuggable` в APK (не в манифесте) — ожидать
+`UPD_APK_IDENTITY`/`UPD_APK_SIGNER` до создания сессии; системный диалог не появляется.
+**Доказательства:** `aapt2 badging`, `apksigner --print-certs`, logcat, отсутствие
+`PackageInstallerSession` в `dumpsys package installer`.
+**PASS:** отказ до сессии. **FAIL:** диалог/установка.
+
+## 4. Windows: service restore, durable marker, pre-close checks, session
+
+### C-11. Восстановление службы/туннеля после сбоя
+**Как.** (1) `StopTunnel` бросает после остановки `MigaClient` (искусственно: остановить драйвер
+занятым) — `StopTunnel` должен вызвать `RestoreTunnel` и вернуть службу; (2) сбой `Launch` после
+остановки — служба поднята; (3) успех — `UpdateRecovery` поднимает службу, если `wasServiceRunning`.
+**Доказательства:** `sc query MigaClient` до/после каждого шага, `updater.log`, `state.json`,
+`Get-Service MigaClient`.
+**PASS:** служба RUNNING после каждого сбоя/успеха, если была RUNNING. **FAIL:** STOPPED.
+
+### C-12. Durable marker (фазы, kill, reboot)
+**Как.** Убить процесс на фазах `launched`, `exited`, `relaunched`, после `InstallFinalize`; после
+рестарта GUI должен показать корректный исход (success/reboot/failed), маркер — не потеряться.
+**Доказательства:** `%ProgramData%\MIGA\updates\state.json` (phase/поля), `result.json`, лог,
+`ARP DisplayVersion`, хэши файлов.
+**PASS:** исход восстанавливается после kill/reboot; маркер атомарен. **FAIL:** «тишина»/ложный
+success.
+
+### C-13. Pre-close checks: вторая сессия, правки, место, pending reboot
+**Как.** (1) Запустить MIGA в другой сессии Windows, нажать «Обновить» — отказ до закрытия GUI,
+`UpdateTexts.SecondSession`; (2) несохранённые правки/`HomeShowApply` — «Применить/Отмена»;
+(3) мало места — отказ с числами; (4) pending reboot — предупреждение (не блокировка).
+**Доказательства:** `UpdatePreflight.FindOtherSessionInstances` лог, WTS-список, скрин/состояние,
+`updater.log`, отсутствие `msiexec` при отказе.
+**PASS:** все четыре до выхода GUI. **FAIL:** установка начата при второй сессии/правках.
+
+### C-14. Session/relaunch/handshake
+**Как.** После handshake новый `MIGA.exe` — `SessionId` пользователя (не 0), один экземпляр;
+`UpdateWaitForGui` ждёт реальный процесс; `MIGA_WAIT_START` проверяется (подмена PID → 1603).
+**Доказательства:** `Get-Process MIGA | Select Id,SessionId`, `stage1-ca*-msi.log`
+(`UpdateSignal`/`WaitForGui`/`Relaunch`), `MIGA_WAIT_START`, exit code.
+**PASS:** session 1, wait path, PID-guard. **FAIL:** session 0/нет wait/принят чужой PID.
+
+## 5. F-07, 3010 и проверка успеха
+
+### C-15. Owner + write ACL `%ProgramData%\MIGA`
+**Как.** Заранее создать `C:\ProgramData\MIGA` от непривилегированного пользователя (или с
+`Users:(F)`), затем запустить обновление; `HardenDirectory` должен `SetAccessRuleProtection(true)`
++ `SetOwner(Administrators)` + убрать наследованных писателей.
+**Доказательства:** `Get-Acl` (Owner, Access), `icacls`, попытка записи от `Users`, лог.
+**PASS:** owner Administrators/SYSTEM; `Users` без write; обновление продолжается. **FAIL:** owner
+пользователь/запись.
+**Оговорка:** сбой `HardenDirectory` сейчас только логируется — фиксировать как P2, если ACL не
+исправлен, но обновление пошло.
+
+### C-16. MSI удерживается handle (TOCTOU)
+**Как.** Во время окна между hash и `msiexec` попытаться переименовать/удалить MSI из-под
+`UpdateInstaller` — должно быть отказано (`FileShare.Read`); после старта MSI handle закрыт.
+**Доказательства:** `UpdateInstaller.cs:176` (FileStream), `handle`/`Process.Start` лог, попытка
+rename (ошибка 32), `updater.log`.
+**PASS:** rename/delete заблокированы; MSI запущен. **FAIL:** файл подменяем.
+
+### C-17. `3010` vs `0` и stop-first
+**Как.** (1) Служба RUNNING перед MSI → ожидать `3010` (или `0`, если драйвер выгружен), хэши
+совпали; (2) stop-first (служба+драйвер STOPPED) → `0`; (3) классификация: app/service совпали,
+driver pending → «требуется перезагрузка».
+**Доказательства:** `msiexec` exit code, `stage1-ca*-msi.log`, `sc query`, хэши
+`MIGA.exe`/`miga_client.exe`/`WinDivert64.sys`, `ARP`.
+**PASS:** 3010 при занятой службе, 0 при stop-first, корректный текст. **FAIL:** 3010 без
+пояснения/старый exe.
+
+### C-18. Проверка успеха (hash/ARP/marker)
+**Как.** После установки сверить `app/service/windivert` с манифестом, ARP `DisplayVersion`,
+`UpdateRecovery` (success/reboot), маркер очищен/result.json; при нулевых хэшах — FAIL publisher.
+**Доказательства:** `Get-FileHash`, `ARP`, `state.json`, `updater.log`, manifest payload.
+**PASS:** все три хэша+ARP; success/rebooot корректен. **FAIL:** «файлы не совпадают»/нулевые хэши.
+
+## 6. MSI/MSP package provenance
+
+### C-19. MSI provenance
+**Как.** `Get-FileHash` опубликованного MSI = `windows.sha256` в манифесте = `SHA256SUMS.txt`;
+`publish.ps1` берёт хэш из переданного файла (не из `Build/*`), guard на нули;
+`msi-inspect.txt` (ProductVersion/ProductCode/UpgradeCode/CA seq).
+**Доказательства:** хэши трёх источников, `SHA256SUMS.txt`, `msi-inspect.txt`, `publish.ps1`
+вывод, `miga-update verify`.
+**PASS:** один файл — один хэш; verify OK. **FAIL:** расхождение (`05eec247…` vs `6f9dcec6…` и т.п.).
+
+### C-20. MSP
+**Как.** Запустить `MigaInstaller.Wix/patch/build-pilot-msp.ps1` с реальным 1.3.35 MSI + `.wixpdb`
+(если появится); при `WIX0246` — BLOCKED, не PASS. Проверить, что MSP не заменяет неизменённые
+файлы (WinDivert) и fallback на полный MSI при 1642/1603.
+**Доказательства:** команда/exit, WIX0246, `.wixpdb` baseline, логи MSP, хэши до/после.
+**PASS:** патч применён к 1.3.35, base version совпал, WinDivert не заменён, fallback проверен.
+**FAIL/BLOCKED:** WIX0246/нет baseline — фиксировать как BLOCKED (текущий статус).
+
+## 7. Android: финальный APK, permission, cancel, retry, data, VPN
+
+### C-21. Финальный APK: identity, permission, установка
+**Как.** `aapt2 badging` (versionCode/Name, minSdk, debuggable), `apksigner` (cert `d35c82d7…`,
+v2), `REQUEST_INSTALL_PACKAGES`, receiver exported=false; манифест `signer_sha256`/`versionCode`
+совпадают. Установка v25→v26 через системный диалог.
+**Доказательства:** badging/apksigner логи, `dumpsys package` до/после, system dialog XML,
+manifest payload.
+**PASS:** v26, cert/подпись совпали, диалог, установка. **FAIL:** cert/versionCode/диалог.
+
+### C-22. Permission-поток
+**Как.** Отозвать «Установка неизвестных приложений» (`appops set ... REQUEST_INSTALL_PACKAGES
+deny`/настройки), нажать «Обновить» → экран-объяснение → `ACTION_MANAGE_UNKNOWN_APP_SOURCES`;
+после возврата — продолжение с проверенного файла; отказ — приложение работает.
+**Доказательства:** UI XML permission, logcat, `appops get`, `dumpsys package`.
+**PASS:** диалог/настройки/возврат/продолжение. **FAIL:** установка без разрешения/зависание.
+
+### C-23. Cancel системного диалога + retry
+**Как.** A2: отмена → versionCode 25, данные целы; затем C-06 retry.
+**Доказательства:** `ui-cancel-*`, logcat, `dumpsys package`, DataStore/UI.
+**PASS:** отмена без изменений; retry. **FAIL:** установка/потеря данных.
+
+### C-24. Сохранность данных (профили/правила/списки)
+**Как.** До обновления зафиксировать состояние: профили, правила, именованные списки, журнал;
+после v26 — сравнить (UI/экспорт/`dumpsys`+app-файлы). A1 data preservation должна быть доказана
+первичным снимком, не только versionCode.
+**Доказательства:** before/after XML/скрин + хэши файлов DataStore (`files/datastore/*.preferences_pb`)
+или экспорт, `dumpsys package`.
+**PASS:** все перечисленные данные идентичны. **FAIL:** потеря/изменение.
+
+### C-25. VPN вокруг установки
+**Как.** С активным VPN: подтверждение установки → VPN остановлен, `vpnWasActive=true`, после
+перезапуска баннер «Туннель был отключён» + «Подключить»; подключение работает (UDP-тест).
+**Доказательства:** `MigaVpnService` log, `update_marker`/DataStore, UI XML, `dumpsys
+connectivity`/VPN, UDP-тест после.
+**PASS:** остановлен/восстановлен по кнопке, трафик. **FAIL:** VPN остался/не поднялся/нет баннера.
+
+## 8. Сквозные проверки (обязательны для verdict)
+
+- `tools` 46/46; Windows updater 20 cases; Android 260/260 (61 update) — **после** `FINAL_COMMIT`,
+  с логами/XML и датой; текущие логи 14:00/14:24/14:29 старше правок 15:07–16:17 — не считать.
+- `miga-update verify` финального манифеста для windows и android; `check-trust` PASS.
+- HTTPS `/update/manifest.json` 200 и байтовое совпадение; `SHA256SUMS.txt`.
+- `git status` чист; `FINAL_COMMIT` SHA; артефакты `packages/` с хэшами.
+
+## 9. Правило вердикта после финального коммита
+
+Для каждого C: **PASS** — все пункты «Доказательства» приложены и критерий выполнен; **FAIL** —
+нарушение; **BLOCKED** — нет первичного лога/сценарий невозможен (указать последнюю команду и
+ошибку). Итоговый verdict:
+- **merge:** GO только при PASS C-01…C-07, C-11…C-19, C-21; C-20 (MSP) может быть BLOCKED с
+  явным отказом; C-08…C-10, C-22…C-25 — PASS или документированный BLOCKED с датой.
+- **public release:** NO-GO при любом FAIL в C-01…C-25, отсутствии релизного MSI (F-29) или
+  BLOCKED в C-20/C-25.
+
+**Статус на момент подготовки:** все пункты `PENDING` (финальный коммит не получен). Никаких
+PASS/FAIL в этом файле нет.
