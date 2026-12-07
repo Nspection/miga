@@ -21,14 +21,14 @@ internal static class UpdaterTests
         using var fixture = new Fixture();
         var cases = 0;
 
-        // A valid manifest selects the full MSI for 1.3.35 в†’ 1.3.36.
+        // A valid manifest selects the full MSI for 1.3.35 РІвЂ вЂ™ 1.3.36.
         var candidate = fixture.Verify(fixture.Manifest());
         fixture.Equal("1.3.36", candidate.Windows.ProductVersion, "selected version");
         fixture.Equal("msi", candidate.Artifact.Kind, "artifact kind");
         fixture.Equal(42L, candidate.Payload.Sequence, "sequence");
         cases++;
 
-        // A tampered payload keeps the old signature в†’ UPD_SIG_INVALID.
+        // A tampered payload keeps the old signature РІвЂ вЂ™ UPD_SIG_INVALID.
         var payloadBytes = fixture.PayloadBytes();
         var tamperedPayload = Encoding.UTF8.GetBytes(
             Encoding.UTF8.GetString(payloadBytes).Replace("\"1.3.36\"", "\"1.3.37\""));
@@ -260,6 +260,21 @@ internal static class UpdaterTests
             recoveryHostPath: Path.Combine(fixture.NewRoot(), "missing-recovery-host.exe"));
         if (UpdateRecoveryHost.TryStart(missingHostOptions, new UpdateMarker { To = "1.3.36" }, 1, 1, out _, hardenDirectory: false))
             throw new Exception("recovery started with a missing host");
+        cases++;
+
+        UpdateRecoveryHost.ProcessStartOverride = _ => Process.Start(new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c exit 3",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+        try
+        {
+            if (UpdateRecoveryHost.TryStart(planOptions, new UpdateMarker { To = "1.3.36" }, 1234, 1, out _, hardenDirectory: false))
+                throw new Exception("recovery accepted a process that exited before readiness");
+        }
+        finally { UpdateRecoveryHost.ProcessStartOverride = null; }
         cases++;
 
         ProcessStartInfo? capturedStart = null;
@@ -673,7 +688,7 @@ internal static class UpdaterTests
                 WindivertSha256: new string('d', 64),
                 MinOsBuild: 19041,
                 MinSupported: "1.3.30",
-                NotesRu: "Исправления и обновление механизма.",
+                NotesRu: "РСЃРїСЂР°РІР»РµРЅРёСЏ Рё РѕР±РЅРѕРІР»РµРЅРёРµ РјРµС…Р°РЅРёР·РјР°.",
                 Msp: null);
             var effectiveNotAfter = notAfter ?? Now.AddDays(30);
             var generatedAt = Now.AddMinutes(-5);

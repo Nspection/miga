@@ -96,6 +96,17 @@ namespace MIGA_Agent.Updater
                     CreateNoWindow = true,
                     WorkingDirectory = Path.GetDirectoryName(plan.ScriptPath)!
                 };
+                var ready = Path.Combine(Path.GetDirectoryName(plan.ScriptPath)!, "recovery.ready");
+                try
+                {
+                    if (File.Exists(ready)) File.Delete(ready);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    detail = "stale recovery readiness cannot be removed: " + error.Message;
+                    UpdateLog.Warn("UPD_RECOVERY: " + detail);
+                    return false;
+                }
                 var process = ProcessStartOverride != null ? ProcessStartOverride(startInfo) : Process.Start(startInfo);
                 if (process is null)
                 {
@@ -103,8 +114,6 @@ namespace MIGA_Agent.Updater
                     UpdateLog.Warn("UPD_RECOVERY: " + detail);
                     return false;
                 }
-                var ready = Path.Combine(Path.GetDirectoryName(plan.ScriptPath)!, "recovery.ready");
-                try { File.Delete(ready); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(4);
                 while (DateTime.UtcNow < deadline)
                 {
