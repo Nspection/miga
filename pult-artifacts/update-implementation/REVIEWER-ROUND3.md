@@ -442,3 +442,34 @@ release нельзя** — Windows MSI runtime **BLOCKED** без VM-лога, A
 Это не «PASS с оговоркой»: по правилам приёмки отсутствие первичного VM-лога = BLOCKED, а
 Play Protect reject = FAIL. Дальнейших code changes не требуется для этих вердиктов; нужны
 VM-лог нового MSI и решение по Android release-подписи/Play Protect.
+
+## 16. NEW CYCLE CODE VERDICT (`aea9d7b` / `a494ce4`, base `9c2aa46`)
+
+Проверен diff/base, не стенды; пакеты ещё собираются, их SHA не получены. **Фактический
+code-verdict: PASS-P2, code-блокеров нет.**
+
+| Область | Вердикт | Проверка |
+|---|---|---|
+| Windows readiness/wait | **PASS** | ready только после args/marker/install-dir/reparse/self-hash, `Add-Type`, `OpenProcess`, `WaitForSingleObject` probe; ready JSON содержит `wait_ok`, `installer_pid`, `recovery_pid`; `Start` сверяет их, 250 мс liveness, error/ready per-attempt; stale удаляется до `Process.Start` |
+| 3010 PS5.1 boot tick | **PASS** | script `Get-BootTickMs` использует 32-bit `[Environment]::TickCount` с wrap +2^32; marker `boot_tick_ms`/`boot_time_utc`; `UpdateRecovery` считает elapsed, вторичная проверка boot time; тесты 3010 до/после reboot |
+| marker/success/service | **PASS** | `recovery_complete` только в конце; success/service change/marker clear ждут completed; 10-мин defer; `service_missing` отдельно от `service_start_error`; access denied/stop error fail-closed; 60 с backoff старта |
+| Android new-manifest invalidation | **PASS** | `check()` сравнивает `manifestSha256` и вызывает `invalidateInstall()`; `handleCheckFailure` инвалидирует кроме FETCH/TLS/CANCELLED/STORAGE; тест `rejectingNewManifest...` |
+| signed revoked:true pause | **PASS** | pause только для revocation-only; `pause_sequence` в DataStore+witness; `PauseRules.blocks` в `verifyPolicy`; UI PAUSED; lift только newer trusted `revoked:false`; 15 pause/handoff тестов |
+| single-flight/session routing | **PASS-P2** | `SingleFlight` на `beginInstall`, `SessionRouting`/receiver сверяют session id; P2: `accepts` разрешает `eventSessionId == null`, а receiver не проверяет committed session для `PENDING_USER_ACTION` — старый callback без extra может пройти |
+| retry after cancel | **PASS** | `CANCELLED` в keep-set, artifact/verified сохраняются, `retry()` идёт в `confirmDownload`; тест `ordinaryCancelKeepsSameReleaseRetryable` |
+
+**Тесты:** Windows — я запустил `InvitationTests.exe --updater-only` (Debug 21:46:45):
+**Updater core 53/53 PASS**. Android — 34 suite / **316/316**, update 117, 0 failures
+(`UpdatePauseAndHandoffTest` 15); XML/log 21:39:50, commit `a494ce4` 21:40:05 — тесты сняты
+за 15 секунд до commit, набор уже содержит новые тесты; формально это не «после commit», но
+код после прогона не менялся. **P3:** mojibake в тестовой `NotesRu`/комментариях, не UI.
+
+**Остаточные P2:** `SessionRouting` null-session gap; `recordPauseIfSigned` логирует
+«invalidated», но полагается на `check`/`verifyPolicy` (не вызывает `invalidateInstall`
+напрямую); `UpdateRecovery` 10-мин defer может разрешить исход при долгом msiexec; boot tick
+30-дневный порог; `InvalidOperationException` в `StopTunnel` трактуется как missing service.
+Ни один не является code-блокером для merge.
+
+**Вердикт:** **код — GO (PASS-P2)** для Windows `aea9d7b` и Android `a494ce4`; **пакеты —
+PENDING** до SHA/сборки; **public release — NO-GO** до пакетов, VM/AVD, Authenticode/release-key
+и закрытия P2. MSP/сайт не менялись.

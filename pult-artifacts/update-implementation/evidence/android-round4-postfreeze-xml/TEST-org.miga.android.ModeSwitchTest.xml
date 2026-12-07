@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.ModeSwitchTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:32.795Z" hostname="DESKTOP-UG17GO7" time="0.635">
+  <properties/>
+  <testcase name="committedWriteStillYieldsSettingsWhenLoadCannotRead" classname="org.miga.android.ModeSwitchTest" time="0.218"/>
+  <testcase name="failedRollbackReportsActualStateAndNeverClaimsTheOldMode" classname="org.miga.android.ModeSwitchTest" time="0.1"/>
+  <testcase name="unknownCommitNeverRollsBackBlindly" classname="org.miga.android.ModeSwitchTest" time="0.042"/>
+  <testcase name="directRollbackWithForeignHandleIsStale" classname="org.miga.android.ModeSwitchTest" time="0.036"/>
+  <testcase name="committedWriteDespiteErrorIsNotRolledBack" classname="org.miga.android.ModeSwitchTest" time="0.084"/>
+  <testcase name="staleHandleIsRejectedWithoutTouchingAppliedState" classname="org.miga.android.ModeSwitchTest" time="0.06"/>
+  <testcase name="failedWriteRollsBackThroughRegularPathAndKeepsPriorTimestamp" classname="org.miga.android.ModeSwitchTest" time="0.091"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

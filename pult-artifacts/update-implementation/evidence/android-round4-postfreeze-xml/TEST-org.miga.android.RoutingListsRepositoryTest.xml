@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.RoutingListsRepositoryTest" tests="23" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:34.393Z" hostname="DESKTOP-UG17GO7" time="1.355">
+  <properties/>
+  <testcase name="serverFixKeepsTheRequestedServer" classname="org.miga.android.RoutingListsRepositoryTest" time="0.118"/>
+  <testcase name="conflictResolutionIsOneAtomicWrite" classname="org.miga.android.RoutingListsRepositoryTest" time="0.118"/>
+  <testcase name="mixedAddressKindsAreStoredSeparatelyAndDeduplicatedByInterval" classname="org.miga.android.RoutingListsRepositoryTest" time="0.025"/>
+  <testcase name="ordinaryOperationsAreGuardedInListsMode" classname="org.miga.android.RoutingListsRepositoryTest" time="0.127"/>
+  <testcase name="packagePreviewAndApplyRefuseListsMode" classname="org.miga.android.RoutingListsRepositoryTest" time="0.067"/>
+  <testcase name="disableRestoresOrdinaryRulesAndReenableDoesNotReseed" classname="org.miga.android.RoutingListsRepositoryTest" time="0.06"/>
+  <testcase name="replaceListHostsEnforcesTheEntryLimit" classname="org.miga.android.RoutingListsRepositoryTest" time="0.08"/>
+  <testcase name="listEditsAreAllowedDuringSessionAndSnapshotCompilesFresh" classname="org.miga.android.RoutingListsRepositoryTest" time="0.044"/>
+  <testcase name="loadRepairsChangesMadeByAnotherBuildUnlessSessionIsActive" classname="org.miga.android.RoutingListsRepositoryTest" time="0.043"/>
+  <testcase name="replaceListEntryCanonicalizesDeduplicatesAndDoesNotWriteOnConflict" classname="org.miga.android.RoutingListsRepositoryTest" time="0.066"/>
+  <testcase name="replaceListHostsKeepsAppsAndClassifiesHosts" classname="org.miga.android.RoutingListsRepositoryTest" time="0.024"/>
+  <testcase name="removeListEntriesTouchesOnlyTheSelectedCategory" classname="org.miga.android.RoutingListsRepositoryTest" time="0.041"/>
+  <testcase name="failedWriteLeavesBothDocumentsUntouched" classname="org.miga.android.RoutingListsRepositoryTest" time="0.087"/>
+  <testcase name="moveServerFixEnablesAndRebinds" classname="org.miga.android.RoutingListsRepositoryTest" time="0.044"/>
+  <testcase name="deletingAProfileRequiresDetachedListsAndClearsBindings" classname="org.miga.android.RoutingListsRepositoryTest" time="0.073"/>
+  <testcase name="removeCommonFixSubtractsOnlyExactMatches" classname="org.miga.android.RoutingListsRepositoryTest" time="0.037"/>
+  <testcase name="confirmedSnapshotUsesPassedLibraryAndIgnoresDraft" classname="org.miga.android.RoutingListsRepositoryTest" time="0.055"/>
+  <testcase name="applyPackageDetectsConcurrentLibraryChange" classname="org.miga.android.RoutingListsRepositoryTest" time="0.044"/>
+  <testcase name="serverChangeWithMultipleFixesIsOneTransaction" classname="org.miga.android.RoutingListsRepositoryTest" time="0.062"/>
+  <testcase name="skipConflictingAddsOnlyNonConflictingEntries" classname="org.miga.android.RoutingListsRepositoryTest" time="0.04"/>
+  <testcase name="firstEnableSeedsOneListPerServerAndKeepsRouting" classname="org.miga.android.RoutingListsRepositoryTest" time="0.037"/>
+  <testcase name="replaceListHostsSkipKeepsOnlyNonConflictingHosts" classname="org.miga.android.RoutingListsRepositoryTest" time="0.027"/>
+  <testcase name="routesPendingUsesOnlyTheAppliedState" classname="org.miga.android.RoutingListsRepositoryTest" time="0.017"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

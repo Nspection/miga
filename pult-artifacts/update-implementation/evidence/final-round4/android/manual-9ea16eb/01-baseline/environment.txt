@@ -1,0 +1,8 @@
+﻿avd=MigaStage0Updater
+build_type=user
+sdk=34
+release=14
+size=Physical size: 720x1280
+density=Physical density: 280
+verifier=null
+adb_verify=0

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdateStateRulesTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:41.942Z" hostname="DESKTOP-UG17GO7" time="0.029">
+  <properties/>
+  <testcase name="releaseRevocationMatchesCodeAndName" classname="org.miga.android.update.UpdateStateRulesTest" time="0.004"/>
+  <testcase name="divergenceUsesTheMaximum" classname="org.miga.android.update.UpdateStateRulesTest" time="0.0"/>
+  <testcase name="equalSequenceWithSameHashIsRetry" classname="org.miga.android.update.UpdateStateRulesTest" time="0.001"/>
+  <testcase name="firstManifestIsAccepted" classname="org.miga.android.update.UpdateStateRulesTest" time="0.0"/>
+  <testcase name="revocationMergeGrowsSetsAndKeepsTheHigherCounter" classname="org.miga.android.update.UpdateStateRulesTest" time="0.0"/>
+  <testcase name="acceptedArtifactKeepsRevocation" classname="org.miga.android.update.UpdateStateRulesTest" time="0.005"/>
+  <testcase name="lowerSequenceIsReplay" classname="org.miga.android.update.UpdateStateRulesTest" time="0.0"/>
+  <testcase name="equalSequenceWithOtherHashIsConflict" classname="org.miga.android.update.UpdateStateRulesTest" time="0.0"/>
+  <testcase name="equalSequenceWithoutSavedHashIsConflict" classname="org.miga.android.update.UpdateStateRulesTest" time="0.001"/>
+  <testcase name="higherSequenceIsAccepted" classname="org.miga.android.update.UpdateStateRulesTest" time="0.0"/>
+  <testcase name="olderRevocationManifestCannotRollBackStoredState" classname="org.miga.android.update.UpdateStateRulesTest" time="0.012"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

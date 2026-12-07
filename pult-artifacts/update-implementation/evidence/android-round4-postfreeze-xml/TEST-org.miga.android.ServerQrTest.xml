@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.ServerQrTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:35.814Z" hostname="DESKTOP-UG17GO7" time="0.017">
+  <properties/>
+  <testcase name="rejectsOldPayloadAndInvalidInvitation" classname="org.miga.android.ServerQrTest" time="0.002"/>
+  <testcase name="decodesInvitation" classname="org.miga.android.ServerQrTest" time="0.005"/>
+  <testcase name="rejectsOversizedAndInvalidInvitationFiles" classname="org.miga.android.ServerQrTest" time="0.004"/>
+  <testcase name="readsInvitationFileWithBomAndTrailingNewline" classname="org.miga.android.ServerQrTest" time="0.001"/>
+  <testcase name="oldSettingsRemainUntouched" classname="org.miga.android.ServerQrTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

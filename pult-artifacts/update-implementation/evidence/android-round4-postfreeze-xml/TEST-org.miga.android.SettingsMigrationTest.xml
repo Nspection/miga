@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.SettingsMigrationTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:35.989Z" hostname="DESKTOP-UG17GO7" time="0.751">
+  <properties/>
+  <testcase name="malformedLegacySettingsAreNeverOverwritten" classname="org.miga.android.SettingsMigrationTest" time="0.078"/>
+  <testcase name="failedMigrationAcknowledgementDoesNotRepeatCommittedMigration" classname="org.miga.android.SettingsMigrationTest" time="0.046"/>
+  <testcase name="migrationDoesNotWriteWhileSessionIsActive" classname="org.miga.android.SettingsMigrationTest" time="0.037"/>
+  <testcase name="legacyEquivalentRowsCollapseWhileDistinctOverlapsSurviveReopen" classname="org.miga.android.SettingsMigrationTest" time="0.018"/>
+  <testcase name="invalidInvitationCannotUnlockMigratedProfile" classname="org.miga.android.SettingsMigrationTest" time="0.051"/>
+  <testcase name="migrationWriteFailurePreservesSourceAndCanBeRetried" classname="org.miga.android.SettingsMigrationTest" time="0.038"/>
+  <testcase name="schemaSixOpensInSplitModeWithWorkingProfilesAndAllRules" classname="org.miga.android.SettingsMigrationTest" time="0.016"/>
+  <testcase name="renamingAndEditingRulesDoNotUnlockMigratedProfile" classname="org.miga.android.SettingsMigrationTest" time="0.028"/>
+  <testcase name="failedInvitationWriteLeavesMigratedRulesAndOldSecretUntouched" classname="org.miga.android.SettingsMigrationTest" time="0.049"/>
+  <testcase name="allLegacySchemasPreserveRulesAndRequireInvitationsWithoutReadingKeys" classname="org.miga.android.SettingsMigrationTest" time="0.053"/>
+  <testcase name="schemaFiveKeepsWorkingInvitationReferences" classname="org.miga.android.SettingsMigrationTest" time="0.062"/>
+  <testcase name="emptyInstallDoesNotWriteOrRequireInvitation" classname="org.miga.android.SettingsMigrationTest" time="0.054"/>
+  <testcase name="replacementCanChangeAddressWithoutLosingRulesAndOtherProfilesStayBlocked" classname="org.miga.android.SettingsMigrationTest" time="0.171"/>
+  <testcase name="unusedPendingProfileDoesNotBlockReadyRoutes" classname="org.miga.android.SettingsMigrationTest" time="0.045"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.RoutingListsCompilerTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:33.892Z" hostname="DESKTOP-UG17GO7" time="0.391">
+  <properties/>
+  <testcase name="limitsApplyToListAndUnionOfEnabledLists" classname="org.miga.android.RoutingListsCompilerTest" time="0.259"/>
+  <testcase name="equalAndCoveringDomainsOnDifferentServersBlockCompilation" classname="org.miga.android.RoutingListsCompilerTest" time="0.03"/>
+  <testcase name="equalAppsOnDifferentServersBlockCompilation" classname="org.miga.android.RoutingListsCompilerTest" time="0.012"/>
+  <testcase name="contributionIgnoresNamesIpv6AndEquivalentIpv4Forms" classname="org.miga.android.RoutingListsCompilerTest" time="0.001"/>
+  <testcase name="disabledUnboundAndDanglingListsDoNotParticipate" classname="org.miga.android.RoutingListsCompilerTest" time="0.0"/>
+  <testcase name="compilationIsDeterministic" classname="org.miga.android.RoutingListsCompilerTest" time="0.009"/>
+  <testcase name="emptyUnionPassesCodecRoundTrip" classname="org.miga.android.RoutingListsCompilerTest" time="0.003"/>
+  <testcase name="captureModeFollowsCompiledRules" classname="org.miga.android.RoutingListsCompilerTest" time="0.002"/>
+  <testcase name="oneListPerServerUnionCollapsesExactDuplicatesAndKeepsOverlaps" classname="org.miga.android.RoutingListsCompilerTest" time="0.001"/>
+  <testcase name="seedCreatesOneListPerServerWithDeterministicIds" classname="org.miga.android.RoutingListsCompilerTest" time="0.044"/>
+  <testcase name="overlapsOnOneServerAreAllowed" classname="org.miga.android.RoutingListsCompilerTest" time="0.002"/>
+  <testcase name="equalAndOverlappingIpv4OnDifferentServersBlocksCompilation" classname="org.miga.android.RoutingListsCompilerTest" time="0.009"/>
+  <testcase name="seedSkipsInvitationOnlyProfiles" classname="org.miga.android.RoutingListsCompilerTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

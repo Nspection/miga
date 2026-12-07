@@ -1,0 +1,3 @@
+﻿system_ca_count=134
+test_ca_present=false
+method=pull /system/etc/security/cacerts; decode all with Python ssl; subjects containing MIGA/Stage0 = []

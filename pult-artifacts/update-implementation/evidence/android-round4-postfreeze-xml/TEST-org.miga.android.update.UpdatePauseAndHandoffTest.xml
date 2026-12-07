@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdatePauseAndHandoffTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:41.480Z" hostname="DESKTOP-UG17GO7" time="0.151">
+  <properties/>
+  <testcase name="ordinaryCancelKeepsSameReleaseRetryable" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.035"/>
+  <testcase name="revokedManifestRecordsPauseAndOffersNoInstall" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.048"/>
+  <testcase name="newerRevocationOnlyManifestKeepsPause" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.01"/>
+  <testcase name="signedPauseBlocksCachedArtifactAtRevalidation" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.009"/>
+  <testcase name="pendingIsNotRestoredWhilePaused" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.001"/>
+  <testcase name="pendingIsRestoredOnlyBeforeTheTargetVersion" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.001"/>
+  <testcase name="revocationMergeDoesNotClearPause" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.001"/>
+  <testcase name="rejectedManifestDropsArmedHandoff" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.01"/>
+  <testcase name="pauseIsAStateNotAnError" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.0"/>
+  <testcase name="duplicateHandoffIsIgnored" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.0"/>
+  <testcase name="transportFailureAndOrdinaryCancelKeepTheVerifiedInstall" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.001"/>
+  <testcase name="rejectingNewManifestInvalidatesCachedInstall" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.0"/>
+  <testcase name="newerTrustedManifestLiftsPause" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.005"/>
+  <testcase name="pauseBlocksEvenEqualSequence" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.024"/>
+  <testcase name="resultsAreBoundToTheirSession" classname="org.miga.android.update.UpdatePauseAndHandoffTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

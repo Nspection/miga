@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdateVerifierTest" tests="52" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:42.013Z" hostname="DESKTOP-UG17GO7" time="0.361">
+  <properties/>
+  <testcase name="rejectsSignatureFromAnotherKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.013"/>
+  <testcase name="storedRevokedReleaseOfInstalledVersionNoLongerBlocks" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="revocationOnlySelfRevocationIsAuthorizedButOffersNoInstall" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="rejectsDuplicateJsonKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="rejectsVersionBelowMinSupported" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsPlainHttpArtifactUrl" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsWhenBothInstalledAndOfferedAreRevoked" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsRevokedManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.007"/>
+  <testcase name="rejectsRevokedSigningKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.008"/>
+  <testcase name="rejectsUnknownKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.001"/>
+  <testcase name="rejectsTamperedPayload" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsForeignProduct" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="revokedTrueWithOfferedReleaseIsRejected" classname="org.miga.android.update.UpdateVerifierTest" time="0.01"/>
+  <testcase name="rejectsWrongChannel" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="revokedSecondarySignatureKeyBlocksManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.01"/>
+  <testcase name="installedRevokedAllowsTransitionToTrustedFix" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="revokedOnlyKillSwitchSavesRevocationsWithoutInstall" classname="org.miga.android.update.UpdateVerifierTest" time="0.01"/>
+  <testcase name="rejectsNonCanonicalPayloadEvenWhenSigned" classname="org.miga.android.update.UpdateVerifierTest" time="0.007"/>
+  <testcase name="allowsRetryWithSameSequenceAndSameManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.011"/>
+  <testcase name="minSupportedStillBlocksWhenInstalledIsTrusted" classname="org.miga.android.update.UpdateVerifierTest" time="0.007"/>
+  <testcase name="rejectsUnknownPayloadField" classname="org.miga.android.update.UpdateVerifierTest" time="0.012"/>
+  <testcase name="storedRevocationBlocksManifestThatForgetsTheKey" classname="org.miga.android.update.UpdateVerifierTest" time="0.013"/>
+  <testcase name="revokedInstalledBelowMinSupportedMayMoveToFix" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="selfRevocationWithOfferedReleaseIsRejectedBeforeWrite" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsArtifactFromForeignHost" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="rejectsManifestGeneratedInTheFuture" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="rejectsReplayOfOldSequence" classname="org.miga.android.update.UpdateVerifierTest" time="0.015"/>
+  <testcase name="rejectsEqualSequenceWithUnknownSavedHash" classname="org.miga.android.update.UpdateVerifierTest" time="0.013"/>
+  <testcase name="acceptsValidManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.012"/>
+  <testcase name="rejectsSameSequenceWithDifferentManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.007"/>
+  <testcase name="rejectsP1363Signature" classname="org.miga.android.update.UpdateVerifierTest" time="0.002"/>
+  <testcase name="rejectsNotYetValidManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="rejectsExpiredManifest" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="rejectsForeignSigner" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="reportsNoAndroidUpdate" classname="org.miga.android.update.UpdateVerifierTest" time="0.007"/>
+  <testcase name="storedRevokedKeyRejectsManifestSignedByIt" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="acceptsDualSignatureForRotation" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="noUpdateWhenInstalledVersionIsLatest" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="acceptsHigherSequenceWithoutRetryFlag" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsWhitespaceInsideBase64" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsOfferedRevokedVersion" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="rejectsNonIntegerNumber" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="rejectsOversizedEnvelope" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <testcase name="revocationIsAvailableForManifestWithoutAndroidUpdate" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="revokedManifestExposesRevocationBeforeRefusal" classname="org.miga.android.update.UpdateVerifierTest" time="0.006"/>
+  <testcase name="activeKeyMayPublishRevocations" classname="org.miga.android.update.UpdateVerifierTest" time="0.005"/>
+  <testcase name="acceptsManifestWithLongerValidityWindow" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="rejectsNullField" classname="org.miga.android.update.UpdateVerifierTest" time="0.002"/>
+  <testcase name="rejectsTooHighMinSdk" classname="org.miga.android.update.UpdateVerifierTest" time="0.004"/>
+  <testcase name="rejectsRevocationSequenceRegression" classname="org.miga.android.update.UpdateVerifierTest" time="0.007"/>
+  <testcase name="rejectsDowngrade" classname="org.miga.android.update.UpdateVerifierTest" time="0.009"/>
+  <testcase name="rejectsUnsupportedEnvelopeSchema" classname="org.miga.android.update.UpdateVerifierTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

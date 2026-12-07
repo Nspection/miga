@@ -1,0 +1,1 @@
+﻿OK android/apk channel=qa sequence=29 key=miga-upd-2026a sha256=c970cfd4686f83ca9d273da603a1e2d2d2d375db7e195cfca9414dbaa11c9045

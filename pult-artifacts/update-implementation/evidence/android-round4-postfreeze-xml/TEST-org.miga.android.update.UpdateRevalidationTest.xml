@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="org.miga.android.update.UpdateRevalidationTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-07T19:01:41.647Z" hostname="DESKTOP-UG17GO7" time="0.224">
+  <properties/>
+  <testcase name="rejectsVerificationOlderThanMaxAge" classname="org.miga.android.update.UpdateRevalidationTest" time="0.002"/>
+  <testcase name="rejectsKeyRevokedAfterCheck" classname="org.miga.android.update.UpdateRevalidationTest" time="0.011"/>
+  <testcase name="rejectsOfferedVersionRevokedAfterCheck" classname="org.miga.android.update.UpdateRevalidationTest" time="0.023"/>
+  <testcase name="rejectsArtifactNotBoundToManifest" classname="org.miga.android.update.UpdateRevalidationTest" time="0.027"/>
+  <testcase name="rejectionResetsPendingHandoff" classname="org.miga.android.update.UpdateRevalidationTest" time="0.005"/>
+  <testcase name="rejectsManifestFromRevokedSignerAfterCheck" classname="org.miga.android.update.UpdateRevalidationTest" time="0.014"/>
+  <testcase name="allowsRetryOfSameAllowedRelease" classname="org.miga.android.update.UpdateRevalidationTest" time="0.028"/>
+  <testcase name="rejectsExpiredManifestAtInstall" classname="org.miga.android.update.UpdateRevalidationTest" time="0.043"/>
+  <testcase name="acceptsFreshArtifact" classname="org.miga.android.update.UpdateRevalidationTest" time="0.036"/>
+  <testcase name="allowsInstalledRevokedAfterCheck" classname="org.miga.android.update.UpdateRevalidationTest" time="0.033"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
