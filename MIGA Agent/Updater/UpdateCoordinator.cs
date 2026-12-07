@@ -26,8 +26,8 @@ namespace MIGA_Agent.Updater
     public sealed record BackupResult(string Directory, IReadOnlyList<string> Files);
 
     /// <summary>
-    /// Orchestrates check → verify → state → download → identity → preflight → backup →
-    /// service stop → msiexec handshake. UI-agnostic; every failure is fail-closed.
+    /// Orchestrates check в†’ verify в†’ state в†’ download в†’ identity в†’ preflight в†’ backup в†’
+    /// service stop в†’ msiexec handshake. UI-agnostic; every failure is fail-closed.
     /// </summary>
     public sealed class UpdateCoordinator
     {
@@ -37,7 +37,16 @@ namespace MIGA_Agent.Updater
         public UpdateCoordinator(UpdateOptions options, IUpdateStateStore? store = null, HttpMessageHandler? handler = null)
         {
             Options = options;
-            Store = store ?? new FileUpdateStateStore(options);
+            try
+            {
+                Store = store ?? new FileUpdateStateStore(options);
+            }
+            catch (UpdateFailure failure)
+            {
+                // F-08: an unavailable %ProgramData% must not prevent MIGA from starting.
+                StateFailure = failure;
+                Store = new DisabledUpdateStateStore();
+            }
             Verifier = new UpdateVerifier(options, Store);
             Preflight = new UpdatePreflight(options);
             Installer = new UpdateInstaller(options, Preflight);
@@ -48,6 +57,8 @@ namespace MIGA_Agent.Updater
         }
 
         public UpdateOptions Options { get; }
+
+        public UpdateFailure? StateFailure { get; }
 
         public IUpdateStateStore Store { get; }
 
@@ -62,6 +73,8 @@ namespace MIGA_Agent.Updater
         public async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
         {
             var installed = Installed;
+            if (StateFailure is { } stateFailure)
+                return new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, stateFailure);
             try
             {
                 var manifest = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
@@ -185,5 +198,14 @@ namespace MIGA_Agent.Updater
             fetcher.Dispose();
             downloader.Dispose();
         }
+    }
+
+    internal sealed class DisabledUpdateStateStore : IUpdateStateStore
+    {
+        public UpdateSequenceState? Read(string channel) => null;
+
+        public void Record(string channel, UpdateSequenceState state) =>
+            throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
+                "update state is unavailable");
     }
 }

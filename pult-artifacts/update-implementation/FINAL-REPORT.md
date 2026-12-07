@@ -1,4 +1,4 @@
-﻿# Stage 1 РІР‚вЂќ MIGA update mechanism: curator report
+# Stage 1 РІР‚вЂќ MIGA update mechanism: curator report
 
 Branch: `update-mechanism-stage1`
 Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report), `e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime/handshake/tunnel), `a53a70c` (final verdict/blockers), `f686b3b` (judge W2 update), `1b1f343`/`194c39e` (final CA/Android evidence). Branch is not merged.
@@ -65,10 +65,10 @@ Final handoff files are in
 
 | File | SHA-256 | Notes |
 |---|---|---|
-| `MIGA-1.3.36-x64.msi` | `6F9DCEC6F3916E7DC46C3DD15D565540E8FF8622D4813B381F8824F5C8FDA43D` | 79 284 599 B; ProductVersion 1.3.36; UpgradeCode `{2654C1FC-РІР‚В¦}`; CA table UpdateSignal 1397 / Wait 1398 / Relaunch 6601; **STRUCT-ONLY** (upstream server 1.3.0 + runtime 10.0.13, not release 1.3.36) |
-| `MIGA-1.3.19-qa.apk` | `4FF52AF573D6A26E575013D3B41F07599D86D0596BACDE7FF7C3711E021C2EAD` | 19 260 664 B; `org.miga.android`, versionCode 25, versionName 1.3.19-qa; v2 signature; cert `d35c82d7РІР‚В¦` (same as 1.3.18-qa) |
-| `manifest.json` | `D1904F1E9A8AE4F8F981DA2AC8A7AB88FA86D671430FACF39112C6E2E708F858` | combined Windows+Android, sequence 11, local HTTPS URLs; `miga-update verify` OK for both contexts; HTTPS GET 200 |
-| `payload.json` | (in site) | app/service/windivert hashes `96ef4052РІР‚В¦` / `9c9ede0cРІР‚В¦` / `8da08533РІР‚В¦`, `min_supported_code=23` |
+| `MIGA-1.3.36-x64.msi` | `A973CD9CAD875AA1955648096490B61CA58C3A2BC4822D3470B9EA731D1C8D5D` | 79 296 887 B; ProductVersion 1.3.36; UpgradeCode `{2654C1FC-РІР‚В¦}`; CA table UpdateSignal 1397 / Wait 1398 / Relaunch 6601; **STRUCT-ONLY** (upstream server 1.3.0 + runtime 10.0.13, not release 1.3.36) |
+| `MIGA-1.3.19-qa.apk` | `C6330E4E6FC11F2CC7F19DC5488FC7755916525F65F3C1BCD74BF50016612D04` | 19 277 048 B; `org.miga.android`, versionCode 25, versionName 1.3.19-qa; v2 signature; cert `d35c82d7РІР‚В¦` (same as 1.3.18-qa) |
+| `manifest.json` | `E5A28E45DB69131324CBAAED826A746AD7DED827A3172806F2D1EF503A011376` | combined Windows+Android, sequence 11, local HTTPS URLs; `miga-update verify` OK for both contexts; HTTPS GET 200 |
+| `payload.json` | (in site) | app/service/windivert hashes `70D0C3D8…/ `7586C6CF…/ `8da08533РІР‚В¦`, `min_supported_code=23` |
 
 `final-site/SHA256SUMS.txt` is authoritative. The Windows app/service hashes
 were taken from the MSI payload; the APK hash from the final signed file.

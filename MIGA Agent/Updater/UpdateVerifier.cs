@@ -92,10 +92,18 @@ namespace MIGA_Agent.Updater
                 throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale, "the installed release is revoked");
             if (envelope.Signatures.Any(signature => payload.RevokedKeys.Contains(signature.KeyId, StringComparer.Ordinal)))
                 throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale, "a signing key is revoked");
-            if (payload.RevocationSequence > 0 && state != null &&
-                payload.RevocationSequence <= state.RevocationSequence)
-                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale,
-                    "revocation_sequence is not newer than saved");
+            if (state != null)
+            {
+                if (payload.RevocationSequence < state.RevocationSequence)
+                    throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Stale,
+                        "revocation_sequence is lower than saved");
+                foreach (var revoked in state.RevokedKeys ?? Array.Empty<string>())
+                {
+                    if (!payload.RevokedKeys.Contains(revoked, StringComparer.Ordinal))
+                        throw new UpdateFailure("UPD_KEY_REVOKED", UpdateTexts.Stale,
+                            $"manifest drops previously revoked key '{revoked}'");
+                }
+            }
 
             var windows = payload.Windows ??
                 throw new UpdateFailure("UPD_PLATFORM", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),

@@ -27,6 +27,7 @@ internal enum class UpdateStage {
     INSTALLING,
     WAITING_USER,
     SUCCEEDED,
+    NO_UPDATE,
     FAILED,
 }
 
@@ -58,8 +59,8 @@ internal interface TunnelControl {
 }
 
 /**
- * Update state machine for the About card: check в†’ (signer/applicability gate) в†’ download в†’
- * verify в†’ PackageInstaller. All verification is delegated to [UpdateVerifier] and
+ * Update state machine for the About card: check РІвЂ вЂ™ (signer/applicability gate) РІвЂ вЂ™ download РІвЂ вЂ™
+ * verify РІвЂ вЂ™ PackageInstaller. All verification is delegated to [UpdateVerifier] and
  * [ApkIdentityCheck]; the coordinator only sequences side effects.
  */
 internal class UpdateCoordinator(
@@ -156,6 +157,10 @@ internal class UpdateCoordinator(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
+                if (exception.code == UpdateCodes.DOWNGRADE || exception.code == UpdateCodes.PLATFORM) {
+                    publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
+                    return@launch
+                }
                 fail(exception.code, exception.message)
             } catch (exception: Exception) {
                 Log.w(TAG, "update check failed", exception)
@@ -175,7 +180,7 @@ internal class UpdateCoordinator(
                 var file = existing
                 if (file == null || !file.isFile) {
                     if (localManifest != null) {
-                        fail(UpdateCodes.LOCAL_SOURCE, "СЃРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ APK РёР· С„Р°Р№Р»Р°")
+                        fail(UpdateCodes.LOCAL_SOURCE, "РЎРѓР Р…Р В°РЎвЂЎР В°Р В»Р В° Р Р†РЎвЂ№Р В±Р ВµРЎР‚Р С‘РЎвЂљР Вµ APK Р С‘Р В· РЎвЂћР В°Р в„–Р В»Р В°")
                         return@launch
                     }
                     val space = withContext(Dispatchers.IO) { UpdateNetwork.availableBytes(context.cacheDir) }

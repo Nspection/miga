@@ -19,7 +19,8 @@ namespace MIGA_Agent.Updater
         long RevocationSequence,
         string KeyId,
         string ManifestSha256,
-        DateTimeOffset CheckedAt);
+        DateTimeOffset CheckedAt,
+        IReadOnlyList<string>? RevokedKeys = null);
 
     public interface IUpdateStateStore
     {
@@ -29,7 +30,7 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
-    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY §9):
+    /// Replay/expiry state under %ProgramData%\MIGA\updates (ARCH-A-SECURITY Р’В§9):
     /// an ACL-protected JSON file, a DPAPI+HMAC witness and an optional HKLM mirror.
     /// The maximum of all readable sources wins; a damaged witness is rebuilt.
     /// </summary>
@@ -92,6 +93,12 @@ namespace MIGA_Agent.Updater
                 var current = Read(channel);
                 if (current != null)
                 {
+                    var merged = (current.RevokedKeys ?? new List<string>())
+                        .Concat(state.RevokedKeys ?? new List<string>())
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(value => value, StringComparer.Ordinal)
+                        .ToList();
+                    state = state with { RevokedKeys = merged };
                     if (state.Sequence < current.Sequence)
                         throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
                             $"sequence must not decrease: {state.Sequence} < {current.Sequence}");
@@ -209,8 +216,10 @@ namespace MIGA_Agent.Updater
                 var keyId = key.GetValue("KeyId") as string ?? "";
                 var manifest = key.GetValue("ManifestSha256") as string ?? "";
                 var checkedAt = key.GetValue("CheckedAt") as string;
+                var revoked = (key.GetValue("RevokedKeys") as string ?? "")
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 return new UpdateSequenceState(sequence, revocation, keyId, manifest,
-                    DateTimeOffset.TryParse(checkedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow);
+                    DateTimeOffset.TryParse(checkedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow, revoked);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
@@ -229,6 +238,7 @@ namespace MIGA_Agent.Updater
                 key.SetValue("Channel", channel, RegistryValueKind.String);
                 key.SetValue("Sequence", state.Sequence, RegistryValueKind.QWord);
                 key.SetValue("RevocationSequence", state.RevocationSequence, RegistryValueKind.QWord);
+                key.SetValue("RevokedKeys", string.Join('\n', state.RevokedKeys ?? new List<string>()), RegistryValueKind.String);
                 key.SetValue("KeyId", state.KeyId, RegistryValueKind.String);
                 key.SetValue("ManifestSha256", state.ManifestSha256, RegistryValueKind.String);
                 key.SetValue("CheckedAt", state.CheckedAt.ToUniversalTime().ToString("O"), RegistryValueKind.String);
@@ -282,10 +292,17 @@ namespace MIGA_Agent.Updater
             try
             {
                 var info = new DirectoryInfo(path);
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new UpdateFailure("UPD_IO", UpdateTexts.StateDivergence,
+                        "update state directory is a reparse point");
                 var security = info.GetAccessControl();
                 var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
                 var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
                 var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+                // F-07: do not inherit a pre-created permissive directory; require
+                // an explicit SYSTEM/Administrators owner and drop inherited writers.
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.SetOwner(admins);
                 security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                 security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl,
@@ -318,6 +335,7 @@ namespace MIGA_Agent.Updater
         {
             [JsonPropertyName("sequence")] public long Sequence { get; set; }
             [JsonPropertyName("revocation_sequence")] public long RevocationSequence { get; set; }
+            [JsonPropertyName("revoked_keys")] public List<string>? RevokedKeys { get; set; }
             [JsonPropertyName("key_id")] public string? KeyId { get; set; }
             [JsonPropertyName("manifest_sha256")] public string? ManifestSha256 { get; set; }
             [JsonPropertyName("checked_at")] public string? CheckedAt { get; set; }
@@ -326,6 +344,7 @@ namespace MIGA_Agent.Updater
             {
                 Sequence = state.Sequence,
                 RevocationSequence = state.RevocationSequence,
+                RevokedKeys = state.RevokedKeys?.Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToList(),
                 KeyId = state.KeyId,
                 ManifestSha256 = state.ManifestSha256,
                 CheckedAt = state.CheckedAt.ToUniversalTime().ToString("O")
@@ -336,7 +355,8 @@ namespace MIGA_Agent.Updater
                 RevocationSequence,
                 KeyId ?? "",
                 ManifestSha256 ?? "",
-                DateTimeOffset.TryParse(CheckedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow);
+                DateTimeOffset.TryParse(CheckedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow,
+                RevokedKeys ?? new List<string>());
         }
 
         private sealed class WitnessDocument
@@ -423,3 +443,4 @@ namespace MIGA_Agent.Updater
         }
     }
 }
+

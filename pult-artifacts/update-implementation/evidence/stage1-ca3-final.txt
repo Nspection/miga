@@ -1,0 +1,24 @@
+﻿1.3.36
+70D0C3D859A898E28257ADC8C1DAF4D78DE25BA93A76BDB512AF35FD48460D00
+7586C6CF996BEE3CB183337AD88264825F15C973D9CDC685BAEDE70FC12B189F
+8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2
+
+SERVICE_NAME: MigaClient 
+        TYPE               : 10  WIN32_OWN_PROCESS  
+        STATE              : 1  STOPPED 
+        WIN32_EXIT_CODE    : 0  (0x0)
+        SERVICE_EXIT_CODE  : 0  (0x0)
+        CHECKPOINT         : 0x0
+        WAIT_HINT          : 0x0
+
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:358:?????? ???????? 15:14:36: UpdateWaitForGui.
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:363:???????? ????????? 15:14:44: UpdateWaitForGui. ??? ???????? 
+1.
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:7447:MSI (s) (C8:B0) [15:15:01:972]: Skipping action: 
+UpdateWaitForGui (condition is false)
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9155:MSI (s) (C8:B0) [15:15:05:436]: Skipping action: 
+UpdateRelaunch (condition is false)
+C:\Users\pultqa\AppData\Local\Temp\stage1-ca2-msi.log:9336:MSI (s) (C8:D4) [15:15:15:267]: Doing action: UpdateRelaunch
+
+
+
