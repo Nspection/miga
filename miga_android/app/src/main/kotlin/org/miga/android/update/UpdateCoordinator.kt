@@ -1,4 +1,4 @@
-﻿package org.miga.android.update
+package org.miga.android.update
 
 import android.content.Context
 import android.content.pm.PackageInstaller
@@ -291,6 +291,7 @@ internal class UpdateCoordinator(
                 val now = System.currentTimeMillis() / 1000
                 val stored = stateStore.readState(UpdateDefaults.CHANNEL)
                 val result = verifier.verify(bytes, installed, stored.sequence, now, stored.revocationSequence, stored.revokedKeys)
+                Log.i(TAG, "local manifest accepted sequence=${result.payload.sequence} version=${result.release.versionName}")
                 verified = result
                 localManifest = bytes
                 artifact = null
@@ -306,8 +307,10 @@ internal class UpdateCoordinator(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
+                Log.w(TAG, "local manifest rejected code=${exception.code}: ${exception.message}")
                 fail(exception.code, exception.message)
             } catch (exception: Exception) {
+                Log.w(TAG, "local manifest failed", exception)
                 fail(UpdateCodes.LOCAL_SOURCE, exception.message)
             }
         }

@@ -203,7 +203,9 @@ internal object UpdateManifestParser {
         if (!uri.scheme.equals("https", ignoreCase = true)) updateFailure(UpdateCodes.URL, "artifact URL must use HTTPS")
         val host = uri.host?.lowercase() ?: updateFailure(UpdateCodes.URL, "artifact URL has no host")
         if (host !in UpdateDefaults.ALLOWED_HOSTS) updateFailure(UpdateCodes.URL, "artifact host is not allowed")
-        if (uri.port != -1 && uri.port != 443) updateFailure(UpdateCodes.URL, "artifact URL must use port 443")
+        val localPort = org.miga.android.BuildConfig.UPDATE_LOCAL_SOURCE && uri.port == 18443 &&
+            host in setOf("localhost", "10.0.2.2")
+        if (uri.port != -1 && uri.port != 443 && !localPort) updateFailure(UpdateCodes.URL, "artifact URL must use port 443")
         if (!uri.userInfo.isNullOrEmpty()) updateFailure(UpdateCodes.URL, "artifact URL must not carry user info")
         if (!uri.fragment.isNullOrEmpty()) updateFailure(UpdateCodes.URL, "artifact URL must not carry a fragment")
         if (uri.path.isNullOrEmpty()) updateFailure(UpdateCodes.URL, "artifact URL has no path")

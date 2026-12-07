@@ -1,0 +1,5 @@
+﻿versionCode=26
+versionName=1.3.20-qa
+system dialog: Do you want to update this app?
+source: AVD MigaStage0Updater; local manifest+APK; appops REQUEST_INSTALL_PACKAGES allow
+
