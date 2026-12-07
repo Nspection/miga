@@ -1,11 +1,9 @@
-# Stage 1 — MIGA update mechanism: curator report
+﻿# Stage 1 вЂ” MIGA update mechanism: curator report
 
 Branch: `update-mechanism-stage1`
-Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report),
-`e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime,
-handshake/tunnel fixes). Branch is not merged.
-Status: **Stage 1 prototype (STRUCT-ONLY) — go with conditions; public
-release — no-go.** P0 findings are closed, W1/W2/W5 passed on the VM
+Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report), `e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime/handshake/tunnel), `a53a70c` (final verdict/blockers). Branch is not merged.
+Status: **Stage 1 prototype (STRUCT-ONLY) вЂ” go with conditions; public
+release вЂ” no-go.** P0 findings are closed, W1/W2/W5 passed on the VM
 (STRUCT-ONLY MSI), but F-29 (non-release MSI), Android runtime, F-06/F-07/F-11,
 MSP and Kaspersky/VPN remain open. This branch is for Codex independent
 acceptance, not a release.
@@ -34,23 +32,23 @@ Codex's independent Stage 0 artifacts were the starting point:
 | Developer (Windows) | [DEVELOPER-WINDOWS.md](DEVELOPER-WINDOWS.md): `MIGA Agent/Updater/*`, UpdateWindow/entry, `UpdateCA.cpp`, Package.wxs, MSI build, 20 updater tests; runtime BLOCKED to VM. |
 | Developer (Android) | [DEVELOPER-ANDROID.md](DEVELOPER-ANDROID.md): in-app updater package, pinned trust, PackageInstaller, tests, APK; system-dialog runtime BLOCKED. |
 | Reviewer | [REVIEWER.md](REVIEWER.md) + [REVIEWER-RECHECK.md](REVIEWER-RECHECK.md): independent findings and recheck. |
-| Judge | [JUDGE.md](JUDGE.md) — final scenario verdict/blockers. |
+| Judge | [JUDGE.md](JUDGE.md) вЂ” final scenario verdict/blockers. |
 
 ## 3. What was implemented
 
-- **Shared signed metadata**: `tools/update-manifest` — envelope
+- **Shared signed metadata**: `tools/update-manifest` вЂ” envelope
   `{schema,payload,signatures}`, canonical JSON, ECDSA P-256/SHA-256 DER,
   key_id binding, sequence/time/revocation/applicability checks, MSI/MSP/APK
   selection; CLI `keygen/hash/canonicalize/sign/verify/inspect`.
-- **Windows updater**: `MIGA Agent/Updater/*` — fetch/verify, staging,
+- **Windows updater**: `MIGA Agent/Updater/*` вЂ” fetch/verify, staging,
   SHA-256, MSI identity without execution, config backup, WTS second-session
   preflight, stop `MigaClient`/WinDivert, global event handshake, msiexec
   argument line, 0/3010/1602/1603/1618/1642 classification, marker/recovery,
   post-launch version+hash check; entry card/`UpdateWindow` in Settings.
-- **Windows CA**: `MigaInstaller.Wix/UpdateCA.cpp` — `UpdateSignal` (before
+- **Windows CA**: `MigaInstaller.Wix/UpdateCA.cpp` вЂ” `UpdateSignal` (before
   `InstallValidate`), `UpdateWaitForGui` (PID + creation time + 120 s), and
   `UpdateRelaunch` (after `InstallFinalize`); integrated in `Package.wxs`.
-- **Android updater**: `miga_android/.../update/` — strict envelope/canonical
+- **Android updater**: `miga_android/.../update/` вЂ” strict envelope/canonical
   parser, pinned SPKI trust, sequence/time/revocation/applicability, HTTPS-only
   download with SHA-256/size, APK identity/signer/versionCode checks,
   `PackageInstaller` session with mutable PendingIntent, permission and
@@ -67,10 +65,10 @@ Final handoff files are in
 
 | File | SHA-256 | Notes |
 |---|---|---|
-| `MIGA-1.3.36-x64.msi` | `6F9DCEC6F3916E7DC46C3DD15D565540E8FF8622D4813B381F8824F5C8FDA43D` | 79 284 599 B; ProductVersion 1.3.36; UpgradeCode `{2654C1FC-…}`; CA table UpdateSignal 1397 / Wait 1398 / Relaunch 6601; **STRUCT-ONLY** (upstream server 1.3.0 + runtime 10.0.13, not release 1.3.36) |
-| `MIGA-1.3.19-qa.apk` | `4FF52AF573D6A26E575013D3B41F07599D86D0596BACDE7FF7C3711E021C2EAD` | 19 260 664 B; `org.miga.android`, versionCode 25, versionName 1.3.19-qa; v2 signature; cert `d35c82d7…` (same as 1.3.18-qa) |
+| `MIGA-1.3.36-x64.msi` | `6F9DCEC6F3916E7DC46C3DD15D565540E8FF8622D4813B381F8824F5C8FDA43D` | 79 284 599 B; ProductVersion 1.3.36; UpgradeCode `{2654C1FC-вЂ¦}`; CA table UpdateSignal 1397 / Wait 1398 / Relaunch 6601; **STRUCT-ONLY** (upstream server 1.3.0 + runtime 10.0.13, not release 1.3.36) |
+| `MIGA-1.3.19-qa.apk` | `4FF52AF573D6A26E575013D3B41F07599D86D0596BACDE7FF7C3711E021C2EAD` | 19 260 664 B; `org.miga.android`, versionCode 25, versionName 1.3.19-qa; v2 signature; cert `d35c82d7вЂ¦` (same as 1.3.18-qa) |
 | `manifest.json` | `D1904F1E9A8AE4F8F981DA2AC8A7AB88FA86D671430FACF39112C6E2E708F858` | combined Windows+Android, sequence 11, local HTTPS URLs; `miga-update verify` OK for both contexts; HTTPS GET 200 |
-| `payload.json` | (in site) | app/service/windivert hashes `96ef4052…` / `9c9ede0c…` / `8da08533…`, `min_supported_code=23` |
+| `payload.json` | (in site) | app/service/windivert hashes `96ef4052вЂ¦` / `9c9ede0cвЂ¦` / `8da08533вЂ¦`, `min_supported_code=23` |
 
 `final-site/SHA256SUMS.txt` is authoritative. The Windows app/service hashes
 were taken from the MSI payload; the APK hash from the final signed file.
@@ -97,13 +95,13 @@ exact blocker; FAIL = measured failure.
 
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
-| W1 | full MSI over existing install, data preserved | **PASS (STRUCT-ONLY)** | VM install 1.3.35→1.3.36: MSI 3010, ARP 1.3.36, service RUNNING, MIGA session 1, config `5196…` preserved; `evidence/stage1-ca-msi.log` |
-| W2 | CA waits GUI/relaunch same session | **PASS** | `stage1-ca-msi.log`: UpdateSignal 14:42:01→25, Wait 14:42:25→41, Relaunch 14:44:12→46, MIGA pid 7468 session 1; second stop-first run: `UpdateWaitForGui` 14:51:35→44 with live GUI, Relaunch pid 5720 session 1, MSI **0** |
+| W1 | full MSI over existing install, data preserved | **PASS (STRUCT-ONLY)** | VM install 1.3.35в†’1.3.36: MSI 3010, ARP 1.3.36, service RUNNING, MIGA session 1, config `5196вЂ¦` preserved; `evidence/stage1-ca-msi.log` |
+| W2 | CA waits GUI/relaunch same session | **PASS** | `stage1-ca-msi.log`: UpdateSignal 14:42:01в†’25, Wait 14:42:25в†’41, Relaunch 14:44:12в†’46, MIGA pid 7468 session 1; second stop-first run: `UpdateWaitForGui` 14:51:35в†’44 with live GUI, Relaunch pid 5720 session 1, MSI **0** |
 | W3 | cancel before install / 1602 | REUSE Codex | `Build/stage0-win-codex/...` |
 | W4 | MSI error/rollback restores version/config | REUSE Stage 0 failure PASS | `stage0/evidence/fail-rollback.json` |
 | W5 | 3010/reboot handling | **PASS (STRUCT-ONLY)** | MSI MainEngineThread returned **3010**; product 1.3.36 installed; GUI relaunched |
 | W6 | second session refusal | PARTIAL: unit/preflight code only | `UpdaterTests`; Codex S5 env |
-| W7 | pilot MSP 1.3.35→1.3.36, then full MSI | BLOCKED | no `.wixpdb` for 1.3.35 |
+| W7 | pilot MSP 1.3.35в†’1.3.36, then full MSI | BLOCKED | no `.wixpdb` for 1.3.35 |
 | W8 | WinDivert unchanged not replaced | BLOCKED | runtime |
 | W9 | Defender active | REUSE Codex S7 partial | `stage0/evidence/defender.json` |
 | W10 | Kaspersky + real VPN traffic | BLOCKED | no license/VM artifact |
@@ -112,7 +110,7 @@ exact blocker; FAIL = measured failure.
 
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
-| A1 | same signer, higher versionCode, data preserve | REUSE Codex 1.3.17→1.3.18 | `Build/stage0-codex-followup/android-native-final.log` |
+| A1 | same signer, higher versionCode, data preserve | REUSE Codex 1.3.17в†’1.3.18 | `Build/stage0-codex-followup/android-native-final.log` |
 | A2 | system dialog deny preserves version/data | REUSE Codex | `.../android-cancel.log` |
 | A3 | different signer rejected | REUSE Stage 0 / negative candidate | Stage 0 `android-results.txt` |
 | A4 | in-app updater permission/PackageInstaller callbacks | BLOCKED runtime | code + 260 tests; system dialog not automated |
@@ -125,7 +123,7 @@ exact blocker; FAIL = measured failure.
 | ID | Scenario | Result | Evidence |
 |---|---|---|---|
 | H1 | signed combined manifest + packages + SHA256SUMS | PASS | `final-site/` |
-| H2 | `GET /update/manifest.json` over HTTPS | PASS (200 on port **18443**; downloaded hash = `d1904f1e…`) | `final-site/update/https-smoke.txt` |
+| H2 | `GET /update/manifest.json` over HTTPS | PASS (200 on port **18443**; downloaded hash = `d1904f1eвЂ¦`) | `final-site/update/https-smoke.txt` |
 | H3 | bad root/SAN/signature rejection | REUSE Codex `stage0-https-strict` | Codex logs |
 | H4 | reproducible build from clean checkout | PARTIAL | commands documented; no clean-room run |
 
@@ -152,13 +150,13 @@ decision from this report alone.
 
 ## 8. Blockers / not delivered
 
-- **F-29 / W1:** MSI `6F9D…` is STRUCT-ONLY (upstream server 1.3.0, runtime
+- **F-29 / W1:** MSI `6F9DвЂ¦` is STRUCT-ONLY (upstream server 1.3.0, runtime
   10.0.13); W1/W2/W5 are valid only as structural/CA runtime proof, not a
   release-1.3.36 acceptance. Need server 1.3.36 + runtime 10.0.14.
 - **W1 full app path / W5:** upgrade through the real app (stop-first +
   handshake + CloseForUpdate) and rollback on the final MSI are not measured;
   Stage 0 rollback remains REUSE.
-- **Android runtime**: 24→25 in-app, unknown-source permission, `STATUS_*`,
+- **Android runtime**: 24в†’25 in-app, unknown-source permission, `STATUS_*`,
   process death and VPN around install are not run; 260 unit tests are not a
   device acceptance.
 - **F-06:** revoked keys/`revocation_sequence` do not persist across restart.
@@ -169,24 +167,24 @@ decision from this report alone.
 - **MSP**: `.wixpdb` for 1.3.35 absent (`WIX0246`); pilot project/script ready,
   not built.
 - **Kaspersky + real VPN traffic**: no license/VM evidence.
-- **QA→stable key migration**: separate release-key migration remains
+- **QAв†’stable key migration**: separate release-key migration remains
   BLOCKED.
 - **MSP**: `PilotMsp.wxs` + `build-pilot-msp.ps1` ready, but the published
   1.3.35 `.wixpdb` is absent (build uses `DebugType=none`); exact error is
-  recorded in `DEVELOPER-WINDOWS.md` §9.
+  recorded in `DEVELOPER-WINDOWS.md` В§9.
 - **Kaspersky + real VPN traffic**: no license/VM evidence; not claimed.
 - **Android runtime**: in-app PackageInstaller path, unknown-source return,
-  process death, VPN restore and 24→25 install not run on the AVD; system
+  process death, VPN restore and 24в†’25 install not run on the AVD; system
   dialog itself is REUSE from Codex Stage 0.
 - **MSI is not a release 1.3.36**: upstream server 1.3.0 + runtime 10.0.13;
   label STRUCT-ONLY until a real 1.3.36 server/runtime build exists.
-- **QA→stable key migration**: different signatures; needs a separate
+- **QAв†’stable key migration**: different signatures; needs a separate
   migration plan and physical/emulator verification before public release.
 
 ## 9. Codex handoff
 
-- Branch: `update-mechanism-stage1`, commits `4ecfcae..e86220a`; no merge to `master`.
-- Packages/SHA: see §4 and `final-site/SHA256SUMS.txt`.
+- Branch: `update-mechanism-stage1`, commits `4ecfcae..a53a70c`; no merge to `master`.
+- Packages/SHA: see В§4 and `final-site/SHA256SUMS.txt`.
 - Build commands: `tools/update-manifest/README.md`,
   `tools/update-publish/README.md`, `DEVELOPER-WINDOWS.md`,
   `DEVELOPER-ANDROID.md`.
@@ -194,10 +192,12 @@ decision from this report alone.
   `pult-artifacts/update-implementation/android-update-tests.log`,
   `android-release-build.log`, `windows-msi/build.log`,
   `pult-artifacts/update-implementation/_review-*.log`, Stage 0/Codex logs.
-- Agent results: §2 links.
+- Agent results: В§2 links.
 - Review: `REVIEWER.md`, `REVIEWER-RECHECK.md`.
 - Judge: `JUDGE.md`.
 
 No private keys are in the repository or in the handoff. Local test keys are
 outside the repository (`D:\miga-update-keys`); they are not part of this
 delivery. The production site/VPS and physical phone were not touched.
+
+
