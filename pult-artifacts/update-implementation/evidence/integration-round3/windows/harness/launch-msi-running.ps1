@@ -1,0 +1,1 @@
+﻿Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File C:\Users\pultqa\AppData\Local\Temp\Guest-Acceptance.ps1 -Case upgrade3010 -WorkDir C:\Users\pultqa\AppData\Local\Temp\MigaRound3\msi-running -Msi C:\Users\pultqa\AppData\Local\Temp\MigaRound3\msi-running\MIGA-1.3.36-x64.msi' -Verb RunAs

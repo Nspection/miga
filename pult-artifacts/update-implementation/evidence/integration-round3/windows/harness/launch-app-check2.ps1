@@ -1,0 +1,1 @@
+﻿Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File C:\Users\pultqa\AppData\Local\Temp\Guest-AppDriven.ps1 -Mode check -WorkDir C:\Users\pultqa\AppData\Local\Temp\miga-app-check -ExpectedVersion 1.3.36' -Verb RunAs

@@ -1,0 +1,176 @@
+﻿{
+    "schema":  1,
+    "mode":  "check",
+    "started":  "2026-12-07T20:02:58.2302972+03:00",
+    "finished":  null,
+    "admin":  true,
+    "session":  1,
+    "env":  {
+                "MIGA_UPDATE_MANIFEST_URL":  null,
+                "MIGA_UPDATE_ALLOWED_HOSTS":  null,
+                "MIGA_UPDATE_ALLOW_LOCAL":  null
+            },
+    "old_pid":  8132,
+    "new_pid":  null,
+    "old_session":  1,
+    "new_session":  null,
+    "msiexec":  [
+
+                ],
+    "before":  {
+                   "at":  "2026-12-07T20:03:00.1002816+03:00",
+                   "arp":  [
+                               {
+                                   "DisplayName":  "M.I.G.A.",
+                                   "DisplayVersion":  "1.3.35",
+                                   "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+                               }
+                           ],
+                   "service":  {
+                                   "status":  "Running",
+                                   "start_type":  "Automatic"
+                               },
+                   "driver":  {
+                                  "status":  "Running",
+                                  "start_type":  "Disabled"
+                              },
+                   "files":  [
+                                 {
+                                     "name":  "MIGA.exe",
+                                     "exists":  true,
+                                     "sha256":  "b67186fcb7b1121670a354f7d791b80f2d62b053d75ce4094d4cc8b50ab3dbea",
+                                     "file_version":  "1.3.5.0"
+                                 },
+                                 {
+                                     "name":  "miga_client.exe",
+                                     "exists":  true,
+                                     "sha256":  "3e4289096c4e2db6e8de8a912ac00321db05bbb01a075ddd23672194f741e539",
+                                     "file_version":  "1.3.0.0"
+                                 },
+                                 {
+                                     "name":  "WinDivert64.sys",
+                                     "exists":  true,
+                                     "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                     "file_version":  "2.2"
+                                 },
+                                 {
+                                     "name":  "config.json",
+                                     "exists":  true,
+                                     "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                     "file_version":  null
+                                 }
+                             ],
+                   "miga":  [
+                                {
+                                    "Id":  7516,
+                                    "SessionId":  1,
+                                    "StartTime":  "\/Date(1796662796197)\/",
+                                    "MainWindowTitle":  "MIGA"
+                                }
+                            ],
+                   "marker":  null,
+                   "updater_log_tail":  [
+
+                                        ],
+                   "ca_log_tail":  [
+
+                                   ]
+               },
+    "after":  {
+                  "at":  "2026-12-07T20:03:41.0927656+03:00",
+                  "arp":  [
+                              {
+                                  "DisplayName":  "M.I.G.A.",
+                                  "DisplayVersion":  "1.3.35",
+                                  "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}"
+                              }
+                          ],
+                  "service":  {
+                                  "status":  "Running",
+                                  "start_type":  "Automatic"
+                              },
+                  "driver":  {
+                                 "status":  "Running",
+                                 "start_type":  "Disabled"
+                             },
+                  "files":  [
+                                {
+                                    "name":  "MIGA.exe",
+                                    "exists":  true,
+                                    "sha256":  "b67186fcb7b1121670a354f7d791b80f2d62b053d75ce4094d4cc8b50ab3dbea",
+                                    "file_version":  "1.3.5.0"
+                                },
+                                {
+                                    "name":  "miga_client.exe",
+                                    "exists":  true,
+                                    "sha256":  "3e4289096c4e2db6e8de8a912ac00321db05bbb01a075ddd23672194f741e539",
+                                    "file_version":  "1.3.0.0"
+                                },
+                                {
+                                    "name":  "WinDivert64.sys",
+                                    "exists":  true,
+                                    "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                    "file_version":  "2.2"
+                                },
+                                {
+                                    "name":  "config.json",
+                                    "exists":  true,
+                                    "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                    "file_version":  null
+                                }
+                            ],
+                  "miga":  [
+                               {
+                                   "Id":  8132,
+                                   "SessionId":  1,
+                                   "StartTime":  "\/Date(1796662982323)\/",
+                                   "MainWindowTitle":  "MIGA"
+                               }
+                           ],
+                  "marker":  null,
+                  "updater_log_tail":  [
+
+                                       ],
+                  "ca_log_tail":  [
+
+                                  ]
+              },
+    "steps":  [
+                  {
+                      "at":  "2026-12-07T20:02:58.7029637+03:00",
+                      "name":  "started",
+                      "data":  {
+                                   "session":  1,
+                                   "admin":  true,
+                                   "mode":  "check"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-07T20:03:04.4398745+03:00",
+                      "name":  "miga-started",
+                      "data":  {
+                                   "hwnd":  721298,
+                                   "pid":  8132,
+                                   "session":  1
+                               }
+                  },
+                  {
+                      "at":  "2026-12-07T20:03:08.0772904+03:00",
+                      "name":  "invoked-GearButton",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "GearButton"
+                               }
+                  }
+              ],
+    "ui_dumps":  [
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\miga-app-check\\ui-main.txt",
+                     "C:\\Users\\pultqa\\AppData\\Local\\Temp\\miga-app-check\\ui-settings-missing-entry.txt"
+                 ],
+    "screenshots":  [
+
+                    ],
+    "errors":  [
+                   "UpdatesEntryButton not found"
+               ]
+}

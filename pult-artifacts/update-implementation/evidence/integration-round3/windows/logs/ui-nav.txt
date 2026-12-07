@@ -1,0 +1,39 @@
+start 2026-12-07T19:25:17.7425458+03:00
+window=MIGA pid=7308
+gear invoked
+--- settings ---
+  0 type=ControlType.Text auto= enabled=True
+  1 type=ControlType.Text auto= enabled=True
+  2 type=ControlType.Button auto=GearButton enabled=True
+  3 type=ControlType.Text auto= enabled=True
+  4 type=ControlType.Text auto= enabled=True
+  5 type=ControlType.Button auto= enabled=True
+  6 type=ControlType.Text auto= enabled=True
+  7 type=ControlType.Button auto= enabled=True
+  8 type=ControlType.Text auto= enabled=True
+  9 type=ControlType.Button auto= enabled=True
+  10 type=ControlType.Text auto= enabled=True
+  11 type=ControlType.RadioButton auto=NavTunnel enabled=True
+  12 type=ControlType.Text auto= enabled=True
+  13 type=ControlType.Text auto= enabled=True
+  14 type=ControlType.RadioButton auto=NavServers enabled=True
+  15 type=ControlType.Text auto= enabled=True
+  16 type=ControlType.Text auto= enabled=True
+  17 type=ControlType.RadioButton auto=NavShare enabled=True
+  18 type=ControlType.Text auto= enabled=True
+  19 type=ControlType.Text auto= enabled=True
+  20 type=ControlType.RadioButton auto=NavRoutes enabled=True
+  21 type=ControlType.Text auto= enabled=True
+  22 type=ControlType.Text auto= enabled=True
+  23 type=ControlType.Text auto= enabled=True
+  24 type=ControlType.CheckBox auto=ListsModeToggle enabled=True
+  25 type=ControlType.Text auto= enabled=True
+  26 type=ControlType.Text auto=ListsModeDetail enabled=True
+  27 type=ControlType.Text auto= enabled=True
+  28 type=ControlType.Text auto= enabled=True
+  29 type=ControlType.Text auto= enabled=True
+  30 type=ControlType.Text auto= enabled=True
+  31 type=ControlType.Button auto=UpdatesEntryButton enabled=True
+  32 type=ControlType.Text auto= enabled=True
+  33 type=ControlType.Text auto=UpdatesEntryDetail enabled=True
+  34 type=ControlType.List auto=NotificationList enabled=True

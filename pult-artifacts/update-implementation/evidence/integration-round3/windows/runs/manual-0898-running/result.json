@@ -1,0 +1,210 @@
+﻿{
+    "schema":  1,
+    "case":  "upgrade3010",
+    "started":  "2026-12-07T20:22:12.2578830+03:00",
+    "finished":  "2026-12-07T20:26:52.3558841+03:00",
+    "when":  "2026-12-07T20:26:52.3558841+03:00",
+    "session":  1,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "admin":  true,
+    "work_dir":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound3\\final-0898-running",
+    "msi":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound3\\final-0898-running\\MIGA-1.3.36-x64.msi",
+    "msi_sha256":  "0898cfcaeb8fe0e6e7f12c3ba9e0d82911fe4d91cb136d128b7fc7f0d796fade",
+    "exit_code":  3010,
+    "duration_seconds":  168.8,
+    "before":  {
+                   "at":  "2026-12-07T20:23:17.6608690+03:00",
+                   "arp":  [
+                               {
+                                   "DisplayName":  "M.I.G.A.",
+                                   "DisplayVersion":  "1.3.35",
+                                   "PSChildName":  "{CCED2678-4A6D-4987-A335-55DE9C6FF523}",
+                                   "InstallLocation":  ""
+                               }
+                           ],
+                   "service":  {
+                                   "name":  "MigaClient",
+                                   "status":  "Running",
+                                   "start_type":  "Automatic"
+                               },
+                   "driver":  {
+                                  "name":  "WinDivert",
+                                  "status":  "Running",
+                                  "start_type":  "Disabled"
+                              },
+                   "files":  [
+                                 {
+                                     "name":  "MIGA.exe",
+                                     "exists":  true,
+                                     "sha256":  "b67186fcb7b1121670a354f7d791b80f2d62b053d75ce4094d4cc8b50ab3dbea",
+                                     "file_version":  "1.3.5.0",
+                                     "last_write":  "2026-12-06T12:27:38.0000000+03:00"
+                                 },
+                                 {
+                                     "name":  "miga_client.exe",
+                                     "exists":  true,
+                                     "sha256":  "3e4289096c4e2db6e8de8a912ac00321db05bbb01a075ddd23672194f741e539",
+                                     "file_version":  "1.3.0.0",
+                                     "last_write":  "2026-12-06T12:31:24.0000000+03:00"
+                                 },
+                                 {
+                                     "name":  "WinDivert64.sys",
+                                     "exists":  true,
+                                     "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                     "file_version":  "2.2",
+                                     "last_write":  "2022-09-20T20:06:40.0000000+03:00"
+                                 },
+                                 {
+                                     "name":  "config.json",
+                                     "exists":  true,
+                                     "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                     "file_version":  null,
+                                     "last_write":  "2026-12-06T12:17:04.4045818+03:00"
+                                 }
+                             ],
+                   "miga_processes":  [
+
+                                      ],
+                   "state_json":  null,
+                   "sequence_json":  null,
+                   "ca_log_tail":  [
+
+                                   ],
+                   "updater_log_tail":  [
+
+                                        ],
+                   "acl":  {
+                               "owner":  "BUILTIN\\Administrators",
+                               "are_access_rules_protected":  true,
+                               "access":  [
+                                              "NT AUTHORITY\\SYSTEM Allow FullControl inherited=False",
+                                              "BUILTIN\\Administrators Allow FullControl inherited=False"
+                                          ]
+                           },
+                   "pending_reboot":  {
+                                          "cbs":  false,
+                                          "windows_update":  false,
+                                          "pending_file_rename":  [
+
+                                                                  ]
+                                      }
+               },
+    "after":  {
+                  "at":  "2026-12-07T20:26:52.3558841+03:00",
+                  "arp":  [
+                              {
+                                  "DisplayName":  "M.I.G.A.",
+                                  "DisplayVersion":  "1.3.36",
+                                  "PSChildName":  "{042C20BC-45D1-4B0B-B347-16D3C0BF57BF}",
+                                  "InstallLocation":  ""
+                              }
+                          ],
+                  "service":  {
+                                  "name":  "MigaClient",
+                                  "status":  "Running",
+                                  "start_type":  "Automatic"
+                              },
+                  "driver":  {
+                                 "name":  "WinDivert",
+                                 "status":  "Running",
+                                 "start_type":  "Disabled"
+                             },
+                  "files":  [
+                                {
+                                    "name":  "MIGA.exe",
+                                    "exists":  true,
+                                    "sha256":  "1cd0300030520e03f36b4fdbb5d3439160b0abbb6d88db4fc9f47d72b564fe38",
+                                    "file_version":  "1.3.5.0",
+                                    "last_write":  "2026-12-07T20:15:20.0000000+03:00"
+                                },
+                                {
+                                    "name":  "miga_client.exe",
+                                    "exists":  true,
+                                    "sha256":  "76e1297c36f0bd822d3f3a5d99529468d9cc2845e5df8ac83b63be6f2e6557f9",
+                                    "file_version":  "1.3.0.0",
+                                    "last_write":  "2026-12-07T20:17:44.0000000+03:00"
+                                },
+                                {
+                                    "name":  "WinDivert64.sys",
+                                    "exists":  true,
+                                    "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                                    "file_version":  "2.2",
+                                    "last_write":  "2022-09-20T20:06:40.0000000+03:00"
+                                },
+                                {
+                                    "name":  "config.json",
+                                    "exists":  true,
+                                    "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                                    "file_version":  null,
+                                    "last_write":  "2026-12-06T12:17:04.4045818+03:00"
+                                }
+                            ],
+                  "miga_processes":  [
+
+                                     ],
+                  "state_json":  null,
+                  "sequence_json":  null,
+                  "ca_log_tail":  [
+
+                                  ],
+                  "updater_log_tail":  [
+
+                                       ],
+                  "acl":  {
+                              "owner":  "BUILTIN\\Administrators",
+                              "are_access_rules_protected":  true,
+                              "access":  [
+                                             "NT AUTHORITY\\SYSTEM Allow FullControl inherited=False",
+                                             "BUILTIN\\Administrators Allow FullControl inherited=False"
+                                         ]
+                          },
+                  "pending_reboot":  {
+                                         "cbs":  false,
+                                         "windows_update":  false,
+                                         "pending_file_rename":  [
+                                                                     "*1\\??\\C:\\Config.Msi\\802d2.rbf",
+                                                                     "",
+                                                                     "*1\\??\\C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\1.3.319.43",
+                                                                     ""
+                                                                 ]
+                                     }
+              },
+    "checks":  [
+
+               ],
+    "events":  [
+                   {
+                       "at":  "2026-12-07T20:22:12.3063165+03:00",
+                       "name":  "started",
+                       "data":  {
+                                    "admin":  true,
+                                    "case":  "upgrade3010",
+                                    "session":  1
+                                }
+                   },
+                   {
+                       "at":  "2026-12-07T20:23:23.7601682+03:00",
+                       "name":  "msi_started",
+                       "data":  {
+                                    "arguments":  "/i \"C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound3\\final-0898-running\\MIGA-1.3.36-x64.msi\" /qn /norestart /l*v \"C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound3\\final-0898-running\\msi.log\"",
+                                    "pid":  8256
+                                }
+                   },
+                   {
+                       "at":  "2026-12-07T20:26:49.9642883+03:00",
+                       "name":  "msi_exited",
+                       "data":  {
+                                    "exit_code":  3010,
+                                    "duration_seconds":  168.8
+                                }
+                   }
+               ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound3\\final-0898-running\\screens\\after-upgrade3010.png"
+                    ],
+    "msi_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaRound3\\final-0898-running\\msi.log",
+    "errors":  [
+
+               ],
+    "msi_pid":  8256
+}

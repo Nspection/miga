@@ -1,0 +1,39 @@
+﻿{
+    "when":  "2026-12-07T20:31:32.9999777+03:00",
+    "arp":  [
+                {
+                    "DisplayName":  "M.I.G.A.",
+                    "DisplayVersion":  "1.3.36",
+                    "PSChildName":  "{042C20BC-45D1-4B0B-B347-16D3C0BF57BF}"
+                }
+            ],
+    "service":  "Running",
+    "driver":  "Running",
+    "files":  [
+                  {
+                      "name":  "MIGA.exe",
+                      "sha256":  "1cd0300030520e03f36b4fdbb5d3439160b0abbb6d88db4fc9f47d72b564fe38",
+                      "version":  "1.3.5.0"
+                  },
+                  {
+                      "name":  "miga_client.exe",
+                      "sha256":  "76e1297c36f0bd822d3f3a5d99529468d9cc2845e5df8ac83b63be6f2e6557f9",
+                      "version":  "1.3.0.0"
+                  },
+                  {
+                      "name":  "WinDivert64.sys",
+                      "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                      "version":  "2.2"
+                  },
+                  {
+                      "name":  "config.json",
+                      "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748",
+                      "version":  null
+                  }
+              ],
+    "miga":  [
+
+             ],
+    "user":  "pultqa",
+    "session":  1
+}

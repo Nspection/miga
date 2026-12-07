@@ -1,0 +1,15 @@
+start 2026-12-07T19:58:17.2168213+03:00 admin=True
+ca_exists=True
+cert_thumb=62AEB6FDE28ACCADDE6F8BAA61235994D6FA8A89
+CA added
+The system cannot find the file specified.
+
+
+
+
+Listen on ipv4:             Connect to ipv4:
+
+Address         Port        Address         Port
+--------------- ----------  --------------- ----------
+127.0.0.1       18443       10.0.2.2        18443
+

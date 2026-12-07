@@ -1,0 +1,34 @@
+start 2026-12-07T19:24:49.9915316+03:00 admin=True session=1
+WINDOW name=MIGA pid=7308 auto=
+  0 type=ControlType.Text name=M auto= enabled=True
+  1 type=ControlType.Text name=M?I?G?A auto= enabled=True
+  2 type=ControlType.Button name= auto=GearButton enabled=True
+  3 type=ControlType.Text name=? auto= enabled=True
+  4 type=ControlType.Text name=????????? auto= enabled=True
+  5 type=ControlType.Button name=???????? auto= enabled=True
+  6 type=ControlType.Text name=- auto= enabled=True
+  7 type=ControlType.Button name=?????? ???? auto= enabled=True
+  8 type=ControlType.Text name=? auto= enabled=True
+  9 type=ControlType.Button name=??????? auto= enabled=True
+  10 type=ControlType.Text name=× auto= enabled=True
+  11 type=ControlType.RadioButton name= auto=NavTunnel enabled=True
+  12 type=ControlType.Text name=? auto= enabled=True
+  13 type=ControlType.Text name=??????? auto= enabled=True
+  14 type=ControlType.RadioButton name= auto=NavServers enabled=True
+  15 type=ControlType.Text name=? auto= enabled=True
+  16 type=ControlType.Text name=??????? auto= enabled=True
+  17 type=ControlType.RadioButton name= auto=NavShare enabled=True
+  18 type=ControlType.Text name=? auto= enabled=True
+  19 type=ControlType.Text name=????? auto= enabled=True
+  20 type=ControlType.RadioButton name= auto=NavRoutes enabled=True
+  21 type=ControlType.Text name=? auto= enabled=True
+  22 type=ControlType.Text name=????????????? auto= enabled=True
+  23 type=ControlType.Text name=??????? auto= enabled=True
+  24 type=ControlType.Button name=???????????? auto= enabled=True
+  25 type=ControlType.Text name=???????????? auto= enabled=True
+  26 type=ControlType.Text name=?? ?????????? auto= enabled=True
+  27 type=ControlType.ComboBox name=???????? ?????? auto=HomeProfileBox enabled=False
+  28 type=ControlType.Button name=?????????? ?????????????? auto=HomeSplitSwitch enabled=True
+  29 type=ControlType.Text name=?????????? ?????????????? auto= enabled=True
+  30 type=ControlType.List name= auto=NotificationList enabled=True
+done 2026-12-07T19:24:52.2514875+03:00
