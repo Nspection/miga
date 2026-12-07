@@ -1,7 +1,7 @@
 ﻿# Stage 1 вЂ” MIGA update mechanism: curator report
 
 Branch: `update-mechanism-stage1`
-Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report), `e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime/handshake/tunnel), `a53a70c` (final verdict/blockers). Branch is not merged.
+Commits: `4ecfcae` (implementation), `5c78213` (trust/publisher/report), `e86220a` (judge verdict/final hashes/HTTPS smoke), `c5c6704` (CA runtime/handshake/tunnel), `a53a70c` (final verdict/blockers), `f686b3b` (judge W2 update). Branch is not merged.
 Status: **Stage 1 prototype (STRUCT-ONLY) вЂ” go with conditions; public
 release вЂ” no-go.** P0 findings are closed, W1/W2/W5 passed on the VM
 (STRUCT-ONLY MSI), but F-29 (non-release MSI), Android runtime, F-06/F-07/F-11,
@@ -183,7 +183,7 @@ decision from this report alone.
 
 ## 9. Codex handoff
 
-- Branch: `update-mechanism-stage1`, commits `4ecfcae..a53a70c`; no merge to `master`.
+- Branch: `update-mechanism-stage1`, commits `4ecfcae..f686b3b`; no merge to `master`.
 - Packages/SHA: see В§4 and `final-site/SHA256SUMS.txt`.
 - Build commands: `tools/update-manifest/README.md`,
   `tools/update-publish/README.md`, `DEVELOPER-WINDOWS.md`,
@@ -199,5 +199,6 @@ decision from this report alone.
 No private keys are in the repository or in the handoff. Local test keys are
 outside the repository (`D:\miga-update-keys`); they are not part of this
 delivery. The production site/VPS and physical phone were not touched.
+
 
 
