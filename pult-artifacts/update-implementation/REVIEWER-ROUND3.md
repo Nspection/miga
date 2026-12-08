@@ -535,3 +535,53 @@ TLS trust blocker; AVD runtime/Play Protect не завершены. Это infr
 Windows app-driven target и Android AVD не доказаны. Для закрытия: завершить baseline→target
 1.3.37 app-driven на VM с seq41/exact logs и AVD с trusted TLS/Play Protect; затем package
 verdict. Public release — **NO-GO** (Authenticode/release-key/AVD/VM). MSP/site не менялись.
+
+## 19. DOWNLOAD FIX FROM `d8fe80c`: logic PASS, regression/deliverable BLOCKED
+
+`d8fe80c` — docs only; фактический code-fix лежит **незакоммиченным** в
+`MIGA Agent/Updater/UpdateDownload.cs` (modified, 00:58). Проверка:
+
+| Пункт | Вердикт | Деталь |
+|---|---|---|
+| scope/File.Move | **PASS** | `await using (var output = OpenPartial(partial))` закрывает `FileShare.None` handle до `File.Move(partial,target,overwrite:true)`; иначе move на Windows падал бы |
+| UPD_FILE mapping | **PASS** | подготовка staging, OpenPartial, WriteAsync, FlushAsync, File.Move → `UPD_FILE`/`FileWriteFailed`; outer IO fallback также UPD_FILE |
+| SHA/size | **PASS** | hash/размер проверяются до move; mismatch → `UPD_SIZE`/`UPD_HASH`; target cache проверяется size+hash |
+| partial cleanup | **PASS** | `.partial` удаляется до старта и во всех catch; stale partial не остаётся при ошибке |
+| ACL | **PASS** | `TrustedDirectory.Ensure(staging)` под `HardenDownloadStaging` (default true); ошибка → UPD_FILE; target наследует ACL каталога |
+| regression test | **FAIL (P1)** | в `UpdaterTests` нет ни одного `DownloadAsync/PackageDownloader` теста; 54/54 не воспроизводит File.Move-баг, partial cleanup или UPD_FILE |
+| commit/package | **FAIL/BLOCKED** | фикс не в `d8fe80c`; новых baseline/target MSI из него нет, package SHA отсутствует |
+
+**VM evidence:** `integration-round6/TESTER-WINDOWS-ACL-RESULT.md` — W-BASE-ACL и все app-driven
+**BLOCKED** (VM guest control завис после старта MSI; валидного result/exit/ARP нет). Это не
+доказательство download-фикса; baseline 1.3.36 `4DB48D…` и target `2B7AF…` относятся к ACL-циклу.
+
+**Вердикт:** download-логика **PASS**, но deliverable **BLOCKED**: нет commit, нет реального
+regression, нет нового baseline MSI и VM-прогона. Нужно: закоммитить fix, добавить
+`DownloadAsync`-тест (успешный move, SHA/size mismatch, partial cleanup, UPD_FILE на
+File.Move/ACL), пересобрать baseline MSI и повторить VM app-driven. MSP/site/Android не
+менялись.
+
+## 20. COLD APP-DRIVEN RUN: runtime PASS, final deliverable BLOCKED
+
+**Критерий cold-run: PASS.** `Build/qa-cold-recovery/newvm/app-result.json` + `updater.log` +
+`install-1.3.37.log` подтверждают:
+- readiness `ready_ms=4809` при `ready_timeout=30000` (30s diff от `9483241`; старые 4s
+  действительно не уложились бы); old GUI pid 3160/session1 exited; new GUI pid 3088/session1;
+- MSI exit **0**, ARP **1.3.37**, app `FD63C52C…`, service `C83BE3F5…`, driver `8DA08533…`;
+  config `842C2F4A…` before=after; service Running before/after; no errors;
+- post-launch 13:41:24 `RebootRequired`, после reboot 13:47:59 `Success`; old/new sessions 1;
+  install log: UpdateSignal/Wait/Relaunch + `Installation success or error status: 0`.
+
+**Но final deliverable — BLOCKED.** 30s readiness diff **не закоммичен**; baseline `FA8938…`
+(app `1FF91F43…`) содержит diff, а target `2B7A…` (app `FD63C52C…`) собран **до** него. То есть
+прогон проверяет fixed-baseline → old-target; после обновления в 1.3.37 остаётся 4s readiness,
+и следующее обновление снова может упасть (4809ms > 4s). Для финального PASS нужен commit
+30s diff, target MSI из этого commit, повтор cold app-driven.
+
+**Тесты:** `updater-tests-ps51.log` — **60/60 PASS** под Windows PowerShell 5.1.
+`updater-tests-final.log` и `updater-tests.log` содержат старый fail `recovery script hash
+mismatch` (PS7/ранний прогон) — **не использовать** как финальный результат.
+
+**Вердикт:** cold app-driven **PASS**; final package/Stage 1 **BLOCKED** до commit + rebuilt
+target + повторного прогона. Это не FAIL ACL/readiness: фактические 30s readiness и успешный
+переход подтверждены; блокер — незакоммиченный код и target без фикса.
