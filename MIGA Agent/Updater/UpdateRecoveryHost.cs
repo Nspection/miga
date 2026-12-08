@@ -161,14 +161,7 @@ namespace MIGA_Agent.Updater
             var readiness = new Stopwatch();
             try
             {
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = plan.HostPath,
-                    Arguments = plan.Arguments,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = Path.GetDirectoryName(plan.ScriptPath)!
-                };
+                var startInfo = CreateStartInfo(plan);
                 UpdateLog.Info($"recovery launching installer={installerPid} ready_timeout_ms={options.RecoveryReadyTimeout.TotalMilliseconds:0}");
                 readiness.Start();
                 process = ProcessStartOverride != null ? ProcessStartOverride(startInfo) : Process.Start(startInfo);
@@ -274,6 +267,32 @@ namespace MIGA_Agent.Updater
                 string.IsNullOrEmpty(detail) ? errorCode : detail);
         }
 
+        /// <summary>
+        /// R4/R5: the recovery host is Windows PowerShell 5.1. A parent launched from
+        /// PowerShell 7 can leak the PS7 PSModulePath into the child, making Windows
+        /// PowerShell fail to autoload Get-FileHash. Pin the 5.1 system module paths and
+        /// never pass user/PS7 module paths to this security-sensitive child.
+        /// </summary>
+        internal static ProcessStartInfo CreateStartInfo(RecoveryPlan plan)
+        {
+            var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var modulePath = string.Join(Path.PathSeparator, new[]
+            {
+                Path.Combine(system, "WindowsPowerShell", "v1.0", "Modules"),
+                Path.Combine(programFiles, "WindowsPowerShell", "Modules")
+            });
+            var info = new ProcessStartInfo
+            {
+                FileName = plan.HostPath,
+                Arguments = plan.Arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(plan.ScriptPath)!
+            };
+            info.Environment["PSModulePath"] = modulePath;
+            return info;
+        }
         private static string? Hash(string path)
         {
             try
