@@ -1,4 +1,4 @@
-# Windows updater acceptance вЂ” VM/P1 handoff
+# Windows updater acceptance РІР‚вЂќ VM/P1 handoff
 
 Base `d87300c`; code **`584b131`** (PSModulePath fix `cd907ad` + regressions).
 Branch `update-mechanism-stage1`; release/merge not performed.
@@ -26,7 +26,7 @@ Snapshots:
 
 QA 1.3.36 (74ED) was installed over the previous 1.3.37; guest reported 1.3.36.
 A clean off snapshot was taken. However, guestcontrol remained unstable
-(`VERR_TIMEOUT` / вЂњGuest Additions are not readyвЂќ), so the elevated interactive
+(`VERR_TIMEOUT` / РІР‚СљGuest Additions are not readyРІР‚Сњ), so the elevated interactive
 runner, result-code return, post-reboot log retrieval, service Running proof,
 and named-list fixture were **not verified**. No scenario was started.
 
@@ -35,13 +35,13 @@ automation contract required for scenario evidence is missing.
 
 ## P1 decisions
 
-1. **COR_*/COMPLUS_*/DOTNET_* inheritance вЂ” OPEN.** `CreateStartInfo` pins only
+1. **COR_*/COMPLUS_*/DOTNET_* inheritance РІР‚вЂќ OPEN.** `CreateStartInfo` pins only
    `PSModulePath`; dangerous CLR/profiler variables are still inherited by the
    elevated Windows PowerShell 5.1 child. Risk confirmed by code; no fix yet.
-2. **Add-Type under ConstrainedLanguage вЂ” OPEN/NOT TESTED.** The recovery script
+2. **Add-Type under ConstrainedLanguage РІР‚вЂќ OPEN/NOT TESTED.** The recovery script
    still compiles `MigaRecoveryNative` via `Add-Type`; no test under the actual
    policy, no fallback. Support policy was not reduced.
-3. **ready-file TOCTOU вЂ” OPEN/PARTIAL.** Unique per-attempt path and ACL reduce
+3. **ready-file TOCTOU РІР‚вЂќ OPEN/PARTIAL.** Unique per-attempt path and ACL reduce
    risk; no nonce or held handle binds the ready file to the exact launch. A
    write-capable attacker in the recovery directory could still race it.
 
@@ -52,14 +52,14 @@ code; they do not close the three items above.
 
 | ID | Scenario | Result |
 |---|---|---|
-| C-CONTROL | cold PS7 update | **BLOCKED** вЂ” no elevated runner proof / no run |
+| C-CONTROL | cold PS7 update | **BLOCKED** РІР‚вЂќ no elevated runner proof / no run |
 | C-1602 | real 1602 | **BLOCKED** |
 | C-1618 | real 1618 | **BLOCKED** |
 | C-3010 | real 3010 + reboot | **BLOCKED** |
 | C-FORCED | forced failure after start | **BLOCKED** |
 
 No `MainEngineThread is returning`, updater/MSI log, marker, before/after,
-service/config/list proof for the final pair. PASS on `3DB6EE75вЂ¦` is a different
+service/config/list proof for the final pair. PASS on `3DB6EE75РІР‚В¦` is a different
 package and is not transferred.
 
 ## Next dependency
@@ -69,7 +69,7 @@ folder or working Guest Additions) is required; then close/decide the three P1s,
 rebuild if code changes, restore `QA-1.3.36-clean-off`, and run the five
 scenarios. Release remains NO-GO.
 
-## 2026-12-08 follow-up — dedicated VM run
+## 2026-12-08 follow-up вЂ” dedicated VM run
 
 - Restored `QA-1.3.36-clean-off`; VM boots to interactive `pultqa` session 1.
 - Added writable shared folder `MigaQAOut` (`\\VBOXSVR\MigaQAOut`, host `Build\qa-vm-share`). A guest command wrote `proof.txt` and returned `exit=0`; `query session` shows `pultqa` console session 1.
@@ -78,3 +78,18 @@ scenarios. Release remains NO-GO.
 - Five scenarios remain **BLOCKED**; no PASS is claimed.
 
 Exact dependency: one interactive UAC confirmation on the dedicated VM console, or a pre-existing elevated interactive task that can run `\\VBOXSVR\MigaQAOut\elevated-proof.ps1` as `pultqa` in session 1. Without it, the elevated runner contract cannot be demonstrated and matrix runs cannot start.
+## CONTROL — PASS (final packages 74ED/4F7D, seq50)
+
+Elevated interactive path confirmed: Win+R → `powershell ...` → Ctrl+Shift+Enter → UAC Yes.
+Runner `elevated-proof.ps1` reported `user=pultqa`, `session=1`, `admin=true`,
+`integrity=High`; `runner.ps1` returned exit **23** and wrote the result to
+`\\VBOXSVR\MigaQAOut`, both before and after reboot. Writable share works.
+
+Cold CONTROL on QA 1.3.36 (74ED) → 1.3.37 (4F7D), manifest seq50 `4530AAC1…`:
+old GUI 4420/session1, new GUI 3032/session1, readiness **5624 ms**, MSI exit **0**,
+ARP 1.3.37, app `CD2C3F20…`, service `7C288DFE…`, driver `8DA08533…`,
+config `51963602…` unchanged, service Running, post-launch **Success**.
+Evidence: `evidence/vm-control-584b131/` and `Build/qa-vm-share/control-*`.
+
+1602, 1618, 3010 and FORCED remain **BLOCKED** (not run on final hashes).
+The three P1 items remain OPEN. Release NO-GO.

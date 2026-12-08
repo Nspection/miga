@@ -1,0 +1,38 @@
+2026-12-08 14:13:29.132 +03:00 [INFO] updater started channel=qa install_dir=C:\Program Files\M.I.G.A
+2026-12-08 14:14:38.357 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0
+2026-12-08 14:14:38.380 +03:00 [INFO] manifest verified sequence=43 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False
+2026-12-08 14:15:18.000 +03:00 [INFO] MSI identity ok ProductVersion=1.3.37 ProductCode={7A14B345-7AB7-476B-A113-08CDFE462766} UpgradeCode={2654C1FC-1389-4A26-8E91-7BC1FEF638DC}
+2026-12-08 14:15:18.058 +03:00 [INFO] backup C:\Program Files\M.I.G.A\config.json -> C:\ProgramData\MIGA\backup\1.3.36-1.3.37-20261208T111518Z\config.json
+2026-12-08 14:15:18.060 +03:00 [INFO] backup C:\Program Files\M.I.G.A\config.applied.sha256 -> C:\ProgramData\MIGA\backup\1.3.36-1.3.37-20261208T111518Z\config.applied.sha256
+2026-12-08 14:15:18.067 +03:00 [INFO] stopping service MigaClient
+2026-12-08 14:15:18.418 +03:00 [INFO] service MigaClient stopped
+2026-12-08 14:15:18.419 +03:00 [INFO] stopping service WinDivert
+2026-12-08 14:15:18.441 +03:00 [INFO] service WinDivert stopped
+2026-12-08 14:15:18.442 +03:00 [INFO] install start kind=msi target=1.3.37 installed=1.3.36
+2026-12-08 14:15:18.995 +03:00 [INFO] msiexec /i "C:\ProgramData\MIGA\updates\1.3.37\MIGA-1.3.37-x64.msi" /qb /norestart /l*v "C:\ProgramData\MIGA\updates\install-1.3.37.log" MIGA_WAIT_EVENT="Global\MIGAUpdate-5904-606963ddc1cd4011b21e8cedd682e6b1" MIGA_WAIT_PID=5904 MIGA_WAIT_START=134412019488334600 MIGA_RELAUNCH=1 MIGA_RELAUNCH_PATH="C:\Program Files\M.I.G.A\MIGA.exe"
+2026-12-08 14:16:55.619 +03:00 [INFO] CA handshake received; msiexec pid=7028
+2026-12-08 14:16:55.953 +03:00 [INFO] recovery launching installer=7028 ready_timeout_ms=30000
+2026-12-08 14:17:04.455 +03:00 [INFO] recovery ready pid=6432 installer=7028 launch_ms=13 ready_ms=13163 host=C:\WINDOWS\system32\WindowsPowerShell\v1.0\powershell.exe script=C:\ProgramData\MIGA\recovery\1.3.37\recover.ps1 sha256=83d17ad2539226cde44179014fef7d3230344ed9a9f1eac83ddd8b0aadac9059
+2026-12-08 14:17:04.459 +03:00 [INFO] handshake complete; closing the GUI for the installer
+2026-12-08 14:19:27.340 +03:00 [INFO] updater started channel=qa install_dir=C:\Program Files\M.I.G.A
+2026-12-08 14:19:31.407 +03:00 [INFO] post-launch boot ticks current=907656 stored=784109 elapsed=123547 reboot=False
+2026-12-08 14:19:31.547 +03:00 [INFO] post-launch outcome=Success from=1.3.36 to=1.3.37 installed=1.3.37 app_hash_match=True service_hash_match=True driver_hash_match=True
+2026-12-08 17:42:32.149 +03:00 [INFO] updater started channel=qa install_dir=C:\Program Files\M.I.G.A
+2026-12-08 17:43:24.489 +03:00 [INFO] revocation saved channel=qa seq=0 keys=0 releases=0
+2026-12-08 17:43:24.548 +03:00 [INFO] manifest verified sequence=50 key=miga-upd-2026a target=1.3.37 kind=msi installed_revoked=False
+2026-12-08 17:44:23.121 +03:00 [INFO] MSI identity ok ProductVersion=1.3.37 ProductCode={34A54C77-D01A-4A75-8B47-E63C81AEBD89} UpgradeCode={2654C1FC-1389-4A26-8E91-7BC1FEF638DC}
+2026-12-08 17:44:23.193 +03:00 [INFO] backup C:\Program Files\M.I.G.A\config.json -> C:\ProgramData\MIGA\backup\1.3.36-1.3.37-20261208T144423Z\config.json
+2026-12-08 17:44:23.196 +03:00 [INFO] backup C:\Program Files\M.I.G.A\config.applied.sha256 -> C:\ProgramData\MIGA\backup\1.3.36-1.3.37-20261208T144423Z\config.applied.sha256
+2026-12-08 17:44:23.206 +03:00 [INFO] stopping service MigaClient
+2026-12-08 17:44:23.551 +03:00 [INFO] service MigaClient stopped
+2026-12-08 17:44:23.552 +03:00 [INFO] stopping service WinDivert
+2026-12-08 17:44:23.597 +03:00 [INFO] service WinDivert stopped
+2026-12-08 17:44:23.598 +03:00 [INFO] install start kind=msi target=1.3.37 installed=1.3.36
+2026-12-08 17:44:24.755 +03:00 [INFO] msiexec /i "C:\ProgramData\MIGA\updates\1.3.37\MIGA-1.3.37-x64.msi" /qb /norestart /l*v "C:\ProgramData\MIGA\updates\install-1.3.37.log" MIGA_WAIT_EVENT="Global\MIGAUpdate-4420-315f474064574e078327fc392f11f23a" MIGA_WAIT_PID=4420 MIGA_WAIT_START=134412145413884805 MIGA_RELAUNCH=1 MIGA_RELAUNCH_PATH="C:\Program Files\M.I.G.A\MIGA.exe"
+2026-12-08 17:45:02.659 +03:00 [INFO] CA handshake received; msiexec pid=1988
+2026-12-08 17:45:02.801 +03:00 [INFO] recovery launching installer=1988 ready_timeout_ms=30000
+2026-12-08 17:45:08.063 +03:00 [INFO] recovery ready pid=6156 installer=1988 launch_ms=68 ready_ms=5624 host=C:\WINDOWS\system32\WindowsPowerShell\v1.0\powershell.exe script=C:\ProgramData\MIGA\recovery\1.3.37\recover.ps1 sha256=3751d5ec9fa52276d6e45546871c41ad0e24f6b83d7ad7adf464ef82cb55f926
+2026-12-08 17:45:08.081 +03:00 [INFO] handshake complete; closing the GUI for the installer
+2026-12-08 17:45:54.972 +03:00 [INFO] updater started channel=qa install_dir=C:\Program Files\M.I.G.A
+2026-12-08 17:45:56.669 +03:00 [INFO] post-launch boot ticks current=1295703 stored=1218953 elapsed=76750 reboot=False
+2026-12-08 17:45:56.737 +03:00 [INFO] post-launch outcome=Success from=1.3.36 to=1.3.37 installed=1.3.37 app_hash_match=True service_hash_match=True driver_hash_match=True
