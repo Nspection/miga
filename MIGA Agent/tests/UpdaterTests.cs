@@ -323,12 +323,17 @@ internal static class UpdaterTests
                 FileName = rerun.HostPath,
                 Arguments = rerun.Arguments,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                RedirectStandardError = true
             };
             using var recovery = Process.Start(recoveryStart) ?? throw new Exception("recovery script did not start");
             if (!recovery.WaitForExit(30000)) throw new Exception("recovery script did not finish");
             if (recovery.ExitCode != 0)
-                throw new Exception($"recovery script exited with {recovery.ExitCode}");
+            {
+                var reason = File.Exists(rerun.ErrorPath) ? File.ReadAllText(rerun.ErrorPath) : "no recovery error file";
+                throw new Exception($"recovery script exited with {recovery.ExitCode}: {reason}\n" +
+                    recovery.StandardError.ReadToEnd());
+            }
             dummyInstaller.WaitForExit(15000);
         }
         var scriptState = UpdateMarkerStore.Read(scriptOptions)!;
@@ -466,6 +471,20 @@ internal static class UpdaterTests
             fixture.Equal("UPD_RECOVERY_READY_TIMEOUT", timeoutResult.WireCode, "recovery readiness timeout code");
         }
         finally { UpdateRecoveryHost.ProcessStartOverride = null; }
+        cases++;
+
+        var delayedReady = StartWithSimulatedReadiness(fixture, TimeSpan.FromMilliseconds(4200));
+        fixture.Equal(true, delayedReady.Ok, "valid readiness after a slow process launch");
+        cases++;
+
+        var lateReady = StartWithSimulatedReadiness(fixture, TimeSpan.FromMilliseconds(450),
+            timeout: TimeSpan.FromMilliseconds(300));
+        fixture.Equal("UPD_RECOVERY_READY_TIMEOUT", lateReady.WireCode,
+            "the deadline includes process launch even if readiness then exists");
+        cases++;
+
+        var mismatchedReady = StartWithSimulatedReadiness(fixture, TimeSpan.Zero, installerPidInReadiness: 1235);
+        fixture.Equal("UPD_RECOVERY_PREPARE", mismatchedReady.WireCode, "readiness for another installer is rejected");
         cases++;
 
         // A6: the CA relaunch may evaluate the marker before recovery completes. It must
@@ -758,6 +777,55 @@ internal static class UpdaterTests
         return;
     }
 
+    private static RecoveryStartResult StartWithSimulatedReadiness(Fixture fixture, TimeSpan launchDelay,
+        TimeSpan? timeout = null, int installerPidInReadiness = 1234)
+    {
+        var options = fixture.Options(fixture.NewRoot(), recoveryReadyTimeout: timeout);
+        Directory.CreateDirectory(options.InstallDirectory);
+        int helperPid = 0;
+        UpdateRecoveryHost.ProcessStartOverride = info =>
+        {
+            var helper = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/c ping -n 20 127.0.0.1 >nul",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }) ?? throw new Exception("test recovery process did not start");
+            helperPid = helper.Id;
+            Thread.Sleep(launchDelay);
+            var readyArgIndex = info.Arguments.IndexOf(" --ready ", StringComparison.Ordinal);
+            var readyArgument = info.Arguments[(readyArgIndex + " --ready ".Length)..];
+            var readyFile = readyArgument.Split('"')[1];
+            File.WriteAllText(readyFile, JsonSerializer.Serialize(new
+            {
+                recovery_pid = helperPid,
+                installer_pid = installerPidInReadiness,
+                wait_ok = true
+            }));
+            return helper;
+        };
+        try
+        {
+            return UpdateRecoveryHost.Start(options, new UpdateMarker { To = "1.3.36" }, 1234, 1,
+                hardenDirectory: false);
+        }
+        finally
+        {
+            UpdateRecoveryHost.ProcessStartOverride = null;
+            if (helperPid != 0)
+            {
+                try
+                {
+                    using var helper = Process.GetProcessById(helperPid);
+                    if (!helper.HasExited) helper.Kill(entireProcessTree: true);
+                    helper.WaitForExit(3000);
+                }
+                catch (ArgumentException) { }
+            }
+        }
+    }
+
     /// <summary>
     /// Real downloader regressions: the FileStream must be closed before File.Move,
     /// valid bytes publish exactly one MSI with the manifest SHA, a wrong hash publishes
@@ -932,7 +1000,7 @@ internal static class UpdaterTests
             RecoveryHostPath = recoveryHostPath ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"),
-            RecoveryReadyTimeout = recoveryReadyTimeout ?? TimeSpan.FromSeconds(4),
+            RecoveryReadyTimeout = recoveryReadyTimeout ?? new UpdateOptions().RecoveryReadyTimeout,
             CurrentTickOverride = currentTick,
             CurrentBootTimeOverride = currentBoot,
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),

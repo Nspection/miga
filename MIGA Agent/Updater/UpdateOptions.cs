@@ -40,8 +40,12 @@ namespace MIGA_Agent.Updater
         public string RecoveryHostPath { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
 
-        /// <summary>How long the GUI waits for recovery.ready before refusing to close.</summary>
-        public TimeSpan RecoveryReadyTimeout { get; init; } = TimeSpan.FromSeconds(4);
+        /// <summary>
+        /// Recovery process launch through validated readiness. The MSI custom action starts
+        /// its separate 120-second GUI wait after signaling, leaving time for preparation
+        /// before launch and for GUI shutdown after readiness.
+        /// </summary>
+        public TimeSpan RecoveryReadyTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
         /// <summary>Test seam: current 32-bit tick count used to detect a completed reboot.</summary>
         public long? CurrentTickOverride { get; init; }

@@ -158,6 +158,7 @@ namespace MIGA_Agent.Updater
             }
 
             Process? process = null;
+            var readiness = new Stopwatch();
             try
             {
                 var startInfo = new ProcessStartInfo
@@ -168,6 +169,8 @@ namespace MIGA_Agent.Updater
                     CreateNoWindow = true,
                     WorkingDirectory = Path.GetDirectoryName(plan.ScriptPath)!
                 };
+                UpdateLog.Info($"recovery launching installer={installerPid} ready_timeout_ms={options.RecoveryReadyTimeout.TotalMilliseconds:0}");
+                readiness.Start();
                 process = ProcessStartOverride != null ? ProcessStartOverride(startInfo) : Process.Start(startInfo);
                 if (process is null)
                 {
@@ -176,8 +179,8 @@ namespace MIGA_Agent.Updater
                         "recovery process did not start");
                 }
 
-                var deadline = DateTime.UtcNow + options.RecoveryReadyTimeout;
-                while (DateTime.UtcNow < deadline)
+                var launchElapsedMs = readiness.ElapsedMilliseconds;
+                while (readiness.Elapsed < options.RecoveryReadyTimeout)
                 {
                     if (File.Exists(plan.ErrorPath))
                     {
@@ -204,7 +207,9 @@ namespace MIGA_Agent.Updater
                                 return FailureFor(options, marker, "prepare",
                                     "recovery host died immediately after readiness", process);
                         }
+                        if (readiness.Elapsed >= options.RecoveryReadyTimeout) break;
                         UpdateLog.Info($"recovery ready pid={process.Id} installer={installerPid} " +
+                                       $"launch_ms={launchElapsedMs} ready_ms={readiness.ElapsedMilliseconds} " +
                                        $"host={plan.HostPath} script={plan.ScriptPath} sha256={plan.ScriptSha256}");
                         var recoveryPid = process.Id;
                         process.Dispose();
@@ -223,10 +228,13 @@ namespace MIGA_Agent.Updater
                     }
                     Thread.Sleep(100);
                 }
+                var elapsedMs = readiness.ElapsedMilliseconds;
+                UpdateLog.Warn($"recovery readiness timeout pid={process.Id} installer={installerPid} " +
+                               $"launch_ms={launchElapsedMs} elapsed_ms={elapsedMs}");
                 Kill(process);
                 Cleanup(options, marker);
                 return new RecoveryStartResult(false, "UPD_RECOVERY_READY_TIMEOUT",
-                    UpdateTexts.RecoveryReadyTimeout, "recovery.ready was not written in time");
+                    UpdateTexts.RecoveryReadyTimeout, "recovery readiness was not validated in time");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 System.ComponentModel.Win32Exception or InvalidOperationException or CryptographicException)
