@@ -585,3 +585,99 @@ mismatch` (PS7/ранний прогон) — **не использовать** 
 **Вердикт:** cold app-driven **PASS**; final package/Stage 1 **BLOCKED** до commit + rebuilt
 target + повторного прогона. Это не FAIL ACL/readiness: фактические 30s readiness и успешный
 переход подтверждены; блокер — незакоммиченный код и target без фикса.
+
+## 21. PSModulePath/recovery fix from `b033f31`: BLOCKED
+
+**Exact new MSI/run:** `3DB6EE75…` 82 444 613 B, ProductCode `{7A14B345-…}`, app `D0F9C4C1…`,
+service `F1D7B6AB…`, manifest seq43 `FB5B6EE4…`. `qa-target-1337-readiness/bridge/app-result.json`
+и `exact-run-verification.json`: old 5904→new 6900/session1, readiness **13163 ms** при
+`ready_timeout=30000`, MSI exit **0**, ARP 1.3.37, config `5196…` preserved, service Running,
+post-launch **Success**, SHA/package check PASS. **Этот exact run — PASS.**
+
+**PSModulePath fix — FAIL (P0, uncommitted/incomplete):**
+- В рабочем дереве `UpdateRecoveryHost.cs` modified; замена `new ProcessStartInfo` на
+  `CreateStartInfo(plan)` оставила «хвост» initializer:
+  `Arguments = plan.Arguments, ... };` после `CreateStartInfo(plan);` — **C# не компилируется**.
+- `CreateStartInfo` (system PS5.1 module paths) не входит в `b033f31`/`3DB6`; MSI собран до
+  правки. Продуктовый фикс PSModulePath отсутствует; `updater-tests-ps51.log` 60/60 и
+  `updater-tests-winps-module-path.log` 60/60 — это тестовое окружение, не product-код.
+- Нет regression на `CreateStartInfo`/inherited PS7 PSModulePath; smoke под PS7 всё ещё
+  `recovery script hash mismatch`.
+
+**1602/1618/3010/forced/control:** новых VM-логов нет. `qa-target-1337-readiness/RESULT.md`
+прямо перечисляет эти сценарии как **открытые**; есть только exact-success. Это **BLOCKED**,
+не PASS.
+
+**SHA/30с:** сохранены в exact run (`msi_download=true`, readiness 13163 < 30000); это
+подтверждено. Но package 3DB6 не содержит PSModulePath/recovery fix, а текущий fix не
+компилируется.
+
+**Вердикт:** exact new-MSI run **PASS**; PSModulePath/recovery fix **FAIL/BLOCKED**, отдельные
+VM-сценарии **BLOCKED**. Нужно: исправить malformed `CreateStartInfo` edit, добавить
+PSModulePath regression, commit, пересобрать MSI и повторить 1602/1618/3010/forced/control.
+MSP/site/Android не менялись.
+
+## 22. COMMITTED `cd907ad`/`584b131`: code PASS, package/VM BLOCKED
+
+**Malformed edit исправлен.** `cd907ad` заменяет initializer на `CreateStartInfo(plan)` целиком;
+`584b131` добавляет 70 строк regression: PS7-загрязнённый `PSModulePath` → child system-only
+(`WindowsPowerShell\v1.0\Modules`), реальный readiness/`Get-FileHash`, и tamper-block
+(append script после плана → `UPD_RECOVERY_PREPARE`). `git status` по коду чист; old malformed
+worktree edit больше не висит. **Code verdict: PASS-P2.**
+
+**62/62 — primary log не найден.** В `qa-target-1337-readiness` лежат только 60/60 (pre-fix);
+`windows-tests-final.log` — 20 (старый). `584b131`-тестов в сохранённом primary log нет.
+Заявленные 62/62 не подтверждены файлом; нужен лог именно `584b131`.
+
+**Seq50/package — BLOCKED.** `qa-windows-scenarios-584b131/STAND-STATUS.md` (~14:50):
+«exact baseline/target MSI SHA и manifest seq50 — **не получены**», dedicated VM не создана.
+`release-ps7-baseline1336` содержит только build.log; MSI/seq50 в `packages` нет. Package
+verdict невозможен.
+
+**VM 1602/1618/3010/forced/control — BLOCKED/NO RUNS.** `STAND-STATUS.md` прямо:
+`PLAN/STAND PREP, NO RUNS`; есть только `Prepare-ScenarioVM.ps1`, VM не создана/не запускалась.
+Это не PASS; нужны primary `MainEngineThread is returning`, marker, before/after, UI.
+
+**SHA/30с:** код `RecoveryReadyTimeout=30s`, SHA checks не изменены; exact pre-fix run 3DB6
+подтвердил 30s/SHA. Для seq50 пакета эти проверки ещё не прогнаны.
+
+**Final verdict:** **code PASS-P2; package/VM acceptance BLOCKED.** Нужны: primary 62/62 log,
+MSI seq50 hash/identity/verify, dedicated VM baseline + five scenarios. После изменения пакета —
+повтор затронутого. MSP/site/Android не менялись.
+
+## 23. P1 ASSESSMENT: Add-Type/ConstrainedLanguage и ready TOCTOU
+
+### 23.1 Add-Type под ConstrainedLanguage — **P2**, не P1
+
+**Фактическая политика на VM CONTROL:** `vm-control-584b131/control-updater.log` — recovery
+`ready_ms=5624`/`13163`, `control-install.log` — `MainEngineThread is returning 0`,
+`control-after.json` — 1.3.37/Running. Script (`UpdateRecoveryHost.cs:510-571`) вызывает
+`Add-Type` **до** записи `recovery.ready`; успешный ready значит `Add-Type` разрешён, т.е.
+фактический language mode — **FullLanguage**; AppLocker/WDAC/ConstrainedLanguage на VM не
+включены.
+
+**Решение P2:** на поддерживаемом/default окружении работает; при машинной политике
+ConstrainedLanguage/AppLocker/WDAC `Add-Type` будет отклонён и recovery fail-closed
+(`UPD_RECOVERY_*`), без обхода политики. Removing `COR_/COMPLUS_/DOTNET_/
+PSExecutionPolicyPreference/__PSLockDownPolicy` (`CreateStartInfo:294-303`) — process-env
+гигиена/обход env-локдауна, но **не отменяет** машинную AppLocker/WDAC-политику. Это
+совместимость/support (P2), не security P1; отдельно задокументировать env-override.
+**Если** заказчик требует поддержки ConstrainedLanguage — это отдельная P1-функция (не
+уязвимость), но не текущий блокер.
+
+### 23.2 Ready TOCTOU — **P2/closed существующим контролем**, не P1
+
+- `CreatePlan` создаёт **unique per-attempt** `recovery-<guid>.ready`/`.error` (`:56-58`), не
+  общий предсказуемый файл; stale удаляется до `Process.Start`.
+- Каталог `%ProgramData%\MIGA\recovery\<release>` проходит `TrustedDirectory.Ensure`
+  (owner Admin, protected DACL, Users ReadAndExecute; concrete write mask); unprivileged user
+  не может создать/подменить ready. `TrustedDirectory.Ensure` failure fail-closed.
+- `Start` валидирует `wait_ok`, `installer_pid`, `recovery_pid` и liveness 250 мс; ready без
+  nonce не даёт преимущества стандартному пользователю. Атакующий Admin/SYSTEM уже может
+  менять install/service/MSI — вне модели.
+- **Остаточный риск:** same-admin race/ACL misconfig; это P2, не P1. Nonce не требуется при
+  работающем ACL; добавлять только если ACL нельзя гарантировать.
+
+**Итог приоритетов:** Add-Type/ConstrainedLanguage — **P2**; ready TOCTOU — **P2 (closed)**;
+P1 по этим двум нет. VM CONTROL PASS на `74ED/4F7D` подтверждает FullLanguage/recovery, но
+финальные пакеты после env-фикса ещё не проверены; package verdict остаётся отдельным.
