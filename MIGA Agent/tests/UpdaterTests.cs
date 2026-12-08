@@ -421,11 +421,11 @@ internal static class UpdaterTests
             UpdateRecoveryHost.Cleanup(safeOptions, safeState);
         }
         finally
+        {
             Environment.SetEnvironmentVariable("COR_ENABLE_PROFILING", null);
             Environment.SetEnvironmentVariable("COMPLUS_ReadyToRun", null);
             Environment.SetEnvironmentVariable("DOTNET_EnableDiagnostics", null);
             Environment.SetEnvironmentVariable("PSModulePath", originalModulePath);
-            Environment.SetEnvironmentVariable("DOTNET_EnableDiagnostics", "1");            Environment.SetEnvironmentVariable("PSModulePath", originalModulePath);
         }
         cases++;
 
