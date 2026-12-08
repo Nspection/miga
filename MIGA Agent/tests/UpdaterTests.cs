@@ -379,6 +379,76 @@ internal static class UpdaterTests
         UpdateRecoveryHost.Cleanup(readyOptions, readyState);
         cases++;
 
+        // R5: a PowerShell 7 parent can leak PS7 module paths. The 5.1 child must get
+        // system-only PSModulePath, and a real readiness handshake must still run
+        // Get-FileHash and prove the script hash.
+        var originalModulePath = Environment.GetEnvironmentVariable("PSModulePath");
+        try
+        {
+            Environment.SetEnvironmentVariable("PSModulePath",
+                @"C:\Program Files\PowerShell\7\Modules;C:\Users\Public\Documents\PowerShell\Modules");
+            var childStart = UpdateRecoveryHost.CreateStartInfo(plan);
+            var childModulePath = childStart.Environment["PSModulePath"] ?? "";
+            if (childModulePath.Contains(@"PowerShell\7", StringComparison.OrdinalIgnoreCase) ||
+                childModulePath.Contains(@"Documents\PowerShell", StringComparison.OrdinalIgnoreCase) ||
+                !childModulePath.Contains(@"WindowsPowerShell\v1.0\Modules", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("unsafe PSModulePath was passed to the 5.1 recovery host: " + childModulePath);
+            var safeOptions = fixture.Options(fixture.NewRoot());
+            Directory.CreateDirectory(safeOptions.InstallDirectory);
+            using (var safeInstaller = Process.Start(new ProcessStartInfo
+                   {
+                       FileName = safeOptions.RecoveryHostPath,
+                       Arguments = "-NoProfile -Command \"Start-Sleep -Milliseconds 1200\"",
+                       UseShellExecute = false,
+                       CreateNoWindow = true
+                   }) ?? throw new Exception("PS7-polluted readiness installer did not start"))
+            {
+                var safeMarker = new UpdateMarker { Stage = "launched", From = "1.3.35", To = "1.3.36" };
+                var safeResult = UpdateRecoveryHost.Start(safeOptions, safeMarker, safeInstaller.Id, 1,
+                    hardenDirectory: false);
+                if (!safeResult.Ok)
+                    throw new Exception($"readiness failed with polluted PSModulePath: {safeResult.WireCode} {safeResult.Detail}");
+                safeInstaller.WaitForExit(15000);
+                Thread.Sleep(800);
+            }
+            var safeState = UpdateMarkerStore.Read(safeOptions);
+            if (safeState == null || safeState.BootTickMs is null)
+                throw new Exception("polluted-PSModulePath recovery did not complete its marker");
+            UpdateRecoveryHost.Cleanup(safeOptions, safeState);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PSModulePath", originalModulePath);
+        }
+        cases++;
+
+        // R5: changing the script after CreatePlan must fail the SHA-256 self-check and
+        // must not be accepted as readiness.
+        var tamperOptions = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(tamperOptions.InstallDirectory);
+        UpdateRecoveryHost.ProcessStartOverride = info =>
+        {
+            const string fileSwitch = "-File \"";
+            var scriptStart = info.Arguments.IndexOf(fileSwitch, StringComparison.Ordinal) + fileSwitch.Length;
+            var scriptEnd = info.Arguments.IndexOf('"', scriptStart);
+            var scriptPath = info.Arguments[scriptStart..scriptEnd];
+            File.AppendAllText(scriptPath, "\n# tampered after plan");
+            return Process.Start(info);
+        };
+        try
+        {
+            var tamperResult = UpdateRecoveryHost.Start(tamperOptions,
+                new UpdateMarker { Stage = "launched", From = "1.3.35", To = "1.3.36" }, 1234, 1,
+                hardenDirectory: false);
+            if (tamperResult.Ok || tamperResult.WireCode != "UPD_RECOVERY_PREPARE")
+                throw new Exception($"tampered recovery script was accepted: {tamperResult.WireCode}");
+        }
+        finally
+        {
+            UpdateRecoveryHost.ProcessStartOverride = null;
+        }
+        cases++;
+
         // A2: a wait-handle failure after readiness is a failure, not a service start.
         var waitFailureOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36");
         Directory.CreateDirectory(waitFailureOptions.InstallDirectory);
