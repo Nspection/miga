@@ -25,14 +25,14 @@ internal static class UpdaterTests
         using var fixture = new Fixture();
         var cases = 0;
 
-        // A valid manifest selects the full MSI for 1.3.35 Р В Р’В Р В РІР‚В Р В Р вЂ Р В РІР‚С™Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р Р†РІР‚С›РЎС› 1.3.36.
+        // A valid manifest selects the full MSI for 1.3.35 Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р Р†Р вЂљРЎвЂєР РЋРЎвЂє 1.3.36.
         var candidate = fixture.Verify(fixture.Manifest());
         fixture.Equal("1.3.36", candidate.Windows.ProductVersion, "selected version");
         fixture.Equal("msi", candidate.Artifact.Kind, "artifact kind");
         fixture.Equal(42L, candidate.Payload.Sequence, "sequence");
         cases++;
 
-        // A tampered payload keeps the old signature Р В Р’В Р В РІР‚В Р В Р вЂ Р В РІР‚С™Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р Р†РІР‚С›РЎС› UPD_SIG_INVALID.
+        // A tampered payload keeps the old signature Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р Р†Р вЂљРЎвЂєР РЋРЎвЂє UPD_SIG_INVALID.
         var payloadBytes = fixture.PayloadBytes();
         var tamperedPayload = Encoding.UTF8.GetBytes(
             Encoding.UTF8.GetString(payloadBytes).Replace("\"1.3.36\"", "\"1.3.37\""));
@@ -385,10 +385,14 @@ internal static class UpdaterTests
         var originalModulePath = Environment.GetEnvironmentVariable("PSModulePath");
         try
         {
-            Environment.SetEnvironmentVariable("PSModulePath",
+            Environment.SetEnvironmentVariable("COR_ENABLE_PROFILING", "1");
+            Environment.SetEnvironmentVariable("COMPLUS_ReadyToRun", "0");
+            Environment.SetEnvironmentVariable("DOTNET_EnableDiagnostics", "1");            Environment.SetEnvironmentVariable("PSModulePath",
                 @"C:\Program Files\PowerShell\7\Modules;C:\Users\Public\Documents\PowerShell\Modules");
             var childStart = UpdateRecoveryHost.CreateStartInfo(plan);
-            var childModulePath = childStart.Environment["PSModulePath"] ?? "";
+            foreach (var dangerous in new[] { "COR_ENABLE_PROFILING", "COMPLUS_ReadyToRun", "DOTNET_EnableDiagnostics" })
+                if (childStart.Environment.ContainsKey(dangerous))
+                    throw new Exception("recovery child inherited " + dangerous);            var childModulePath = childStart.Environment["PSModulePath"] ?? "";
             if (childModulePath.Contains(@"PowerShell\7", StringComparison.OrdinalIgnoreCase) ||
                 childModulePath.Contains(@"Documents\PowerShell", StringComparison.OrdinalIgnoreCase) ||
                 !childModulePath.Contains(@"WindowsPowerShell\v1.0\Modules", StringComparison.OrdinalIgnoreCase))
@@ -418,7 +422,9 @@ internal static class UpdaterTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PSModulePath", originalModulePath);
+            Environment.SetEnvironmentVariable("COR_ENABLE_PROFILING", "1");
+            Environment.SetEnvironmentVariable("COMPLUS_ReadyToRun", "0");
+            Environment.SetEnvironmentVariable("DOTNET_EnableDiagnostics", "1");            Environment.SetEnvironmentVariable("PSModulePath", originalModulePath);
         }
         cases++;
 
@@ -1173,7 +1179,7 @@ internal static class UpdaterTests
                 WindivertSha256: new string('d', 64),
                 MinOsBuild: 19041,
                 MinSupported: "1.3.30",
-                NotesRu: "Р В Р’В Р вЂ™Р’ВР В Р Р‹Р В РЎвЂњР В Р’В Р РЋРІР‚вЂќР В Р Р‹Р В РІР‚С™Р В Р’В Р вЂ™Р’В°Р В Р’В Р В РІР‚В Р В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’ВµР В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚ВР В Р Р‹Р В Р РЏ Р В Р’В Р РЋРІР‚В Р В Р’В Р РЋРІР‚СћР В Р’В Р вЂ™Р’В±Р В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚СћР В Р’В Р В РІР‚В Р В Р’В Р вЂ™Р’В»Р В Р’В Р вЂ™Р’ВµР В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚ВР В Р’В Р вЂ™Р’Вµ Р В Р’В Р РЋР’ВР В Р’В Р вЂ™Р’ВµР В Р Р‹Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В°Р В Р’В Р В РІР‚В¦Р В Р’В Р РЋРІР‚ВР В Р’В Р вЂ™Р’В·Р В Р’В Р РЋР’ВР В Р’В Р вЂ™Р’В°.",
+                NotesRu: "Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВР В Р’В Р В Р вЂ№Р В Р’В Р РЋРІР‚СљР В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљРІР‚СњР В Р’В Р В Р вЂ№Р В Р’В Р Р†Р вЂљРЎв„ўР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В°Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В»Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВµР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’ВР В Р’В Р В Р вЂ№Р В Р’В Р В Р РЏ Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљРЎС›Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В±Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљРЎС›Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В»Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВµР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’Вµ Р В Р’В Р вЂ™Р’В Р В Р Р‹Р вЂ™Р’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВµР В Р’В Р В Р вЂ№Р В Р вЂ Р В РІР‚С™Р вЂ™Р’В¦Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В°Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В·Р В Р’В Р вЂ™Р’В Р В Р Р‹Р вЂ™Р’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В°.",
                 Msp: null);
             var effectiveNotAfter = notAfter ?? Now.AddDays(30);
             var generatedAt = Now.AddMinutes(-5);

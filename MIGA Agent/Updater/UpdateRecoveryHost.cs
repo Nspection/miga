@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -290,6 +291,15 @@ namespace MIGA_Agent.Updater
                 CreateNoWindow = true,
                 WorkingDirectory = Path.GetDirectoryName(plan.ScriptPath)!
             };
+            foreach (var key in info.Environment.Keys.ToArray())
+            {
+                if (key.StartsWith("COR_", StringComparison.OrdinalIgnoreCase) ||
+                    key.StartsWith("COMPLUS_", StringComparison.OrdinalIgnoreCase) ||
+                    key.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(key, "PSExecutionPolicyPreference", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(key, "__PSLockDownPolicy", StringComparison.OrdinalIgnoreCase))
+                    info.Environment.Remove(key);
+            }
             info.Environment["PSModulePath"] = modulePath;
             return info;
         }
