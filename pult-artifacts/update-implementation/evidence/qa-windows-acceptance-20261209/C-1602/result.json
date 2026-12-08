@@ -1,0 +1,206 @@
+{
+    "schema":  1,
+    "run_id":  "1602-20261209-0000",
+    "scenario":  "cancel1602",
+    "status":  "FAIL",
+    "started":  "2026-12-09T00:01:36.1687006+03:00",
+    "finished":  "2026-12-09T00:03:11.3936776+03:00",
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  1,
+    "admin":  true,
+    "before":  {
+                   "at":  "2026-12-09T00:01:41.0373821+03:00",
+                   "arp":  [
+                               {
+                                   "DisplayName":  "M.I.G.A.",
+                                   "DisplayVersion":  "1.3.36",
+                                   "PSChildName":  "{67D04F73-92BE-4794-B7C6-690D86A603E3}"
+                               }
+                           ],
+                   "service":  {
+                                   "status":  "Running",
+                                   "start":  "Automatic"
+                               },
+                   "files":  [
+                                 {
+                                     "name":  "MIGA.exe",
+                                     "exists":  true,
+                                     "sha256":  "79d1b6995ff0f2d77201deb0c7c067a5df9b63bc7d374d7acc2701677c2237be"
+                                 },
+                                 {
+                                     "name":  "miga_client.exe",
+                                     "exists":  true,
+                                     "sha256":  "aa09357dd7a3f92782e009efda191bb8727cd725bc792eac1ddee0aa7cb1f187"
+                                 },
+                                 {
+                                     "name":  "WinDivert64.sys",
+                                     "exists":  true,
+                                     "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2"
+                                 },
+                                 {
+                                     "name":  "config.json",
+                                     "exists":  true,
+                                     "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                                 }
+                             ],
+                   "miga":  [
+
+                            ],
+                   "marker":  null
+               },
+    "after":  {
+                  "at":  "2026-12-09T00:03:09.1576530+03:00",
+                  "arp":  [
+                              {
+                                  "DisplayName":  "M.I.G.A.",
+                                  "DisplayVersion":  "1.3.36",
+                                  "PSChildName":  "{67D04F73-92BE-4794-B7C6-690D86A603E3}"
+                              }
+                          ],
+                  "service":  {
+                                  "status":  "Running",
+                                  "start":  "Automatic"
+                              },
+                  "files":  [
+                                {
+                                    "name":  "MIGA.exe",
+                                    "exists":  true,
+                                    "sha256":  "79d1b6995ff0f2d77201deb0c7c067a5df9b63bc7d374d7acc2701677c2237be"
+                                },
+                                {
+                                    "name":  "miga_client.exe",
+                                    "exists":  true,
+                                    "sha256":  "aa09357dd7a3f92782e009efda191bb8727cd725bc792eac1ddee0aa7cb1f187"
+                                },
+                                {
+                                    "name":  "WinDivert64.sys",
+                                    "exists":  true,
+                                    "sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2"
+                                },
+                                {
+                                    "name":  "config.json",
+                                    "exists":  true,
+                                    "sha256":  "5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                                }
+                            ],
+                  "miga":  [
+                               {
+                                   "Id":  4484,
+                                   "SessionId":  1,
+                                   "MainWindowTitle":  "MIGA",
+                                   "StartTime":  "\/Date(1796763715275)\/"
+                               }
+                           ],
+                  "marker":  null
+              },
+    "steps":  [
+                  {
+                      "at":  "2026-12-09T00:01:36.3235726+03:00",
+                      "name":  "start",
+                      "data":  {
+                                   "scenario":  "cancel1602",
+                                   "admin":  true,
+                                   "session":  1
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:01:59.5767444+03:00",
+                      "name":  "miga-started",
+                      "data":  {
+                                   "session":  1,
+                                   "pid":  4484
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:03.2057905+03:00",
+                      "name":  "invoked-gear",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "GearButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:05.0797946+03:00",
+                      "name":  "invoked-updates",
+                      "data":  {
+                                   "name":  "",
+                                   "auto":  "UpdatesEntryButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:07.3498483+03:00",
+                      "name":  "invoked-check",
+                      "data":  {
+                                   "name":  "Проверить обновления",
+                                   "auto":  "CheckButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:10.9688452+03:00",
+                      "name":  "update-available",
+                      "data":  {
+                                   "enabled":  true
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:11.0544604+03:00",
+                      "name":  "invoked-install",
+                      "data":  {
+                                   "name":  "Обновить до 1.3.37",
+                                   "auto":  "InstallButton"
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:41.6298805+03:00",
+                      "name":  "msi-started",
+                      "data":  {
+                                   "pid":  5244
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:02:46.2696362+03:00",
+                      "name":  "clicked-msi-cancel",
+                      "data":  {
+                                   "y":  410,
+                                   "name":  "Отмена",
+                                   "auto":  "2",
+                                   "x":  825
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:03:04.9522573+03:00",
+                      "name":  "after-cancel",
+                      "data":  {
+                                   "msi_log":  "C:\\ProgramData\\MIGA\\updates\\install-1.3.37.log",
+                                   "marker":  null
+                               }
+                  },
+                  {
+                      "at":  "2026-12-09T00:03:08.9016132+03:00",
+                      "name":  "FAIL",
+                      "data":  "UX FAIL: retry button missing after 1602"
+                  }
+              ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\screens\\msi-1602-before-cancel.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\screens\\after-1602.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\screens\\failure.png"
+                    ],
+    "ui":  [
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\ui-msi-1602-before-cancel.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\ui-after-1602.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1602-20261209-0000\\scenario\\ui-failure.txt"
+           ],
+    "error":  "System.Management.Automation.RuntimeException: UX FAIL: retry button missing after 1602",
+    "marker":  null,
+    "msi_return":  [
+                       "MSI (s) (FC:B4) [00:03:00:123]: MainEngineThread is returning 1602",
+                       "MSI (c) (7C:08) [00:03:00:137]: MainEngineThread is returning 1602"
+                   ],
+    "msi_exit":  1602,
+    "foreign_msiexec":  null,
+    "retry_button":  false
+}

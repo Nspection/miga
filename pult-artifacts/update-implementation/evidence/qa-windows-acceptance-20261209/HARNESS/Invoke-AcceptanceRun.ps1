@@ -1,0 +1,173 @@
+param(
+    [Parameter(Mandatory)][string]$Scenario,
+    [Parameter(Mandatory)][string]$RunId,
+    [string]$Snapshot = 'QA-1.3.36-final-913B-share',
+    [string]$VmName = 'MIGA-QA-Acceptance-20261208',
+    [switch]$SkipRestore
+)
+
+$ErrorActionPreference = 'Stop'
+$VBox = 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
+$GuestUser = 'pultqa'
+$GuestPassword = 'Qa1!HtceECQaGXKBqzyT033j8pijANRY/47n'
+$Share = '\\VBOXSVR\MigaQAOut'
+$hostRoot = Join-Path 'D:\miga-dev\Build\qa-acceptance\runs' $RunId
+New-Item -ItemType Directory -Force -Path $hostRoot | Out-Null
+$hostLog = Join-Path $hostRoot 'host.log'
+function Log([string]$Text) {
+    $line = (Get-Date).ToString('o') + ' ' + $Text
+    Add-Content -LiteralPath $hostLog -Value $line -Encoding UTF8
+    Write-Host $Text
+}
+function Invoke-VBox([string[]]$Arguments, [switch]$AllowFailure) {
+    Log ('vbox ' + ($Arguments -join ' '))
+    $output = & $VBox @Arguments 2>&1
+    $exit = $LASTEXITCODE
+    foreach ($line in @($output)) { Log ('  ' + $line) }
+    if ($exit -ne 0 -and -not $AllowFailure) { throw "VBoxManage failed exit=$exit args=$($Arguments -join ' ')" }
+    return [ordered]@{ exit = $exit; output = @($output) }
+}
+function Get-VmState {
+    $out = & $VBox showvminfo $VmName --machinereadable 2>$null | Select-String '^VMState='
+    if (-not $out) { return $null }
+    return ($out.Line -replace '^VMState="|"$', '')
+}
+function Copy-ToGuest([string]$Local, [string]$Guest) {
+    $r = Invoke-VBox @('guestcontrol', $VmName, 'copyto', '--username', $GuestUser, '--password', $GuestPassword, $Local, $Guest)
+    if ($r.exit -ne 0) { throw "copyto failed: $Local -> $Guest" }
+}
+function Copy-FromGuest([string]$Guest, [string]$Local) {
+    $r = Invoke-VBox @('guestcontrol', $VmName, 'copyfrom', '--username', $GuestUser, '--password', $GuestPassword, $Guest, $Local) -AllowFailure
+    return $r.exit -eq 0
+}
+function Run-GuestCommand([string]$Command) {
+    $args = @('guestcontrol', $VmName, 'run', '--exe', 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
+        '--username', $GuestUser, '--password', $GuestPassword, '--wait-stdout', '--wait-stderr', '--timeout', '60000',
+        '--', '-NoProfile', '-Command', $Command)
+    return Invoke-VBox $args
+}
+function Guest-Mkdir([string]$Path) {
+    $r = Invoke-VBox @('guestcontrol', $VmName, 'mkdir', '--username', $GuestUser, '--password', $GuestPassword, '--parents', $Path) -AllowFailure
+    if ($r.exit -ne 0) { throw "guest mkdir failed: $Path" }
+}
+function Wait-GuestReady {
+    $deadline = (Get-Date).AddMinutes(5)
+    do {
+        $r = & $VBox guestcontrol $VmName run --exe 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
+            --username $GuestUser --password $GuestPassword --timeout 20000 -- -NoProfile -Command 'exit 0' 2>&1
+        if ($LASTEXITCODE -eq 0) { return }
+        Start-Sleep 5
+    } while ((Get-Date) -lt $deadline)
+    throw 'guest did not become ready'
+}
+function Restore-Snapshot {
+    Log "restore snapshot $Snapshot"
+    $state = Get-VmState
+    if ($state -eq 'running') {
+        Invoke-VBox @('controlvm', $VmName, 'acpipowerbutton') | Out-Null
+        $deadline = (Get-Date).AddMinutes(4)
+        do { Start-Sleep 3; $state = Get-VmState } while ($state -ne 'poweroff' -and (Get-Date) -lt $deadline)
+        if ($state -ne 'poweroff') { Invoke-VBox @('controlvm', $VmName, 'poweroff') | Out-Null }
+    }
+    Invoke-VBox @('snapshot', $VmName, 'restore', $Snapshot) | Out-Null
+    Invoke-VBox @('startvm', $VmName, '--type', 'headless') | Out-Null
+    Start-Sleep 35
+    Wait-GuestReady
+    Log 'guest ready after restore'
+}
+
+# Local emergency log already exists before any share access.
+Log "run=$RunId scenario=$Scenario vm=$VmName snapshot=$Snapshot"
+if (-not $SkipRestore) { Restore-Snapshot } else { Log 'skip restore (VM already on baseline snapshot)'; Wait-GuestReady }
+$guestBase = "C:\Users\pultqa\AppData\Local\Temp\MigaAcceptance\$RunId"
+Guest-Mkdir $guestBase
+Copy-ToGuest (Join-Path 'D:\miga-dev\Build\qa-acceptance\harness' 'Guest-Control.ps1') (Join-Path $guestBase 'control.ps1')
+Copy-ToGuest (Join-Path 'D:\miga-dev\Build\qa-acceptance\harness' 'Guest-Scenario.ps1') (Join-Path $guestBase 'Guest-Scenario.ps1')
+if ($Scenario -eq 'busy1618') {
+    Copy-ToGuest 'D:\miga-dev\final-acceptance-84790b7\baseline-1336\MIGA-1.3.36-x64.msi' (Join-Path $guestBase 'MIGA-1.3.36-x64.msi')
+}
+
+$taskName = 'MigaAccept-' + ($RunId -replace '[^A-Za-z0-9_.-]', '_')
+$controlArgs = "-RunId `"$RunId`" -Scenario `"$Scenario`""
+$taskCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $guestBase 'control.ps1') + '" ' + $controlArgs
+$bootstrap = @"
+`$ErrorActionPreference='Stop'
+`$base='C:\Users\pultqa\AppData\Local\Temp\MigaAcceptance\$RunId'
+`$share='\\VBOXSVR\MigaQAOut'
+`$result=Join-Path `$base 'bootstrap.json'
+New-Item -ItemType Directory -Force -Path `$base | Out-Null
+`$local=Join-Path `$base 'bootstrap.log'
+`$rows=@()
+function Step([string]`$s){ `$line=(Get-Date).ToString('o')+' '+`$s; Add-Content -LiteralPath `$local -Value `$line -Encoding UTF8; `$script:rows += `$line }
+Step ('bootstrap user='+[Security.Principal.WindowsIdentity]::GetCurrent().Name+' admin='+([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)+' session='+((Get-Process -Id `$PID).SessionId))
+Step ('share='+(Test-Path `$share))
+if(-not (Test-Path `$share)){ throw 'share missing' }
+`$create=& schtasks.exe /create /tn '$taskName' /tr '$taskCommand' /sc ONCE /st 23:59 /ru '$GuestUser' /rp '$GuestPassword' /rl HIGHEST /it /f 2>&1
+`$createExit=`$LASTEXITCODE
+Step ('create_exit='+`$createExit+' '+((`$create -join ' ') ))
+if(`$createExit -ne 0){ throw 'schtasks create failed: '+`$createExit }
+`$query=& schtasks.exe /query /tn '$taskName' /fo LIST /v 2>&1
+`$queryExit=`$LASTEXITCODE
+Step ('query_exit='+`$queryExit)
+if(`$queryExit -ne 0){ throw 'schtasks query failed: '+`$queryExit }
+[ordered]@{run_id='$RunId';task='$taskName';create_exit=`$createExit;query_exit=`$queryExit;share=(Test-Path `$share);user=[Security.Principal.WindowsIdentity]::GetCurrent().Name;session=((Get-Process -Id `$PID).SessionId)} | ConvertTo-Json | Set-Content -LiteralPath `$result -Encoding UTF8
+Step 'bootstrap done'
+"@
+$bootstrapPath = Join-Path $hostRoot 'stage0-run.ps1'
+[IO.File]::WriteAllText($bootstrapPath, $bootstrap, [Text.UTF8Encoding]::new($false))
+$legacyCmd = Join-Path $hostRoot 'stage0-run.cmd'
+[IO.File]::WriteAllText($legacyCmd, '@echo off' + "`r`n" +
+    'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\pultqa\AppData\Local\Temp\stage0-run.ps1" > "C:\Users\pultqa\AppData\Local\Temp\stage0-run.log" 2>&1' + "`r`n",
+    [Text.UTF8Encoding]::new($false))
+Copy-ToGuest $bootstrapPath 'C:\Users\pultqa\AppData\Local\Temp\stage0-run.ps1'
+Copy-ToGuest $legacyCmd 'C:\Users\pultqa\AppData\Local\Temp\stage0-run.cmd'
+
+$runLegacy = Run-GuestCommand '& schtasks.exe /run /tn MIGAStage0Runner'
+if ($runLegacy.exit -ne 0) { throw 'legacy bootstrap task run failed' }
+$bootstrapLocal = Join-Path $hostRoot 'bootstrap.json'
+$deadline = (Get-Date).AddMinutes(3)
+do {
+    Start-Sleep 3
+    Copy-FromGuest (Join-Path $guestBase 'bootstrap.json') $bootstrapLocal | Out-Null
+} while (-not (Test-Path $bootstrapLocal) -and (Get-Date) -lt $deadline)
+if (-not (Test-Path $bootstrapLocal)) { throw 'bootstrap result missing' }
+$bootstrapResult = Get-Content -LiteralPath $bootstrapLocal -Raw | ConvertFrom-Json
+if ($bootstrapResult.create_exit -ne 0 -or $bootstrapResult.query_exit -ne 0) {
+    throw "schtasks bootstrap failed: create=$($bootstrapResult.create_exit) query=$($bootstrapResult.query_exit)"
+}
+Log "bootstrap task=$($bootstrapResult.task) create=$($bootstrapResult.create_exit) query=$($bootstrapResult.query_exit)"
+
+$runTask = Run-GuestCommand ("& schtasks.exe /run /tn '" + $taskName + "'")
+if ($runTask.exit -ne 0) { throw "schtasks /run failed: $($runTask.exit)" }
+Log "task $taskName started"
+
+$resultLocal = Join-Path $hostRoot 'result.json'
+$doneLocal = Join-Path $hostRoot 'result.done'
+$deadline = (Get-Date).AddMinutes(15)
+$result = $null
+do {
+    Start-Sleep 5
+    Copy-FromGuest (Join-Path $guestBase 'result.done') $doneLocal | Out-Null
+    if (Test-Path $doneLocal) {
+        Copy-FromGuest (Join-Path $guestBase 'result.json') $resultLocal | Out-Null
+        if (Test-Path $resultLocal) {
+            try { $result = Get-Content -LiteralPath $resultLocal -Raw | ConvertFrom-Json } catch { $result = $null }
+        }
+    }
+} while (-not $result -and (Get-Date) -lt $deadline)
+if (-not $result) { throw 'guest result.done missing or result unreadable' }
+
+# Collect the whole guest run directory locally, independently of the share.
+$collect = Join-Path $hostRoot 'guest'
+New-Item -ItemType Directory -Force -Path $collect | Out-Null
+$from = $guestBase
+$list = Invoke-VBox @('guestcontrol', $VmName, 'copyfrom', '--username', $GuestUser, '--password', $GuestPassword, '--recursive', $from, $collect) -AllowFailure
+if ($list.exit -ne 0) { Log "guest copyfrom directory failed: $($list.exit)" }
+
+Write-Host ($result | ConvertTo-Json -Depth 8)
+if ($result.status -ne 'PASS') {
+    Log "RESULT FAIL status=$($result.status) error=$($result.error)"
+    exit 2
+}
+Log "RESULT PASS run=$RunId scenario=$Scenario"
+exit 0

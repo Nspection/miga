@@ -1,0 +1,8 @@
+﻿{
+    "create_exit":  0,
+    "query_exit":  0,
+    "run_exit":  0,
+    "create":  "SUCCESS: The scheduled task \"MigaAccept-forced-20261209-0050\" has successfully been created.",
+    "run":  "SUCCESS: Attempted to run the scheduled task \"MigaAccept-forced-20261209-0050\".",
+    "share":  true
+}

@@ -1,0 +1,29 @@
+{
+  "protocol": 2,
+  "log_level": "debug",
+  "tunnel_max_mss": 1400,
+  "dns_resolver_enabled": true,
+  "routing_mode": "split",
+  "full_routing_profile_id": "",
+  "primary_profile_id": "710be1389f818bc97d7da3ce5b63a276",
+  "servers": [
+    {
+      "protocol": 2,
+      "enabled": true,
+      "profile_id": "710be1389f818bc97d7da3ce5b63a276",
+      "connection_name": "Compat live QA",
+      "server_ip": "192.88.99.9",
+      "control_ports": {
+        "start": 1048,
+        "end": 65535
+      },
+      "redirect_processes": [],
+      "redirect_ips": [
+        "192.88.99.0"
+      ],
+      "redirect_domains": [
+        "compat-check.example"
+      ]
+    }
+  ]
+}
