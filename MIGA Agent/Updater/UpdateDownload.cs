@@ -179,6 +179,10 @@ namespace MIGA_Agent.Updater
                 new FileInfo(target).Length == candidate.Artifact.Size &&
                 string.Equals(InstalledRelease.HashFile(target), candidate.Artifact.Sha256, StringComparison.Ordinal))
             {
+                // Verified package from a previous attempt (cancel/busy/failed) is reused:
+                // no HTTP request, so «Повторить обновление» does not download again.
+                UpdateLog.Info($"package cache hit: {target} size={candidate.Artifact.Size} " +
+                               $"sha256={candidate.Artifact.Sha256} (no download)");
                 return new DownloadedPackage(target, candidate.Artifact.Kind, candidate.Windows.ProductVersion,
                     candidate.Artifact.Size, candidate.Artifact.Sha256);
             }

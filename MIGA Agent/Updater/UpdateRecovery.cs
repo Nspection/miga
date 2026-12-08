@@ -8,6 +8,7 @@ namespace MIGA_Agent.Updater
     {
         Success,
         RebootRequired,
+        Cancelled,
         Failed
     }
 
@@ -23,7 +24,7 @@ namespace MIGA_Agent.Updater
         {
             var marker = UpdateMarkerStore.Read(options);
             if (marker == null) return null;
-            if (marker.ReportedAt != null && marker.Outcome != "reboot-required")
+            if (marker.ReportedAt != null && marker.Outcome != UpdateOutcomes.RebootRequired)
             {
                 if (DateTimeOffset.UtcNow - marker.ReportedAt.Value > TimeSpan.FromDays(7))
                     UpdateMarkerStore.Delete(options);
@@ -144,7 +145,7 @@ namespace MIGA_Agent.Updater
             }
             else if (marker.InstallerExitCode == 1602)
             {
-                outcome = PostLaunchOutcome.Failed;
+                outcome = PostLaunchOutcome.Cancelled;
                 title = "Установка отменена";
                 message = UpdateTexts.Cancelled(marker.From);
             }
@@ -167,10 +168,14 @@ namespace MIGA_Agent.Updater
 
             marker.Outcome = outcome switch
             {
-                PostLaunchOutcome.Success => "success",
-                PostLaunchOutcome.RebootRequired => "reboot-required",
-                _ => "failed"
+                PostLaunchOutcome.Success => UpdateOutcomes.Success,
+                PostLaunchOutcome.RebootRequired => UpdateOutcomes.RebootRequired,
+                PostLaunchOutcome.Cancelled => UpdateOutcomes.Cancelled,
+                _ => UpdateOutcomes.Failed
             };
+            // The marker must not say reboot-required while reboot_required is false: that
+            // contradiction hides a real pending reboot and was reported in the 3010 round.
+            if (outcome == PostLaunchOutcome.RebootRequired) marker.RebootRequired = true;
             marker.Detail = $"installed={installed.ReleaseVersion} app_match={appMatches} service_match={serviceMatches}";
             marker.ReportedAt = DateTimeOffset.UtcNow;
             UpdateMarkerStore.WriteResult(options, marker, marker.Outcome, marker.Detail);

@@ -160,6 +160,15 @@ internal static class UpdaterTests
         fixture.Equal("UPD_INSTALL_BUSY", UpdateInstaller.ClassifyExitCode(1618, "1.3.35").WireCode, "1618");
         fixture.Equal("UPD_INSTALL_NO_HANDSHAKE", UpdateInstaller.ClassifyExitCode(0, "1.3.35").WireCode, "0");
         fixture.Equal("UPD_INSTALL_REBOOT_REQUIRED", UpdateInstaller.ClassifyExitCode(3010, "1.3.35").WireCode, "3010");
+        // A real 1602/1618/3010 early exit must leave a marker whose outcome matches the code.
+        fixture.Equal(UpdateOutcomes.Cancelled, UpdateOutcomes.ForEarlyExit(1602), "1602 marker outcome");
+        fixture.Equal(UpdateOutcomes.Busy, UpdateOutcomes.ForEarlyExit(1618), "1618 marker outcome");
+        fixture.Equal(UpdateOutcomes.RebootRequired, UpdateOutcomes.ForEarlyExit(3010), "3010 marker outcome");
+        fixture.Equal(UpdateOutcomes.Failed, UpdateOutcomes.ForEarlyExit(1603), "1603 marker outcome");
+        if (!UpdateTexts.Busy.Contains("Установка не начата", StringComparison.Ordinal))
+            throw new Exception("1618 text must say that the installation did not start");
+        if (!UpdateTexts.Busy.Contains("Повторить обновление", StringComparison.Ordinal))
+            throw new Exception("1618 text must name the retry action");
         cases++;
 
         // Marker round-trip and post-launch verification by version + hashes.
@@ -216,13 +225,28 @@ internal static class UpdaterTests
         UpdateMarkerStore.Write(cancelOptions, new UpdateMarker
         {
             Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 1602,
-            AppSha256 = InstalledRelease.HashFile(appPath), WasServiceRunning = false
+            AppSha256 = InstalledRelease.HashFile(appPath), WasServiceRunning = false,
+            PackageSha256 = new string('c', 64), Outcome = UpdateOutcomes.Cancelled
         });
         var cancelReport = UpdateRecovery.EvaluateAndApply(cancelOptions);
-        fixture.Equal(PostLaunchOutcome.Failed, cancelReport!.Outcome, "1602 outcome");
+        fixture.Equal(PostLaunchOutcome.Cancelled, cancelReport!.Outcome, "1602 outcome");
         fixture.Equal("Установка отменена", cancelReport.Title, "1602 title");
         if (!cancelReport.Message.Contains("1.3.35", StringComparison.Ordinal))
             throw new Exception("1602 text must mention the previous version");
+        // The cancelled attempt must stay on disk: it is both the durable record and the
+        // source for «Повторить обновление» (same verified package, no repeated download).
+        var cancelMarker = UpdateMarkerStore.Read(cancelOptions);
+        if (cancelMarker == null) throw new Exception("1602 marker was deleted");
+        fixture.Equal(UpdateOutcomes.Cancelled, cancelMarker.Outcome, "1602 marker outcome");
+        fixture.Equal(1602, cancelMarker.InstallerExitCode ?? -1, "1602 marker exit code");
+        fixture.Equal(false, cancelMarker.RebootRequired, "1602 must not require a reboot");
+        fixture.Equal(new string('c', 64), cancelMarker.PackageSha256, "1602 keeps the package hash");
+        if (!UpdateMarkerStore.OffersRetry(cancelMarker, "1.3.35"))
+            throw new Exception("1602 must offer a retry");
+        if (UpdateMarkerStore.OffersRetry(cancelMarker, "1.3.36"))
+            throw new Exception("a cancelled attempt must not offer a retry once the target is installed");
+        if (!UpdateMarkerStore.RetryText(cancelMarker).Contains("Можно повторить", StringComparison.Ordinal))
+            throw new Exception("1602 retry text is missing the retry hint");
         cases++;
 
         var rollbackOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.35",
@@ -592,7 +616,28 @@ internal static class UpdaterTests
         });
         var beforeReboot = UpdateRecovery.EvaluateAndApply(rebootOptions);
         fixture.Equal(PostLaunchOutcome.RebootRequired, beforeReboot!.Outcome, "3010 before reboot");
+        var rebootMarker = UpdateMarkerStore.Read(rebootOptions)!;
+        fixture.Equal(UpdateOutcomes.RebootRequired, rebootMarker.Outcome, "3010 marker outcome");
+        fixture.Equal(true, rebootMarker.RebootRequired, "3010 marker must set reboot_required");
         cases++;
+
+        // The 3010 round evidence showed outcome=reboot-required with installer_exit_code=0
+        // and reboot_required=false. A pending reboot found by the post-launch check must be
+        // written into the marker instead of contradicting it.
+        var pendingReportOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36",
+            pendingReboot: true);
+        Directory.CreateDirectory(pendingReportOptions.InstallDirectory);
+        UpdateMarkerStore.Write(pendingReportOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 0,
+            AppSha256 = InstalledRelease.HashFile(appPath), RecoveryComplete = true, WasServiceRunning = false
+        });
+        var pendingReport = UpdateRecovery.EvaluateAndApply(pendingReportOptions);
+        fixture.Equal(PostLaunchOutcome.RebootRequired, pendingReport!.Outcome, "pending reboot outcome");
+        var pendingMarker = UpdateMarkerStore.Read(pendingReportOptions)!;
+        fixture.Equal(UpdateOutcomes.RebootRequired, pendingMarker.Outcome, "pending reboot outcome string");
+        fixture.Equal(true, pendingMarker.RebootRequired, "pending reboot must set reboot_required");
+        // Same case: the 3010 classification and its marker consistency are one contract.
 
         var afterRebootOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36",
             currentTick: 1000);
@@ -1067,7 +1112,7 @@ internal static class UpdaterTests
         public UpdateOptions Options(string baseRoot, string channel = "qa", string installedVersion = "1.3.35",
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
             string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
-            TimeSpan? recoveryReadyTimeout = null) => new()
+            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null) => new()
         {
             Channel = channel,
             TrustKeyringJson = keyring ?? this.keyring,
@@ -1082,7 +1127,7 @@ internal static class UpdaterTests
             CurrentBootTimeOverride = currentBoot,
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),
             InstalledVersionOverride = installedVersion,
-            PendingRebootOverride = false,
+            PendingRebootOverride = pendingReboot ?? false,
             HardenDownloadStaging = false,
             AllowNonStandardHttpsPort = false
         };

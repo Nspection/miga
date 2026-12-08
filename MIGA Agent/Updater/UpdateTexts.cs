@@ -54,6 +54,7 @@ namespace MIGA_Agent.Updater
 
         public const string Checking = "Проверяем обновления…";
         public const string Verifying = "Проверяем файл…";
+        public const string RetryingCached = "Повторяем установку проверенного пакета…";
         public const string Installing = "Устанавливаем. MIGA закроется на 1–2 минуты и вернётся сама.";
         public const string DoNotCloseInstaller = "Не закрывайте окно установки.";
         public const string ImportantUpdate = "Важное обновление";
@@ -119,10 +120,11 @@ namespace MIGA_Agent.Updater
                 : $"Установка не завершилась. MIGA осталась прежней версии {fromVersion}. Нажмите «Повторить обновление» или откройте журнал.";
 
         public static string Cancelled(string? fromVersion) =>
-            $"Установка отменена. MIGA работает в прежней версии {fromVersion ?? ""}.".Replace("  ", " ").Replace(" .", ".");
+            $"Установка отменена. MIGA работает в прежней версии {fromVersion ?? ""}. Можно повторить.".Replace("  ", " ").Replace(" .", ".");
 
         public const string GuiTimeout = "Установка не началась: MIGA не закрылась вовремя. Закройте MIGA и повторите.";
-        public const string Busy = "Windows занята другой установкой. Подождите несколько минут и повторите.";
+        public const string Busy = "Windows занята другой установкой. Установка не начата — дождитесь завершения и нажмите «Повторить обновление».";
+        public const string LogMissing = "Журнал обновления не найден. Откройте журнал приложения в разделе «Диагностика».";
         public const string DefenderRemoved = "Windows Defender удалил файл обновления. Установка не начата.";
         public const string FilesMismatch = "Файлы обновления не совпадают. Завершите перезагрузку или повторите установку.";
 

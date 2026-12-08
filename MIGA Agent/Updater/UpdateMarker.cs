@@ -47,6 +47,32 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("reported_at")] public DateTimeOffset? ReportedAt { get; set; }
     }
 
+    /// <summary>
+    /// Marker outcome values. The installer, the recovery host and the UI must agree on
+    /// these strings: a marker whose outcome contradicts installer_exit_code/reboot_required
+    /// (for example outcome=reboot-required with reboot_required=false) is not acceptable evidence.
+    /// </summary>
+    public static class UpdateOutcomes
+    {
+        public const string Success = "success";
+        public const string Cancelled = "cancelled";
+        public const string Busy = "busy";
+        public const string Failed = "failed";
+        public const string RebootRequired = "reboot-required";
+
+        /// <summary>
+        /// Terminal outcome of an msiexec exit that happened before the CA handshake. The GUI
+        /// is still open in that case, so this is what the marker and the window report.
+        /// </summary>
+        public static string ForEarlyExit(int? exitCode) => exitCode switch
+        {
+            1602 => Cancelled,
+            1618 => Busy,
+            3010 or 1641 => RebootRequired,
+            _ => Failed
+        };
+    }
+
     public static class UpdateMarkerStore
     {
         private static readonly JsonSerializerOptions Json = new()
@@ -122,6 +148,32 @@ namespace MIGA_Agent.Updater
             }
         }
 
+        /// <summary>
+        /// True when the retained marker describes a finished attempt that left the previous
+        /// version installed, so «Повторить обновление» can reuse the verified package.
+        /// A marker is not offered while the recovery host is still working on this attempt.
+        /// </summary>
+        public static bool OffersRetry(UpdateMarker? marker, string? installedVersion)
+        {
+            if (marker == null || string.IsNullOrEmpty(marker.To)) return false;
+            if (marker.InstallerExitCode == null) return false;
+            if (string.Equals(installedVersion, marker.To, StringComparison.Ordinal)) return false;
+            if (marker.Outcome != null &&
+                marker.Outcome is not (UpdateOutcomes.Cancelled or UpdateOutcomes.Busy or UpdateOutcomes.Failed))
+                return false;
+            if (marker.RecoveryPath != null && !marker.RecoveryComplete && marker.RecoveryError == null)
+                return false;
+            return DateTimeOffset.UtcNow - marker.StartedAt <= TimeSpan.FromDays(7);
+        }
+
+        /// <summary>User text for the retained attempt; the window adds the two actions.</summary>
+        public static string RetryText(UpdateMarker marker) => marker.InstallerExitCode switch
+        {
+            1602 => UpdateTexts.Cancelled(marker.From),
+            1618 => UpdateTexts.Busy,
+            _ => UpdateTexts.InstallFailed(marker.From)
+        };
+
         /// <summary>result.json is the durable report for support (ARCH-B Р’В§2.2 step 10).</summary>
         public static void WriteResult(UpdateOptions options, UpdateMarker marker, string outcome, string? detail)
         {
@@ -139,6 +191,10 @@ namespace MIGA_Agent.Updater
                     app_sha256 = marker.AppSha256,
                     service_sha256 = marker.ServiceSha256,
                     windivert_sha256 = marker.WindivertSha256,
+                    installer_exit_code = marker.InstallerExitCode,
+                    reboot_required = marker.RebootRequired,
+                    recovery_complete = marker.RecoveryComplete,
+                    recovery_error = marker.RecoveryError,
                     outcome,
                     detail,
                     reported_at = DateTimeOffset.UtcNow.ToString("O")

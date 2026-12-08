@@ -340,10 +340,19 @@ namespace MIGA_Agent.Updater
                     process.WaitForExit(5000);
                     var code = SafeExitCode(process);
                     UpdateLog.Warn($"msiexec exited before the handshake with {code}");
-                    UpdateMarkerStore.WriteResult(options, marker, "install-exited-early", $"exit_code={code}");
-                    // Keep the marker for 0/3010/1603: the service or reboot state may still
-                    // need recovery; the GUI is still open and will restore it otherwise.
-                    if (code is not 0 and not 3010 and not 1603) UpdateMarkerStore.Delete(options);
+                    // Keep the marker for every early exit. It is the durable record of the
+                    // cancelled/failed attempt (installer_exit_code, outcome, from/to and the
+                    // pinned package SHA-256) and it pins the verified package that
+                    // «Повторить обновление» reuses without downloading again. The GUI is
+                    // still open here, so deleting the marker would lose both the record and
+                    // the retry source.
+                    marker.InstallerExitCode = code;
+                    marker.Outcome = UpdateOutcomes.ForEarlyExit(code);
+                    marker.RebootRequired = code is 3010 or 1641;
+                    marker.Detail = $"installer exited before the CA handshake: exit_code={code}";
+                    UpdateMarkerStore.WriteResult(options, marker, marker.Outcome, $"exit_code={code}");
+                    if (!UpdateMarkerStore.TryWrite(options, marker, out var keepError))
+                        UpdateLog.Warn("early-exit marker keep failed: " + keepError);
                     handshake.Dispose();
                     var failure = ClassifyExitCode(code ?? -1, installed.ReleaseVersion);
                     return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code, failure, eventName, process.Id);

@@ -50,6 +50,22 @@
                 <Button x:Name="CancelDownloadButton" Content="Отменить загрузку" MinWidth="150" MinHeight="30"
                         Visibility="Collapsed" Click="CancelDownloadButton_Click"/>
             </WrapPanel>
+
+            <Border x:Name="ErrorCard" Visibility="Collapsed" BorderThickness="1" CornerRadius="8"
+                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    Padding="14" Margin="0,14,0,0" AutomationProperties.Name="Состояние обновления">
+                <StackPanel>
+                    <TextBlock x:Name="ErrorText" TextWrapping="Wrap" FontSize="13"/>
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button x:Name="RetryButton" Content="Повторить обновление" MinWidth="190" MinHeight="30"
+                                FontWeight="SemiBold" Click="RetryButton_Click" Margin="0,0,8,0"
+                                AutomationProperties.Name="Повторить обновление"/>
+                        <Button x:Name="OpenLogButton" Content="Открыть журнал" MinWidth="140" MinHeight="30"
+                                Click="OpenLogButton_Click" AutomationProperties.Name="Открыть журнал"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Window>

@@ -110,6 +110,7 @@ namespace MIGA_Agent
                 {
                     PostLaunchOutcome.Failed => NotificationKind.Error,
                     PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
+                    PostLaunchOutcome.Cancelled => NotificationKind.Warning,
                     _ => NotificationKind.Success
                 };
                 await Dispatcher.InvokeAsync(() =>

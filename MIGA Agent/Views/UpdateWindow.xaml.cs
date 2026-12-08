@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -24,7 +25,23 @@ namespace MIGA_Agent.Views
             this.coordinator = coordinator;
             this.model = model;
             RefreshHeader();
+            RestoreRetainedAttempt();
             this.Closed += (_, _) => downloadCancellation?.Cancel();
+        }
+
+        /// <summary>
+        /// A cancelled (1602) or failed (1618/1603) install that exited before the CA
+        /// handshake leaves the GUI open and keeps its marker. When the window is opened
+        /// later, the retained attempt is shown again with «Повторить обновление» and
+        /// «Открыть журнал» so the retry does not depend on the window staying open.
+        /// </summary>
+        private void RestoreRetainedAttempt()
+        {
+            var marker = UpdateMarkerStore.Read(coordinator.Options);
+            if (!UpdateMarkerStore.OffersRetry(marker, coordinator.Installed.ReleaseVersion)) return;
+            UpdateLog.Info($"retained attempt offered for retry: exit={marker!.InstallerExitCode} " +
+                           $"outcome={marker.Outcome} package_sha256={marker.PackageSha256}");
+            ShowFailure(UpdateMarkerStore.RetryText(marker), retryAvailable: true);
         }
 
         private void RefreshHeader()
@@ -44,6 +61,7 @@ namespace MIGA_Agent.Views
             AvailableCard.Visibility = Visibility.Collapsed;
             Progress.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
+            HideErrorActions();
             StatusText.Text = UpdateTexts.Checking;
             try
             {
@@ -80,6 +98,7 @@ namespace MIGA_Agent.Views
         private void ShowAvailable(UpdateCandidate value)
         {
             candidate = value;
+            HideErrorActions();
             AvailableCard.Visibility = Visibility.Visible;
             AvailableText.Text = UpdateTexts.Available(value.Windows.ProductVersion);
             MetaText.Text = UpdateTexts.Meta(value.Artifact.Size, value.Payload.GeneratedAt);
@@ -111,6 +130,8 @@ namespace MIGA_Agent.Views
         private async void InstallButton_Click(object sender, RoutedEventArgs e)
         {
             if (installing || candidate is not { } selected) return;
+            // A fresh attempt supersedes the retained one; the marker is rewritten by Launch.
+            HideErrorActions();
             var tunnel = coordinator.Preflight.ReadTunnelServices();
             var pendingReboot = InstalledRelease.PendingReboot();
             if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
@@ -160,15 +181,15 @@ namespace MIGA_Agent.Views
             {
                 package = null;
                 UpdateLog.Warn($"update stopped {failure.WireCode}: {failure.Message}");
-                StatusText.Text = failure.UserText;
                 ResetDownloadUi(selected);
+                ShowFailure(failure.UserText);
             }
             catch (Exception error)
             {
                 package = null;
                 UpdateLog.Error("update failed", error);
-                StatusText.Text = UpdateTexts.Authenticity;
                 ResetDownloadUi(selected);
+                ShowFailure(UpdateTexts.Authenticity);
             }
             finally
             {
@@ -246,15 +267,13 @@ namespace MIGA_Agent.Views
             catch (UpdateFailure failure)
             {
                 UpdateLog.Warn($"pre-install step failed {failure.WireCode}: {failure.Message}");
-                StatusText.Text = failure.UserText;
-                FinishInstallFailure(selected);
+                FinishInstallFailure(selected, failure.UserText);
                 return;
             }
             catch (Exception error)
             {
                 UpdateLog.Error("pre-install step failed", error);
-                StatusText.Text = UpdateTexts.InstallFailed();
-                FinishInstallFailure(selected);
+                FinishInstallFailure(selected, UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
                 return;
             }
 
@@ -269,8 +288,9 @@ namespace MIGA_Agent.Views
                     coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
                     if (result.PreviousTunnel is { } previous)
                         coordinator.Installer.RestoreTunnel(previous);
-                    StatusText.Text = lateOthers.Count > 0 ? UpdateTexts.SecondSession : UpdateTexts.UnsavedChanges;
-                    FinishInstallFailure(selected);
+                    FinishInstallFailure(selected,
+                        lateOthers.Count > 0 ? UpdateTexts.SecondSession : UpdateTexts.UnsavedChanges,
+                        retryAvailable: false);
                     return;
                 }
                 UpdateLog.Info("handshake complete; closing the GUI for the installer");
@@ -279,12 +299,17 @@ namespace MIGA_Agent.Views
             }
 
             UpdateLog.Warn($"install launch failed outcome={result.Outcome} exit={result.ExitCode} " +
-                           $"code={result.Failure?.WireCode}");
-            StatusText.Text = result.Failure?.UserText ?? UpdateTexts.InstallFailed();
-            FinishInstallFailure(selected);
+                           $"code={result.Failure?.WireCode}; marker keeps installer_exit_code={result.ExitCode}");
+            FinishInstallFailure(selected,
+                result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
         }
 
-        private void FinishInstallFailure(UpdateCandidate selected)
+        /// <summary>
+        /// Restores the actionable error state: the text plus «Повторить обновление» (same
+        /// verified manifest/package, no repeated download) and «Открыть журнал». It is used
+        /// for every early installer exit (1602/1618/1603/1625/…) and for pre-install failures.
+        /// </summary>
+        private void FinishInstallFailure(UpdateCandidate selected, string? message, bool retryAvailable = true)
         {
             installing = false;
             Progress.IsIndeterminate = false;
@@ -296,6 +321,122 @@ namespace MIGA_Agent.Views
             InstallButton.IsEnabled = true;
             DetailsButton.IsEnabled = true;
             CheckButton.IsEnabled = true;
+            if (!string.IsNullOrEmpty(message)) ShowFailure(message, retryAvailable);
+        }
+
+        private void ShowFailure(string message, bool retryAvailable = true)
+        {
+            StatusText.Text = "";
+            ErrorText.Text = message;
+            RetryButton.Visibility = retryAvailable ? Visibility.Visible : Visibility.Collapsed;
+            OpenLogButton.Visibility = Visibility.Visible;
+            RetryButton.IsEnabled = true;
+            OpenLogButton.IsEnabled = true;
+            ErrorCard.Visibility = Visibility.Visible;
+        }
+
+        private void HideErrorActions()
+        {
+            ErrorCard.Visibility = Visibility.Collapsed;
+            ErrorText.Text = "";
+        }
+
+        /// <summary>
+        /// «Повторить обновление»: re-verifies the same signed manifest (sequence and
+        /// revocation checks stay in force) and installs the already verified package.
+        /// An unchanged manifest keeps its sequence and hash, so the retry is accepted
+        /// without UPD_SEQUENCE and PackageDownloader returns the cached file without any
+        /// HTTP request while its size and SHA-256 still match.
+        /// </summary>
+        private async void RetryButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (installing) return;
+            var retained = UpdateMarkerStore.Read(coordinator.Options);
+            RetryButton.IsEnabled = false;
+            OpenLogButton.IsEnabled = false;
+            CheckButton.IsEnabled = false;
+            InstallButton.IsEnabled = false;
+            HideErrorActions();
+            StatusText.Text = UpdateTexts.Checking;
+            Progress.IsIndeterminate = true;
+            Progress.Visibility = Visibility.Visible;
+            try
+            {
+                var result = await coordinator.CheckAsync(CancellationToken.None);
+                if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
+                {
+                    FinishRetry(null,
+                        result.Failure?.UserText ?? UpdateTexts.UpToDate(result.Installed.ReleaseVersion));
+                    return;
+                }
+                candidate = selected;
+                var cached = retained?.PackageSha256 is { Length: 64 } hash &&
+                             string.Equals(hash, selected.Artifact.Sha256, StringComparison.OrdinalIgnoreCase);
+                StatusText.Text = cached
+                    ? UpdateTexts.RetryingCached
+                    : UpdateTexts.Downloading(0, selected.Artifact.Size);
+                UpdateLog.Info($"retry attempt: manifest={selected.Payload.Sequence} cached_package={cached} " +
+                               $"package_sha256={selected.Artifact.Sha256}");
+                var progress = new Progress<UpdateDownloadProgress>(value =>
+                {
+                    if (!cached && value.Total > 0)
+                    {
+                        Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
+                        StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
+                    }
+                });
+                package = await coordinator.DownloadAsync(selected, progress, CancellationToken.None);
+                Progress.IsIndeterminate = true;
+                StatusText.Text = UpdateTexts.Verifying;
+                await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
+                Progress.IsIndeterminate = false;
+                Progress.Value = 100;
+                await InstallAsync(selected, package, coordinator.Preflight.ReadTunnelServices());
+            }
+            catch (UpdateFailure failure)
+            {
+                package = null;
+                UpdateLog.Warn($"retry stopped {failure.WireCode}: {failure.Message}");
+                FinishRetry(candidate, failure.UserText);
+            }
+            catch (Exception error)
+            {
+                package = null;
+                UpdateLog.Error("retry failed", error);
+                FinishRetry(candidate, UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
+            }
+        }
+
+        private void FinishRetry(UpdateCandidate? selected, string message)
+        {
+            Progress.IsIndeterminate = false;
+            Progress.Visibility = Visibility.Collapsed;
+            CheckButton.IsEnabled = true;
+            InstallButton.IsEnabled = true;
+            if (selected != null) InstallButton.Content = UpdateTexts.UpdateButton(selected.Windows.ProductVersion);
+            ShowFailure(message, retryAvailable: selected != null);
+        }
+
+        private void OpenLogButton_Click(object sender, RoutedEventArgs e)
+        {
+            var journal = UpdateLog.FindJournal(coordinator.Options.UpdatesRoot);
+            if (journal == null)
+            {
+                UpdateLog.Warn("open log: no updater or installer journal found");
+                StatusText.Text = UpdateTexts.LogMissing;
+                return;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo(journal) { UseShellExecute = true });
+                UpdateLog.Info("open log: " + journal);
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException
+                or System.IO.FileNotFoundException or System.IO.IOException)
+            {
+                UpdateLog.Warn("open log failed: " + error.Message);
+                StatusText.Text = UpdateTexts.LogMissing;
+            }
         }
 
         /// <summary>The GUI must exit before InstallValidate: the CA is already waiting for this PID.</summary>
