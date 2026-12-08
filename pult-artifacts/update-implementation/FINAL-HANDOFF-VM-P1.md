@@ -1,4 +1,4 @@
-# Windows updater acceptance — VM/P1 handoff
+# Windows updater acceptance вЂ” VM/P1 handoff
 
 Base `d87300c`; code **`584b131`** (PSModulePath fix `cd907ad` + regressions).
 Branch `update-mechanism-stage1`; release/merge not performed.
@@ -26,7 +26,7 @@ Snapshots:
 
 QA 1.3.36 (74ED) was installed over the previous 1.3.37; guest reported 1.3.36.
 A clean off snapshot was taken. However, guestcontrol remained unstable
-(`VERR_TIMEOUT` / “Guest Additions are not ready”), so the elevated interactive
+(`VERR_TIMEOUT` / вЂњGuest Additions are not readyвЂќ), so the elevated interactive
 runner, result-code return, post-reboot log retrieval, service Running proof,
 and named-list fixture were **not verified**. No scenario was started.
 
@@ -35,13 +35,13 @@ automation contract required for scenario evidence is missing.
 
 ## P1 decisions
 
-1. **COR_*/COMPLUS_*/DOTNET_* inheritance — OPEN.** `CreateStartInfo` pins only
+1. **COR_*/COMPLUS_*/DOTNET_* inheritance вЂ” OPEN.** `CreateStartInfo` pins only
    `PSModulePath`; dangerous CLR/profiler variables are still inherited by the
    elevated Windows PowerShell 5.1 child. Risk confirmed by code; no fix yet.
-2. **Add-Type under ConstrainedLanguage — OPEN/NOT TESTED.** The recovery script
+2. **Add-Type under ConstrainedLanguage вЂ” OPEN/NOT TESTED.** The recovery script
    still compiles `MigaRecoveryNative` via `Add-Type`; no test under the actual
    policy, no fallback. Support policy was not reduced.
-3. **ready-file TOCTOU — OPEN/PARTIAL.** Unique per-attempt path and ACL reduce
+3. **ready-file TOCTOU вЂ” OPEN/PARTIAL.** Unique per-attempt path and ACL reduce
    risk; no nonce or held handle binds the ready file to the exact launch. A
    write-capable attacker in the recovery directory could still race it.
 
@@ -52,14 +52,14 @@ code; they do not close the three items above.
 
 | ID | Scenario | Result |
 |---|---|---|
-| C-CONTROL | cold PS7 update | **BLOCKED** — no elevated runner proof / no run |
+| C-CONTROL | cold PS7 update | **BLOCKED** вЂ” no elevated runner proof / no run |
 | C-1602 | real 1602 | **BLOCKED** |
 | C-1618 | real 1618 | **BLOCKED** |
 | C-3010 | real 3010 + reboot | **BLOCKED** |
 | C-FORCED | forced failure after start | **BLOCKED** |
 
 No `MainEngineThread is returning`, updater/MSI log, marker, before/after,
-service/config/list proof for the final pair. PASS on `3DB6EE75…` is a different
+service/config/list proof for the final pair. PASS on `3DB6EE75вЂ¦` is a different
 package and is not transferred.
 
 ## Next dependency
@@ -68,3 +68,13 @@ A stable elevated interactive runner on the dedicated VM (console UAC + shared
 folder or working Guest Additions) is required; then close/decide the three P1s,
 rebuild if code changes, restore `QA-1.3.36-clean-off`, and run the five
 scenarios. Release remains NO-GO.
+
+## 2026-12-08 follow-up — dedicated VM run
+
+- Restored `QA-1.3.36-clean-off`; VM boots to interactive `pultqa` session 1.
+- Added writable shared folder `MigaQAOut` (`\\VBOXSVR\MigaQAOut`, host `Build\qa-vm-share`). A guest command wrote `proof.txt` and returned `exit=0`; `query session` shows `pultqa` console session 1.
+- The guestcontrol token is **Medium Mandatory Level**, not elevated. An elevated proof via `Start-Process -Verb RunAs` did not produce `elevated-proof.json`; guestcontrol returned `VERR_TIMEOUT`. Console keyboard injection of Win+R did not open the Run dialog; last screen remained the desktop. No UAC confirmation or elevated exit code was obtained.
+- QA 1.3.36 is installed (reported 1.3.36); off snapshot `QA-1.3.36-clean-off` exists. Service Running and named lists were not yet proven after the snapshot.
+- Five scenarios remain **BLOCKED**; no PASS is claimed.
+
+Exact dependency: one interactive UAC confirmation on the dedicated VM console, or a pre-existing elevated interactive task that can run `\\VBOXSVR\MigaQAOut\elevated-proof.ps1` as `pultqa` in session 1. Without it, the elevated runner contract cannot be demonstrated and matrix runs cannot start.
