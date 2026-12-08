@@ -1,0 +1,31 @@
+{
+    "schema":  1,
+    "purpose":  "miga-update-manifest-v1",
+    "product":  "miga",
+    "channel":  "qa",
+    "key_id":  "miga-upd-2026a",
+    "sequence":  50,
+    "generated_at":  "2026-12-08T12:31:26Z",
+    "not_before":  "2026-12-08T12:26:26Z",
+    "not_after":  "2027-01-07T12:31:26Z",
+    "revoked":  false,
+    "revoked_releases":  [
+
+                         ],
+    "revoked_keys":  [
+
+                     ],
+    "revocation_sequence":  0,
+    "windows":  {
+                    "product_version":  "1.3.37",
+                    "url":  "https://localhost:18443/update/MIGA-1.3.37-x64-test.msi",
+                    "size":  82465093,
+                    "sha256":  "4f7d6a75eefa89e1c009766f775a31488c2a127a07374ab30ad4402c2ab40535",
+                    "app_sha256":  "cd2c3f208e6c51a32cfbe1235a445ad3d74a5f5d9c7e4b251472562dafcca3e8",
+                    "service_sha256":  "7c288dfe451c7f1b0217efccaef82fb44de83a191d8b1f0da9fd8dbfd855395b",
+                    "windivert_sha256":  "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                    "min_os_build":  19041,
+                    "min_supported":  "1.3.36",
+                    "notes_ru":  "PSModulePath QA target (stand only)"
+                }
+}

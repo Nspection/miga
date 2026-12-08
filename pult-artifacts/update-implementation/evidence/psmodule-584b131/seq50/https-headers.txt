@@ -1,0 +1,7 @@
+HTTP/1.0 200 OK
+Server: SimpleHTTP/0.6 Python/3.13.7
+Date: Tue, 08 Dec 2026 12:31:54 GMT
+Content-type: application/json
+Content-Length: 1328
+Last-Modified: Tue, 08 Dec 2026 12:31:27 GMT
+

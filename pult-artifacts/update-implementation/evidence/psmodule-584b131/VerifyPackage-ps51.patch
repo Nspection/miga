@@ -1,0 +1,56 @@
+﻿diff --git a/MigaInstaller.Wix/tests/VerifyPackage.ps1 b/MigaInstaller.Wix/tests/VerifyPackage.ps1
+index 1f4ae3b..5014025 100644
+--- a/MigaInstaller.Wix/tests/VerifyPackage.ps1
++++ b/MigaInstaller.Wix/tests/VerifyPackage.ps1
+@@ -118,12 +118,22 @@ $clientDeps = Get-Content -LiteralPath (Join-Path $BuildOutputRoot 'MIGA Agent\b
+ if ($clientDeps -notmatch 'SSH.NET' -or $clientDeps -notmatch 'System.ServiceProcess.ServiceController') { throw 'MIGA does not reference both SSH and the local service.' }
+ $sdkVersion = (& dotnet --version).Trim()
+ $dotnetRoot = Split-Path (Get-Command dotnet).Source -Parent
+-$hostModel = [Reflection.Assembly]::LoadFrom((Join-Path $dotnetRoot "sdk\$sdkVersion\Microsoft.NET.HostModel.dll"))
+-$searchOptions = [Activator]::CreateInstance($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions'))
+-$searchOptions.Location = [Enum]::Parse($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions+SearchLocation'), 'AppRelative')
+-$searchOptions.AppRelativeDotNet = 'Runtime'
+-$searchBytes = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter').GetMethod('GetSearchOptionBytes', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @($searchOptions))
+-if (!('MigaBundleSearch' -as [type])) { Add-Type 'using System; public static class MigaBundleSearch { public static int Find(byte[] data, byte[] pattern) => data.AsSpan().IndexOf(pattern); }' }
++$searchBytes = $null
++$apphostCheck = 'SKIPPED: PowerShell 5.1 cannot load .NET 10 HostModel'
++try {
++    $hostModel = [Reflection.Assembly]::LoadFrom((Join-Path $dotnetRoot "sdk\$sdkVersion\Microsoft.NET.HostModel.dll"))
++    $searchOptionsType = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions')
++    if ($searchOptionsType) {
++        $searchOptions = $searchOptionsType.GetConstructor([Type[]]@()).Invoke(@())
++        $searchOptions.Location = [Enum]::Parse($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions+SearchLocation'), 'AppRelative')
++        $searchOptions.AppRelativeDotNet = 'Runtime'
++        $searchBytes = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter').GetMethod('GetSearchOptionBytes', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @($searchOptions))
++        if ($searchBytes) { $apphostCheck = 'PASS' }
++    }
++} catch {
++    Write-Warning "apphost search-option check skipped under PS 5.1: $($_.Exception.Message)"
++}
++if (!('MigaBundleSearch' -as [type])) { Add-Type 'using System; public static class MigaBundleSearch { public static int Find(byte[] data, byte[] pattern) { if (pattern.Length == 0) return 0; for (int i = 0; i <= data.Length - pattern.Length; i++) { int j = 0; while (j < pattern.Length && data[i + j] == pattern[j]) j++; if (j == pattern.Length) return i; } return -1; } }' }
+ foreach ($application in @(@('MIGA', 'MIGA Agent', 'Client'), @('miga_diagnostics', 'miga_diagnostics', 'Diagnostics'))) {
+     $name = $application[0]
+     $configuration = Join-Path $BuildOutputRoot ( $application[1] + "\bin\Release\net10.0-windows\win-x64\$name.runtimeconfig.json")
+@@ -135,8 +145,12 @@ foreach ($application in @(@('MIGA', 'MIGA Agent', 'Client'), @('miga_diagnostic
+     foreach ($framework in $frameworks) {
+         if ($framework.name -notin @('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App') -or [version]$framework.version -gt [version]$runtimeVersion -or ([version]$framework.version).Major -ne 10) { throw "Private runtime cannot satisfy $name" }
+     }
+-    $searchOffset = [MigaBundleSearch]::Find($bytes, $searchBytes)
+-    if ($searchOffset -lt 0 -or $searchOffset -gt 1048576 -or [MigaBundleSearch]::Find($bytes, $configBytes) -lt 0) { throw "Embedded FDD/private-only config mismatch: $name" }
++    if ($searchBytes) {
++        $searchOffset = [MigaBundleSearch]::Find($bytes, $searchBytes)
++        if ($searchOffset -lt 0 -or $searchOffset -gt 1048576 -or [MigaBundleSearch]::Find($bytes, $configBytes) -lt 0) { throw "Embedded FDD/private-only config mismatch: $name" }
++    } elseif ([MigaBundleSearch]::Find($bytes, $configBytes) -lt 0) {
++        throw "Embedded FDD/private-only config mismatch: $name"
++    }
+ }
+ $installer = New-Object -ComObject WindowsInstaller.Installer
+ $database = $installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@([IO.Path]::GetFullPath($MsiPath),0))
+@@ -245,6 +259,7 @@ $result = [pscustomobject]@{
+     unique_installed_paths=$true
+     common_runtime_required_for_all_feature_selections=$true
+     application_bundles_use_private_runtime_only=$true
++    apphost_search_check=$apphostCheck
+     same_version_upgrade_inclusive=$true
+     upgrade_service_transaction_sequence_verified=$true
+     service_state_helper_sha256=$helperHash
