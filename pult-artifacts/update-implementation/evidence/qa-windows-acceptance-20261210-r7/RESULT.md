@@ -1,4 +1,4 @@
-# Windows updater — приёмка (цикл seq57)
+﻿# Windows updater — приёмка (цикл seq57)
 
 Статус: **C-CONTROL PASS, C-1602 PASS, C-1618 PASS** на паре seq57. **C-3010 BLOCKED**:
 держатель удерживает `miga_client.exe` (`holder_alive=true`, `file_locked=true`), MSI показал
@@ -39,7 +39,7 @@ FilesInUse и выбрана опция «Не закрывать приложе
 | **C-CONTROL** | `returning 0`; ARP 1.3.37; service Running; readiness **2206 ms**; config цел | **PASS** |
 | **C-1602** | реальный 1602; marker cancelled; `RetryButton`+`OpenLogButton`; retry из кэша → 1.3.37/Running, без `UPD_SEQUENCE` | **PASS** |
 | **C-1618** | guard в InstallExecute → `returning 1618`; marker busy; retry → `returning 0`, 1.3.37/Running, cache hit | **PASS** |
-| **C-3010** | `holder_alive=true`, `file_locked=true`, `files_in_use=true`: держатель удерживает `miga_client.exe`, MSI показал FilesInUse и опция «Не закрывать приложения» выбрана, но диалог не подтверждён (OK не активируется) — установка не дошла до 3010 | **BLOCKED** |
+| **C-3010** | `holder_alive=true`, `file_locked=true`: держатель удерживает `miga_client.exe`; в последнем прогоне установка не дошла до InstallFiles/FilesInUse (`files_in_use=false`, `msi_return` пуст, 1.3.36, service Stopped) | **BLOCKED** |
 | **C-FORCED** | ACL-deny; установка зависла (>6 мин), диалог ошибки не появился, 1603 нет | **BLOCKED** |
 
 ## 5. Причины блокеров (точные)

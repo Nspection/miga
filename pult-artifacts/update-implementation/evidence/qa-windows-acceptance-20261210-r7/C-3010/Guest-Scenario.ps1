@@ -150,6 +150,57 @@ function Find-Id($Root, [string]$Id, [int]$Seconds = 30) {
     }
     return $null
 }
+$migaWin32Source = @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class MigaWin32 {
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int id);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+    public delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumChildProc cb, IntPtr lParam);
+    public static IntPtr FindFilesInUseOk(uint pid) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            var sb = new StringBuilder(64); GetClassName(h, sb, 64);
+            if (sb.ToString() != "#32770") return true;
+            bool hasKeep = false; IntPtr ok = IntPtr.Zero;
+            EnumChildWindows(h, (c, l2) => {
+                var t = new StringBuilder(256); GetWindowText(c, t, 256);
+                var s = t.ToString();
+                if (s.IndexOf("закрывать", StringComparison.OrdinalIgnoreCase) >= 0) hasKeep = true;
+                var trimmed = s.Trim().TrimEnd('.');
+                if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase) || trimmed == "ОК") ok = c;
+                return true;
+            }, IntPtr.Zero);
+            if (hasKeep && ok != IntPtr.Zero) { result = ok; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+    public static IntPtr FindDialog(uint pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            var sb = new StringBuilder(64); GetClassName(h, sb, 64);
+            if (sb.ToString() == "#32770") { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+try { Add-Type -TypeDefinition $migaWin32Source -ErrorAction Stop } catch { }
 function Find-TopWindow([int]$ProcessId, [string]$Exclude = '') {
     try {
         $wins = $A::RootElement.FindAll($T::Children, [System.Windows.Automation.Condition]::TrueCondition)
@@ -364,6 +415,28 @@ function Invoke-MsiCancel($MsiProcess) {
 }
 # FilesInUse: keep applications open so the installer schedules the replacement for the
 # next reboot and returns 3010.
+function Confirm-FilesInUseOk([int]$MsiPid) {
+    # UIA cannot reach the FilesInUse OK button; the dialog is a plain Win32 #32770 window,
+    # so the button is pressed through its control id (IDOK = 1).
+    $ok = [MigaWin32]::FindFilesInUseOk([uint32]$MsiPid)
+    if ($ok -ne [IntPtr]::Zero) {
+        [void][MigaWin32]::PostMessage($ok, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep 1
+        [void][MigaWin32]::PostMessage($ok, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        Step 'files-in-use-ok-clicked' @{ ok = $ok.ToInt64() }
+        return $true
+    }
+    $hwnd = [MigaWin32]::FindDialog([uint32]$MsiPid)
+    if ($hwnd -eq [IntPtr]::Zero) { Step 'files-in-use-no-dialog-window'; return $false }
+    $ok = [MigaWin32]::GetDlgItem($hwnd, 1)
+    if ($ok -eq [IntPtr]::Zero) { Step 'files-in-use-no-idok'; return $false }
+    $enabled = [MigaWin32]::IsWindowEnabled($ok)
+    [void][MigaWin32]::PostMessage($ok, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep 1
+    [void][MigaWin32]::PostMessage($hwnd, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+    Step 'files-in-use-confirmed' @{ hwnd = $hwnd.ToInt64(); ok = $ok.ToInt64(); enabled = $enabled }
+    return $true
+}
 function Invoke-FilesInUse([int]$MsiPid, [int]$Seconds = 240) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
@@ -394,6 +467,7 @@ function Invoke-FilesInUse([int]$MsiPid, [int]$Seconds = 240) {
                 Invoke-Action $keep 'files-in-use-keep'
             } else { try { $dialog.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}') } catch { } }
             Start-Sleep 2
+            [void](Confirm-FilesInUseOk $MsiPid)
             $ok = Find-Button $dialog '^(OK|ОК|Да|Yes)$'
             if ($ok) { Invoke-Action $ok 'files-in-use-ok' }
             else { try { $dialog.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') } catch { } }

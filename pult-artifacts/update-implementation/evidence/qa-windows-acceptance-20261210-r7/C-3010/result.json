@@ -1,13 +1,13 @@
 {
     "schema":  1,
-    "run_id":  "3010-r9-20261209-1632",
+    "run_id":  "3010-r11-20261209-1659",
     "scenario":  "install3010",
     "status":  "FAIL",
-    "started":  "2026-12-09T16:30:45.9032420+03:00",
+    "started":  "2026-12-09T16:58:15.5975254+03:00",
     "user":  "PULT-QA-WINDOWS\\pultqa",
     "session":  1,
     "admin":  true,
-    "error":  "System.Management.Automation.RuntimeException: BLOCKED: MSI did not return 3010 on this target AT At C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\Guest-Scenario.ps1:810 char:35\r\n+ ... Observed) { throw \u0027BLOCKED: MSI did not return 3010 on this target\u0027 } ...\r\n+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+    "error":  "System.Management.Automation.RuntimeException: BLOCKED: MSI did not return 3010 on this target AT At C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\Guest-Scenario.ps1:884 char:35\r\n+ ... Observed) { throw \u0027BLOCKED: MSI did not return 3010 on this target\u0027 } ...\r\n+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
     "msi_exit":  null,
     "retry_button":  null,
     "open_log_button":  null,
@@ -22,14 +22,14 @@
     "version_after_retry":  null,
     "service_after":  "Stopped",
     "service_after_retry":  null,
-    "files_in_use":  true,
+    "files_in_use":  false,
     "error_dialog":  null,
     "guard":  null,
-    "holder_pid":  2836,
+    "holder_pid":  780,
     "holder_alive":  true,
     "file_locked":  true,
-    "finished":  "2026-12-09T16:40:31.0297677+03:00",
-    "marker":  "{\r\n    \"schema\":  1,\r\n    \"stage\":  \"launched\",\r\n    \"from\":  \"1.3.36\",\r\n    \"to\":  \"1.3.37\",\r\n    \"package\":  \"C:\\\\ProgramData\\\\MIGA\\\\updates\\\\1.3.37\\\\MIGA-1.3.37-x64.msi\",\r\n    \"package_sha256\":  \"35a90cb3963fab36c50df12d00d41c578e7e53f8650df5dd886eb2e88adbd7e4\",\r\n    \"app_sha256\":  \"68c874705c91c7b17c3129e27b239156acca9d6b34cbbb62e1d4126e17df48a5\",\r\n    \"service_sha256\":  \"ce53b0f301b1bdc52715e38fb43aed713bccca8d79076d8f31bdc1b63e57b849\",\r\n    \"windivert_sha256\":  \"8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2\",\r\n    \"was_service_running\":  true,\r\n    \"was_tunnel_active\":  true,\r\n    \"event\":  \"Global\\\\MIGAUpdate-716-af94f1e16adc4c84bbdc197b523d0956\",\r\n    \"pid\":  716,\r\n    \"session_id\":  1,\r\n    \"install_dir\":  \"C:\\\\Program Files\\\\M.I.G.A\",\r\n    \"recovery_path\":  \"C:\\\\ProgramData\\\\MIGA\\\\recovery\\\\1.3.37\\\\recover.ps1\",\r\n    \"recovery_sha256\":  \"83d17ad2539226cde44179014fef7d3230344ed9a9f1eac83ddd8b0aadac9059\",\r\n    \"recovery_host_path\":  \"C:\\\\WINDOWS\\\\system32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\r\n    \"recovery_host_sha256\":  \"d8f182560210d43baaf767d482ad1dc1207372522e91413b9d5e515a875e552d\",\r\n    \"recovery_release\":  \"1.3.37\",\r\n    \"service_missing\":  false,\r\n    \"reboot_required\":  false,\r\n    \"started_at\":  \"2026-12-09T13:32:34.7295516+00:00\",\r\n    \"recovery_pid\":  3596,\r\n    \"recovery_complete\":  false\r\n}",
+    "finished":  "2026-12-09T17:08:05.9698823+03:00",
+    "marker":  "{\r\n    \"schema\":  1,\r\n    \"stage\":  \"launched\",\r\n    \"from\":  \"1.3.36\",\r\n    \"to\":  \"1.3.37\",\r\n    \"package\":  \"C:\\\\ProgramData\\\\MIGA\\\\updates\\\\1.3.37\\\\MIGA-1.3.37-x64.msi\",\r\n    \"package_sha256\":  \"35a90cb3963fab36c50df12d00d41c578e7e53f8650df5dd886eb2e88adbd7e4\",\r\n    \"app_sha256\":  \"68c874705c91c7b17c3129e27b239156acca9d6b34cbbb62e1d4126e17df48a5\",\r\n    \"service_sha256\":  \"ce53b0f301b1bdc52715e38fb43aed713bccca8d79076d8f31bdc1b63e57b849\",\r\n    \"windivert_sha256\":  \"8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2\",\r\n    \"was_service_running\":  true,\r\n    \"was_tunnel_active\":  true,\r\n    \"event\":  \"Global\\\\MIGAUpdate-9112-95b1e7aa863741cdadcfabaa18d49560\",\r\n    \"pid\":  9112,\r\n    \"session_id\":  1,\r\n    \"install_dir\":  \"C:\\\\Program Files\\\\M.I.G.A\",\r\n    \"recovery_path\":  \"C:\\\\ProgramData\\\\MIGA\\\\recovery\\\\1.3.37\\\\recover.ps1\",\r\n    \"recovery_sha256\":  \"83d17ad2539226cde44179014fef7d3230344ed9a9f1eac83ddd8b0aadac9059\",\r\n    \"recovery_host_path\":  \"C:\\\\WINDOWS\\\\system32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\r\n    \"recovery_host_sha256\":  \"d8f182560210d43baaf767d482ad1dc1207372522e91413b9d5e515a875e552d\",\r\n    \"recovery_release\":  \"1.3.37\",\r\n    \"service_missing\":  false,\r\n    \"reboot_required\":  false,\r\n    \"started_at\":  \"2026-12-09T14:00:14.8461835+00:00\",\r\n    \"recovery_pid\":  8560,\r\n    \"recovery_complete\":  false\r\n}",
     "marker_after_retry":  "",
     "msi_return":  [
 
@@ -48,419 +48,59 @@
 
                     ],
     "screenshots":  [
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\available.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\files-in-use.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\after-3010.png",
-                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\screens\\failure.png"
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\screens\\after-3010.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\screens\\failure.png"
                     ],
     "ui":  [
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-main.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-available.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-files-in-use.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-after-3010.txt",
-               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r9-20261209-1632\\scenario\\ui-failure.txt"
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\ui-after-3010.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r11-20261209-1659\\scenario\\ui-failure.txt"
            ],
     "steps":  [
                   {
-                      "at":  "2026-12-09T16:30:46.1448797+03:00",
+                      "at":  "2026-12-09T16:58:16.5411711+03:00",
                       "name":  "start"
                   },
                   {
-                      "at":  "2026-12-09T16:31:13.9519776+03:00",
+                      "at":  "2026-12-09T16:58:41.7175543+03:00",
                       "name":  "file-holder"
                   },
                   {
-                      "at":  "2026-12-09T16:31:57.6917636+03:00",
+                      "at":  "2026-12-09T16:59:28.3654511+03:00",
                       "name":  "miga-started"
                   },
                   {
-                      "at":  "2026-12-09T16:32:02.2048428+03:00",
+                      "at":  "2026-12-09T16:59:36.7674118+03:00",
                       "name":  "invoked-gear"
                   },
                   {
-                      "at":  "2026-12-09T16:32:05.0338002+03:00",
+                      "at":  "2026-12-09T16:59:40.0915931+03:00",
                       "name":  "invoked-updates"
                   },
                   {
-                      "at":  "2026-12-09T16:32:08.6311730+03:00",
+                      "at":  "2026-12-09T16:59:44.5144097+03:00",
                       "name":  "invoked-check"
                   },
                   {
-                      "at":  "2026-12-09T16:32:13.4761439+03:00",
+                      "at":  "2026-12-09T16:59:50.5935761+03:00",
                       "name":  "update-available"
                   },
                   {
-                      "at":  "2026-12-09T16:32:13.5529524+03:00",
+                      "at":  "2026-12-09T16:59:50.6829077+03:00",
                       "name":  "invoked-install"
                   },
                   {
-                      "at":  "2026-12-09T16:33:01.7882894+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:33:09.1592548+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:33:17.0104582+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:33:25.5645660+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:33:34.4619344+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:33:44.2255005+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:33:54.7470403+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:34:05.5608153+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:34:16.6186775+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:34:26.5985744+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:34:35.9617911+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:34:44.6572350+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:34:52.6652340+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:00.0113527+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:07.0084812+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:13.3862668+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:19.2733176+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:24.6353846+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:29.6937254+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:34.4033186+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:38.8401861+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:43.4676854+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:48.4502297+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:53.6754658+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:35:59.3775606+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:05.4708177+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:11.9919318+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:18.8671436+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:26.4253764+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:34.4697012+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:43.0433976+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:36:52.1555959+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:37:02.1982973+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:37:12.7991214+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:37:24.0365056+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:37:35.0666814+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:37:45.1194115+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:37:54.5739508+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:03.4212676+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:11.5874929+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:19.1512646+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:26.1868519+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:32.9450945+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:39.3118381+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:44.6818896+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:49.6678622+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:54.3082702+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:38:58.5906486+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:03.2337018+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:08.1926665+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:13.5360119+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:19.2726112+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:25.4152526+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:32.0157734+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:38.9525683+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:46.5622436+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:39:54.7915021+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:40:03.6224165+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:40:13.1074980+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:40:23.2443449+03:00",
-                      "name":  "clicked-files-in-use-keep"
-                  },
-                  {
-                      "at":  "2026-12-09T16:40:26.9861160+03:00",
+                      "at":  "2026-12-09T17:08:04.3539711+03:00",
                       "name":  "holder-after-install"
                   },
                   {
-                      "at":  "2026-12-09T16:40:27.1804927+03:00",
+                      "at":  "2026-12-09T17:08:04.5575382+03:00",
                       "name":  "after-3010"
                   },
                   {
-                      "at":  "2026-12-09T16:40:28.3271783+03:00",
+                      "at":  "2026-12-09T17:08:05.2534349+03:00",
                       "name":  "FAIL"
                   }
               ],

@@ -1,9 +1,6 @@
 ﻿type=ControlType.Pane name= auto=TaskbarFrame enabled=True
 type=ControlType.Button name=Widgets 23°F Cloudy auto=WidgetsButton enabled=True
-type=ControlType.Group name=23°F Cloudy auto= enabled=True
 type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
-type=ControlType.Text name=23°F auto= enabled=True
-type=ControlType.Text name=Cloudy auto= enabled=True
 type=ControlType.Group name=23°F Cloudy auto= enabled=True
 type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
 type=ControlType.Text name=23°F auto= enabled=True
@@ -16,7 +13,7 @@ type=ControlType.Button name=File Explorer pinned auto=Appid: Microsoft.Windows.
 type=ControlType.Button name=Microsoft Edge pinned auto=Appid: MSEdge enabled=True
 type=ControlType.Button name=Microsoft Store pinned auto=Appid: Microsoft.WindowsStore_8wekyb3d8bbwe!App enabled=True
 type=ControlType.Button name=Windows PowerShell - 1 running window auto=Appid: {1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe enabled=True
-type=ControlType.Button name=MigaFileHolder - 1 running window auto=Appid: C:\Users\pultqa\AppData\Local\Temp\MigaAcceptance\3010-r9-20261209-1632\scenario\MigaFileHolder.exe enabled=True
+type=ControlType.Button name=MigaFileHolder - 1 running window auto=Appid: C:\Users\pultqa\AppData\Local\Temp\MigaAcceptance\3010-r11-20261209-1659\scenario\MigaFileHolder.exe enabled=True
 type=ControlType.Button name=MIGA - 1 running window auto=Appid: {6D809377-6AF0-444B-8957-A3773F02200E}\M.I.G.A\MIGA.exe enabled=True
 type=ControlType.Button name=Show Hidden Icons auto=SystemTrayIcon enabled=True
 type=ControlType.Button name= OneDrive - Personal
@@ -27,7 +24,7 @@ Internet access
 Unidentified network
 No internet access auto=SystemTrayIcon enabled=True
 type=ControlType.Button name=Volume No audio device is installed auto=SystemTrayIcon enabled=True
-type=ControlType.Button name=Clock 4:31 PM
+type=ControlType.Button name=Clock 4:59 PM
 ‎12/‎9/‎2026 auto=SystemTrayIcon enabled=True
 type=ControlType.Button name=Show Desktop auto=SystemTrayIcon enabled=True
 type=ControlType.Pane name= auto=40965 enabled=True
@@ -85,7 +82,7 @@ type=ControlType.Button name= auto=UpdatesEntryButton enabled=True
 type=ControlType.Text name=Версия и обновления auto= enabled=True
 type=ControlType.Text name=1.3.36 · проверка и установка auto=UpdatesEntryDetail enabled=True
 type=ControlType.List name= auto=NotificationList enabled=True
-type=ControlType.Window name=C:\Users\pultqa\AppData\Local\Temp\MigaAcceptance\3010-r9-20261209-1632\scenario\MigaFileHolder.exe auto=Console Window enabled=True
+type=ControlType.Window name=C:\Users\pultqa\AppData\Local\Temp\MigaAcceptance\3010-r11-20261209-1659\scenario\MigaFileHolder.exe auto=Console Window enabled=True
 type=ControlType.Document name=Text Area auto=Text Area enabled=True
 type=ControlType.Window name=Administrator: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe auto=Console Window enabled=True
 type=ControlType.Document name=Text Area auto=Text Area enabled=True
