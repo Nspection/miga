@@ -1,0 +1,5 @@
+﻿2026-12-09T19:54:25.5572162+03:00 control start scenario=control user=PULT-QA-WINDOWS\pultqa admin=True session=1
+2026-12-09T19:54:25.6492528+03:00 share-ok \\VBOXSVR\MigaQAOut -> \\VBOXSVR\MigaQAOut\runs\control-r24-20261209-1955
+2026-12-09T19:54:26.3878715+03:00 root-ca-imported
+2026-12-09T19:54:30.2262114+03:00 portproxy=18443->10.0.2.2:18443
+2026-12-09T19:54:37.8687556+03:00 dispatch-scenario control

@@ -1,0 +1,9 @@
+﻿{
+    "run_id":  "control-r24-20261209-1955",
+    "task":  "MigaAccept-control-r24-20261209-1955",
+    "create_exit":  0,
+    "query_exit":  0,
+    "share":  true,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  0
+}

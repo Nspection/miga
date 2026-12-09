@@ -1,0 +1,5 @@
+﻿2026-12-09T19:54:20.8822320+03:00 bootstrap user=PULT-QA-WINDOWS\pultqa admin=True session=0
+2026-12-09T19:54:20.9244562+03:00 share=True
+2026-12-09T19:54:21.0628422+03:00 create_exit=0 SUCCESS: The scheduled task "MigaAccept-control-r24-20261209-1955" has successfully been created.
+2026-12-09T19:54:21.1223040+03:00 query_exit=0
+2026-12-09T19:54:21.5914457+03:00 bootstrap done

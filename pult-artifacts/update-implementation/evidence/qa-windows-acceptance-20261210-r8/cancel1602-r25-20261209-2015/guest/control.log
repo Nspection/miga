@@ -1,0 +1,5 @@
+﻿2026-12-09T20:17:00.0004455+03:00 control start scenario=cancel1602 user=PULT-QA-WINDOWS\pultqa admin=True session=1
+2026-12-09T20:17:00.0595079+03:00 share-ok \\VBOXSVR\MigaQAOut -> \\VBOXSVR\MigaQAOut\runs\cancel1602-r25-20261209-2015
+2026-12-09T20:17:00.4887512+03:00 root-ca-imported
+2026-12-09T20:17:02.9143976+03:00 portproxy=18443->10.0.2.2:18443
+2026-12-09T20:17:12.1721083+03:00 dispatch-scenario cancel1602

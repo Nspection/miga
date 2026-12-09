@@ -1,0 +1,42 @@
+﻿type=ControlType.Text name=M auto= enabled=True
+type=ControlType.Text name=M I G A auto= enabled=True
+type=ControlType.Button name= auto=GearButton enabled=True
+type=ControlType.Text name= auto= enabled=True
+type=ControlType.Text name=Настройки auto= enabled=True
+type=ControlType.Button name=Свернуть auto= enabled=True
+type=ControlType.Text name=─ auto= enabled=True
+type=ControlType.Button name=Размер окна auto= enabled=True
+type=ControlType.Text name=□ auto= enabled=True
+type=ControlType.Button name=Закрыть auto= enabled=True
+type=ControlType.Text name=× auto= enabled=True
+type=ControlType.RadioButton name= auto=NavTunnel enabled=True
+type=ControlType.Text name=⏻ auto= enabled=True
+type=ControlType.Text name=Туннель auto= enabled=True
+type=ControlType.RadioButton name= auto=NavServers enabled=True
+type=ControlType.Text name=▤ auto= enabled=True
+type=ControlType.Text name=Серверы auto= enabled=True
+type=ControlType.RadioButton name= auto=NavShare enabled=True
+type=ControlType.Text name=↗ auto= enabled=True
+type=ControlType.Text name=Обмен auto= enabled=True
+type=ControlType.RadioButton name= auto=NavRoutes enabled=True
+type=ControlType.Text name=⑂ auto= enabled=True
+type=ControlType.Text name=Маршрутизация auto= enabled=True
+type=ControlType.Text name=Туннель auto= enabled=True
+type=ControlType.Button name=Подключиться auto= enabled=True
+type=ControlType.Text name=Подключиться auto= enabled=True
+type=ControlType.Text name=Не подключено auto= enabled=True
+type=ControlType.ComboBox name=Основной сервер auto=HomeProfileBox enabled=False
+type=ControlType.Button name=Раздельное туннелирование auto=HomeSplitSwitch enabled=True
+type=ControlType.Text name=Раздельное туннелирование auto= enabled=True
+type=ControlType.List name= auto=NotificationList enabled=True
+type=ControlType.DataItem name=MIGA_Agent.Services.NotificationEntry auto= enabled=True
+type=ControlType.Text name=! auto=Icon enabled=True
+type=ControlType.Text name=Требуется перезагрузка auto= enabled=True
+type=ControlType.Text name=Обновление установлено. Для работы туннеля нужна перезагрузка. auto= enabled=True
+type=ControlType.Button name=Закрыть уведомление auto=DismissButton enabled=True
+type=ControlType.Text name=× auto= enabled=True
+type=ControlType.ScrollBar name= auto=PART_VerticalScrollBar enabled=True
+type=ControlType.Button name=Scroll Up auto=PART_ButtonScrollUp enabled=True
+type=ControlType.Button name= auto=PageUp enabled=True
+type=ControlType.Button name= auto=PageDown enabled=True
+type=ControlType.Button name=Scroll Down auto=PART_ButtonScrollDown enabled=True

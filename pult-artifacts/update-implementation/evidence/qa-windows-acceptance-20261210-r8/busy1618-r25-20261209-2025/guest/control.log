@@ -1,0 +1,5 @@
+﻿2026-12-09T20:20:46.6962299+03:00 control start scenario=busy1618 user=PULT-QA-WINDOWS\pultqa admin=True session=1
+2026-12-09T20:20:46.8253706+03:00 share-ok \\VBOXSVR\MigaQAOut -> \\VBOXSVR\MigaQAOut\runs\busy1618-r25-20261209-2025
+2026-12-09T20:20:47.4791609+03:00 root-ca-imported
+2026-12-09T20:20:50.7484028+03:00 portproxy=18443->10.0.2.2:18443
+2026-12-09T20:20:50.9396116+03:00 dispatch-scenario busy1618

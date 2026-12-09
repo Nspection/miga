@@ -1,0 +1,12 @@
+﻿type=ControlType.Window name=M.I.G.A. auto= enabled=True
+type=ControlType.Pane name=ОК auto=3001 enabled=True
+type=ControlType.Pane name=Отмена auto=3002 enabled=True
+type=ControlType.Pane name=Следующие приложения должны быть закрыты перед продолжением установки: auto=3000 enabled=True
+type=ControlType.Pane name= auto=1013 enabled=True
+type=ControlType.Pane name=Автоматически закрывать приложения и пытаться перезапустить их после завершения установки. auto=1014 enabled=True
+type=ControlType.Pane name=Не закрывать приложения. (Может потребоваться перезагрузка.) auto=1015 enabled=True
+type=ControlType.Pane name= auto=12 enabled=False
+type=ControlType.Pane name=Подождите, пока Windows настраивает "M.I.G.A." auto=8 enabled=False
+type=ControlType.Pane name=Отмена auto=2 enabled=False
+type=ControlType.Pane name= auto=10 enabled=False
+type=ControlType.Pane name=Сбор необходимой информации... auto=11 enabled=False

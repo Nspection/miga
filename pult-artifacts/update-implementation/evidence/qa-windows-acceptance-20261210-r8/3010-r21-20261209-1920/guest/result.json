@@ -1,0 +1,151 @@
+{
+    "schema":  1,
+    "run_id":  "3010-r21-20261209-1920",
+    "scenario":  "install3010",
+    "status":  "PASS",
+    "started":  "2026-12-09T19:04:26.4378530+03:00",
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  1,
+    "admin":  true,
+    "error":  null,
+    "msi_exit":  3010,
+    "retry_button":  false,
+    "open_log_button":  null,
+    "reboot_button":  null,
+    "sequence_conflict":  false,
+    "readiness_ms":  null,
+    "install_ms":  null,
+    "new_gui_pid":  5920,
+    "new_gui_session":  1,
+    "version_before":  "1.3.36",
+    "version_after":  "1.3.37",
+    "version_after_retry":  null,
+    "service_after":  "Stopped",
+    "service_after_retry":  null,
+    "files_in_use":  true,
+    "error_dialog":  null,
+    "guard":  null,
+    "holder_pid":  8708,
+    "holder_alive":  true,
+    "file_locked":  true,
+    "finished":  "2026-12-09T19:07:13.4901610+03:00",
+    "marker":  "{\r\n    \"schema\":  1,\r\n    \"stage\":  \"launched\",\r\n    \"from\":  \"1.3.36\",\r\n    \"to\":  \"1.3.37\",\r\n    \"package\":  \"C:\\\\ProgramData\\\\MIGA\\\\updates\\\\1.3.37\\\\MIGA-1.3.37-x64.msi\",\r\n    \"package_sha256\":  \"e14d78690df1fc389a621b3e1b7a195615db0b70cad9cdbb513021ff745fdb7d\",\r\n    \"app_sha256\":  \"1b92e7479878aacd4703648d28e13d1d1beb9979ca36663d27c91bb820bfccec\",\r\n    \"service_sha256\":  \"1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481\",\r\n    \"windivert_sha256\":  \"8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2\",\r\n    \"was_service_running\":  true,\r\n    \"was_tunnel_active\":  true,\r\n    \"event\":  \"Global\\\\MIGAUpdate-8832-aeb1f7b30ed648568779f62aaea6b992\",\r\n    \"pid\":  8832,\r\n    \"session_id\":  1,\r\n    \"install_dir\":  \"C:\\\\Program Files\\\\M.I.G.A\",\r\n    \"recovery_path\":  \"C:\\\\ProgramData\\\\MIGA\\\\recovery\\\\1.3.37\\\\recover.ps1\",\r\n    \"recovery_sha256\":  \"0d338400e4a858d711281e7d6a0d6689b9e1c268676c3b32fb9872b015374893\",\r\n    \"recovery_host_path\":  \"C:\\\\WINDOWS\\\\system32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\r\n    \"recovery_host_sha256\":  \"d8f182560210d43baaf767d482ad1dc1207372522e91413b9d5e515a875e552d\",\r\n    \"recovery_release\":  \"1.3.37\",\r\n    \"service_missing\":  false,\r\n    \"started_at\":  \"2026-12-09T16:05:44.206935+00:00\",\r\n    \"recovery_pid\":  792,\r\n    \"installer_exit_code\":  3010,\r\n    \"reboot_required\":  true,\r\n    \"outcome\":  \"reboot-required\",\r\n    \"boot_tick_ms\":  181812,\r\n    \"boot_time_utc\":  \"2026-12-09T16:03:00.3749972Z\",\r\n    \"recovery_error\":  null,\r\n    \"recovery_complete\":  true,\r\n    \"recovery_result_at\":  \"2026-12-09T16:06:36.8379444Z\"\r\n}",
+    "marker_after_retry":  "",
+    "msi_return":  [
+                       "MSI (s) (E0:28) [19:06:35:746]: MainEngineThread is returning 3010",
+                       "MSI (c) (E0:F8) [19:06:35:781]: MainEngineThread is returning 3010"
+                   ],
+    "msi_return_first":  [
+
+                         ],
+    "install_logs":  [
+                         "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\install-3010.log"
+                     ],
+    "install_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\install-3010.log",
+    "cache_lines":  [
+
+                    ],
+    "retry_lines":  [
+
+                    ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\screens\\files-in-use.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\screens\\after-3010.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\screens\\after-3010-window.png"
+                    ],
+    "ui":  [
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\ui-files-in-use.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\ui-after-3010.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r21-20261209-1920\\scenario\\ui-after-3010-window.txt"
+           ],
+    "steps":  [
+                  {
+                      "at":  "2026-12-09T19:04:27.1907656+03:00",
+                      "name":  "start"
+                  },
+                  {
+                      "at":  "2026-12-09T19:04:51.2264981+03:00",
+                      "name":  "file-holder"
+                  },
+                  {
+                      "at":  "2026-12-09T19:04:58.4338341+03:00",
+                      "name":  "miga-started"
+                  },
+                  {
+                      "at":  "2026-12-09T19:05:02.8999608+03:00",
+                      "name":  "invoked-gear"
+                  },
+                  {
+                      "at":  "2026-12-09T19:05:05.9776054+03:00",
+                      "name":  "invoked-updates"
+                  },
+                  {
+                      "at":  "2026-12-09T19:05:10.0620938+03:00",
+                      "name":  "invoked-check"
+                  },
+                  {
+                      "at":  "2026-12-09T19:05:16.3542123+03:00",
+                      "name":  "update-available"
+                  },
+                  {
+                      "at":  "2026-12-09T19:05:16.4611530+03:00",
+                      "name":  "invoked-install"
+                  },
+                  {
+                      "at":  "2026-12-09T19:06:07.7328794+03:00",
+                      "name":  "clicked-files-in-use-keep"
+                  },
+                  {
+                      "at":  "2026-12-09T19:06:11.2221273+03:00",
+                      "name":  "files-in-use-ok-clicked"
+                  },
+                  {
+                      "at":  "2026-12-09T19:06:37.9804238+03:00",
+                      "name":  "holder-after-install"
+                  },
+                  {
+                      "at":  "2026-12-09T19:06:38.0936599+03:00",
+                      "name":  "after-3010"
+                  },
+                  {
+                      "at":  "2026-12-09T19:06:45.8649474+03:00",
+                      "name":  "invoked-gear"
+                  },
+                  {
+                      "at":  "2026-12-09T19:06:48.2028186+03:00",
+                      "name":  "invoked-updates"
+                  },
+                  {
+                      "at":  "2026-12-09T19:07:13.2870578+03:00",
+                      "name":  "PASS"
+                  }
+              ],
+    "files_before":  [
+                         "MIGA.exe=1b92e7479878aacd4703648d28e13d1d1beb9979ca36663d27c91bb820bfccec",
+                         "miga_client.exe=61d8a80d57466d5a81e16fe1f57908630a3c4359f7d51b011d849d2aec479983",
+                         "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "files_after":  [
+                        "MIGA.exe=1b92e7479878aacd4703648d28e13d1d1beb9979ca36663d27c91bb820bfccec",
+                        "miga_client.exe=61d8a80d57466d5a81e16fe1f57908630a3c4359f7d51b011d849d2aec479983",
+                        "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ],
+    "files_after_retry":  [
+
+                          ],
+    "lists_before":  [
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "lists_after_retry":  [
+                              ""
+                          ],
+    "lists_after":  [
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ]
+}

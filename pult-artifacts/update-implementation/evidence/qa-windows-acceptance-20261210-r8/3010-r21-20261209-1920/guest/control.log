@@ -1,0 +1,5 @@
+﻿2026-12-09T19:04:05.1744261+03:00 control start scenario=install3010 user=PULT-QA-WINDOWS\pultqa admin=True session=1
+2026-12-09T19:04:05.2367326+03:00 share-ok \\VBOXSVR\MigaQAOut -> \\VBOXSVR\MigaQAOut\runs\3010-r21-20261209-1920
+2026-12-09T19:04:05.6191362+03:00 root-ca-imported
+2026-12-09T19:04:08.0761057+03:00 portproxy=18443->10.0.2.2:18443
+2026-12-09T19:04:17.4063846+03:00 dispatch-scenario install3010

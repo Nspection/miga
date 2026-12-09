@@ -1,0 +1,5 @@
+﻿2026-12-09T20:16:57.0299110+03:00 bootstrap user=PULT-QA-WINDOWS\pultqa admin=True session=0
+2026-12-09T20:16:57.0431653+03:00 share=True
+2026-12-09T20:16:57.1186160+03:00 create_exit=0 SUCCESS: The scheduled task "MigaAccept-cancel1602-r25-20261209-2015" has successfully been created.
+2026-12-09T20:16:57.1629817+03:00 query_exit=0
+2026-12-09T20:16:57.3254868+03:00 bootstrap done
