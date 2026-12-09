@@ -70,6 +70,12 @@ namespace MIGA_Agent.Updater
 
         public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
+        /// <summary>
+        /// A live msiexec without the CA handshake for this long is treated as waiting for
+        /// another installation (installer mutex) and reported as busy, not as a GUI timeout.
+        /// </summary>
+        public TimeSpan BusyTimeout { get; init; } = TimeSpan.FromSeconds(45);
+
         public TimeSpan ServiceStopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
         public long MaxManifestBytes { get; init; } = 96 * 1024;

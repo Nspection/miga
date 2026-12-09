@@ -156,7 +156,9 @@ namespace MIGA_Agent.Updater
         public static bool OffersRetry(UpdateMarker? marker, string? installedVersion)
         {
             if (marker == null || string.IsNullOrEmpty(marker.To)) return false;
-            if (marker.InstallerExitCode == null) return false;
+            // A busy attempt has no msiexec exit code (it was stopped while waiting for the
+            // installer mutex) but it is still a retryable state with a verified package.
+            if (marker.InstallerExitCode == null && marker.Outcome != UpdateOutcomes.Busy) return false;
             if (string.Equals(installedVersion, marker.To, StringComparison.Ordinal)) return false;
             if (marker.Outcome != null &&
                 marker.Outcome is not (UpdateOutcomes.Cancelled or UpdateOutcomes.Busy or UpdateOutcomes.Failed))

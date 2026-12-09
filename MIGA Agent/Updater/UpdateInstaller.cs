@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
@@ -11,6 +11,7 @@ namespace MIGA_Agent.Updater
     {
         Handshake,
         ExitedEarly,
+        Busy,
         TimedOut,
         LaunchFailed
     }
@@ -38,6 +39,9 @@ namespace MIGA_Agent.Updater
             this.options = options;
             this.preflight = preflight;
         }
+
+        /// <summary>Test seam: replaces the msiexec startup (busy/timeout regressions).</summary>
+        public static Func<ProcessStartInfo, Process?>? ProcessStartOverride { get; set; }
 
         public virtual TunnelServices StopTunnel()
         {
@@ -252,7 +256,9 @@ namespace MIGA_Agent.Updater
             }
 
             // F-07: re-verify the directory ACL immediately before msiexec opens it.
-            FileUpdateStateStore.TrustedDirectory.Ensure(Path.GetDirectoryName(package.Path)!);
+            // Test seam: temporary test directories cannot carry the production ACL.
+            if (options.HardenDownloadStaging)
+                FileUpdateStateStore.TrustedDirectory.Ensure(Path.GetDirectoryName(package.Path)!);
             // F-07: keep a read-only handle from the hash check through msiexec
             // startup. A local writer cannot replace or delete the package while
             // the installer opens it.
@@ -298,8 +304,9 @@ namespace MIGA_Agent.Updater
                     CreateNoWindow = true,
                     WorkingDirectory = options.InstallDirectory
                 };
-                process = Process.Start(startInfo) ??
-                    throw new InvalidOperationException("Process.Start returned null");
+                process = ProcessStartOverride != null
+                    ? ProcessStartOverride(startInfo) ?? throw new InvalidOperationException("Process.Start returned null")
+                    : Process.Start(startInfo) ?? throw new InvalidOperationException("Process.Start returned null");
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
             {
@@ -312,6 +319,11 @@ namespace MIGA_Agent.Updater
             try
             {
                 var deadline = DateTime.UtcNow + options.HandshakeTimeout;
+                // A live msiexec without a CA handshake usually waits for the installer mutex
+                // of another installation. Killing it at the generic timeout would report a
+                // bogus GUI timeout and delete the retry source, so the busy state has its own,
+                // earlier detection and its own marker outcome.
+                var busyDeadline = DateTime.UtcNow + options.BusyTimeout;
                 while (DateTime.UtcNow < deadline)
                 {
                     if (handshake.WaitOne(100))
@@ -334,6 +346,21 @@ namespace MIGA_Agent.Updater
                         return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
                     }
                     if (process.HasExited) break;
+                    if (DateTime.UtcNow >= busyDeadline)
+                    {
+                        UpdateLog.Warn($"msiexec pid={process.Id} is alive without a CA handshake after " +
+                                       $"{options.BusyTimeout.TotalSeconds:0} s; another installation holds the installer mutex");
+                        TryKill(process);
+                        marker.InstallerExitCode = null;
+                        marker.Outcome = UpdateOutcomes.Busy;
+                        marker.Detail = "installer did not reach the CA handshake while another installation was running";
+                        UpdateMarkerStore.WriteResult(options, marker, UpdateOutcomes.Busy, marker.Detail);
+                        if (!UpdateMarkerStore.TryWrite(options, marker, out var busyError))
+                            UpdateLog.Warn("busy marker keep failed: " + busyError);
+                        handshake.Dispose();
+                        return new InstallLaunchResult(InstallLaunchOutcome.Busy, null,
+                            new UpdateFailure("UPD_INSTALL_BUSY", UpdateTexts.Busy, marker.Detail), eventName, process.Id);
+                    }
                 }
                 if (process.HasExited)
                 {

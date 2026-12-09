@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Security.AccessControl;
@@ -730,6 +730,50 @@ internal static class UpdaterTests
         };
         _ = rollbackProbe.Install(dummyPackage, probeCandidate, fixture.Installed(probeOptions));
         fixture.Equal(1, rollbackProbe.RestoreCount, "1603 restores the service");
+
+        // P1: a live msiexec without the CA handshake means another installation holds the
+        // installer mutex. It must be reported as busy (not as a GUI timeout), the marker must
+        // survive with outcome=busy and the retry must be offered from it.
+        var busyRoot = fixture.NewRoot();
+        var busyOptions = fixture.Options(busyRoot, busyTimeout: TimeSpan.FromMilliseconds(600));
+        Directory.CreateDirectory(busyOptions.UpdatesRoot);
+        var busyPackagePath = Path.Combine(busyOptions.UpdatesRoot, "MIGA-1.3.36-x64.msi");
+        File.WriteAllText(busyPackagePath, "busy-package");
+        var busySize = new FileInfo(busyPackagePath).Length;
+        var busySha = InstalledRelease.HashFile(busyPackagePath)!;
+        var busyCandidate = fixture.Verify(fixture.Manifest(), busyOptions) with
+        {
+            Artifact = new UpdateArtifact("msi", "https://45.90.16.221/MIGA-1.3.36-x64.msi", busySize, busySha, null)
+        };
+        var busyPackage = new DownloadedPackage(busyPackagePath, "msi", "1.3.36", busySize, busySha);
+        using (var sleeper = Process.Start(new ProcessStartInfo
+               {
+                   FileName = "cmd.exe",
+                   Arguments = "/c ping -n 20 127.0.0.1 >nul",
+                   UseShellExecute = false,
+                   CreateNoWindow = true
+               }) ?? throw new Exception("busy helper did not start"))
+        {
+            UpdateInstaller.ProcessStartOverride = _ => sleeper;
+            try
+            {
+                var busyInstaller = new UpdateInstaller(busyOptions, new UpdatePreflight(busyOptions));
+                var busyResult = busyInstaller.Launch(busyPackage, busyCandidate,
+                    fixture.Installed(busyOptions), true, true);
+                fixture.Equal(InstallLaunchOutcome.Busy, busyResult.Outcome, "busy outcome");
+                fixture.Equal("UPD_INSTALL_BUSY", busyResult.Failure!.WireCode, "busy wire code");
+                var busyMarker = UpdateMarkerStore.Read(busyOptions);
+                if (busyMarker == null) throw new Exception("busy marker was deleted");
+                fixture.Equal(UpdateOutcomes.Busy, busyMarker.Outcome, "busy marker outcome");
+                if (!UpdateMarkerStore.OffersRetry(busyMarker, "1.3.35"))
+                    throw new Exception("busy marker must offer a retry");
+            }
+            finally
+            {
+                UpdateInstaller.ProcessStartOverride = null;
+                try { if (!sleeper.HasExited) sleeper.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            }
+        }
         cases++;
 
         // R1.3: a manifest signed by a key from the saved revocation state is refused
@@ -1119,7 +1163,7 @@ internal static class UpdaterTests
         public UpdateOptions Options(string baseRoot, string channel = "qa", string installedVersion = "1.3.35",
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
             string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
-            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null) => new()
+            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? busyTimeout = null) => new()
         {
             Channel = channel,
             TrustKeyringJson = keyring ?? this.keyring,
@@ -1130,6 +1174,7 @@ internal static class UpdaterTests
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"),
             RecoveryReadyTimeout = recoveryReadyTimeout ?? new UpdateOptions().RecoveryReadyTimeout,
+            BusyTimeout = busyTimeout ?? new UpdateOptions().BusyTimeout,
             CurrentTickOverride = currentTick,
             CurrentBootTimeOverride = currentBoot,
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),
