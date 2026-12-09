@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "purpose": "miga-update-manifest-v1",
+  "product": "miga",
+  "channel": "qa",
+  "key_id": "miga-upd-2026a",
+  "sequence": 62,
+  "generated_at": "2026-12-09T20:51:11Z",
+  "not_before": "2026-12-09T20:46:11Z",
+  "not_after": "2027-01-08T20:51:11Z",
+  "revoked": false,
+  "revoked_releases": [],
+  "revoked_keys": [],
+  "revocation_sequence": 0,
+  "windows": {
+    "product_version": "1.3.37",
+    "url": "https://localhost:18443/update/MIGA-1.3.37-x64.msi",
+    "size": 82456901,
+    "sha256": "e14d78690df1fc389a621b3e1b7a195615db0b70cad9cdbb513021ff745fdb7d",
+    "app_sha256": "1b92e7479878aacd4703648d28e13d1d1beb9979ca36663d27c91bb820bfccec",
+    "service_sha256": "1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481",
+    "windivert_sha256": "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+    "min_os_build": 19041,
+    "min_supported": "1.3.34",
+    "notes_ru": "QA retry normal target after test 1603"
+  },
+  "android": {
+    "version_code": 25,
+    "version_name": "1.3.19-qa",
+    "url": "https://localhost:18443/update/MIGA-1.3.19-qa-code25.apk",
+    "size": 1,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "min_sdk": 29,
+    "min_supported_code": 23,
+    "signer_sha256": "d35c82d75ece6f1e69d035934c5603a18d8a78a4a01ef69968005f34aeea1e04",
+    "notes_ru": "Stage 1 QA update"
+  }
+}
