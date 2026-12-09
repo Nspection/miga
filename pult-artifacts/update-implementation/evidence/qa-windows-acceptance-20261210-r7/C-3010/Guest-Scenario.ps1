@@ -379,11 +379,24 @@ function Invoke-FilesInUse([int]$MsiPid, [int]$Seconds = 240) {
             $result.files_in_use = $true
             Save-Ui $win 'files-in-use'
             Save-Screen 'files-in-use'
-            $keep = Find-Action $win 'Не закрывать|Do not close|Может потребоваться перезагрузка'
-            if ($keep) { Invoke-Action $keep 'files-in-use-keep' } else { try { $win.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}') } catch { } }
-            Start-Sleep 1
-            $ok = Find-Button $win '^(OK|ОК)$'
+            # The FilesInUse dialog may be a separate top-level window: find the window that
+            # actually contains the "do not close" option, select it and press that window's OK.
+            $dialog = $null; $keep = $null
+            try {
+                $wins = $A::RootElement.FindAll($T::Children, [System.Windows.Automation.Condition]::TrueCondition)
+                foreach ($w in $wins) {
+                    try { if ($w.Current.ProcessId -eq $MsiPid) { $c = Find-Action $w 'Не закрывать|Do not close|Может потребоваться перезагрузка'; if ($c) { $dialog = $w; $keep = $c; break } } } catch { }
+                }
+            } catch { }
+            if (-not $dialog) { $dialog = $win }
+            if ($keep) {
+                try { $keep.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { }
+                Invoke-Action $keep 'files-in-use-keep'
+            } else { try { $dialog.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}') } catch { } }
+            Start-Sleep 2
+            $ok = Find-Button $dialog '^(OK|ОК|Да|Yes)$'
             if ($ok) { Invoke-Action $ok 'files-in-use-ok' }
+            else { try { $dialog.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') } catch { } }
             return $true
         }
         Start-Sleep 2
@@ -434,7 +447,7 @@ function Start-FileHolder([string]$Path, [int]$Seconds = 900) {
         'try { for (var i = 0; i < 120; i++) { try { ' +
         'var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); ' +
         'File.WriteAllText(log, "locked " + DateTime.UtcNow.ToString("o")); ' +
-        'Thread.Sleep(' + [string]$Seconds + '); s.Dispose(); return; ' +
+        'Thread.Sleep(' + [string]($Seconds * 1000) + '); s.Dispose(); return; ' +
         '} catch (Exception e) { File.WriteAllText(log, "wait " + e.GetType().Name + ": " + e.Message); Thread.Sleep(1000); } } ' +
         'File.WriteAllText(log, "failed: no lock"); } catch (Exception e) { File.WriteAllText(log, "fatal " + e); } } }'
     Add-Type -TypeDefinition $source -OutputAssembly $exe -OutputType ConsoleApplication -ErrorAction Stop
@@ -515,11 +528,16 @@ try {
         $holder = Start-FileHolder 'C:\Program Files\M.I.G.A\miga_client.exe'
     }
     if ($Scenario -eq 'forced1603') {
-        $forcedPath = 'C:\Program Files\M.I.G.A'
+        $forcedPath = 'C:\Program Files\M.I.G.A\miga_client.exe'
         if (-not (Test-Path -LiteralPath $forcedPath)) { throw ('forced path missing: ' + $forcedPath) }
+        # A directory-wide deny hangs the installer without any dialog. A deny on the single
+        # payload file makes msiexec report the write failure and offer Retry/Cancel.
         $forcedOriginalAcl = Get-Acl -LiteralPath $forcedPath
-        Set-DirectoryDenyWrite $forcedPath
-        Step 'forced-injection' @{ path = $forcedPath; rule = 'Everyone deny create/delete-child' }
+        $denyRights = [System.Security.AccessControl.FileSystemRights]'Write, Delete'
+        $forcedOriginalAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            'Everyone', $denyRights, 'None', 'None', 'Deny')))
+        Set-Acl -LiteralPath $forcedPath -AclObject $forcedOriginalAcl
+        Step 'forced-injection' @{ path = $forcedPath; rule = 'Everyone deny write+delete on miga_client.exe' }
     }
 
     Get-Process MIGA -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
