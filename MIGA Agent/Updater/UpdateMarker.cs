@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -169,12 +169,13 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>User text for the retained attempt; the window adds the two actions.</summary>
-        public static string RetryText(UpdateMarker marker) => marker.InstallerExitCode switch
+        public static string RetryText(UpdateMarker marker)
         {
-            1602 => UpdateTexts.Cancelled(marker.From),
-            1618 => UpdateTexts.Busy,
-            _ => UpdateTexts.InstallFailed(marker.From)
-        };
+            if (marker.InstallerExitCode == 1618 || marker.Outcome == UpdateOutcomes.Busy)
+                return UpdateTexts.Busy;
+            if (marker.InstallerExitCode == 1602) return UpdateTexts.Cancelled(marker.From);
+            return UpdateTexts.InstallFailed(marker.From);
+        }
 
         /// <summary>result.json is the durable report for support (ARCH-B Р’В§2.2 step 10).</summary>
         public static void WriteResult(UpdateOptions options, UpdateMarker marker, string outcome, string? detail)

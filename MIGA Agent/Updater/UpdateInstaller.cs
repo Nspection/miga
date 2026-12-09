@@ -41,7 +41,7 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>Test seam: replaces the msiexec startup (busy/timeout regressions).</summary>
-        public static Func<ProcessStartInfo, Process?>? ProcessStartOverride { get; set; }
+        internal static Func<ProcessStartInfo, Process?>? ProcessStartOverride { get; set; }
 
         public virtual TunnelServices StopTunnel()
         {
@@ -351,7 +351,11 @@ namespace MIGA_Agent.Updater
                         UpdateLog.Warn($"msiexec pid={process.Id} is alive without a CA handshake after " +
                                        $"{options.BusyTimeout.TotalSeconds:0} s; another installation holds the installer mutex");
                         TryKill(process);
-                        marker.InstallerExitCode = null;
+                        // msiexec may have logged 1618 just before the busy deadline: keep the
+                        // real code when it is available instead of losing it.
+                        process.WaitForExit(5000);
+                        var busyCode = SafeExitCode(process);
+                        marker.InstallerExitCode = busyCode;
                         marker.Outcome = UpdateOutcomes.Busy;
                         marker.Detail = "installer did not reach the CA handshake while another installation was running";
                         UpdateMarkerStore.WriteResult(options, marker, UpdateOutcomes.Busy, marker.Detail);

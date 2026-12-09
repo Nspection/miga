@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.ServiceProcess;
 
@@ -9,6 +9,7 @@ namespace MIGA_Agent.Updater
         Success,
         RebootRequired,
         Cancelled,
+        Busy,
         Failed
     }
 
@@ -149,7 +150,13 @@ namespace MIGA_Agent.Updater
                 title = "Установка отменена";
                 message = UpdateTexts.Cancelled(marker.From);
             }
-            else if (marker.InstallerExitCode is 1603 or 1618 or 1622 or 1625)
+            else if (marker.InstallerExitCode == 1618 || marker.Outcome == UpdateOutcomes.Busy)
+            {
+                outcome = PostLaunchOutcome.Busy;
+                title = "Windows занята другой установкой";
+                message = UpdateTexts.Busy;
+            }
+            else if (marker.InstallerExitCode is 1603 or 1622 or 1625)
             {
                 outcome = PostLaunchOutcome.Failed;
                 title = "Обновление не завершилось";
@@ -171,6 +178,7 @@ namespace MIGA_Agent.Updater
                 PostLaunchOutcome.Success => UpdateOutcomes.Success,
                 PostLaunchOutcome.RebootRequired => UpdateOutcomes.RebootRequired,
                 PostLaunchOutcome.Cancelled => UpdateOutcomes.Cancelled,
+                PostLaunchOutcome.Busy => UpdateOutcomes.Busy,
                 _ => UpdateOutcomes.Failed
             };
             // The marker must not say reboot-required while reboot_required is false: that

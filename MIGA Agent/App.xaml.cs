@@ -1,4 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using System;
 using System.IO;
@@ -111,6 +111,7 @@ namespace MIGA_Agent
                     PostLaunchOutcome.Failed => NotificationKind.Error,
                     PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
                     PostLaunchOutcome.Cancelled => NotificationKind.Warning,
+                    PostLaunchOutcome.Busy => NotificationKind.Warning,
                     _ => NotificationKind.Success
                 };
                 await Dispatcher.InvokeAsync(() =>

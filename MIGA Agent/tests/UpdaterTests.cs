@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Security.AccessControl;
@@ -767,6 +767,11 @@ internal static class UpdaterTests
                 fixture.Equal(UpdateOutcomes.Busy, busyMarker.Outcome, "busy marker outcome");
                 if (!UpdateMarkerStore.OffersRetry(busyMarker, "1.3.35"))
                     throw new Exception("busy marker must offer a retry");
+                if (!UpdateMarkerStore.RetryText(busyMarker).Contains("занята", StringComparison.Ordinal))
+                    throw new Exception("busy retry text must tell that Windows is busy");
+                var busyReport = UpdateRecovery.EvaluateAndApply(busyOptions);
+                fixture.Equal(PostLaunchOutcome.Busy, busyReport!.Outcome, "busy recovery outcome");
+                fixture.Equal("Windows занята другой установкой", busyReport.Title, "busy recovery title");
             }
             finally
             {
