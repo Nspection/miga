@@ -261,6 +261,9 @@ internal static class UpdaterTests
         fixture.Equal("Обновление не завершилось", rollbackReport.Title, "1603 title");
         if (!rollbackReport.Message.Contains("1.3.35", StringComparison.Ordinal))
             throw new Exception("1603 text must mention the previous version");
+        var rollbackMarker = UpdateMarkerStore.Read(rollbackOptions)!;
+        if (!UpdateMarkerStore.OffersRetry(rollbackMarker, "1.3.35"))
+            throw new Exception("a rolled-back 1603 attempt must offer a retry");
         cases++;
 
         // R4.1/R4.2/R4.3: recovery is outside INSTALLFOLDER, its path/hash are pinned in
@@ -602,6 +605,8 @@ internal static class UpdaterTests
             throw new Exception("success was declared before recovery completed");
         if (UpdateMarkerStore.Read(pendingOptions) == null)
             throw new Exception("pending recovery marker was deleted");
+        if (UpdateMarkerStore.OffersRetry(UpdateMarkerStore.Read(pendingOptions), "1.3.35"))
+            throw new Exception("a pending recovery must not offer a retry");
         cases++;
 
         // A5: 3010 before reboot requires reboot; after a confirmed reboot the saved
@@ -619,6 +624,8 @@ internal static class UpdaterTests
         var rebootMarker = UpdateMarkerStore.Read(rebootOptions)!;
         fixture.Equal(UpdateOutcomes.RebootRequired, rebootMarker.Outcome, "3010 marker outcome");
         fixture.Equal(true, rebootMarker.RebootRequired, "3010 marker must set reboot_required");
+        if (UpdateMarkerStore.OffersRetry(rebootMarker, "1.3.35"))
+            throw new Exception("a reboot-required attempt must not offer a retry");
         cases++;
 
         // The 3010 round evidence showed outcome=reboot-required with installer_exit_code=0

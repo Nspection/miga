@@ -55,6 +55,7 @@ namespace MIGA_Agent.Updater
         public const string Checking = "Проверяем обновления…";
         public const string Verifying = "Проверяем файл…";
         public const string RetryingCached = "Повторяем установку проверенного пакета…";
+        public const string RetryCancelled = "Повтор отменён. Установка не начата.";
         public const string Installing = "Устанавливаем. MIGA закроется на 1–2 минуты и вернётся сама.";
         public const string DoNotCloseInstaller = "Не закрывайте окно установки.";
         public const string ImportantUpdate = "Важное обновление";

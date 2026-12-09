@@ -38,10 +38,22 @@ namespace MIGA_Agent.Views
         private void RestoreRetainedAttempt()
         {
             var marker = UpdateMarkerStore.Read(coordinator.Options);
-            if (!UpdateMarkerStore.OffersRetry(marker, coordinator.Installed.ReleaseVersion)) return;
-            UpdateLog.Info($"retained attempt offered for retry: exit={marker!.InstallerExitCode} " +
-                           $"outcome={marker.Outcome} package_sha256={marker.PackageSha256}");
-            ShowFailure(UpdateMarkerStore.RetryText(marker), retryAvailable: true);
+            var installed = coordinator.Installed.ReleaseVersion;
+            if (UpdateMarkerStore.OffersRetry(marker, installed))
+            {
+                UpdateLog.Info($"retained attempt offered for retry: exit={marker!.InstallerExitCode} " +
+                               $"outcome={marker.Outcome} package_sha256={marker.PackageSha256}");
+                ShowFailure(UpdateMarkerStore.RetryText(marker), retryAvailable: true);
+                return;
+            }
+            // A completed 3010 install is not retryable, but the pending reboot must stay
+            // visible: the tunnel does not work until Windows is restarted.
+            if (marker != null && marker.Outcome == UpdateOutcomes.RebootRequired &&
+                string.Equals(installed, marker.To, StringComparison.Ordinal))
+            {
+                UpdateLog.Info($"retained reboot-required attempt: exit={marker.InstallerExitCode}");
+                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+            }
         }
 
         private void RefreshHeader()
@@ -130,8 +142,8 @@ namespace MIGA_Agent.Views
         private async void InstallButton_Click(object sender, RoutedEventArgs e)
         {
             if (installing || candidate is not { } selected) return;
-            // A fresh attempt supersedes the retained one; the marker is rewritten by Launch.
-            HideErrorActions();
+            // The retained error card stays visible until the user really starts a new
+            // attempt: cancelling the confirmation must not erase the 1602/1603 state.
             var tunnel = coordinator.Preflight.ReadTunnelServices();
             var pendingReboot = InstalledRelease.PendingReboot();
             if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
@@ -146,6 +158,8 @@ namespace MIGA_Agent.Views
                 return;
             }
 
+            // A fresh attempt supersedes the retained one; the marker is rewritten by Launch.
+            HideErrorActions();
             downloadCancellation = new CancellationTokenSource();
             InstallButton.Visibility = Visibility.Collapsed;
             DetailsButton.IsEnabled = false;
@@ -300,8 +314,13 @@ namespace MIGA_Agent.Views
 
             UpdateLog.Warn($"install launch failed outcome={result.Outcome} exit={result.ExitCode} " +
                            $"code={result.Failure?.WireCode}; marker keeps installer_exit_code={result.ExitCode}");
+            // 3010/1641 is not a retryable failure: the files are installed and a reboot is
+            // pending, so showing «Повторить обновление» would run the installer again.
+            var rebootRequired = result.ExitCode is 3010 or 1641 ||
+                                 result.Failure?.WireCode == "UPD_INSTALL_REBOOT_REQUIRED";
             FinishInstallFailure(selected,
-                result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
+                result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion),
+                retryAvailable: !rebootRequired);
         }
 
         /// <summary>
@@ -360,9 +379,12 @@ namespace MIGA_Agent.Views
             StatusText.Text = UpdateTexts.Checking;
             Progress.IsIndeterminate = true;
             Progress.Visibility = Visibility.Visible;
+            downloadCancellation = new CancellationTokenSource();
+            CancelDownloadButton.Visibility = Visibility.Visible;
             try
             {
-                var result = await coordinator.CheckAsync(CancellationToken.None);
+                var token = downloadCancellation.Token;
+                var result = await coordinator.CheckAsync(token);
                 if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
                 {
                     FinishRetry(null,
@@ -385,13 +407,25 @@ namespace MIGA_Agent.Views
                         StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
                     }
                 });
-                package = await coordinator.DownloadAsync(selected, progress, CancellationToken.None);
+                package = await coordinator.DownloadAsync(selected, progress, token);
+                CancelDownloadButton.Visibility = Visibility.Collapsed;
                 Progress.IsIndeterminate = true;
                 StatusText.Text = UpdateTexts.Verifying;
                 await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
                 Progress.IsIndeterminate = false;
                 Progress.Value = 100;
                 await InstallAsync(selected, package, coordinator.Preflight.ReadTunnelServices());
+            }
+            catch (OperationCanceledException)
+            {
+                package = null;
+                RetryButton.IsEnabled = true;
+                OpenLogButton.IsEnabled = true;
+                CheckButton.IsEnabled = true;
+                InstallButton.IsEnabled = true;
+                Progress.IsIndeterminate = false;
+                Progress.Visibility = Visibility.Collapsed;
+                StatusText.Text = UpdateTexts.RetryCancelled;
             }
             catch (UpdateFailure failure)
             {
@@ -404,6 +438,12 @@ namespace MIGA_Agent.Views
                 package = null;
                 UpdateLog.Error("retry failed", error);
                 FinishRetry(candidate, UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
+            }
+            finally
+            {
+                CancelDownloadButton.Visibility = Visibility.Collapsed;
+                downloadCancellation?.Dispose();
+                downloadCancellation = null;
             }
         }
 
