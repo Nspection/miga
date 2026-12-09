@@ -1,0 +1,9 @@
+﻿{
+    "run_id":  "cancel1602-r2-1237-1",
+    "task":  "MigaAccept-cancel1602-r2-1237-1",
+    "create_exit":  0,
+    "query_exit":  0,
+    "share":  true,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  0
+}

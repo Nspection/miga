@@ -1,0 +1,9 @@
+﻿{
+    "run_id":  "busy1618-r2-1255-3",
+    "task":  "MigaAccept-busy1618-r2-1255-3",
+    "create_exit":  0,
+    "query_exit":  0,
+    "share":  true,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  0
+}

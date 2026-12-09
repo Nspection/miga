@@ -1,0 +1,123 @@
+{
+    "schema":  1,
+    "run_id":  "control-r2-1242-2",
+    "scenario":  "control",
+    "status":  "FAIL",
+    "started":  "2026-12-09T12:43:48.5337899+03:00",
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  1,
+    "admin":  true,
+    "error":  "System.Management.Automation.RuntimeException: control: service is not Running",
+    "msi_exit":  null,
+    "retry_button":  null,
+    "open_log_button":  null,
+    "reboot_button":  null,
+    "sequence_conflict":  false,
+    "readiness_ms":  3895,
+    "install_ms":  37697,
+    "new_gui_pid":  2776,
+    "new_gui_session":  1,
+    "version_before":  "1.3.36",
+    "version_after":  "1.3.37",
+    "version_after_retry":  null,
+    "service_after":  "Stopped",
+    "service_after_retry":  null,
+    "files_in_use":  false,
+    "error_dialog":  null,
+    "guard":  null,
+    "holder_pid":  null,
+    "holder_alive":  null,
+    "file_locked":  null,
+    "finished":  "2026-12-09T12:55:03.2963220+03:00",
+    "marker":  "{\r\n  \"schema\": 1,\r\n  \"stage\": \"launched\",\r\n  \"from\": \"1.3.36\",\r\n  \"to\": \"1.3.37\",\r\n  \"package\": \"C:\\\\ProgramData\\\\MIGA\\\\updates\\\\1.3.37\\\\MIGA-1.3.37-x64.msi\",\r\n  \"package_sha256\": \"03412900ee0dde28d057603aecb30f96991808509f0c46eda6b865637a3d50dd\",\r\n  \"app_sha256\": \"7a90d494924f72490ae10e51b4d9ab44adc99e7e05396da9c1712fab6b76c10b\",\r\n  \"service_sha256\": \"f5d670f7c9941714b5dc44b52a49d1ecf8cb9a27bd99beb8daead6734febe195\",\r\n  \"windivert_sha256\": \"8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2\",\r\n  \"was_service_running\": true,\r\n  \"was_tunnel_active\": true,\r\n  \"event\": \"Global\\\\MIGAUpdate-5596-9c273900d8ab4239935911b6ac6fd970\",\r\n  \"pid\": 5596,\r\n  \"session_id\": 1,\r\n  \"install_dir\": \"C:\\\\Program Files\\\\M.I.G.A\",\r\n  \"recovery_path\": \"C:\\\\ProgramData\\\\MIGA\\\\recovery\\\\1.3.37\\\\recover.ps1\",\r\n  \"recovery_sha256\": \"83d17ad2539226cde44179014fef7d3230344ed9a9f1eac83ddd8b0aadac9059\",\r\n  \"recovery_host_path\": \"C:\\\\WINDOWS\\\\system32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\",\r\n  \"recovery_host_sha256\": \"d8f182560210d43baaf767d482ad1dc1207372522e91413b9d5e515a875e552d\",\r\n  \"recovery_release\": \"1.3.37\",\r\n  \"recovery_pid\": 8544,\r\n  \"recovery_complete\": true,\r\n  \"recovery_result_at\": \"2026-12-09T09:46:13.1400936+00:00\",\r\n  \"service_missing\": false,\r\n  \"boot_tick_ms\": 191125,\r\n  \"installer_exit_code\": 3010,\r\n  \"reboot_required\": true,\r\n  \"boot_time_utc\": \"2026-12-09T09:42:27.4512745+00:00\",\r\n  \"started_at\": \"2026-12-09T09:45:10.5468987+00:00\",\r\n  \"outcome\": \"reboot-required\",\r\n  \"detail\": \"installed=1.3.37 app_match=True service_match=True\",\r\n  \"reported_at\": \"2026-12-09T09:46:18.9006361+00:00\"\r\n}",
+    "marker_after_retry":  "",
+    "msi_return":  [
+                       "MSI (s) (00:9C) [12:46:12:514]: MainEngineThread is returning 3010",
+                       "MSI (c) (38:CC) [12:46:12:540]: MainEngineThread is returning 3010"
+                   ],
+    "msi_return_first":  [
+
+                         ],
+    "install_logs":  [
+                         "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\install-control.log"
+                     ],
+    "install_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\install-control.log",
+    "cache_lines":  [
+
+                    ],
+    "retry_lines":  [
+
+                    ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\screens\\control-after.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\screens\\failure.png"
+                    ],
+    "ui":  [
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\control-r2-1242-2\\scenario\\ui-failure.txt"
+           ],
+    "steps":  [
+                  {
+                      "at":  "2026-12-09T12:43:48.7082746+03:00",
+                      "name":  "start"
+                  },
+                  {
+                      "at":  "2026-12-09T12:44:23.4787793+03:00",
+                      "name":  "miga-started"
+                  },
+                  {
+                      "at":  "2026-12-09T12:44:27.9692351+03:00",
+                      "name":  "invoked-gear"
+                  },
+                  {
+                      "at":  "2026-12-09T12:44:30.7046327+03:00",
+                      "name":  "invoked-updates"
+                  },
+                  {
+                      "at":  "2026-12-09T12:44:34.4895999+03:00",
+                      "name":  "invoked-check"
+                  },
+                  {
+                      "at":  "2026-12-09T12:44:40.0074543+03:00",
+                      "name":  "update-available"
+                  },
+                  {
+                      "at":  "2026-12-09T12:44:40.0907350+03:00",
+                      "name":  "invoked-install"
+                  },
+                  {
+                      "at":  "2026-12-09T12:54:58.2633994+03:00",
+                      "name":  "control-result"
+                  },
+                  {
+                      "at":  "2026-12-09T12:55:00.9841225+03:00",
+                      "name":  "FAIL"
+                  }
+              ],
+    "files_before":  [
+                         "MIGA.exe=7a90d494924f72490ae10e51b4d9ab44adc99e7e05396da9c1712fab6b76c10b",
+                         "miga_client.exe=daaaf51ba6d9505906df1a52f7b799dd29831a51faefc3cdff4febce3065533f",
+                         "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "files_after":  [
+                        "MIGA.exe=7a90d494924f72490ae10e51b4d9ab44adc99e7e05396da9c1712fab6b76c10b",
+                        "miga_client.exe=f5d670f7c9941714b5dc44b52a49d1ecf8cb9a27bd99beb8daead6734febe195",
+                        "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ],
+    "files_after_retry":  [
+
+                          ],
+    "lists_before":  [
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "lists_after_retry":  [
+                              ""
+                          ],
+    "lists_after":  [
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ]
+}

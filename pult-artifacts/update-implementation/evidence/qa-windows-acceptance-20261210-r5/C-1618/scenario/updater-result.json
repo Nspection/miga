@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "from": "1.3.36",
+  "to": "1.3.37",
+  "package": "C:\\ProgramData\\MIGA\\updates\\1.3.37\\MIGA-1.3.37-x64.msi",
+  "package_sha256": "03412900ee0dde28d057603aecb30f96991808509f0c46eda6b865637a3d50dd",
+  "app_sha256": "7a90d494924f72490ae10e51b4d9ab44adc99e7e05396da9c1712fab6b76c10b",
+  "service_sha256": "f5d670f7c9941714b5dc44b52a49d1ecf8cb9a27bd99beb8daead6734febe195",
+  "windivert_sha256": "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+  "installer_exit_code": 0,
+  "reboot_required": false,
+  "recovery_complete": true,
+  "outcome": "success",
+  "detail": "installed=1.3.37 app_match=True service_match=True",
+  "reported_at": "2026-12-09T10:03:00.1171558\u002B00:00"
+}
