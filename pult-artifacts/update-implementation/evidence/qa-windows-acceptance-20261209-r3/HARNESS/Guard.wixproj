@@ -1,0 +1,10 @@
+<Project Sdk="WixToolset.Sdk/7.0.0">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputName>MigaQaGuard</OutputName>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="guard.txt" />
+  </ItemGroup>
+</Project>

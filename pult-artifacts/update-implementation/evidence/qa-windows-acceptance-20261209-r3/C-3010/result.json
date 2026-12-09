@@ -1,0 +1,93 @@
+{
+    "schema":  1,
+    "run_id":  "3010-r2-20261209-0551",
+    "scenario":  "install3010",
+    "status":  "FAIL",
+    "started":  "2026-12-09T05:52:55.2422346+03:00",
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  1,
+    "admin":  true,
+    "error":  "System.Management.Automation.RuntimeException: BLOCKED: MSI did not return 3010 on this target",
+    "msi_exit":  null,
+    "retry_button":  null,
+    "open_log_button":  null,
+    "reboot_button":  null,
+    "sequence_conflict":  false,
+    "readiness_ms":  null,
+    "install_ms":  null,
+    "new_gui_pid":  null,
+    "new_gui_session":  null,
+    "version_before":  "1.3.36",
+    "version_after":  "1.3.37",
+    "version_after_retry":  null,
+    "service_after":  "Running",
+    "service_after_retry":  null,
+    "files_in_use":  false,
+    "error_dialog":  null,
+    "guard":  null,
+    "holder_pid":  4892,
+    "finished":  "2026-12-09T06:02:23.4927318+03:00",
+    "marker":  "",
+    "marker_after_retry":  "",
+    "msi_return":  [
+                       "MSI (s) (60:38) [05:55:35:661]: MainEngineThread is returning 0",
+                       "MSI (c) (5C:50) [05:55:35:694]: MainEngineThread is returning 0"
+                   ],
+    "msi_return_first":  [
+
+                         ],
+    "install_logs":  [
+                         "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\install-3010.log"
+                     ],
+    "install_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\install-3010.log",
+    "cache_lines":  [
+
+                    ],
+    "retry_lines":  [
+
+                    ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\screens\\after-3010.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\screens\\failure.png"
+                    ],
+    "ui":  [
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\ui-after-3010.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\3010-r2-20261209-0551\\scenario\\ui-failure.txt"
+           ],
+    "steps":  [
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary"
+              ],
+    "files_before":  [
+                         "MIGA.exe=ebac2fafdfa3977120a48bffd04c164d6eca45baf627e91e60bb6854a55a780b",
+                         "miga_client.exe=02d7cfd3939d91031e17ea93b4f09066c20b286b37518df1bedf14ab996c0f59",
+                         "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "files_after":  [
+                        "MIGA.exe=ebac2fafdfa3977120a48bffd04c164d6eca45baf627e91e60bb6854a55a780b",
+                        "miga_client.exe=8ce9bb539bc8476fb1524df7ecf696f1677f4e05abb1133253970aaf003fcc5f",
+                        "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ],
+    "files_after_retry":  [
+
+                          ],
+    "lists_before":  [
+
+                     ],
+    "lists_after":  [
+
+                    ]
+}

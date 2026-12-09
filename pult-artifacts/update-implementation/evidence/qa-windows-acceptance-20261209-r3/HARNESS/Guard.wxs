@@ -1,0 +1,25 @@
+﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="MIGA QA Install Guard" Manufacturer="MIGA QA" Version="1.0.0"
+           UpgradeCode="2E0B0C4A-6B0E-4B7B-9E4B-6A7E1C2D3F40" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="MIGA-QA-Guard" />
+    </StandardDirectory>
+    <ComponentGroup Id="GuardFiles" Directory="INSTALLFOLDER">
+      <Component Id="GuardFile" Guid="*">
+        <File Id="GuardTxt" Source="guard.txt" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="Guard" Title="Guard" Level="1">
+      <ComponentGroupRef Id="GuardFiles" />
+    </Feature>
+    <!-- Immediate CA inside InstallExecute: the installer transaction (and the
+         _MSIExecute mutex) stays held for ~150 s, so a second msiexec must return 1618. -->
+    <CustomAction Id="HoldTransaction" Directory="SystemFolder"
+                  ExeCommand="cmd.exe /c ping -n 150 127.0.0.1 &gt;nul" Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="HoldTransaction" After="InstallInitialize" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

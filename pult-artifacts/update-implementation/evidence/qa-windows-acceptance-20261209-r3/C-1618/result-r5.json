@@ -1,0 +1,87 @@
+{
+    "schema":  1,
+    "run_id":  "1618-r5-20261209-0921",
+    "scenario":  "busy1618",
+    "status":  "FAIL",
+    "started":  "2026-12-09T09:21:13.7146443+03:00",
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  1,
+    "admin":  true,
+    "error":  "System.Management.Automation.MethodInvocationException: Exception calling \"FindAll\" with \"2\" argument(s): \"The target element corresponds to UI that is no longer available (for example, the parent window has closed).\n   at MS.Internal.Automation.Misc.ThrowWin32ExceptionsIfError(Int32 errorCode)\r\n   at MS.Internal.Automation.Misc.SendMessageTimeout(HWND hwnd, Int32 Msg, IntPtr wParam, IntPtr lParam)\r\n   at MS.Internal.Automation.HwndProxyElementProvider.System.Windows.Automation.Provider.IRawElementProviderSimple.GetPropertyValue(Int32 propertyId)\" ---\u003e System.Windows.Automation.ElementNotAvailableException: The target element corresponds to UI that is no longer available (for example, the parent window has closed).\n   at MS.Internal.Automation.Misc.ThrowWin32ExceptionsIfError(Int32 errorCode)\r\n   at MS.Internal.Automation.Misc.SendMessageTimeout(HWND hwnd, Int32 Msg, IntPtr wParam, IntPtr lParam)\r\n   at MS.Internal.Automation.HwndProxyElementProvider.System.Windows.Automation.Provider.IRawElementProviderSimple.GetPropertyValue(Int32 propertyId)\r\n   at MS.Internal.Automation.UiaCoreApi.CheckError(Int32 hr)\r\n   at MS.Internal.Automation.UiaCoreApi.UiaFind(SafeNodeHandle hnode, UiaFindParams findParams, Condition findCondition, UiaCacheRequest request)\r\n   at System.Windows.Automation.AutomationElement.Find(TreeScope scope, Condition condition, UiaCacheRequest request, Boolean findFirst, BackgroundWorker worker)\r\n   at System.Windows.Automation.AutomationElement.FindAll(TreeScope scope, Condition condition)\r\n   at CallSite.Target(Closure , CallSite , Object , Object , Condition )\r\n   --- End of inner exception stack trace ---\r\n   at System.Management.Automation.ExceptionHandlingOps.CheckActionPreference(FunctionContext funcContext, Exception exception)\r\n   at System.Management.Automation.Interpreter.ActionCallInstruction`2.Run(InterpretedFrame frame)\r\n   at System.Management.Automation.Interpreter.EnterTryCatchFinallyInstruction.Run(InterpretedFrame frame)\r\n   at System.Management.Automation.Interpreter.EnterTryCatchFinallyInstruction.Run(InterpretedFrame frame)",
+    "msi_exit":  null,
+    "retry_button":  null,
+    "open_log_button":  null,
+    "reboot_button":  null,
+    "sequence_conflict":  false,
+    "readiness_ms":  null,
+    "install_ms":  null,
+    "new_gui_pid":  null,
+    "new_gui_session":  null,
+    "version_before":  "1.3.36",
+    "version_after":  "1.3.36",
+    "version_after_retry":  null,
+    "service_after":  "Running",
+    "service_after_retry":  null,
+    "files_in_use":  false,
+    "error_dialog":  null,
+    "guard":  5172,
+    "holder_pid":  null,
+    "finished":  "2026-12-09T09:24:59.8004852+03:00",
+    "marker":  "",
+    "marker_after_retry":  "",
+    "msi_return":  [
+
+                   ],
+    "msi_return_first":  [
+
+                         ],
+    "install_logs":  [
+
+                     ],
+    "install_log":  "",
+    "cache_lines":  [
+
+                    ],
+    "retry_lines":  [
+
+                    ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1618-r5-20261209-0921\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1618-r5-20261209-0921\\scenario\\screens\\failure.png"
+                    ],
+    "ui":  [
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1618-r5-20261209-0921\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1618-r5-20261209-0921\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\1618-r5-20261209-0921\\scenario\\ui-failure.txt"
+           ],
+    "steps":  [
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary",
+                  "System.Collections.Specialized.OrderedDictionary"
+              ],
+    "files_before":  [
+                         "MIGA.exe=ebac2fafdfa3977120a48bffd04c164d6eca45baf627e91e60bb6854a55a780b",
+                         "miga_client.exe=02d7cfd3939d91031e17ea93b4f09066c20b286b37518df1bedf14ab996c0f59",
+                         "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "files_after":  [
+
+                    ],
+    "files_after_retry":  [
+
+                          ],
+    "lists_before":  [
+
+                     ],
+    "lists_after":  [
+
+                    ]
+}

@@ -1,0 +1,4 @@
+﻿type=ControlType.Pane name= auto=12 enabled=True
+type=ControlType.Pane name=Идет подготовка к установке... auto=8 enabled=True
+type=ControlType.Pane name=Отмена auto=2 enabled=True
+type=ControlType.Pane name= auto=11 enabled=True

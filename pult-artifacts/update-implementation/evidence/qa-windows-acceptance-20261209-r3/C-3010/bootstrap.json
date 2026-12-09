@@ -1,0 +1,9 @@
+﻿{
+    "run_id":  "3010-r2-20261209-0551",
+    "task":  "MigaAccept-3010-r2-20261209-0551",
+    "create_exit":  0,
+    "query_exit":  0,
+    "share":  true,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  0
+}
