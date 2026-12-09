@@ -1,0 +1,6 @@
+Exception: D:\miga-dev\Build\qa-acceptance\harness\Prepare-BaselineFromShare.ps1:57
+Line |
+  57 |      throw 'guest did not become ready'
+     |      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | guest did not become ready
+
