@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
@@ -50,6 +50,9 @@ namespace MIGA_Agent.Updater
             {
                 StopService(options.ServiceName, allowMissing: true);
                 StopService(options.DriverServiceName, allowMissing: true);
+                // The SCM can report Stopped while the service image still holds its files;
+                // msiexec would then schedule a reboot (3010) instead of replacing them.
+                WaitForServiceExit(previous);
                 return previous;
             }
             catch
@@ -59,6 +62,31 @@ namespace MIGA_Agent.Updater
                 RestoreTunnel(previous);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Waits until the service process itself is gone, not only until the SCM state is
+        /// Stopped. A foreign process that keeps the file open (the 3010 acceptance holder)
+        /// does not block the installer: only our own service process does.
+        /// </summary>
+        private void WaitForServiceExit(TunnelServices previous)
+        {
+            if (!previous.ClientRunning && !previous.DriverRunning) return;
+            var name = Path.GetFileNameWithoutExtension(options.ServiceExecutableName);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    if (Process.GetProcessesByName(name).Length == 0) return;
+                }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    return;
+                }
+                Thread.Sleep(200);
+            }
+            UpdateLog.Warn($"service process '{name}' is still alive after the stop; continuing");
         }
 
         public virtual void RestoreTunnel(TunnelServices previous)
