@@ -1,0 +1,9 @@
+﻿{
+    "run_id":  "install3010-r2-1125-5",
+    "task":  "MigaAccept-install3010-r2-1125-5",
+    "create_exit":  0,
+    "query_exit":  0,
+    "share":  true,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  0
+}

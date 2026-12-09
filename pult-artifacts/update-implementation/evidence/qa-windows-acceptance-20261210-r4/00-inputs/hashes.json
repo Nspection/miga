@@ -1,0 +1,28 @@
+{
+  "generated_at": "2026-12-09T09:58:30.1181153+03:00",
+  "sequence": 55,
+  "key_id": "miga-upd-2026a",
+  "baseline": {
+    "service": "c8d0475e714d255d4d3a199035999bf84c9b8d8dbc5c0b90ed40c052b0e4d426",
+    "size": 82465093,
+    "app": "d34bd34e0b6dbbd9a029b3618b9dc9055efd10b8d838c0a9184108958d35b55b",
+    "sha256": "5fd1496d65d5373a56e3cd4d0e5c575010d5f7607a020dc8dc0a00416c89ad40",
+    "product_code": "{BBA3F7F4-EF32-4089-B5E3-830534F06404}"
+  },
+  "target": {
+    "size": 82465093,
+    "sha256": "5348e28c99cc6a78472516747605d4fd4cf2bf86ee322dd25572bb6e9a5ed13b"
+  },
+  "manifest": {
+    "size": 1781,
+    "sequence": 55,
+    "sha256": "d4cc6d3065fe2a874fd8c8543f833a6a42bc1941d6dd8ab77d35470275813312"
+  },
+  "payload": {
+    "service_sha256": "2633fdd9607b4e8e9ff5542ee8438ff1da1541461ef8e4d43aed1b0249d75cb2",
+    "windivert_sha256": "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+    "app_sha256": "d34bd34e0b6dbbd9a029b3618b9dc9055efd10b8d838c0a9184108958d35b55b"
+  },
+  "verified_file_count": 527,
+  "product_code": "{33877CF8-8FDE-4136-BEB8-D84A6A738B34}"
+}

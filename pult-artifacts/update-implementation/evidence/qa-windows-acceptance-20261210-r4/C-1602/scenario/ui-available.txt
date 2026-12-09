@@ -1,0 +1,92 @@
+﻿type=ControlType.Pane name= auto=TaskbarFrame enabled=True
+type=ControlType.Button name=Widgets 19°F Cloudy auto=WidgetsButton enabled=True
+type=ControlType.Group name=19°F Cloudy auto= enabled=True
+type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
+type=ControlType.Text name=19°F auto= enabled=True
+type=ControlType.Text name=Cloudy auto= enabled=True
+type=ControlType.Group name=19°F Cloudy auto= enabled=True
+type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
+type=ControlType.Text name=19°F auto= enabled=True
+type=ControlType.Text name=Cloudy auto= enabled=True
+type=ControlType.Button name=Start auto=StartButton enabled=True
+type=ControlType.Button name=Search auto=SearchButton enabled=True
+type=ControlType.Text name=Search auto=SearchBoxTextBlock enabled=True
+type=ControlType.Button name=Search - Temple of Apollo, Antalya, Türkiye auto=SearchGleamButton enabled=True
+type=ControlType.Image name= auto=DynamicSearchBoxGleamImage enabled=True
+type=ControlType.Button name=Task View auto=TaskViewButton enabled=True
+type=ControlType.Button name=File Explorer pinned auto=Appid: Microsoft.Windows.Explorer enabled=True
+type=ControlType.Button name=Microsoft Edge pinned auto=Appid: MSEdge enabled=True
+type=ControlType.Button name=Microsoft Store pinned auto=Appid: Microsoft.WindowsStore_8wekyb3d8bbwe!App enabled=True
+type=ControlType.Button name=Windows PowerShell - 1 running window auto=Appid: {1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe enabled=True
+type=ControlType.Button name=MIGA - 1 running window auto=Appid: {6D809377-6AF0-444B-8957-A3773F02200E}\M.I.G.A\MIGA.exe enabled=True
+type=ControlType.Button name=Show Hidden Icons auto=SystemTrayIcon enabled=True
+type=ControlType.Button name= OneDrive - Personal
+Not signed in auto=NotifyItemIcon enabled=True
+type=ControlType.Button name=Network Network
+Internet access
+
+Unidentified network
+No internet access auto=SystemTrayIcon enabled=True
+type=ControlType.Button name=Volume No audio device is installed auto=SystemTrayIcon enabled=True
+type=ControlType.Button name=Clock 10:45 AM
+‎12/‎9/‎2026 auto=SystemTrayIcon enabled=True
+type=ControlType.Button name=Show Desktop auto=SystemTrayIcon enabled=True
+type=ControlType.Pane name= auto=40965 enabled=True
+type=ControlType.Pane name=Running applications auto= enabled=True
+type=ControlType.Window name=MIGA auto= enabled=True
+type=ControlType.Window name=Версия и обновления auto= enabled=True
+type=ControlType.Text name=Версия и обновления auto= enabled=True
+type=ControlType.Text name=Установлена версия 1.3.36 auto=InstalledText enabled=True
+type=ControlType.Text name=Сборка приложения 1.3.5.0 · канал QA auto=BuildText enabled=True
+type=ControlType.Text name=Проверено 8 December 2026 в 14:14 auto=CheckedText enabled=True
+type=ControlType.Button name=Проверить снова auto=CheckButton enabled=True
+type=ControlType.Text name=Проверить снова auto= enabled=True
+type=ControlType.Button name=Закрыть auto=CloseButton enabled=True
+type=ControlType.Text name=Закрыть auto= enabled=True
+type=ControlType.Text name=Доступна версия 1.3.37 auto=AvailableText enabled=True
+type=ControlType.Text name=79 МБ · 9 декабря 2026 auto=MetaText enabled=True
+type=ControlType.Text name=Stage 1 QA update auto=NotesText enabled=True
+type=ControlType.Button name=Подробнее auto=DetailsButton enabled=True
+type=ControlType.Text name=Подробнее auto= enabled=True
+type=ControlType.Button name=Обновить до 1.3.37 auto=InstallButton enabled=True
+type=ControlType.Text name=Обновить до 1.3.37 auto= enabled=True
+type=ControlType.Text name= auto=StatusText enabled=True
+type=ControlType.Text name=M auto= enabled=True
+type=ControlType.Text name=M I G A auto= enabled=True
+type=ControlType.Button name= auto=GearButton enabled=True
+type=ControlType.Text name= auto= enabled=True
+type=ControlType.Text name=Настройки auto= enabled=True
+type=ControlType.Button name=Свернуть auto= enabled=True
+type=ControlType.Text name=─ auto= enabled=True
+type=ControlType.Button name=Размер окна auto= enabled=True
+type=ControlType.Text name=□ auto= enabled=True
+type=ControlType.Button name=Закрыть auto= enabled=True
+type=ControlType.Text name=× auto= enabled=True
+type=ControlType.RadioButton name= auto=NavTunnel enabled=True
+type=ControlType.Text name=⏻ auto= enabled=True
+type=ControlType.Text name=Туннель auto= enabled=True
+type=ControlType.RadioButton name= auto=NavServers enabled=True
+type=ControlType.Text name=▤ auto= enabled=True
+type=ControlType.Text name=Серверы auto= enabled=True
+type=ControlType.RadioButton name= auto=NavShare enabled=True
+type=ControlType.Text name=↗ auto= enabled=True
+type=ControlType.Text name=Обмен auto= enabled=True
+type=ControlType.RadioButton name= auto=NavRoutes enabled=True
+type=ControlType.Text name=⑂ auto= enabled=True
+type=ControlType.Text name=Маршрутизация auto= enabled=True
+type=ControlType.Text name=Настройки auto= enabled=True
+type=ControlType.CheckBox name=Маршруты по спискам auto=ListsModeToggle enabled=True
+type=ControlType.Text name=Маршруты по спискам auto= enabled=True
+type=ControlType.Text name=Выключено. Раздел „Маршрутизация“ строится по серверам, как сейчас. auto=ListsModeDetail enabled=True
+type=ControlType.Text name=DNS auto= enabled=True
+type=ControlType.Text name=Встроенный резолвер auto= enabled=True
+type=ControlType.Text name=Диагностика auto= enabled=True
+type=ControlType.Text name=Служба, проверка трафика и журнал auto= enabled=True
+type=ControlType.Button name= auto=UpdatesEntryButton enabled=True
+type=ControlType.Text name=Версия и обновления auto= enabled=True
+type=ControlType.Text name=1.3.36 · проверка и установка auto=UpdatesEntryDetail enabled=True
+type=ControlType.List name= auto=NotificationList enabled=True
+type=ControlType.Window name=Administrator: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe auto=Console Window enabled=True
+type=ControlType.Document name=Text Area auto=Text Area enabled=True
+type=ControlType.Pane name=Program Manager auto= enabled=True
+type=ControlType.Pane name=FolderView auto=1 enabled=True

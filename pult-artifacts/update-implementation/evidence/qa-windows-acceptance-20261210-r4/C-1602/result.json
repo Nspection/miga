@@ -1,0 +1,156 @@
+{
+    "schema":  1,
+    "run_id":  "cancel1602-r2-1042-1",
+    "scenario":  "cancel1602",
+    "status":  "PASS",
+    "started":  "2026-12-09T10:44:24.6175663+03:00",
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  1,
+    "admin":  true,
+    "error":  null,
+    "msi_exit":  null,
+    "retry_button":  true,
+    "open_log_button":  true,
+    "reboot_button":  null,
+    "sequence_conflict":  false,
+    "readiness_ms":  null,
+    "install_ms":  null,
+    "new_gui_pid":  null,
+    "new_gui_session":  null,
+    "version_before":  "1.3.36",
+    "version_after":  "1.3.36",
+    "version_after_retry":  "1.3.37",
+    "service_after":  "Running",
+    "service_after_retry":  "Running",
+    "files_in_use":  false,
+    "error_dialog":  null,
+    "guard":  null,
+    "holder_pid":  null,
+    "finished":  "2026-12-09T10:46:53.1799821+03:00",
+    "marker":  "{\r\n  \"schema\": 1,\r\n  \"stage\": \"launched\",\r\n  \"from\": \"1.3.36\",\r\n  \"to\": \"1.3.37\",\r\n  \"package\": \"C:\\\\ProgramData\\\\MIGA\\\\updates\\\\1.3.37\\\\MIGA-1.3.37-x64.msi\",\r\n  \"package_sha256\": \"5348e28c99cc6a78472516747605d4fd4cf2bf86ee322dd25572bb6e9a5ed13b\",\r\n  \"app_sha256\": \"d34bd34e0b6dbbd9a029b3618b9dc9055efd10b8d838c0a9184108958d35b55b\",\r\n  \"service_sha256\": \"2633fdd9607b4e8e9ff5542ee8438ff1da1541461ef8e4d43aed1b0249d75cb2\",\r\n  \"windivert_sha256\": \"8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2\",\r\n  \"was_service_running\": true,\r\n  \"was_tunnel_active\": true,\r\n  \"event\": \"Global\\\\MIGAUpdate-5740-b00ada2fe5dd407ebf999c85e9fc16a2\",\r\n  \"pid\": 5740,\r\n  \"session_id\": 1,\r\n  \"recovery_complete\": false,\r\n  \"service_missing\": false,\r\n  \"installer_exit_code\": 1602,\r\n  \"reboot_required\": false,\r\n  \"started_at\": \"2026-12-09T07:45:53.6736327+00:00\",\r\n  \"outcome\": \"cancelled\",\r\n  \"detail\": \"installer exited before the CA handshake: exit_code=1602\"\r\n}",
+    "marker_after_retry":  "",
+    "msi_return":  [
+                       "MSI (s) (C4:E0) [10:46:44:920]: MainEngineThread is returning 0",
+                       "MSI (c) (98:28) [10:46:44:952]: MainEngineThread is returning 0"
+                   ],
+    "msi_return_first":  [
+
+                         ],
+    "install_logs":  [
+                         "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\install-1602.log",
+                         "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\install-retry.log"
+                     ],
+    "install_log":  "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\install-retry.log",
+    "cache_lines":  [
+                        "2026-12-09 10:46:10.553 +03:00 [INFO] package cache hit: C:\\ProgramData\\MIGA\\updates\\1.3.37\\MIGA-1.3.37-x64.msi size=82465093 sha256=5348e28c99cc6a78472516747605d4fd4cf2bf86ee322dd25572bb6e9a5ed13b (no download)"
+                    ],
+    "retry_lines":  [
+                        "2026-12-09 10:46:10.270 +03:00 [INFO] retry attempt: manifest=55 cached_package=True package_sha256=5348e28c99cc6a78472516747605d4fd4cf2bf86ee322dd25572bb6e9a5ed13b",
+                        "2026-12-09 10:46:10.553 +03:00 [INFO] package cache hit: C:\\ProgramData\\MIGA\\updates\\1.3.37\\MIGA-1.3.37-x64.msi size=82465093 sha256=5348e28c99cc6a78472516747605d4fd4cf2bf86ee322dd25572bb6e9a5ed13b (no download)"
+                    ],
+    "screenshots":  [
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\screens\\available.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\screens\\msi-1602-before-cancel.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\screens\\after-1602.png",
+                        "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\screens\\retry-clicked.png"
+                    ],
+    "ui":  [
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\ui-main.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\ui-available.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\ui-msi-1602-before-cancel.txt",
+               "C:\\Users\\pultqa\\AppData\\Local\\Temp\\MigaAcceptance\\cancel1602-r2-1042-1\\scenario\\ui-after-1602.txt"
+           ],
+    "steps":  [
+                  {
+                      "at":  "2026-12-09T10:44:24.8249347+03:00",
+                      "name":  "start"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:12.7811619+03:00",
+                      "name":  "miga-started"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:17.8665944+03:00",
+                      "name":  "invoked-gear"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:20.9537612+03:00",
+                      "name":  "invoked-updates"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:25.1221730+03:00",
+                      "name":  "invoked-check"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:31.4673771+03:00",
+                      "name":  "update-available"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:31.5901273+03:00",
+                      "name":  "invoked-install"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:54.5193117+03:00",
+                      "name":  "msi-started"
+                  },
+                  {
+                      "at":  "2026-12-09T10:45:57.8753618+03:00",
+                      "name":  "clicked-msi-cancel"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:03.2939146+03:00",
+                      "name":  "msi-cancelled"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:06.1555567+03:00",
+                      "name":  "after-cancel"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:08.4226016+03:00",
+                      "name":  "retry-controls"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:08.4992497+03:00",
+                      "name":  "invoked-retry"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:08.5056337+03:00",
+                      "name":  "retry-clicked"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:53.1228484+03:00",
+                      "name":  "after-retry"
+                  },
+                  {
+                      "at":  "2026-12-09T10:46:53.1761781+03:00",
+                      "name":  "PASS"
+                  }
+              ],
+    "files_before":  [
+                         "MIGA.exe=d34bd34e0b6dbbd9a029b3618b9dc9055efd10b8d838c0a9184108958d35b55b",
+                         "miga_client.exe=c8d0475e714d255d4d3a199035999bf84c9b8d8dbc5c0b90ed40c052b0e4d426",
+                         "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "files_after":  [
+                        "MIGA.exe=d34bd34e0b6dbbd9a029b3618b9dc9055efd10b8d838c0a9184108958d35b55b",
+                        "miga_client.exe=c8d0475e714d255d4d3a199035999bf84c9b8d8dbc5c0b90ed40c052b0e4d426",
+                        "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ],
+    "files_after_retry":  [
+                              "MIGA.exe=d34bd34e0b6dbbd9a029b3618b9dc9055efd10b8d838c0a9184108958d35b55b",
+                              "miga_client.exe=2633fdd9607b4e8e9ff5542ee8438ff1da1541461ef8e4d43aed1b0249d75cb2",
+                              "WinDivert64.sys=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+                              "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                          ],
+    "lists_before":  [
+                         "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                     ],
+    "lists_after_retry":  [
+                              "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                          ],
+    "lists_after":  [
+                        "config.json=5196360295e5324025371481254e6a87c150615f8f15d75af6b9b033ad003748"
+                    ]
+}

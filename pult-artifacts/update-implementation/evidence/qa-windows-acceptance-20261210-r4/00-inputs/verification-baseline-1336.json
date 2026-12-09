@@ -1,0 +1,3717 @@
+{
+  "msi": "D:\\miga-dev\\Build\\.work\\f76e7b2eab6248dfba4f7e25f8be85c1\\packages\\MigaInstaller.Wix\\bin\\Release\\ru-RU\\MIGA-1.3.36-x64.msi",
+  "product_version": "1.3.36",
+  "product_code": "{BBA3F7F4-EF32-4089-B5E3-830534F06404}",
+  "sha256": "5FD1496D65D5373A56E3CD4D0E5C575010D5F7607A020DC8DC0A00416C89AD40",
+  "size": 82465093,
+  "features": {
+    "Common": 1,
+    "Client": 1
+  },
+  "verified_file_count": 527,
+  "files": [
+    {
+      "name": "hostfxr.dll",
+      "path": "Runtime\\host\\fxr\\10.0.13\\hostfxr.dll",
+      "feature": "Common",
+      "sha256": "2E6BF792D54303A54467102FD873A7D7A993F828E8D19C040E13E428E5F2D9C8",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.Emit.Lightweight.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.Emit.Lightweight.dll",
+      "feature": "Common",
+      "sha256": "9F3116A7E4BDCC0EF134DA1699EB03458802DD22BBE79A15C3095E2658B30C27",
+      "version": null
+    },
+    {
+      "name": "System.IO.MemoryMappedFiles.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.MemoryMappedFiles.dll",
+      "feature": "Common",
+      "sha256": "79C1D75FB558C6DE834B23B9F6067E380FB7D17C32E16561EBFF3AE5AB135AB4",
+      "version": null
+    },
+    {
+      "name": "System.Collections.Immutable.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Collections.Immutable.dll",
+      "feature": "Common",
+      "sha256": "0326FAAAE1CC3DC8F8E47337DF7CAD81CB844E5E5988E24E405E2316EDEA040F",
+      "version": null
+    },
+    {
+      "name": "coreclr.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\coreclr.dll",
+      "feature": "Common",
+      "sha256": "18EED8C40D05FC455BE95D12CC77EACF379265063B15CA84BD7A11CF29078A22",
+      "version": null
+    },
+    {
+      "name": "System.ComponentModel.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ComponentModel.dll",
+      "feature": "Common",
+      "sha256": "98646C7833634BF7ED89CFB44C05701B2965461DB8494F46FF7AB6CFAA731763",
+      "version": null
+    },
+    {
+      "name": "System.ComponentModel.Annotations.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ComponentModel.Annotations.dll",
+      "feature": "Common",
+      "sha256": "10519351ED44C8519EF28FD57D7668BFB67F771905DD8216706CDCBC8ABC93D0",
+      "version": null
+    },
+    {
+      "name": "System.Security.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.dll",
+      "feature": "Common",
+      "sha256": "30FC328A0ED390D32270515626C8FBCE8FBC4DFB98510FBAB473FBC64A101DBA",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Tasks.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Tasks.dll",
+      "feature": "Common",
+      "sha256": "91E8C5FF79BAA8A063287E5EFCC1029D5E72CD09FEDAE9E7F03CC636F0E8C551",
+      "version": null
+    },
+    {
+      "name": "System.Text.RegularExpressions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Text.RegularExpressions.dll",
+      "feature": "Common",
+      "sha256": "320FD9A1CC67028D9E736661764680BE4C8FEDC4157395A02B4EC02765DE0E5B",
+      "version": null
+    },
+    {
+      "name": "System.Net.HttpListener.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.HttpListener.dll",
+      "feature": "Common",
+      "sha256": "87A4C7AFDEBA525560BA0D63E53D25CA04E7D3B7F8D92D1FF0BE93B7826948A9",
+      "version": null
+    },
+    {
+      "name": "System.IO.Compression.ZipFile.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Compression.ZipFile.dll",
+      "feature": "Common",
+      "sha256": "FD44EB82BA8BCF8A5F97094970595771C6E11108FC0D1DCAF41D94A3A1935D50",
+      "version": null
+    },
+    {
+      "name": "System.Configuration.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Configuration.dll",
+      "feature": "Common",
+      "sha256": "FC9B3FFF09B6DCCBBC07FE8225A0CF9DF94FCEAB50B54731CAA27969CC9C2E72",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.Tracing.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.Tracing.dll",
+      "feature": "Common",
+      "sha256": "3F0056355C53A020CB7BC342FA87992F4973E863EF3F0117BFC2C94213B2AF06",
+      "version": null
+    },
+    {
+      "name": "System.Threading.AccessControl.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.AccessControl.dll",
+      "feature": "Common",
+      "sha256": "DB5D7E9FE38E71F9689B7791D52ABC443C76A35130FF32CAE44BD138A1AC922C",
+      "version": null
+    },
+    {
+      "name": "System.Private.Xml.Linq.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Private.Xml.Linq.dll",
+      "feature": "Common",
+      "sha256": "7A3D2F61956C9E25F886E1E05662CBD2325738CC778ED82DFAB76A3E18EA3B56",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.InteropServices.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.InteropServices.dll",
+      "feature": "Common",
+      "sha256": "664D77CC2163F40E80AC0E1EE4ED84B3A5C21C580A277DD63FDD4E448E55A3F7",
+      "version": null
+    },
+    {
+      "name": "hostpolicy.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\hostpolicy.dll",
+      "feature": "Common",
+      "sha256": "90F9826F48E6416902199DEE0FA1954536FE4C5191F5FD44B1BC6DE623EB99C8",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Serialization.Json.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Serialization.Json.dll",
+      "feature": "Common",
+      "sha256": "9864B302BF9E2EFE92CD1E67398312905A4E96CA6EEE4FCCF3B5FF27FDF93C1F",
+      "version": null
+    },
+    {
+      "name": "System.Console.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Console.dll",
+      "feature": "Common",
+      "sha256": "85AA55649526C8B5BEC2FE5811D98E33FDF595A69C0FC87D8396626EC33AEDE7",
+      "version": null
+    },
+    {
+      "name": "clretwrc.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\clretwrc.dll",
+      "feature": "Common",
+      "sha256": "DC153ACB6C0AE6DD205E4D7F4555DFB67BA45D25AF39F8A1475121F6002F2F93",
+      "version": null
+    },
+    {
+      "name": "System.Xml.XPath.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.XPath.dll",
+      "feature": "Common",
+      "sha256": "E0C2DAC51F5F403812F0BE7AF11A5553ECBF822FEE45B516910877DF800FF5FA",
+      "version": null
+    },
+    {
+      "name": "System.Data.Common.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Data.Common.dll",
+      "feature": "Common",
+      "sha256": "BDF5CBB6FA51D4F892685C9027B81D9084130CEF2067B8EA887C73E40A731BFB",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Overlapped.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Overlapped.dll",
+      "feature": "Common",
+      "sha256": "F33ABAF654C04273FF14A54253B5FEE66334432318EBBE2CD6A8C97817CFBB84",
+      "version": null
+    },
+    {
+      "name": "System.Security.Principal.Windows.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Principal.Windows.dll",
+      "feature": "Common",
+      "sha256": "B1982EC754B81E7A114ADAE32378C943F6EEC1CD87F0571F84F8ACB94069A49D",
+      "version": null
+    },
+    {
+      "name": "System.Xml.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.dll",
+      "feature": "Common",
+      "sha256": "7B811308EE61840CCC69B447845446030D29C1C66BDB9842BA5A59A1C62A60CB",
+      "version": null
+    },
+    {
+      "name": "System.Data.DataSetExtensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Data.DataSetExtensions.dll",
+      "feature": "Common",
+      "sha256": "82D72011785A898BC122642D7BAE6A6828BAEF73D47B8ACB52D169FFE395F543",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Thread.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Thread.dll",
+      "feature": "Common",
+      "sha256": "96E44539C17FF7578083B2E54A9C735374B0DA4341B770B5808655A777668024",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Core.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.VisualBasic.Core.dll",
+      "feature": "Common",
+      "sha256": "4579F78DFFC991340317264EE67934C8E4B5D9D1456192B59E55974DC9C9511F",
+      "version": null
+    },
+    {
+      "name": "System.Drawing.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Drawing.dll",
+      "feature": "Common",
+      "sha256": "22A80405468BF2060942DEADB320C366C439983A9672B847F51D586EFA7D4D60",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Csp.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.Csp.dll",
+      "feature": "Common",
+      "sha256": "35FDEDA39D810A2C1C1728B6BBAA93DDB4593093DE4A80E247D03349F3B56D76",
+      "version": null
+    },
+    {
+      "name": "System.Globalization.Calendars.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Globalization.Calendars.dll",
+      "feature": "Common",
+      "sha256": "C5F326AB1A865E38ADF4A6CFDDA89F66D931AA82A0A5D8355199CCF675D60414",
+      "version": null
+    },
+    {
+      "name": "System.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.dll",
+      "feature": "Common",
+      "sha256": "ED7ACC3741A65F68452C1DC958D522B4AB80863B21DF79B46A03943FA51B77EE",
+      "version": null
+    },
+    {
+      "name": "System.Net.WebClient.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.WebClient.dll",
+      "feature": "Common",
+      "sha256": "1222DCFA31F149796CC0BDC73004E29E3B57DD7EAA11133E5E214EAC606BFC9A",
+      "version": null
+    },
+    {
+      "name": "mscordbi.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\mscordbi.dll",
+      "feature": "Common",
+      "sha256": "0109E6B251AB56B80F6C02A51A92F03F44A9B1AD410F2CF3CF6B7DD6543139A9",
+      "version": null
+    },
+    {
+      "name": "System.Private.DataContractSerialization.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Private.DataContractSerialization.dll",
+      "feature": "Common",
+      "sha256": "30580397C3641A15468CD3347258C5B13C548AC151BA904B6B31EF703B9C3A0A",
+      "version": null
+    },
+    {
+      "name": "System.Core.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Core.dll",
+      "feature": "Common",
+      "sha256": "6758AF6C57FE08AB2EF3426AB4FB7510C5A7C13948AAEDF81339A33D8EE54250",
+      "version": null
+    },
+    {
+      "name": "System.Text.Encoding.CodePages.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Text.Encoding.CodePages.dll",
+      "feature": "Common",
+      "sha256": "FEF946F87F73715F86EB3096CC642252425D791C21CF4F3B8F1CFA6E8B0D6D1A",
+      "version": null
+    },
+    {
+      "name": "System.Linq.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Linq.dll",
+      "feature": "Common",
+      "sha256": "079E0935F903F9E2076225D7BAD46518C5B47AC5C0DEF9643273575D0062F2BD",
+      "version": null
+    },
+    {
+      "name": "System.IO.Pipelines.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Pipelines.dll",
+      "feature": "Common",
+      "sha256": "7875941C62C402CBB1F3505883BF87ED74088F18171FF3A66D8C8FA06E511836",
+      "version": null
+    },
+    {
+      "name": "System.Private.Uri.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Private.Uri.dll",
+      "feature": "Common",
+      "sha256": "DE8A09A693727E8B326103BCA2F6B3DD70E13A0CA0EF954AA2D9E060EC4952E0",
+      "version": null
+    },
+    {
+      "name": "System.AppContext.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.AppContext.dll",
+      "feature": "Common",
+      "sha256": "614F3BC1601CF115E6CE5C4FB451EB3B1895EABB8D40702BDAF206F52F767559",
+      "version": null
+    },
+    {
+      "name": "System.Xml.ReaderWriter.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.ReaderWriter.dll",
+      "feature": "Common",
+      "sha256": "14ED0E4A1832A085EB655A6725F2DC841B53A08396979609F0814578896857D7",
+      "version": null
+    },
+    {
+      "name": "System.IO.Compression.FileSystem.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Compression.FileSystem.dll",
+      "feature": "Common",
+      "sha256": "FFFD597DED2176DF766705B5982FA837D532E6CC78525965BDA74B93D292E620",
+      "version": null
+    },
+    {
+      "name": "System.Transactions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Transactions.dll",
+      "feature": "Common",
+      "sha256": "A134BA152E1041B84FC3DBE2A2C193FDC1FD2775F4122B91133D2D12E1746121",
+      "version": null
+    },
+    {
+      "name": "System.IO.Compression.Brotli.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Compression.Brotli.dll",
+      "feature": "Common",
+      "sha256": "CC054657EAF168F02F84EAE65FF7C241A1622A21039FF9FE2F154CED76D9A8CE",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.StackTrace.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.StackTrace.dll",
+      "feature": "Common",
+      "sha256": "3FC3B6F82E193945970717A8CA0E354FD785962BBF7390B93E72E450A4C724EE",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.FileVersionInfo.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.FileVersionInfo.dll",
+      "feature": "Common",
+      "sha256": "E47370216983B427527B39AAF786B509C29953779FF90A574CCE5D3B9542842B",
+      "version": null
+    },
+    {
+      "name": "System.Text.Encodings.Web.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Text.Encodings.Web.dll",
+      "feature": "Common",
+      "sha256": "A2C7EF05ABC665DE9C07DCB600914889D501C8CFA13973BBE3C60C45367BC291",
+      "version": null
+    },
+    {
+      "name": "System.IO.UnmanagedMemoryStream.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.UnmanagedMemoryStream.dll",
+      "feature": "Common",
+      "sha256": "6F9D3AF10C7B3F51B4AF66BBF6DCD20D9842E66ECE169468E9CE029C9E84DF4C",
+      "version": null
+    },
+    {
+      "name": "System.Xml.XDocument.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.XDocument.dll",
+      "feature": "Common",
+      "sha256": "53DD8FE7A0122362586CA9682F14991E3264E397ADBAD37CE1535E3F56303047",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\WindowsBase.dll",
+      "feature": "Common",
+      "sha256": "ED60CBCA325489CDC1ED615F5F8F63AA213B5ED9FCFDA39C58E985A12D12C9FB",
+      "version": null
+    },
+    {
+      "name": "System.IO.FileSystem.Watcher.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.FileSystem.Watcher.dll",
+      "feature": "Common",
+      "sha256": "71F003318BEF13D6BB42F3472DE8D7F48258AF0D147F08F556CC07B570803B29",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.TextWriterTraceListener.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.TextWriterTraceListener.dll",
+      "feature": "Common",
+      "sha256": "DD793B20B2C574B4B5B8062C278DF04B2D91FB86BC577C839E648030B46BB9E7",
+      "version": null
+    },
+    {
+      "name": "System.IO.FileSystem.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.FileSystem.Primitives.dll",
+      "feature": "Common",
+      "sha256": "74F3416713E3F607884504D5A5E018E4E49E1E10A81FE71E7AB19327FC6A110D",
+      "version": null
+    },
+    {
+      "name": "System.Threading.ThreadPool.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.ThreadPool.dll",
+      "feature": "Common",
+      "sha256": "9EC37CB7C00B2AA3B6FF51C5B0BBF9CC3C8EFC4236A0E8CD859A76C52B8F2037",
+      "version": null
+    },
+    {
+      "name": "System.Net.WebSockets.Client.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.WebSockets.Client.dll",
+      "feature": "Common",
+      "sha256": "1E321F049426F4E1A2D27C742D2A7B335F1DD041793B87011A6E0161C0728D88",
+      "version": null
+    },
+    {
+      "name": "System.ComponentModel.EventBasedAsync.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ComponentModel.EventBasedAsync.dll",
+      "feature": "Common",
+      "sha256": "52B6D020341114450DC3CFA0D5218F8CF841D40E0F729FFC5D5D0164832B0350",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.Emit.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.Emit.dll",
+      "feature": "Common",
+      "sha256": "D6E69A63E28C69E47B7E16479D2868FC12BED28E027045149393A0D528CCBB2B",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.DiagnosticSource.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.DiagnosticSource.dll",
+      "feature": "Common",
+      "sha256": "00FCB56EFBA898EC0DDBBA14CD7E618486C0E5B09467995D4205BDA24184FB9E",
+      "version": null
+    },
+    {
+      "name": "System.Net.WebProxy.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.WebProxy.dll",
+      "feature": "Common",
+      "sha256": "49E23F3F467E1EEEBB9C26BE7737679BDB7678816226E7938553AA684A5D6E9A",
+      "version": null
+    },
+    {
+      "name": "System.Globalization.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Globalization.dll",
+      "feature": "Common",
+      "sha256": "323015A8CFC179B48CA65D855B8C8B7C05D917C761D0C448D91486D8215A3890",
+      "version": null
+    },
+    {
+      "name": "System.Collections.Concurrent.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Collections.Concurrent.dll",
+      "feature": "Common",
+      "sha256": "A94B9FC813235087390540793E0D92DCD86362C26768144CD1EF8AA37B34C66A",
+      "version": null
+    },
+    {
+      "name": "System.Linq.Queryable.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Linq.Queryable.dll",
+      "feature": "Common",
+      "sha256": "17E157AACC2C749EA27EF5CD6668BA270E5438587013E77D9C87837D9659914A",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Timer.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Timer.dll",
+      "feature": "Common",
+      "sha256": "9980F15602E3D865E4DA3085599C89CF9E5DD01D4FDF83220632AF24BF8B072E",
+      "version": null
+    },
+    {
+      "name": "System.IO.Compression.Native.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Compression.Native.dll",
+      "feature": "Common",
+      "sha256": "DA1D5FFB0852B92587A3F8E6C82295B14D1DE0944BF963D4B755F86616BE1FC0",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.Tools.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.Tools.dll",
+      "feature": "Common",
+      "sha256": "2D638B02EACCDAEF5F5AF49A93CB368B3C4BD4EAA93F7034D99A2FBFB8268DFC",
+      "version": null
+    },
+    {
+      "name": "System.Xml.XPath.XDocument.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.XPath.XDocument.dll",
+      "feature": "Common",
+      "sha256": "08F0924B7A65B472B019AF1AB9551C129DFF8594EF22CBC8C435AB292E8B8D19",
+      "version": null
+    },
+    {
+      "name": "System.IO.IsolatedStorage.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.IsolatedStorage.dll",
+      "feature": "Common",
+      "sha256": "E56218766DD0903AEAB3DA681740673D896A02AF536C8C3FBB05DE3FDB925E9A",
+      "version": null
+    },
+    {
+      "name": "System.ComponentModel.TypeConverter.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ComponentModel.TypeConverter.dll",
+      "feature": "Common",
+      "sha256": "DC3EC71D1711A23F54A6457EE471693DB1D39C400F9F2B2B7D82595D70936DD9",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Encoding.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.Encoding.dll",
+      "feature": "Common",
+      "sha256": "AD4110CCFFDE277E12208BCF7809A2BD4AB7964141DD66EB2FA72B22CDD6C4C3",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.OpenSsl.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.OpenSsl.dll",
+      "feature": "Common",
+      "sha256": "DBCBD42868C37C0406D31F2B09F8922220C1D1CD48A3F952C7D4629A984DDB01",
+      "version": null
+    },
+    {
+      "name": "System.Private.CoreLib.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Private.CoreLib.dll",
+      "feature": "Common",
+      "sha256": "0A175CDD09067C52F8B2477CFCEBF894B2F926D7302E55AE76FC921529662C7B",
+      "version": null
+    },
+    {
+      "name": "System.IO.Pipes.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Pipes.dll",
+      "feature": "Common",
+      "sha256": "9FA574F006F09FF3864023E0D791E1965A843F734018276BD9DDEB8D1ABB6069",
+      "version": null
+    },
+    {
+      "name": "System.ServiceModel.Web.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ServiceModel.Web.dll",
+      "feature": "Common",
+      "sha256": "8040BDD3EB52F073E935DD701FB63970B78264136B8C0861F070A398ED406586",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Cng.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.Cng.dll",
+      "feature": "Common",
+      "sha256": "5764DF594CDFAF851E24C82CB0E416556F308B27B5A7C4A19BA43EDF9068F1E9",
+      "version": null
+    },
+    {
+      "name": "mscordaccore.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\mscordaccore.dll",
+      "feature": "Common",
+      "sha256": "4E2109C88298F0A614AAC82B23310B13835673A8E192A6A8B75C25459E591169",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.Primitives.dll",
+      "feature": "Common",
+      "sha256": "DC7C8CE0276371CC4B8FFD7B819A43AA45AE7D624A113AF2C68C430980FA1BA4",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Algorithms.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.Algorithms.dll",
+      "feature": "Common",
+      "sha256": "0D32E472EBCF3DF90731A8E0C0F2556D54A0DBC6B793AC2A6A252A4DA65A31C2",
+      "version": null
+    },
+    {
+      "name": "System.Buffers.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Buffers.dll",
+      "feature": "Common",
+      "sha256": "EA79E667C14C6A9B8D3C2945C81F5589CFDEB444492787100F99CD74ABE85FA9",
+      "version": null
+    },
+    {
+      "name": "System.Linq.AsyncEnumerable.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Linq.AsyncEnumerable.dll",
+      "feature": "Common",
+      "sha256": "743910E92ED832D96D003461DF578633245755CD92DC4859FECCF10B03794BE7",
+      "version": null
+    },
+    {
+      "name": "System.Net.Http.Json.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Http.Json.dll",
+      "feature": "Common",
+      "sha256": "E5FC7AC1CF74FAE190148CEDAAB199ACDF7BE023F9CCD5ADA7C74A33ACF94C8C",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.CompilerServices.VisualC.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.CompilerServices.VisualC.dll",
+      "feature": "Common",
+      "sha256": "5FF614D288B708B70E43E4774A66982E17531FEE96C758397CFD1627A06D7CA6",
+      "version": null
+    },
+    {
+      "name": "System.Linq.Parallel.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Linq.Parallel.dll",
+      "feature": "Common",
+      "sha256": "97373DF914325969D116253B271D58971DBBDD3816940DBD6A540F8775130E62",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Intrinsics.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Intrinsics.dll",
+      "feature": "Common",
+      "sha256": "911598F98B4DD471549F7F6CB4AB3344A41369CEB40DB8ADD049E20C0E31D5B7",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Channels.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Channels.dll",
+      "feature": "Common",
+      "sha256": "538B69CC037CCAB32129F3983113F80BED9D4903DC2FDDDC134DF0C3432B46FB",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.Emit.ILGeneration.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.Emit.ILGeneration.dll",
+      "feature": "Common",
+      "sha256": "43D006580A2A67F00D608E09685C25B93B471F6ADAFE925EEB0662E5449BB3CA",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.TraceSource.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.TraceSource.dll",
+      "feature": "Common",
+      "sha256": "644956324ADD90895E75E0F6874BEEAC35713C62BEB0BB5C0ABB31D4CDE7DC76",
+      "version": null
+    },
+    {
+      "name": "System.Security.SecureString.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.SecureString.dll",
+      "feature": "Common",
+      "sha256": "E060EEA5223C0C65D2BA658C21BA45FCAC7631546DA4C6339E67B42C74B2E840",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.Process.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.Process.dll",
+      "feature": "Common",
+      "sha256": "0A616A3B22F0EC2E8C1CCF6E42FF6ACC6F91DBD2CFA5274F0B230D04F1363D5C",
+      "version": null
+    },
+    {
+      "name": "System.ValueTuple.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ValueTuple.dll",
+      "feature": "Common",
+      "sha256": "D7DE7FC8780A35D3CFBBA6E2F32A50569628D9088D11E32195CA361A3E142296",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.Contracts.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.Contracts.dll",
+      "feature": "Common",
+      "sha256": "9EE7CDDCE1F941D0C57AC48D35935C86DE1B2044F46F9538FC3E3642D43C8F6B",
+      "version": null
+    },
+    {
+      "name": "System.ServiceProcess.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ServiceProcess.dll",
+      "feature": "Common",
+      "sha256": "B4B2182496065356838AA3E2B35F610F851B38AF182566D6220C1100CFAD1E2C",
+      "version": null
+    },
+    {
+      "name": "System.Resources.Reader.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Resources.Reader.dll",
+      "feature": "Common",
+      "sha256": "2DEAD871C83FA2668E18CE6F61E76734390115F37789E10C8182A98CA3D3ACAA",
+      "version": null
+    },
+    {
+      "name": "System.Private.Xml.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Private.Xml.dll",
+      "feature": "Common",
+      "sha256": "724BF135D0C0FDEEFCBC01E8A38BC74E8532BF87A5DBBD67E57FAEB666D9AA9A",
+      "version": null
+    },
+    {
+      "name": "Microsoft.NETCore.App.deps.json",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.NETCore.App.deps.json",
+      "feature": "Common",
+      "sha256": "4FEFC30F6B8FBF008FD280122FF06144B4278BD0D5B324F91D429E1766BD2460",
+      "version": null
+    },
+    {
+      "name": "System.Resources.Writer.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Resources.Writer.dll",
+      "feature": "Common",
+      "sha256": "384B3ED914FA9F6055E394D08008AE83735DEA2C01C2A15A0E48FB0CF0C7B568",
+      "version": null
+    },
+    {
+      "name": "System.Net.WebHeaderCollection.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.WebHeaderCollection.dll",
+      "feature": "Common",
+      "sha256": "441BA7F9EAA01D69DCFC3BA13AE8A23D76586387D5D19E30CE0B607404B365B4",
+      "version": null
+    },
+    {
+      "name": "System.Linq.Expressions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Linq.Expressions.dll",
+      "feature": "Common",
+      "sha256": "C9BB446522FBEF51DEBF26CF2A9159EB80D5635CCE1501A79D0EC9D378A9B782",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.X509Certificates.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.X509Certificates.dll",
+      "feature": "Common",
+      "sha256": "DF29CE12B35FB73BFC1D995C4AC239D581EDBAB0A29407C7E342392FFDF8CC56",
+      "version": null
+    },
+    {
+      "name": "System.Net.Sockets.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Sockets.dll",
+      "feature": "Common",
+      "sha256": "1F097FF565059147BE68FDAC148DB435EAF9C2DD0A6F8248369E818F2CADA590",
+      "version": null
+    },
+    {
+      "name": "System.Text.Encoding.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Text.Encoding.dll",
+      "feature": "Common",
+      "sha256": "D2B782EA81F033C69E337BD1A94F6C6E43A7BEEB3436538A21FF77B1DE9FCFED",
+      "version": null
+    },
+    {
+      "name": "System.Security.Claims.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Claims.dll",
+      "feature": "Common",
+      "sha256": "8C5825424DF7EF61430D11292346349AE8D8A238FEBEBE40B5C93A440EFC4B83",
+      "version": null
+    },
+    {
+      "name": "System.Formats.Tar.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Formats.Tar.dll",
+      "feature": "Common",
+      "sha256": "69273EAAEBA4BC115883D9D840290D49CFCFAD718D7AED55ED72ED1C7B29839C",
+      "version": null
+    },
+    {
+      "name": "System.Net.Requests.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Requests.dll",
+      "feature": "Common",
+      "sha256": "657761DDB1D4169B958CD83E1BBDBC6481C0A5D20BF91B5F4832500FC7E0D04D",
+      "version": null
+    },
+    {
+      "name": "clrgcexp.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\clrgcexp.dll",
+      "feature": "Common",
+      "sha256": "46129052BA8A920DED5688F63EEC3472675EFE7FB76004991211280CB3FAE36B",
+      "version": null
+    },
+    {
+      "name": "System.Numerics.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Numerics.dll",
+      "feature": "Common",
+      "sha256": "C3BAFD992B680B545C0AD7FB62CF9B91899783D78D8E2B6DA4628A202303C9E6",
+      "version": null
+    },
+    {
+      "name": "System.Collections.NonGeneric.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Collections.NonGeneric.dll",
+      "feature": "Common",
+      "sha256": "A13E2D330938C175D92BF7EF09A39C669C3DFF4629319B4366CA71A52ED0DC8B",
+      "version": null
+    },
+    {
+      "name": "clrjit.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\clrjit.dll",
+      "feature": "Common",
+      "sha256": "2A2332C3C0CB023E71DEB356B5FB85CE9045FB8434734DCFE9A7529E427DC858",
+      "version": null
+    },
+    {
+      "name": "System.Numerics.Vectors.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Numerics.Vectors.dll",
+      "feature": "Common",
+      "sha256": "6A672AAFAA521341B1F0897FD82C596A2A77DA3F93D06F1D723BE7506B18A829",
+      "version": null
+    },
+    {
+      "name": "System.Text.Encoding.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Text.Encoding.Extensions.dll",
+      "feature": "Common",
+      "sha256": "3AD82156D0EA9FCCC99D4D1E66C6CC1B76521E2B0CCE5BEBE1DA103A5B295D47",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.DispatchProxy.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.DispatchProxy.dll",
+      "feature": "Common",
+      "sha256": "532F8921E2200F2D3EA13549E71FF85E5C2D6F292F44C40AC6E1BEC760928B15",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.Primitives.dll",
+      "feature": "Common",
+      "sha256": "57354FD66966F66086E04473D35FAB0669B09BEF7D096FCAF34D8354FE76CD32",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Serialization.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Serialization.dll",
+      "feature": "Common",
+      "sha256": "4097D9D333FCA666495541A3AA106EF96A2E2C0141C1AE13AE9B18D029A21D82",
+      "version": null
+    },
+    {
+      "name": "System.Globalization.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Globalization.Extensions.dll",
+      "feature": "Common",
+      "sha256": "BA52FCA9B1F3EE501DAA106C144B3861B6E8B743FFC4AF4BF8EC47AA347C8F91",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Loader.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Loader.dll",
+      "feature": "Common",
+      "sha256": "20D4D8620DB219098A552524303ECF32D0F24AB342E691886C2DDF2D72691114",
+      "version": null
+    },
+    {
+      "name": "System.Net.NetworkInformation.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.NetworkInformation.dll",
+      "feature": "Common",
+      "sha256": "9D77279B5C96DB317EBC190BDDB6D2C6AAB99E7EBF8C620C76C1FFB6DF122A00",
+      "version": null
+    },
+    {
+      "name": ".version",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\.version",
+      "feature": "Common",
+      "sha256": "829C837B3E9BB9FA4E20D7BC365F5C36B5F078D194509ED5947E79DD5F247D57",
+      "version": null
+    },
+    {
+      "name": "System.Formats.Asn1.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Formats.Asn1.dll",
+      "feature": "Common",
+      "sha256": "0AD1DB4BE167F3C0DDC187A2A046F0ED83E70D5CF772550FECBDC82F650A9EE4",
+      "version": null
+    },
+    {
+      "name": "System.Net.NameResolution.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.NameResolution.dll",
+      "feature": "Common",
+      "sha256": "DAA4AE56E568AD5901678A8997D6FF1584B99B0892981C4CA069CB24058FFB22",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Tasks.Parallel.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Tasks.Parallel.dll",
+      "feature": "Common",
+      "sha256": "EC96829AFEF77EEBA80BC65C8B6539697D39B68C8114E1A738BEC5DF17249BCC",
+      "version": null
+    },
+    {
+      "name": "Microsoft.NETCore.App.runtimeconfig.json",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.NETCore.App.runtimeconfig.json",
+      "feature": "Common",
+      "sha256": "31C8CE517CDDC0DEACEB26B5DFF6BA5DF55AC4E06E9AFD0026E51FACA23DC8A4",
+      "version": null
+    },
+    {
+      "name": "mscorlib.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\mscorlib.dll",
+      "feature": "Common",
+      "sha256": "F696EFE065247CFF43D01A2B3E77F89C9C8193FAE8AE8A0D198E8DBC7D4AFCE3",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.InteropServices.RuntimeInformation.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.InteropServices.RuntimeInformation.dll",
+      "feature": "Common",
+      "sha256": "5B10A7935D44F9A279DF162DA405714D4667D044CFA25CDC88DDED1FDB0F1D53",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Serialization.Xml.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Serialization.Xml.dll",
+      "feature": "Common",
+      "sha256": "9F6DD0EFBC87CCD8592B34D4F3E834F20661574E8EEAD3BEB73B351FEAEED0E6",
+      "version": null
+    },
+    {
+      "name": "System.Net.Security.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Security.dll",
+      "feature": "Common",
+      "sha256": "464900194CC2D5C405DBA28B1B0AB02174FE224C2EA86DDF6ED4E48CEA814E72",
+      "version": null
+    },
+    {
+      "name": "System.Text.Json.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Text.Json.dll",
+      "feature": "Common",
+      "sha256": "9F4FD55056A3CCD6AA5F204933F9B8E3DA412B060238CBEB8BB2BE2FE4046F2A",
+      "version": null
+    },
+    {
+      "name": "Microsoft.CSharp.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.CSharp.dll",
+      "feature": "Common",
+      "sha256": "50E834DB03A33FC1056742AD39850BFA4E0169BBA810A95DF5F2AC17EE2FDE1F",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.InteropServices.JavaScript.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.InteropServices.JavaScript.dll",
+      "feature": "Common",
+      "sha256": "D0991A67F0A35C033064806B24223672AC0B418570099E334BB9B8F405F98B9F",
+      "version": null
+    },
+    {
+      "name": "System.Web.HttpUtility.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Web.HttpUtility.dll",
+      "feature": "Common",
+      "sha256": "58915664AC9BA8DEC29D74A9D12C8EE5C4501C305AFAB59E6FD0A0593B235A1C",
+      "version": null
+    },
+    {
+      "name": "System.IO.Compression.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Compression.dll",
+      "feature": "Common",
+      "sha256": "CA5125C284EBDAB1A4959C8F70D1A4FEF5B98F1922FCB3B5024874FDDF953A1B",
+      "version": null
+    },
+    {
+      "name": "System.IO.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.dll",
+      "feature": "Common",
+      "sha256": "C6374A8AA93D7B5937C54E26B7A0DBFA39C7756673C5C0AA0ABDF415C4D3A010",
+      "version": null
+    },
+    {
+      "name": "System.Xml.Linq.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.Linq.dll",
+      "feature": "Common",
+      "sha256": "B0A5B461BF71412DF3CF98FA49AFE230859AC7E7F8872525821BDECCC44FFF89",
+      "version": null
+    },
+    {
+      "name": "Microsoft.Win32.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.Win32.Primitives.dll",
+      "feature": "Common",
+      "sha256": "56B957B1DB34E280CFDBAA9097776934286C79F8C1E07BA3449C3DCA75862325",
+      "version": null
+    },
+    {
+      "name": "System.Dynamic.Runtime.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Dynamic.Runtime.dll",
+      "feature": "Common",
+      "sha256": "302DF5B559287CE390E1A066E58627EE22A32DF5B4E9F286C375DEB7C31BFF8E",
+      "version": null
+    },
+    {
+      "name": "System.Data.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Data.dll",
+      "feature": "Common",
+      "sha256": "1BE17F4C6BD354F1A5654D9DD30B52A11965D4AC42208D173C73CF9AECB3D8C5",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Extensions.dll",
+      "feature": "Common",
+      "sha256": "2ACB1FAF01E3061BBF84CF60B4DE8116A821084D480E568FCBF337CDDAD44946",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.VisualBasic.dll",
+      "feature": "Common",
+      "sha256": "10D93E64FCED1CD163D2CEA75575D23F4FA98550D1B8A67FFD80780C12FA08D8",
+      "version": null
+    },
+    {
+      "name": "System.ComponentModel.DataAnnotations.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ComponentModel.DataAnnotations.dll",
+      "feature": "Common",
+      "sha256": "6C90452506439BA7587AFEB2C648EEEC5B80C131E16C2F5B2C70A18C3E2BAE12",
+      "version": null
+    },
+    {
+      "name": "System.Security.Principal.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Principal.dll",
+      "feature": "Common",
+      "sha256": "8E3D5D135ACE4195C0EF7A74EBF3788748D23417AEE0496712C02B99DAA4BE97",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.dll",
+      "feature": "Common",
+      "sha256": "604F110F2C183925535DB2D21EEB9D0E14B02EC3E2CA492ACF1A00681D8671D5",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.Metadata.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.Metadata.dll",
+      "feature": "Common",
+      "sha256": "4901B7F15D30D6463F08ED4221FEB4C3330112240C35D7553490BA99DA70C860",
+      "version": null
+    },
+    {
+      "name": "System.Memory.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Memory.dll",
+      "feature": "Common",
+      "sha256": "5316822E28D6269071AA58E752C8B12F242B2ABED0BBC0D0D2E63AF6935FCD87",
+      "version": null
+    },
+    {
+      "name": "System.Transactions.Local.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Transactions.Local.dll",
+      "feature": "Common",
+      "sha256": "26EBBEB0D587640174FF81307086AE19FE494D6CC56C47E5F5F1C53F319C47C1",
+      "version": null
+    },
+    {
+      "name": "System.Security.AccessControl.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.AccessControl.dll",
+      "feature": "Common",
+      "sha256": "1D6691EEE72AB1BD3924D8BC2ECE16FF4F7AA1C2CC946D9B01344B55BFF9538A",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.Debug.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Diagnostics.Debug.dll",
+      "feature": "Common",
+      "sha256": "C2CB62B25D91119705029C8E7ADBAC2AAD4EC4123C0C31799C44FAAB51DAEB2C",
+      "version": null
+    },
+    {
+      "name": "createdump.exe",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\createdump.exe",
+      "feature": "Common",
+      "sha256": "363B481C110ED2657D93211D52199955098D46655F50CA09473CC04A546F175F",
+      "version": null
+    },
+    {
+      "name": "System.Net.ServerSentEvents.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.ServerSentEvents.dll",
+      "feature": "Common",
+      "sha256": "BB98698413FD83CCF898FFF8D7D5763380F176914657DBE5AB2338716E500EF5",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Handles.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Handles.dll",
+      "feature": "Common",
+      "sha256": "3A12926C9543CA46C4287A8E99BE2788275AE58672367AF7AFF60D52859DED6F",
+      "version": null
+    },
+    {
+      "name": "Microsoft.DiaSymReader.Native.amd64.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.DiaSymReader.Native.amd64.dll",
+      "feature": "Common",
+      "sha256": "70E4B89978CE57EF87B28F4921F3140C383B04AA96E7F3BDB3C4EBB898FD8A72",
+      "version": null
+    },
+    {
+      "name": "System.Net.Http.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Http.dll",
+      "feature": "Common",
+      "sha256": "127361AC77186C2322E2FA5D75AAC441C25EAB9BD28CCB7799DFC0B06897DB59",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Serialization.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Serialization.Primitives.dll",
+      "feature": "Common",
+      "sha256": "D2677E25B164AF13D28032B03FD6EB30A4FCC3D9CED4771EAAB11CD7D8721216",
+      "version": null
+    },
+    {
+      "name": "System.IO.FileSystem.DriveInfo.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.FileSystem.DriveInfo.dll",
+      "feature": "Common",
+      "sha256": "8DD143CF52229CE0D2D7192028E9F0E17CC2B5937E445A0FB38DF42FEEF09108",
+      "version": null
+    },
+    {
+      "name": "System.Net.Ping.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Ping.dll",
+      "feature": "Common",
+      "sha256": "DE1D264C5F39DF89D22C2C21033F7B52E23E7AB6ADD587E7505B7383F330F2CF",
+      "version": null
+    },
+    {
+      "name": "System.ObjectModel.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ObjectModel.dll",
+      "feature": "Common",
+      "sha256": "99C6AA46D55E7387AA666D875A1F7137AFFF2D61D0CB5D8E58E4EBB2223849BB",
+      "version": null
+    },
+    {
+      "name": "System.IO.FileSystem.AccessControl.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.FileSystem.AccessControl.dll",
+      "feature": "Common",
+      "sha256": "A87455A818254627457395E85AB4970CC844EDF07254456DA624A37C99E9A23F",
+      "version": null
+    },
+    {
+      "name": "System.Collections.Specialized.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Collections.Specialized.dll",
+      "feature": "Common",
+      "sha256": "1B19D86241BB7A033F30946D4556440258D2D88793A26465BCCCED7D2B44B93C",
+      "version": null
+    },
+    {
+      "name": "System.Xml.XmlSerializer.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.XmlSerializer.dll",
+      "feature": "Common",
+      "sha256": "99561EFF9BAE4D95416D791CAE17406D77A16C18A43F378C5F1DBB3B021CD235",
+      "version": null
+    },
+    {
+      "name": "System.Net.ServicePoint.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.ServicePoint.dll",
+      "feature": "Common",
+      "sha256": "3A021DDA4D96AB8A5CD22B456083D889F18CD332630760A6BC854D69E312041A",
+      "version": null
+    },
+    {
+      "name": "mscordaccore_amd64_amd64_10.0.1326.50504.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\mscordaccore_amd64_amd64_10.0.1326.50504.dll",
+      "feature": "Common",
+      "sha256": "4E2109C88298F0A614AAC82B23310B13835673A8E192A6A8B75C25459E591169",
+      "version": null
+    },
+    {
+      "name": "System.Resources.ResourceManager.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Resources.ResourceManager.dll",
+      "feature": "Common",
+      "sha256": "2E91F4000254EF1F34D7C4EF650A67E2521E381D5A4FA389BD1CBB38AAB3AE28",
+      "version": null
+    },
+    {
+      "name": "System.Net.WebSockets.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.WebSockets.dll",
+      "feature": "Common",
+      "sha256": "A82AF566588F39FFB9F59303F537462FE7AB3E4E0557EC7EC375A18651BD833F",
+      "version": null
+    },
+    {
+      "name": "System.Web.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Web.dll",
+      "feature": "Common",
+      "sha256": "4B1D439F543040F01A240F9F8EA011A6A5311442AB3F2C7364A9C5FDE073EB66",
+      "version": null
+    },
+    {
+      "name": "System.Collections.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Collections.dll",
+      "feature": "Common",
+      "sha256": "CCF9EC3D536D6241C54A874833BF7D2329B9ECC5B8D4298C27AF271F0E91B223",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.dll",
+      "feature": "Common",
+      "sha256": "DC17D00429E6C256E6EEB0140FA9294D819FB6E13C24542FB01C2C3B424DFF63",
+      "version": null
+    },
+    {
+      "name": "netstandard.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\netstandard.dll",
+      "feature": "Common",
+      "sha256": "4F517955D84669B6C02C83FA5E20E5F9C80D58A0AA1F16967AF45DB5CCAFBFDB",
+      "version": null
+    },
+    {
+      "name": "System.Xml.XmlDocument.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.XmlDocument.dll",
+      "feature": "Common",
+      "sha256": "BF18C4A123B6344CD11AFB199B5013456A99CA216F99CE5BE905139DC7CB4319",
+      "version": null
+    },
+    {
+      "name": "System.Xml.Serialization.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Xml.Serialization.dll",
+      "feature": "Common",
+      "sha256": "8CAE84633102182C4B3484BA5B456F63D06BC5D67F4EC9CAEE9B271EDF449B04",
+      "version": null
+    },
+    {
+      "name": "System.ComponentModel.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.ComponentModel.Primitives.dll",
+      "feature": "Common",
+      "sha256": "079CF4A6A2C9EC77B9E03F0222740F9EAF9F5E7359A16FBF3450AD7BC44DE321",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Tasks.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Tasks.Extensions.dll",
+      "feature": "Common",
+      "sha256": "E7B0AC7FC7AF5C4F11FF7327A6C82263EB8908EA62FF86CB93B0313286C4470C",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.TypeExtensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.TypeExtensions.dll",
+      "feature": "Common",
+      "sha256": "21E9DB02782D569548E1EF988B50220ED5912DE210681A34130BEDDA72399E5D",
+      "version": null
+    },
+    {
+      "name": "System.Net.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.dll",
+      "feature": "Common",
+      "sha256": "88766FB8832084E01C60C416AFF66BAA5FC246F5F9931ED33B498345D8E50D22",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Numerics.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Numerics.dll",
+      "feature": "Common",
+      "sha256": "47F6D55917CCAAFA28480E692BF27E9DD95B5762B2C85398D575F65993BD2293",
+      "version": null
+    },
+    {
+      "name": "mscorrc.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\mscorrc.dll",
+      "feature": "Common",
+      "sha256": "E57104B778364B49B380D0D7246B523EF63E62D8C8A50A9EC76BDCC874934C66",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.CompilerServices.Unsafe.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.CompilerServices.Unsafe.dll",
+      "feature": "Common",
+      "sha256": "00204D3071F863624D6E7ED323579AADAC44191E2FDF7DC5BFE1896A59F48D68",
+      "version": null
+    },
+    {
+      "name": "System.Reflection.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Reflection.Extensions.dll",
+      "feature": "Common",
+      "sha256": "CD552FD8BB3F8A313627677568CBD2E1E251E39E3D8EF04995DE285AF596257B",
+      "version": null
+    },
+    {
+      "name": "clrgc.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\clrgc.dll",
+      "feature": "Common",
+      "sha256": "A882BA84E9628A2AD09508C31BF6F53494892126CD014099D440180A61DB086A",
+      "version": null
+    },
+    {
+      "name": "System.Drawing.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Drawing.Primitives.dll",
+      "feature": "Common",
+      "sha256": "4E50080F27EF47FEC351E69A013C352BD0807A84E7FE4E069E2CD9D7B55D8AD1",
+      "version": null
+    },
+    {
+      "name": "System.Net.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Primitives.dll",
+      "feature": "Common",
+      "sha256": "FB9F4515C2731F94694BA47517A5DF344C233B1CEB6DBEEFD373AEB032E78EDE",
+      "version": null
+    },
+    {
+      "name": "Microsoft.Win32.Registry.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\Microsoft.Win32.Registry.dll",
+      "feature": "Common",
+      "sha256": "BE7FDC5568ECB28E23B31115017CFD05D236D28983FCA712C3EBC47ED6132B8D",
+      "version": null
+    },
+    {
+      "name": "System.Windows.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Windows.dll",
+      "feature": "Common",
+      "sha256": "93573613B9FE6493C173844480AA60E8007293246021E3DC40BDD25D782D845F",
+      "version": null
+    },
+    {
+      "name": "System.Net.Quic.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Quic.dll",
+      "feature": "Common",
+      "sha256": "D3806A24E04E9E7A080D985BE674B5650748A13CB032F609ECBC0C6B17835C0C",
+      "version": null
+    },
+    {
+      "name": "System.Net.Mail.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Net.Mail.dll",
+      "feature": "Common",
+      "sha256": "65B6559E00E3ACAF44374A1AC44BB56AB556E6D7E469817CDD9624636C8D3B55",
+      "version": null
+    },
+    {
+      "name": "System.Threading.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.dll",
+      "feature": "Common",
+      "sha256": "3BB4D100413FF281EA8A70A22216D8D17D4BCB21610BE258D948DE4CE6B1A8E5",
+      "version": null
+    },
+    {
+      "name": "System.IO.Pipes.AccessControl.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.Pipes.AccessControl.dll",
+      "feature": "Common",
+      "sha256": "37D52473AAC237534F3882A2569E347FCC890ACF9C3E57F22543D84D8FD5DF4F",
+      "version": null
+    },
+    {
+      "name": "msquic.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\msquic.dll",
+      "feature": "Common",
+      "sha256": "7B32A336B638570BFF7B2F4782EBDC05B8C70FAC76FDB412F3E8A3C181C32A61",
+      "version": null
+    },
+    {
+      "name": "System.Runtime.Serialization.Formatters.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Runtime.Serialization.Formatters.dll",
+      "feature": "Common",
+      "sha256": "C05CF601D384D10051E81B1B14C9C8E921F5ACFC9373DB19F2D2164B0391F872",
+      "version": null
+    },
+    {
+      "name": "System.IO.FileSystem.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.IO.FileSystem.dll",
+      "feature": "Common",
+      "sha256": "0A24EB1C36225504EE6AFDEA82E28B5818C9145287305BF093F1FB24D44DC267",
+      "version": null
+    },
+    {
+      "name": "System.Threading.Tasks.Dataflow.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Threading.Tasks.Dataflow.dll",
+      "feature": "Common",
+      "sha256": "61807FDDFE725FAD18E1197FB8FE6580D8CBA5BA92317CD07BF5E0AC99A98F62",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.13\\System.Security.Cryptography.dll",
+      "feature": "Common",
+      "sha256": "39516BE3623DE208B270C3DD7982EF3B2F56C047C0C0F34466E64B06D4683D80",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "A57A4D9C7E056EE8882ACAECC597689F83C83E120051CF005A3CF9ADD863E160",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "8A22350F008DC8A90EA46AB6B5AD96CFF84BDFD291F7FF67CE46DCF77AC84533",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "6BA39AF3CBE4F6354C510C3DAD4327284A44ACFF6C2373A07BDC77141F7AF04C",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "0CF05400EC170660179E247646ED21FD5D69F9C880EE4818D3B96745639AA667",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "6955A53BEBA4ADF8342234641684F4736348C9C29F0CD18DD2A866C6EDBA503D",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "F5CB70937521E3FA4DB03B8E5A07EF7F0CEA7442EB4DB7454FD5415A6468F148",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "B4688BEF9419C65FCAD2C8BFB393A816113B4C86A8EB14B8E8D00AC60E554C6C",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "6C6CE14D04AB05CA0BEC3C0BF13C33F108A266D2F36F8AE407031C7C59FCB15B",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "06E0D591EC82475F598CDF06248A72C0B36AE09E42FCA18ECC34BB9DB4D8E1CB",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "2C5F7B7A0509B9C3F3A1BB0DEC9E533B9C94EAC7C23CC94367DDC767EB2154EC",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "EF58044CB760A5DFB5463775054F8FE720C1437AF436E6F7FD7934ADDE119772",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "95D0E93958B231E0B92CC0A1793121FA1DBEBFAAF826CD4F7314587DCD644115",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "DDED08F7840D7723153153D171A0FB0952B03A9FF274C5317A0944BDF8207617",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "98310FCCD84FEF8E36A334FB60FD767403DFCF56646629103FFBE2D3E1507148",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "B75837B5FFB6B904AB4D65EBAA206713EBFBC58D7D3397482CCE40CAA21E41AE",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "17E7E7D183D91AED32464B86F31D93E68559617372F3077E1C4929112C369D48",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\cs\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "6FAB9DF20498FF4F33D8D1A30BEC2ECBFB58E90DA62E46D74919E9B273E7FCC8",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "95FD3259DDEFAF07F196D69FE777CC19D320F7A99CAA25EF506B54C2E717D59C",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "A0DDB0AE37E726B7C1CEAE9DA9A5863C597DEE161B85D162EE7F62449277A3EB",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "613E078CD8206F387DB24F456ECC9E5FA626F6931796D9A46D0FE8DB9C2333FC",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "0AAD3F51F054378F598E541567C10CBA522FD8C8E3F127E780F2ECAEFB084715",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "4BA9929ADAE5B4B01056131A8212C96CBD79F2058AB8FC2E0A8FA99CACED208F",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "1154AEB80268CDA16DE21E6D444253DA9235CB8BD81D4E61EDB5AE056CDDA1B1",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "B68E2A87010A10E6AE4AEE6E2BD3A1FAEF7BF4A900E76AB9E9F6C46E112F0FED",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "22F5A576AA8F77FF3012CF7FB383CCB928D843804E0F6E769CB6FB398E49D7F7",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "36C952A0DE22BAEB20F14D9517E337ACED0893E40A4B9F03684FC2449F509E02",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "5338E9CBBF4A1BE1C5F1C87A29FC81D659D556C613003374CCF9D32BC7146D76",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "9EDB52F9735765A677A4062ED27D98406592214A592154FF5E6AEC97E3A394F1",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "8773BAB77B4861E62E2F0B464B01B2AF06C49D2367F2A101E2CA6BA3B2C3884E",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "DDAB4E2A814D327DA00A3330E174DCA56936FB39F2AE619F8B209C1D1B301556",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "F9F389093E1252BE08A7569F7B99BD268845ED15A966D3599DA9196F8577398C",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "27552265B8073F4AA76D8653123E234D9D8C70D58041DE076F4418AA1D00B220",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "C776478511DC3A25C57A5D8A7A5336615640473578ED01EE00E42679C56F01E7",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\de\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "593347AA41E07A0F9764F9086A0DE6864F27CF83F06065755DD34702D0073FD1",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "DBA3E55AF15B8F8D0654B05F57E5DF157A66A4DA24122A805FC60D02E322A03A",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "8655349456A3D62750D5BD4E08236596117A88B38BF971E9A73727DD9550726F",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "42FE100A6B12120294932EF2DFB7ACB71E6B43E8AC42BF6D90A13AD043223F3E",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "AB80359855E95A313EEAC9ED409EB730447683F16A7E0B92CA47AC8CB8F3B7AF",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "DFD9A24F80D7E0A504A6961AFEA26B36F81D78A380EEB595F105B92D23ECE990",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "47A18397844E385DC85A852BCFA58484C9D37CCB77A67539CBFF32E21611AD0A",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "A5875AFBA7A7FEA869C168A026337F6873D6794F47B1770B0E6C147461087A9D",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "2D2E153E1607F704A45667B6D19C652671A6CE9997EA7A2F3EDF92CF4D88E5C3",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "D00838CB3A9E50B0FA5ED316F19871BDA198DADE9AA6FA81324CCBE840FA4CBF",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "C53F1BF19135EE86E5A3743687BB0DC5C119B2F5E1550AB834316B8AE5C5F819",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "3D1443EDED36B621430D6508449148434915C060CF34247BA93FCBB797B9BDA7",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "23230488D6D74F3B4D35E7422B153AA36FE9575D93E918A25109880352A63CED",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "E591D0E8C709E1A5380DBDC15145DFB7A919DE373DFA946C1EDCBCAA9CFF69E7",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "5818633BCCDFECF6E931A06CBBB726B5D97CFDC136754AD30D79BD69D11E391F",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "0912A0008D813D4179FCA6659DDBFBF411408DBBA04EF042701E838E05969D5B",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "2EBD8C927879F47B3CB3495CD51FCFAD0B9878EE86D4AD5700C1101F820732DE",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\es\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "D5DAEC48C7BF9D0A5034C8E98C1977BFA6AD37EC38318B8B73D90AD5629090E8",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "66E9F7282E4BE1BC37D482CD1A52EBE293BA0C4730430A2854DF9B420AD91786",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "228234C05DF06C833FB89CAF484FAF8C4ABD3B8F0F056F261274B3ECEAE7AA34",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "CD75953000A93CBAF784BC1BF96FD20D391E1CF2BC201E89E253E4BE1DF03863",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "36E63DDBF8B1441379B1160CDAA43C566B2AE686256D9EA128D616238B5340D8",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "6123AD2D190E3DE670FC46F814968F67F130C7521DF0B366F7BE23C6709C9300",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "EC1FCBC779449D747223F704902B2D53374DABCCB02DDE22C27C2A8B3292348E",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "4D40C4DCD20AA54B4A5B66C89969916D767A500842EC3F378563BE52C257EC74",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "A5864871567DCE88A112C5CF92383D0C4E53D97C72BA83E30913E544390A467E",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "D7D8834A23E1E3F44FAB0285097B424BA508CE21980A7DD97E3B519EAEDDEF70",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "920D4E12F45CF4197EE4F5A2F11E5C8D8DE68221243ADB839CE043901AC791FC",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "A3B57582875783A17C694C0D0DDEE49D311EEC96AE8FF2C796F14289A427BE78",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "5D1F78B368E280DBB8C2AAEEA97DAF4B882F442E787D57360A7DC1D3377CCA28",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "D5FF5399A30E93930ADAF5860D2F8A04AB0B288A8AB47F0A7B6078E940748D5B",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "67B012C4FFB3534D79A9F6CE1687179DF539485364F51C0199CCB9F6DDA213E6",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "AA7E34B41906737FEBBC9CB92FB90F4FA25509305A89900890DDE558244907C7",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "645125BD6AE410D9FFA10698F57BFF7F5783D31039F2ACE9E2A1C4461B2D18F1",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\fr\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "A0CB62A8652E66E361B1B749812960B46E224479D95F723382E6D21F6EA46F05",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "35FBA9187A412CCEEF41F7E467AE4E61C5A68CC81624B8E78245E2E14E737B18",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "33AE4C3F4C35B30D0317CF7FEF981B6F8FF30B84384B3D28CE925AD2F87E577A",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "46C11C6C0310900409F83BB03EEADB9C5605787E6B84F3B30EE28C7222B092CF",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "9AE7719F9A0AA425CCC5663A7B6CCC07E4784FE2BAC19754A5FE4053262626F0",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "3B24B01AD48F50E1C9073FB135232752FB454DA35A78F925430E62CE8082668F",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "67375FD272EB5FD9EE28A02C6190805E7C50EAAF5E68A747E13397ACA0E93EBB",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "1F638BC1BE27AC81AF1A80879F723420DB76146924F7A613486CE77C0C943ECD",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "10D0F2F66221FEF16CAF7D3068FB952A400A69BEF9CBDFAC1C92FB38334F5A27",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "3D4006EE6812CB79676D63AA7655F3DAD9851CE793A778FD2DA7062B8E450C3C",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "EB66BAB131C4B7B9AB1DD98C92A0DE37FAC41445224DC08B5C6161400F27E4A5",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "ADEAA54811D0E57511CF9339E3FC0365D0908ACC36C0497986B16FC4B97922EB",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "D8622D77FB4B7AF70F6BFCF51F00CAFE46AF79A73FA1636770ACDE6627332311",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "ECD9FF6FC4F7BA7EA7ABDE875C5F24418377B1D07C1D87E582B5894EE2C9CCEE",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "5633B1EA738D2BA039F58DD7024B3850D50CF407382A0326AAE055487C76FA8D",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "B684457BE3F2C60763A97F0EEFDBD0604AFA53DF5F8EA0F5C91C0FEDA4AC0BC9",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "E3DCFC88ED083915AA9C0A9A01FE7D52D1D666AD7C1FF1111BFE8D10A4C54AC1",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\it\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "50747EA9D447BB035F2A4F9AE1A2DBBD58C4DC3D5E9363E64B9CEA12906EB03F",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "06BB79E63819699564587564B90665FAFE420D063F04C5D3D73B3565A107E719",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "433995B27E6497D88020698F8D9EEFD3560FFFB90F8A22FBBBD94259BB5373D1",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "5F77834B2FECC02FB302A49D3E7F5A384B7EED8BA5773D9A0FBFDD140A3F6543",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "1DAF6113A85D157BE364DAAE173A7B2E570E7D814CC952E5984178078BF9E002",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "9EB35147BB6B628B5B78CF1AD231BF953DD56612D3F1F14F5A9A5E434F2E9709",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "8D87E41AF6DF2161101CADBBFA997B17C932F323E479C1E3E7F0CDEE1D625C78",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "0BF725B7DB661A1D5CA59BBF8FCE183F6210438FFBA7D6D9BD0C4533765E297D",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "092C80330BF4FB5F60A3C17E8AE8CA81C20A48931B65DA1C18AE24C845706082",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "F309073D601F7E3D0E7143C7BC4F8E24C52AE6D5E2E999AF27C2C794B8D8433A",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "C4C9B142327D65262A75756FA4EF37CB86EC5A3331A8C0D1833616DC5D11A4B3",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "5137BE1DB5D72092BB867542DFEFAE8A50B1EB225BC3B3C9E2B82B9743072BBF",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "C67A15C9AEF2C636648D9E156A0363AEAF707EC7A27FDEFAC1E067357FAC016B",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "C0BF80C8824173E8B9E97A2CACF08D20B303314CACA05BDB04E48205D2DD9040",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "346D241890115305BFB107BB5605ABA410BAC96381D9D3D7A03B1BDEA3D7E541",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "1AB206246BAAB155218EE68393B1263764DE8270687B425A9D2E125429D62698",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "8D795B5275EDD7AAE15A09A17C727BA993073AC6FF0D9F3D104CBCF2B26C8DE1",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ja\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "19B8B9DF882B926D344BC8A94D0D85D507A09F4E5A16C798AA7C5141161F2E41",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "C9ACEC01C80947644A232C9743F8AFAA42D16B29EB8C3F8E5A9721B37992766D",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "09FF69E11D44503E900B27A448A5CB86A1E435EEB1D798C417853941B7B8D056",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "59A34FB42F6ADEC82A3CCAE5ADA3B185733AFE816217223893496783035312C0",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "9CF4A585976A4826290131E0BA90A757A0F9FA34B7E7EAC96DBD215C22725CE6",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "BEEF6BC174C095DD5B5707747041AA2D3F5409319855BE2CF63D81AAA88DD86A",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "9CB77D24DFDA68963BA0983C2366A348716D6FE3216AF47C4C1A96470C2D98CE",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "47DC7E40187D5BF3630299984671F07179A350AC9EDDAA56F5D26ACF9D5B2C41",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "81194AA56A0BBAB04ECE60E58145DDD3394C9BA0357E0101308750028F15A9ED",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "81BCB5AD6B6A1275F66CB4244CFBD6BC27154EB73EB7B933AB1021B5E876EF1F",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "211365DC05CC73AF386278E015E17BA2A18AB2E4BC2B6C4BD0589A9D55D1BF1A",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "02843A5715C76D06C6B9507807B3B9BA2E68AC863AC014414C28D6068C17CD40",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "EDB0216B4B25E8C6C041CD9A0B34A36E4A33E8CC5A6914B804CDA3F3FE6D4382",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "B427F100C029D6A7C720CD2EBAE651201823DA244E0A46A2E5510562A203E6BB",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "A2D61A8FAD833F74851D5B2DC418BDE4E8C53AA9C6A3D7179AB4594E3E30CECE",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "9CE8894A58ECC56A4BBE11E22BFC9076EB46D084C5A84E0D72538C0A907573E1",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "381E394CDC3D408E5E15179D595FA4449110D9E6F5158E9C78BB436B41655B5F",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ko\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "7228AEC86C9A62229422C4DA5D8AA841141C9096A5DCBBF9BA3206AB7B6FB39B",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "F422336E5F8E2A68922BBE158011723D700AB964AEC907B2516E7F803C1B534C",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "57E23F5565F8017F87BC70CE885AB6A93F9FBE75AEA81E649A5F1A004F2DFED6",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "8009053641664C7EA46F486962CB5F98750874E80F17FEFA4378367CDA93EF19",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "FDDEB4486829ABF54CDB25D187BB046A5412DF757BD988E254CCE0D9C62CDAB0",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "431D34B53A05CE308BD1DB92407E44CEA6397AE4A06215DE19C5B4DC3E21369B",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "6C3F0C15174E0E48A2FE2C3D7A15BF03FB8A82465EE3A9F9833E4B6D11F4D7E5",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "AD4F08620595D5E215D87373305F51D4CAAF6A86B0EAD29C88B2C5D57052342E",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "D6714C1F6913A8E9CEA578E16B748E4D053FB16CCF6F2F3DE174EC497FDB32CC",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "B57F515E3B031D377A53B873D80440081588D98806B1B161C066F684631C74B2",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "01826CADA523D3A680C64DB000B3F629ED85BB001C0A842FA2F95CA602E3D965",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "9FEEC095C0E02CBFEB1EEAAE6F06AE2638FE917906A91754843B092F3E1D3E4A",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "1DB437C63707F3652059F30C8AC1E31B6B6B865D76AE7FD969EB94C25041E152",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "33500C8C68D2B006AEE2710DBDF906F923FCFD4D5A807D9C18A996C87FB49094",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "44BB7CE1AE78E8FB04F3644138A6E2E1F2749CBE78BD03BDA352D51325203799",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "D86EB6070A14572BD2209D80981FDC176EDE7BA59AC9451D9643DDA68A229026",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "D5BF09E0B428E3CB1CD3564746A45CDFE9D0A750EE52CB98B20210C9E6AD40B4",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pl\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "E99E0AADE4C3B349309C4BA6EC618088462DF80BD731537380B3EC75B252A397",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "BBBA86AAB6979998E32FE8FA447CEBE16A8B9F98392B1999FA0A9F09193E33AD",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "CD704BDCFFD0CF20B68FCE1C0BBC9FB45A514B1D49CBF95BCD1693C6A9E7D4BB",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "528866FFCBA2633162A5B873B97FEFDEB6B314ED0A6573D1CE472410F1FE4936",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "13BCBA8FB0E6B50FA8D151DFFAD77A6D13EE1012EF8581751EFE4D90A89CB80A",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "60B169B22EAD8D29F66124E83479A4FFF20DDEEBF927E526D8251F16EB444E31",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "B6567231C16A8036DEE6950CD38A8E9CDB023F34E4F0DC437B1C50CDBC97FC72",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "5179EC749CBCEF79369E575036DDD6245757682115931D4E91FB026A19F37B93",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "13389071E0E56C108551114A428AC8483E15ABCE3D060349C7A6EB016B568E2B",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "00A8439F612C57302F114886AB942E786CC94D84DC4F2D24919911823D23892F",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "9DEF7A27FEF1014781B503F0A10A756188A1CFFD62A21D778D9C7D2BADF97B05",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "2A76747F9660A063657D3559EE1D6DE8CDB08D1E4A129EA8CE9D72E80E315394",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "F6F64C28B8DD3C2AC5DCC7EEC1050FF3FFF1C1B5F3D453E16FB246778D5219BE",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "B6D26B086D5DA036260C55591E559BC928956968C03456B318FE2547CE51469A",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "65945857265D89ED2DE9AD2E873561E527206B98D855E1BB217F00B6B4BD0C45",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "D943CEC7439134AE8AF64D9A3FD1008870A4DC3E41F39E01AF6DDA6440F6D062",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "B6F711CF95A96F6AFCA8E254BCE1376F61F126B8FAF33689FF5F37E5CC92CA22",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\pt-BR\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "31A48CB30B2E84E56C685E41C81B952D98DBD2443088CE4F63530C8FFDADAF17",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "31ED63B2BF113C6AF21650834A70008FE337E823E094D25941C7A295C3D92241",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "AEA45490CF2AAA9B7B37C8CC73C333854AE133910D47E98FFA3E7AB9CA4E56F4",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "68D236BE344E632140A945079651B098BE1CDE3CCCBF31ECE772BB8530BF44DC",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "9FA22A77452A62BF0D39B8B53F282282FF2D6C76F708B38234054F23EBB6C7CA",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "05263EEBCF9ABFB5AFEF5C6175D2FE7572C00E5610033247C517A4F39F197E75",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "138A3719BB532A58A3FD270F099E8AE9F1243F9FC96E19D6E2473776B38EC67A",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "B4EF64C0272941877D6BDC70270D0AC716FED7A07E5149B21431457E3273C56E",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "4173703D3595519CBBEDAD55309924B1C872519A6288B3E9BD8EEB02A4ADB150",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "FC41763C19294AA142C35030197D36A5EE9ACB49DE8684B1A7DCD934FAA88A73",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "9C5FB3DA783AB7096BAE1B308238A3338FAF1DB55EE09C914145F2C9382F4BA4",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "CD4F1EC73010475B91EA9703AE3561FB8B578BCA0D019778BA5968C7B5741ED7",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "6FBC2025E4719922FC30914F8B54E1B876B1C61CC12056AE529D1D750270B2A1",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "3C4A9330208796CE17D6BF31BD226C78D87C4EA1AA5DBDF9D589AE802E02DA8B",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "68CFCE3AA8755D1051BC3FBAA5AA35CFA3B1FF9DFCEFE11C4AA69D9D0D8B7154",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "8065EFD7B33809BD749DE4A7FB431D44B5D9B42D411016CD8E50249C32F442DB",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "66107D6A13308EE4E03219C1A757236E14A1EBB175651330D28137374DEE1AB9",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ru\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "60AE047BA6F274D2F82F87BC9772388D910A99B9EAFFDD48B364345220D7EA4E",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "47D69DEE93AFF44820CD95BD3CA4EE5E2EA760E94E332AA085C320C476031B6F",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "0B6641BA132FACFAF347B544CE56CD9449BC7495A4CE12D89D8046891F99E65A",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "CBB39BB41E9173292E256139B8C3338B9D3E8056DC6B753C1C583A2920774E23",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "A1F83F64E14D307B6AF14EE5D36F5D5BA0C4270CC6AAB192C9DA0F042ABD4ED8",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "15CAF64F15ECDBAEBA6B3650EB472DB9569EEFD5FD40B307CB59FABFC448BA7D",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "D575FD7DD1F406B9E755D202A3D818C7BDD375D3B5A36054D1C7310756E18697",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "FD98D519AF6CD342D2814527946645318CC3A81031916A57914B35D86EAAF280",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "671E8929553822B436A87C3FCE6C8A86ED80B33E3975758D4F1E0347C58FB17F",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "8C990627822165E80A9E040404C4E602926C51D2D10948C02BD1241233A19CF5",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "C99DDC4D3D7E823FC4B552909DFD72AA1C8A5649AD39CE7AE4D2C689730592E7",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "26E192AF325C747C5AD0C39B92339A177FEB966A5CEA0DA7030A8C44AE52D3EB",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "25A571DDE368A4F3835FEA188E334BA4BAE02C49288B4CC7D65B6134B761D951",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "9D8F48384E9AFDE3BB5222AC638F2013C7E3E59D6BE32A7E622AC8299332C125",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "9B0ED5D6C0224D252DC1982DEB36215B051B86A4057C6102C2E12C016FEF54F3",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "EF5B270BA026F66338FF95AA4EB65D6C1428657109C5B970CB410215CA3BA610",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "4EBC880F9A25A89D673BAFBC7CCB8A5847A6AD76D2C7499CF8418F0EDE98523C",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\tr\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "DD7D75450700195A89D2CFBFB51670CA163D38625265DF0DC8E07F06A39EEDDB",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "5A4B488AAB8864F51BEE1D10370987F4179E21BA8C5EB29D680B924089347ACD",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "A024BC5EF0F1803E9BE8C438E3A645E66E21B2B5FE1B5B2B662F8AC09EE9EBAE",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "439ED3153B219C07C9368B26281456EEE90A70BB95A7AB54DF5C114AB3D3170D",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "651053788B3CB7ECDECB9836696B63C236CBB2F58014E5CA3F862468943DF1F4",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "887692AA8F95452D8B649FA3EB86C581733AF41893B2AFA2DBB6A107582A1F26",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "02890D82DFFDC9C60EE8A11813FA691D2914B158EB750FD60B2AABA7CD18EC67",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "EE531000C8C37635911F142D778C16FA4D5CB67A883088D20CD2484C3420F499",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "26D445F69CD98ADA0F3CCAC81504BC5CC829720026183F02525165601962DD03",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "A742FD33E4D624FCD704C2C06CA10932F807CB12E66F65BFFB4E59BCB8D5A29E",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "47CD2BDA1A65584A2586C3874116472A81C1623C3551AEDD56475913CDC3020A",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "D1AA1A1EBDFA46BD650E511A62AC7ECBB5359570F967B542A1F305572CD3C99B",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "C9721018B3332EA6C48695C56BD614A1E8466329D1F075E6137DD8E43C69E151",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "103D94ABE7F3E31431025EDEFC325B3093EEE212297FD079EC1A09C1ECE12F14",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "3E1702F202843FB5FB5C4F5048939EAFFEBF19F3A5CD8FE1AE7B56B034E65336",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "018D8C05576AA495021A1A9129815671966943D234F486ECDB57FE66B5EBC6C8",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "6D842DAF8E5551D0616328EBE11574AA328CF03F392627E24334CBE2891E3517",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hans\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "A3A84B3E45677E614FB35C1B34C321A7581588D0823610D24E4B77489E37FAA1",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\System.Windows.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "907194BE81DC61E3321C809EC2529696ADFA2AFBEB2113608849863BCB001B5E",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\System.Windows.Controls.Ribbon.resources.dll",
+      "feature": "Common",
+      "sha256": "1F3F3DC2A43F16A787C5317138CACA03476C786823040481C00FCBFB449A7DCB",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\UIAutomationProvider.resources.dll",
+      "feature": "Common",
+      "sha256": "86061B5E861CB6A4A5B93131A770E0912359C9336ACD7325D67ABE36DFF9A6AF",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\WindowsFormsIntegration.resources.dll",
+      "feature": "Common",
+      "sha256": "96E3C1FB97BB381966FE627A419615F2E8ECB85002367C67349DE0508A7A8ED9",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\UIAutomationClient.resources.dll",
+      "feature": "Common",
+      "sha256": "8C10A382CE8C955ACC87DF75D105056D0341339A55C86BC635A9D784B11B4C97",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\Microsoft.VisualBasic.Forms.resources.dll",
+      "feature": "Common",
+      "sha256": "3651D9B81DA928E1F251C26DE535B08A997D7E65D360043D623E076B7C83AE69",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\PresentationFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "4C9AC52749559A789101EA60681F82F923CE28D564CAD43A27FE015524B8C31B",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\System.Windows.Forms.Design.resources.dll",
+      "feature": "Common",
+      "sha256": "1069293FC2BD4D5F15F93BA543743795EFAA0A07E05CC05B2B73FADE4097732B",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\System.Windows.Forms.Primitives.resources.dll",
+      "feature": "Common",
+      "sha256": "2FC938D91150C75252F47A376ECE42654FAA17AAF6C9444F9D18E5F5EE35816B",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\UIAutomationClientSideProviders.resources.dll",
+      "feature": "Common",
+      "sha256": "A6015A6F8FA0AD6954FA645DDBD814EE8B4A948E66A3BC39911666B914AB67CF",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\PresentationUI.resources.dll",
+      "feature": "Common",
+      "sha256": "4F171D9610D7A3B123A015C6D1B0914921E9AFABF49420DC5E9BF9B0067E578F",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\WindowsBase.resources.dll",
+      "feature": "Common",
+      "sha256": "C53C3645227BF2D5B6788F5EABAD936A03F2805A875BF0BD7DA4564A8C852A46",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\System.Xaml.resources.dll",
+      "feature": "Common",
+      "sha256": "C684E445784A1C921632649C16AD3A338E3F8B3340785E6CCA4B6FBACFB9054D",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\ReachFramework.resources.dll",
+      "feature": "Common",
+      "sha256": "3FFCCB655D2302989C3FD6DBAA72C899BD7EFB452A4C79637343AEF612AE40BE",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\UIAutomationTypes.resources.dll",
+      "feature": "Common",
+      "sha256": "C0C5CC291E0D6E49647BEF8B313EC115885A38DA0401B4EA6E0BB7B68209BB5A",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\System.Windows.Input.Manipulations.resources.dll",
+      "feature": "Common",
+      "sha256": "EF93B8286EAEE1BB9DF7CEAF2A2A1731367D35CE0690419075F526CB9F8EC9F2",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.resources.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\zh-Hant\\PresentationCore.resources.dll",
+      "feature": "Common",
+      "sha256": "41DC7E9F3BF2FC03F09D6810BE30C897D7DD7BBEAFE81F848A9CA7F3264B61F0",
+      "version": null
+    },
+    {
+      "name": "PresentationCore.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationCore.dll",
+      "feature": "Common",
+      "sha256": "0E605CCC78D7929EB8DA4473CDCB6D7EF79DB07B3F69E780745AE1F2AA5A6E31",
+      "version": null
+    },
+    {
+      "name": "System.Drawing.Design.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Drawing.Design.dll",
+      "feature": "Common",
+      "sha256": "E28CED52AB773FFFF0C8F8E153C8F904C8C2E324DCFACD32F72D591C4B339853",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework-SystemData.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework-SystemData.dll",
+      "feature": "Common",
+      "sha256": "6A62265828889F93D563976884A26E75708C179E887B9DD1301D349D72CF5F5D",
+      "version": null
+    },
+    {
+      "name": "System.Xaml.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Xaml.dll",
+      "feature": "Common",
+      "sha256": "1C226A7F8139A5F1FD3160DE173244E54D881A7BF41227060605CA27214A1908",
+      "version": null
+    },
+    {
+      "name": ".version",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\.version",
+      "feature": "Common",
+      "sha256": "829C837B3E9BB9FA4E20D7BC365F5C36B5F078D194509ED5947E79DD5F247D57",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework-SystemXml.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework-SystemXml.dll",
+      "feature": "Common",
+      "sha256": "F7B734DB7BCE3EF278B2AEB8B4D9624ECF243C6B0DB91073FCE38DFA6F28B680",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.EventLog.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Diagnostics.EventLog.dll",
+      "feature": "Common",
+      "sha256": "73049175EB6A8C35736E4D44D49C0B9E11EE8E34A7A8E78067CF8A6803EF7DF0",
+      "version": null
+    },
+    {
+      "name": "System.Private.Windows.GdiPlus.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Private.Windows.GdiPlus.dll",
+      "feature": "Common",
+      "sha256": "DC55C31027F8CD5B034D50A7C6D64F57BBE6E182234C9C60253F99B598C6CB3B",
+      "version": null
+    },
+    {
+      "name": "ReachFramework.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\ReachFramework.dll",
+      "feature": "Common",
+      "sha256": "CF1D5720787EF5B35271DB8A2B4A22CDBE7A6F7DBA28CA69E293C8E1FE89D921",
+      "version": null
+    },
+    {
+      "name": "WindowsFormsIntegration.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\WindowsFormsIntegration.dll",
+      "feature": "Common",
+      "sha256": "E6E2F3252D98BCE32C3DC2A3410B108C14AFBE90973F05D0B32EB6C9C6074267",
+      "version": null
+    },
+    {
+      "name": "System.Configuration.ConfigurationManager.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Configuration.ConfigurationManager.dll",
+      "feature": "Common",
+      "sha256": "AE965D351F1BFEF8D57D9FE34DF6614CFCC693034B7412EAC5BFDDBF605A07BA",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.Fluent.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.Fluent.dll",
+      "feature": "Common",
+      "sha256": "6853D9242D179FC376D1427F2B802E7E15E202A0E88CDE462AC59E92DA9E93DA",
+      "version": null
+    },
+    {
+      "name": "WindowsBase.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\WindowsBase.dll",
+      "feature": "Common",
+      "sha256": "1569EAFC8370E8F6AD29087BEDA0430EC04C08A339862341E20DAEDF9632A6AE",
+      "version": null
+    },
+    {
+      "name": "UIAutomationTypes.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\UIAutomationTypes.dll",
+      "feature": "Common",
+      "sha256": "C3D11D351FF9EC736E611FA9AAC7074AF459BCE9F9AC6F139C7F82356F3BF214",
+      "version": null
+    },
+    {
+      "name": "System.Resources.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Resources.Extensions.dll",
+      "feature": "Common",
+      "sha256": "E49F22DDEFDFCB2B75CA7842A2E6A25EFF78917C76669C3984087CC8F30CF8E7",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Primitives.dll",
+      "feature": "Common",
+      "sha256": "CC6565FCD72B4E0493F00A0D81C4ADBD598F1BEA38106AD7EE2CD3248EF02B71",
+      "version": null
+    },
+    {
+      "name": "System.DirectoryServices.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.DirectoryServices.dll",
+      "feature": "Common",
+      "sha256": "EB7A29A8DEE700DCA0A26E107657A121E3B7BD0A2D9DAAF4D0DC35208B2578FA",
+      "version": null
+    },
+    {
+      "name": "Microsoft.WindowsDesktop.App.deps.json",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Microsoft.WindowsDesktop.App.deps.json",
+      "feature": "Common",
+      "sha256": "EC5D97946414D78FA0BCCE0355C7DB270827A10680E206CA20AC4414059204BE",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.AeroLite.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.AeroLite.dll",
+      "feature": "Common",
+      "sha256": "F3B354199847C36AFA159FC1E8B17691AEE795DAF50CF5A354A66AC3248A4BBD",
+      "version": null
+    },
+    {
+      "name": "System.IO.Packaging.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.IO.Packaging.dll",
+      "feature": "Common",
+      "sha256": "9668CF642FF3E60ED9D3CDD3021017A68A8F6A4A4E405F74D4BECB814C994396",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Forms.dll",
+      "feature": "Common",
+      "sha256": "5C43A5B5B9E4C3C3055A86487CDCB545AC6CA26940ED0BC21940C5615ED1726A",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.Royale.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.Royale.dll",
+      "feature": "Common",
+      "sha256": "0400C95958B6956C38264F39FCF6D8829641C1328B478392C62FE899AB447995",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Pkcs.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Security.Cryptography.Pkcs.dll",
+      "feature": "Common",
+      "sha256": "2FBFE5CB2DD4E5CC4F533AA135FA9F9720E4E9CC1D7B553D5DDB56247BA555F7",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework-SystemCore.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework-SystemCore.dll",
+      "feature": "Common",
+      "sha256": "A1B669F27F4005D694704E684F5F52C02FE4909A72E1302279D27D852A5C37FE",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Controls.Ribbon.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Controls.Ribbon.dll",
+      "feature": "Common",
+      "sha256": "985FE06A61B1736170D66F8AC1FEA06733BD621EC9631194268EAD660A23A611",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.Editors.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Forms.Design.Editors.dll",
+      "feature": "Common",
+      "sha256": "B6CC35357D1158FF812BB5BEC2A7FC401C7099A0619180EBCED180E80265A3C9",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework-SystemDrawing.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework-SystemDrawing.dll",
+      "feature": "Common",
+      "sha256": "2E73BFEB54B1A0F2E1D67C4E33262E693E80999CE8D6E0E395576EB2E6A89A3C",
+      "version": null
+    },
+    {
+      "name": "PresentationUI.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationUI.dll",
+      "feature": "Common",
+      "sha256": "58396A2AB59E86FC7E44242C901137C7F333E2606764E7292B1043AB86094D71",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.ProtectedData.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Security.Cryptography.ProtectedData.dll",
+      "feature": "Common",
+      "sha256": "E8B3B537062FC54282D3CE1379100BDE27921A15AD1C53A7F7C92B04AE3ABADB",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Input.Manipulations.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Input.Manipulations.dll",
+      "feature": "Common",
+      "sha256": "FB003D6C913EF9BE24854E54EDED6A0FCF463A344241CA60FBCD5EAFF812CBE7",
+      "version": null
+    },
+    {
+      "name": "vcruntime140_cor3.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\vcruntime140_cor3.dll",
+      "feature": "Common",
+      "sha256": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Microsoft.VisualBasic.dll",
+      "feature": "Common",
+      "sha256": "59CAD18B9800B5BAC3DD45527208962EAE547FAAE13F94EB8CB2C5728C73B052",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.PerformanceCounter.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Diagnostics.PerformanceCounter.dll",
+      "feature": "Common",
+      "sha256": "8DFCA84655F9439FE8CA025C93F1A88D85C6521FD3F8CBD8E45AAD61F07FAEF9",
+      "version": null
+    },
+    {
+      "name": "System.Design.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Design.dll",
+      "feature": "Common",
+      "sha256": "A1CBFE621966BE64E1D2B8683607C4466E43DC582330A24582B223D964FDAA10",
+      "version": null
+    },
+    {
+      "name": "System.Private.Windows.Core.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Private.Windows.Core.dll",
+      "feature": "Common",
+      "sha256": "927C704B7DEF9EA848A09168E29C1DC837E36BAD1D14D456484198C8A3780D75",
+      "version": null
+    },
+    {
+      "name": "DirectWriteForwarder.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\DirectWriteForwarder.dll",
+      "feature": "Common",
+      "sha256": "AEC60CD1A89ECE8F998DD7029BA9E4FD51211A20DB1A6F940B16E5AED39CECD7",
+      "version": null
+    },
+    {
+      "name": "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Microsoft.WindowsDesktop.App.runtimeconfig.json",
+      "feature": "Common",
+      "sha256": "C255E3DA0A36C054C00EEAE95B16BA4ECECAC009AFC93DE23BCAD2CA4B4DAF89",
+      "version": null
+    },
+    {
+      "name": "System.Security.Permissions.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Security.Permissions.dll",
+      "feature": "Common",
+      "sha256": "B0CBAC442109C52977AF136C0B9C795484EBC0FEA4F6F65DD3507A937014046D",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.Classic.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.Classic.dll",
+      "feature": "Common",
+      "sha256": "405D25DF57E92D3ADBEA942E523D1CDCA9F63999B298BFBB41438C7C7595D5B2",
+      "version": null
+    },
+    {
+      "name": "D3DCompiler_47_cor3.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\D3DCompiler_47_cor3.dll",
+      "feature": "Common",
+      "sha256": "A05F99734F7C4822FEFC12B367AF21FD0976ED6608752FB1E1E80B6ECE7ECBBB",
+      "version": null
+    },
+    {
+      "name": "PenImc_cor3.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PenImc_cor3.dll",
+      "feature": "Common",
+      "sha256": "007CB9A6781801C5ED071127314D12B40F8778356B1BCE4316309A1BE8C42C51",
+      "version": null
+    },
+    {
+      "name": "wpfgfx_cor3.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\wpfgfx_cor3.dll",
+      "feature": "Common",
+      "sha256": "AD1C9DBBC2FCC2B274145727E8F04D5ADF49A0C9AE4D1A3C33EC969FCD5B4BF1",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Presentation.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Presentation.dll",
+      "feature": "Common",
+      "sha256": "4A88BAEF45C27B78780513DC17BCDA8B163D4C42C17364E8178259474CD6E29E",
+      "version": null
+    },
+    {
+      "name": "System.Printing.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Printing.dll",
+      "feature": "Common",
+      "sha256": "BAEC1C6144C22E1CAF67143530EE637AA85A87E6922A6D868E61393F211A679F",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework-SystemXmlLinq.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework-SystemXmlLinq.dll",
+      "feature": "Common",
+      "sha256": "E5DB41B09E9D66F20C43A568DC6CCB555D70462C428A00036B890676B33A329D",
+      "version": null
+    },
+    {
+      "name": "Microsoft.Win32.Registry.AccessControl.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Microsoft.Win32.Registry.AccessControl.dll",
+      "feature": "Common",
+      "sha256": "3A5ED573CF9FCE9FC159F72BC14A06EA3D66EFA7A13EB4ED15D148F9B5E7AA8B",
+      "version": null
+    },
+    {
+      "name": "System.Drawing.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Drawing.dll",
+      "feature": "Common",
+      "sha256": "FB7EDBAF7EABE7D188ED5A688E9C02380F847075335429F800E1E8CFE83BFE56",
+      "version": null
+    },
+    {
+      "name": "System.Diagnostics.EventLog.Messages.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Diagnostics.EventLog.Messages.dll",
+      "feature": "Common",
+      "sha256": "8CAF8D059ED75D232CDCC63C4D95164029B5DCF5F27CCA7ABAD81F534DB1648F",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClientSideProviders.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\UIAutomationClientSideProviders.dll",
+      "feature": "Common",
+      "sha256": "BA06A1700EBFF1F19F8ED89BD7B59AEF4A492F3323377F4F9DA8FF43FFC86038",
+      "version": null
+    },
+    {
+      "name": "System.CodeDom.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.CodeDom.dll",
+      "feature": "Common",
+      "sha256": "8CC7767C0CB2AC9F558D006844F7077CDEE1F683F84BEDD75B2A4C8334729EB5",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Extensions.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Extensions.dll",
+      "feature": "Common",
+      "sha256": "499A724073B153254A9E371F94577588FC6A8C7A12622BFF2A5AF0F355A99505",
+      "version": null
+    },
+    {
+      "name": "PresentationNative_cor3.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationNative_cor3.dll",
+      "feature": "Common",
+      "sha256": "091609705A031D5832F21548291C2670F06EADD781D465D3E1A5FAD3772ADC91",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.Aero2.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.Aero2.dll",
+      "feature": "Common",
+      "sha256": "77BD49AE59A3AF3B3DD67927A44C8CC180C42F65DE03EF4B7A4CDF7E1239C73D",
+      "version": null
+    },
+    {
+      "name": "Microsoft.Win32.SystemEvents.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Microsoft.Win32.SystemEvents.dll",
+      "feature": "Common",
+      "sha256": "E1B423C4EAEECC431FC84E7E6D9D475AD09D3673BF4D0B998A57CEA94DB90402",
+      "version": null
+    },
+    {
+      "name": "Microsoft.VisualBasic.Forms.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Microsoft.VisualBasic.Forms.dll",
+      "feature": "Common",
+      "sha256": "BBDE0AD7826182A0035F9425F4E554CC65CE05813EC21EE8B7ED1408036DD7F0",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Primitives.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Forms.Primitives.dll",
+      "feature": "Common",
+      "sha256": "B0A2882DA1816F0314082064B2CF5972C0D00BA8B6118E44C8E15827A9136D59",
+      "version": null
+    },
+    {
+      "name": "UIAutomationClient.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\UIAutomationClient.dll",
+      "feature": "Common",
+      "sha256": "83346BA7DC04D78F3301054EF4FDC5B22474A0984C8262D48150ADC0CB80CDF3",
+      "version": null
+    },
+    {
+      "name": "UIAutomationProvider.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\UIAutomationProvider.dll",
+      "feature": "Common",
+      "sha256": "F99DE1CC9A0F1A3968E3F2BE115B0E1A393C01BE3318F1413E14928EBB6B79AE",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.Luna.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.Luna.dll",
+      "feature": "Common",
+      "sha256": "ACECED0ACD889A3ACB5D3C20D2D4361EDF57E05B8EEA593644FC4392CAE66A86",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.dll",
+      "feature": "Common",
+      "sha256": "C6950A0D6ADDFB7A365C11FE0AA82A4677043A263102F1779AA9BE8FD3624019",
+      "version": null
+    },
+    {
+      "name": "System.Windows.Forms.Design.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Windows.Forms.Design.dll",
+      "feature": "Common",
+      "sha256": "A4BB29D34A53D26476B8964A710831DBA663455FC867429333CE1A0A54ADEC5E",
+      "version": null
+    },
+    {
+      "name": "System.Formats.Nrbf.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Formats.Nrbf.dll",
+      "feature": "Common",
+      "sha256": "ABE4CB942AB571142248A7D55C9E081B8387402ABBC9A74A2F381948205325A1",
+      "version": null
+    },
+    {
+      "name": "System.Drawing.Common.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Drawing.Common.dll",
+      "feature": "Common",
+      "sha256": "34BCF5B207E6DE21DAE14B7062DFFDB0AFCF820302352F2838438AAD3231D927",
+      "version": null
+    },
+    {
+      "name": "PresentationFramework.Aero.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\PresentationFramework.Aero.dll",
+      "feature": "Common",
+      "sha256": "CE419389F68E5D353C5E1E7E7165F699ADAB0A6A24F65FDD62F643984E1A8F9F",
+      "version": null
+    },
+    {
+      "name": "Accessibility.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\Accessibility.dll",
+      "feature": "Common",
+      "sha256": "582684C68564516AD2ECDFE14534B2FF80FCE67BBA55C554F1B65BE69E4E9360",
+      "version": null
+    },
+    {
+      "name": "System.Security.Cryptography.Xml.dll",
+      "path": "Runtime\\shared\\Microsoft.WindowsDesktop.App\\10.0.13\\System.Security.Cryptography.Xml.dll",
+      "feature": "Common",
+      "sha256": "07F0BAA662FD7E2E55A68F8BD21C1C2EECB3B52DACE1C4F6E863F0222043C1D8",
+      "version": null
+    },
+    {
+      "name": "LICENSE.txt",
+      "path": "Runtime\\LICENSE.txt",
+      "feature": "Common",
+      "sha256": "7F6839A61CE892B79C6549E2DC5A81FDBD240A0B260F8881216B45B7FDA8B45D",
+      "version": null
+    },
+    {
+      "name": "ThirdPartyNotices.txt",
+      "path": "Runtime\\ThirdPartyNotices.txt",
+      "feature": "Common",
+      "sha256": "DEB4427A295E1ED474B0D81C5A0D972C1B550B9A715CDA939CDFA9236B1B418F",
+      "version": null
+    },
+    {
+      "name": "server-lifecycle.py",
+      "path": "ServerAdmin\\server-lifecycle.py",
+      "feature": "Client",
+      "sha256": "F7E3AF472467DD92C38E4727447D54305AFAEBBF6152DFE63FBDB5C0CF4573DD",
+      "version": null
+    },
+    {
+      "name": "admin_proof.py",
+      "path": "ServerAdmin\\admin_proof.py",
+      "feature": "Client",
+      "sha256": "771438051BAE3901C37822DC8BBC63C95042E0E01A8CE4017C1ECD63E06327EC",
+      "version": null
+    },
+    {
+      "name": "admin_vpn_ops.py",
+      "path": "ServerAdmin\\admin_vpn_ops.py",
+      "feature": "Client",
+      "sha256": "B1FF682BA78E10FC9B60BC001EF71EC390BE571A08A5F8AFEC57EBA421E1F639",
+      "version": null
+    },
+    {
+      "name": "install.sh",
+      "path": "ServerAdmin\\install.sh",
+      "feature": "Client",
+      "sha256": "BEDC74D2A55E0694123259248C6EDEC09DD2423C098348BCE4A47638811707FE",
+      "version": null
+    },
+    {
+      "name": "admin_grants.py",
+      "path": "ServerAdmin\\admin_grants.py",
+      "feature": "Client",
+      "sha256": "B8A9131D3209FCC1259691DF885D1E28B310E7C46A5B792507B707760712C7B2",
+      "version": null
+    },
+    {
+      "name": "ADMIN_GRANT_PROTOCOL.md",
+      "path": "ServerAdmin\\ADMIN_GRANT_PROTOCOL.md",
+      "feature": "Client",
+      "sha256": "50D1E6CD4CE2A5493EE65D1F1E721D22394F9E29098E01F3D26C8DE48485A1DC",
+      "version": null
+    },
+    {
+      "name": "Noise-C-LICENSE.txt",
+      "path": "ServerAdmin\\Noise-C-LICENSE.txt",
+      "feature": "Client",
+      "sha256": "F2C0CC36AA63C383FD1669B63EFF210EE8CABB304DD818A9F442D93906EFF587",
+      "version": null
+    },
+    {
+      "name": "admin_rpc.py",
+      "path": "ServerAdmin\\admin_rpc.py",
+      "feature": "Client",
+      "sha256": "76FE3A68373E090F16DC8051F1E429E6FD6D3ADCB116E4CB78AAB8888A8B73D9",
+      "version": null
+    },
+    {
+      "name": "install-v2.sh",
+      "path": "ServerAdmin\\install-v2.sh",
+      "feature": "Client",
+      "sha256": "3900732F51A71E70B606DFB68B5919C72BBA124135997021B58D5536616B09A5",
+      "version": null
+    },
+    {
+      "name": "ServerVersion.inc",
+      "path": "ServerAdmin\\ServerVersion.inc",
+      "feature": "Client",
+      "sha256": "5F7B65162F1B6FCB5ACA90C0A5494C6319F6858777C4111921CBF96AEDEE57BC",
+      "version": null
+    },
+    {
+      "name": "control-ports.py",
+      "path": "ServerAdmin\\control-ports.py",
+      "feature": "Client",
+      "sha256": "232B81D5431776A3B9AA8DDA3DDEC15E8A571DDA22AAA373651D04E39EDF817C",
+      "version": null
+    },
+    {
+      "name": "admin_host_ops.py",
+      "path": "ServerAdmin\\admin_host_ops.py",
+      "feature": "Client",
+      "sha256": "1336E0E8EE4E8CF04A3051594A0D97DEB8AE8FCC11B372D5F82B3D87DB4E4F2A",
+      "version": null
+    },
+    {
+      "name": "install-admin.sh",
+      "path": "ServerAdmin\\install-admin.sh",
+      "feature": "Client",
+      "sha256": "C83357C73A0D8AE513BA534689C0F1CE9955E341CB33C6E2D1EF72D325E19ED0",
+      "version": null
+    },
+    {
+      "name": "libsodium-LICENSE.txt",
+      "path": "ServerAdmin\\libsodium-LICENSE.txt",
+      "feature": "Client",
+      "sha256": "508A76D186356C0DD807A670EF510964F8724557024796A2C426C6C0E19AB683",
+      "version": null
+    },
+    {
+      "name": "OpenSSL-LICENSE.txt",
+      "path": "ServerAdmin\\OpenSSL-LICENSE.txt",
+      "feature": "Client",
+      "sha256": "7D5450CB2D142651B8AFA315B5F238EFC805DAD827D91BA367D8516BC9D49E7A",
+      "version": null
+    },
+    {
+      "name": "prepare-dependencies.sh",
+      "path": "ServerAdmin\\prepare-dependencies.sh",
+      "feature": "Client",
+      "sha256": "4E1C8573461DFFE7789EFBF82ECF82667EB69184C44A52678F39D12F8EE9ECE5",
+      "version": null
+    },
+    {
+      "name": "miga_server",
+      "path": "ServerAdmin\\miga_server",
+      "feature": "Client",
+      "sha256": "E426935CFA9BB352BDF65619D9FCE85028956CC144586A40C780F7DAACB99CAF",
+      "version": null
+    },
+    {
+      "name": "SHA256SUMS",
+      "path": "ServerAdmin\\SHA256SUMS",
+      "feature": "Client",
+      "sha256": "DB5629543A512466AE09916ADFAE3BB988D59517CE407A5FA8C9CC02F9F5172B",
+      "version": null
+    },
+    {
+      "name": "admin_https.py",
+      "path": "ServerAdmin\\admin_https.py",
+      "feature": "Client",
+      "sha256": "A3301B0C47D84EF06B7F8C60A3E3007D26102FABAC0BDE3DF042E9C5BA7F3699",
+      "version": null
+    },
+    {
+      "name": "LICENSE.txt",
+      "path": "ServerAdmin\\LICENSE.txt",
+      "feature": "Client",
+      "sha256": "002C2696D92B5C8CF956C11072BAA58EAF9F6ADE995C031EA635C6A1EE342AD1",
+      "version": null
+    },
+    {
+      "name": "update-v2.py",
+      "path": "ServerAdmin\\update-v2.py",
+      "feature": "Client",
+      "sha256": "F3393A111BA17BBE6248095FCF5999C5AD046EAA1E4D41CEDCA90A187BCD4BC8",
+      "version": null
+    },
+    {
+      "name": "OpenSSL-LICENSE.txt",
+      "path": "OpenSSL-LICENSE.txt",
+      "feature": "Common",
+      "sha256": "ED72CE2B51EE58F117E5A021E2E04AF158857F40269FBC03491F0B2A99DBCC96",
+      "version": null
+    },
+    {
+      "name": "Noise-C-LICENSE.txt",
+      "path": "Noise-C-LICENSE.txt",
+      "feature": "Common",
+      "sha256": "712219E049CC901AA00140DF9845BAF0FA14B2F66F488701B3A4E6CEDC903032",
+      "version": null
+    },
+    {
+      "name": "vccorlib140.dll",
+      "path": "vccorlib140.dll",
+      "feature": "Common",
+      "sha256": "09F93D5FF96AE09767F3E1AF3CDD43A5A58F2598654FC63089429BB6F9F4737F",
+      "version": null
+    },
+    {
+      "name": "msvcp140_codecvt_ids.dll",
+      "path": "msvcp140_codecvt_ids.dll",
+      "feature": "Common",
+      "sha256": "8A65C7596EF2E6938731F5A1058E7E40145B6D97967CC649231A076B9A608D78",
+      "version": null
+    },
+    {
+      "name": "libsodium-LICENSE.txt",
+      "path": "libsodium-LICENSE.txt",
+      "feature": "Common",
+      "sha256": "93E7CAC854D71CDAFC9D9E4E9F8FD28D87AE541B3DDA224D7C8FE23D37875704",
+      "version": null
+    },
+    {
+      "name": "msvcp140_atomic_wait.dll",
+      "path": "msvcp140_atomic_wait.dll",
+      "feature": "Common",
+      "sha256": "3D0CBFAA1BF3EECF5A3F4491D2960EE803CB994F30292C6ADC4A07C498F60E2B",
+      "version": null
+    },
+    {
+      "name": "concrt140.dll",
+      "path": "concrt140.dll",
+      "feature": "Common",
+      "sha256": "54716F0738AF891F283D213B5C8D11B25896BB8EE3097D301EAE718560CF974E",
+      "version": null
+    },
+    {
+      "name": "msvcp140.dll",
+      "path": "msvcp140.dll",
+      "feature": "Common",
+      "sha256": "7C26614E1D733892C2DEAC7E245CE115504B1D80592DD0A01B08E3E5A55F89CA",
+      "version": null
+    },
+    {
+      "name": "vcruntime140.dll",
+      "path": "vcruntime140.dll",
+      "feature": "Common",
+      "sha256": "D1F4225DF2CD877DBF130D5668A021DCE3F94118455FF5EC952061C30AFC9CE7",
+      "version": null
+    },
+    {
+      "name": "ZXing-LICENSE.txt",
+      "path": "ZXing-LICENSE.txt",
+      "feature": "Common",
+      "sha256": "B71643A073B4746F984B68193431F5D4C5FD78494CD9912415CC947F02B3B15A",
+      "version": null
+    },
+    {
+      "name": "LICENSE.txt",
+      "path": "LICENSE.txt",
+      "feature": "Common",
+      "sha256": "19200A6A9407E592065A5A504C0EEFE58ADF102C9AC5AA2151BD6F257FAA7A9C",
+      "version": null
+    },
+    {
+      "name": "msvcp140_2.dll",
+      "path": "msvcp140_2.dll",
+      "feature": "Common",
+      "sha256": "D50D7883F20D1DC6191768D3746F52DD9CAC89C346FFAED5BE1F110C2F34A838",
+      "version": null
+    },
+    {
+      "name": "msvcp140_1.dll",
+      "path": "msvcp140_1.dll",
+      "feature": "Common",
+      "sha256": "206C931BF90FDAD8816DE3B5E2EF80B2BCAA9406C89ECC05FE6FDDFFE251E982",
+      "version": null
+    },
+    {
+      "name": "vcruntime140_threads.dll",
+      "path": "vcruntime140_threads.dll",
+      "feature": "Common",
+      "sha256": "40F39E8CEE5F5A531B4010E18B807E8FE265B908DC58F959ECB7EBC6EA6CB11A",
+      "version": null
+    },
+    {
+      "name": "WinDivert-LICENSE.txt",
+      "path": "WinDivert-LICENSE.txt",
+      "feature": "Common",
+      "sha256": "14A0CB5214D536E4FDAE6AA3F5696F981EEDA106CD026E9794BBA489EE79D628",
+      "version": null
+    },
+    {
+      "name": "vcruntime140_1.dll",
+      "path": "vcruntime140_1.dll",
+      "feature": "Common",
+      "sha256": "A7146C08F89FE5B04541AB507CDB59FF7B44534D4BA3C668A426C6450A03434E",
+      "version": null
+    },
+    {
+      "name": "MIGA.exe",
+      "path": "MIGA.exe",
+      "feature": "Client",
+      "sha256": "D34BD34E0B6DBBD9A029B3618B9DC9055EFD10B8D838C0A9184108958D35B55B",
+      "version": "1.3.5.0"
+    },
+    {
+      "name": "miga_client.exe",
+      "path": "miga_client.exe",
+      "feature": "Client",
+      "sha256": "C8D0475E714D255D4D3A199035999BF84C9B8D8DBC5C0B90ED40C052B0E4D426",
+      "version": "1.3.0.0"
+    },
+    {
+      "name": "miga_diagnostics.exe",
+      "path": "miga_diagnostics.exe",
+      "feature": "Client",
+      "sha256": "F95ADAF815BEF3DABBB97F0B08BD8FF2A1A031312730B3BAEE130D2A4AAD554A",
+      "version": "1.3.0.0"
+    },
+    {
+      "name": "prepare-dependencies.sh",
+      "path": "prepare-dependencies.sh",
+      "feature": "Client",
+      "sha256": "4E1C8573461DFFE7789EFBF82ECF82667EB69184C44A52678F39D12F8EE9ECE5",
+      "version": null
+    },
+    {
+      "name": "install.sh",
+      "path": "install.sh",
+      "feature": "Client",
+      "sha256": "BEDC74D2A55E0694123259248C6EDEC09DD2423C098348BCE4A47638811707FE",
+      "version": null
+    },
+    {
+      "name": "update-v2.py",
+      "path": "update-v2.py",
+      "feature": "Client",
+      "sha256": "F3393A111BA17BBE6248095FCF5999C5AD046EAA1E4D41CEDCA90A187BCD4BC8",
+      "version": null
+    },
+    {
+      "name": "WinDivert64.sys",
+      "path": "WinDivert64.sys",
+      "feature": "Client",
+      "sha256": "8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2",
+      "version": null
+    },
+    {
+      "name": "WinDivert.dll",
+      "path": "WinDivert.dll",
+      "feature": "Client",
+      "sha256": "C1E060EE19444A259B2162F8AF0F3FE8C4428A1C6F694DCE20DE194AC8D7D9A2",
+      "version": null
+    },
+    {
+      "name": "miga_server",
+      "path": "miga_server",
+      "feature": "Client",
+      "sha256": "E426935CFA9BB352BDF65619D9FCE85028956CC144586A40C780F7DAACB99CAF",
+      "version": null
+    },
+    {
+      "name": "ServerVersion.inc",
+      "path": "ServerVersion.inc",
+      "feature": "Client",
+      "sha256": "5F7B65162F1B6FCB5ACA90C0A5494C6319F6858777C4111921CBF96AEDEE57BC",
+      "version": null
+    },
+    {
+      "name": "install-v2.sh",
+      "path": "install-v2.sh",
+      "feature": "Client",
+      "sha256": "3900732F51A71E70B606DFB68B5919C72BBA124135997021B58D5536616B09A5",
+      "version": null
+    }
+  ],
+  "shortcut_count": 1,
+  "miga_file_association": true,
+  "unified_gui_contains_client_and_ssh": true,
+  "upgrade_reuses_service_directory": true,
+  "common_runtime_file_count": 479,
+  "unique_installed_paths": true,
+  "common_runtime_required_for_all_feature_selections": true,
+  "application_bundles_use_private_runtime_only": true,
+  "same_version_upgrade_inclusive": true,
+  "upgrade_service_transaction_sequence_verified": true,
+  "service_state_helper_sha256": "F339F3A3888A4C44156E4C35CFB7A25CC0D238232240F2C918E377223AF77278",
+  "remove_existing_products_sequence": 6501,
+  "client_service_component_guid": "{E4C5364D-39C7-591B-8569-B3624AA4F584}",
+  "installation_executed": false
+}
