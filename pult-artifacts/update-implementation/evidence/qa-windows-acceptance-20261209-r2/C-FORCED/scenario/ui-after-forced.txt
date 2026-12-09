@@ -1,0 +1,50 @@
+﻿type=ControlType.Pane name= auto=TaskbarFrame enabled=True
+type=ControlType.Button name=Widgets 23°F Cloudy auto=WidgetsButton enabled=True
+type=ControlType.Group name=23°F Cloudy auto= enabled=True
+type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
+type=ControlType.Text name=23°F auto= enabled=True
+type=ControlType.Text name=Cloudy auto= enabled=True
+type=ControlType.Group name=23°F Cloudy auto= enabled=True
+type=ControlType.Image name= auto=BadgeAnchorLargeTicker enabled=True
+type=ControlType.Text name=23°F auto= enabled=True
+type=ControlType.Text name=Cloudy auto= enabled=True
+type=ControlType.Button name=Start auto=StartButton enabled=True
+type=ControlType.Button name=Search auto=SearchButton enabled=True
+type=ControlType.Text name=Search auto=SearchBoxTextBlock enabled=True
+type=ControlType.Button name=Search - Temple of Apollo, Antalya, Türkiye auto=SearchGleamButton enabled=True
+type=ControlType.Image name= auto=DynamicSearchBoxGleamImage enabled=True
+type=ControlType.Button name=Task View auto=TaskViewButton enabled=True
+type=ControlType.Button name=File Explorer pinned auto=Appid: Microsoft.Windows.Explorer enabled=True
+type=ControlType.Button name=Microsoft Edge pinned auto=Appid: MSEdge enabled=True
+type=ControlType.Button name=Microsoft Store pinned auto=Appid: Microsoft.WindowsStore_8wekyb3d8bbwe!App enabled=True
+type=ControlType.Button name=Windows PowerShell - 1 running window auto=Appid: {1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe enabled=True
+type=ControlType.Button name=Windows® installer - 1 running window auto=Appid: Microsoft.Windows.WindowsInstaller enabled=True
+type=ControlType.Button name=Show Hidden Icons auto=SystemTrayIcon enabled=True
+type=ControlType.Button name= OneDrive - Personal
+Not signed in auto=NotifyItemIcon enabled=True
+type=ControlType.Button name=Network Network
+Internet access
+
+Unidentified network
+No internet access auto=SystemTrayIcon enabled=True
+type=ControlType.Button name=Volume No audio device is installed auto=SystemTrayIcon enabled=True
+type=ControlType.Button name=Clock 3:42 AM
+‎12/‎9/‎2026 auto=SystemTrayIcon enabled=True
+type=ControlType.Button name=Show Desktop auto=SystemTrayIcon enabled=True
+type=ControlType.Pane name= auto=40965 enabled=True
+type=ControlType.Pane name=Running applications auto= enabled=True
+type=ControlType.Window name=M.I.G.A. auto= enabled=False
+type=ControlType.Window name=M.I.G.A. auto= enabled=True
+type=ControlType.Pane name= auto=32515 enabled=True
+type=ControlType.Pane name=Повтор auto=3001 enabled=True
+type=ControlType.Pane name=Отмена auto=3002 enabled=True
+type=ControlType.Pane name=Ошибка записи в файл: C:\Program Files\M.I.G.A\LICENSE.txt. . Убедитесь в том, что у вас есть доступ к этой папке. auto=3000 enabled=True
+type=ControlType.Pane name= auto=12 enabled=False
+type=ControlType.Pane name=Подождите, пока Windows настраивает "M.I.G.A." auto=8 enabled=False
+type=ControlType.Pane name=Отмена auto=2 enabled=False
+type=ControlType.Pane name= auto=10 enabled=False
+type=ControlType.Pane name=Оставшееся время: 34 сек auto=11 enabled=False
+type=ControlType.Window name=Administrator: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe auto=Console Window enabled=True
+type=ControlType.Document name=Text Area auto=Text Area enabled=True
+type=ControlType.Pane name=Program Manager auto= enabled=True
+type=ControlType.Pane name=FolderView auto=1 enabled=True

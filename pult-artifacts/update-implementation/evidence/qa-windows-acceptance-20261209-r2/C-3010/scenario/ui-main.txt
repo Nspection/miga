@@ -1,0 +1,31 @@
+﻿type=ControlType.Text name=M auto= enabled=True
+type=ControlType.Text name=M I G A auto= enabled=True
+type=ControlType.Button name= auto=GearButton enabled=True
+type=ControlType.Text name= auto= enabled=True
+type=ControlType.Text name=Настройки auto= enabled=True
+type=ControlType.Button name=Свернуть auto= enabled=True
+type=ControlType.Text name=─ auto= enabled=True
+type=ControlType.Button name=Размер окна auto= enabled=True
+type=ControlType.Text name=□ auto= enabled=True
+type=ControlType.Button name=Закрыть auto= enabled=True
+type=ControlType.Text name=× auto= enabled=True
+type=ControlType.RadioButton name= auto=NavTunnel enabled=True
+type=ControlType.Text name=⏻ auto= enabled=True
+type=ControlType.Text name=Туннель auto= enabled=True
+type=ControlType.RadioButton name= auto=NavServers enabled=True
+type=ControlType.Text name=▤ auto= enabled=True
+type=ControlType.Text name=Серверы auto= enabled=True
+type=ControlType.RadioButton name= auto=NavShare enabled=True
+type=ControlType.Text name=↗ auto= enabled=True
+type=ControlType.Text name=Обмен auto= enabled=True
+type=ControlType.RadioButton name= auto=NavRoutes enabled=True
+type=ControlType.Text name=⑂ auto= enabled=True
+type=ControlType.Text name=Маршрутизация auto= enabled=True
+type=ControlType.Text name=Туннель auto= enabled=True
+type=ControlType.Button name=Отключиться auto= enabled=True
+type=ControlType.Text name=Отключиться auto= enabled=True
+type=ControlType.Text name=Сервер не подтвердил сессию auto= enabled=True
+type=ControlType.ComboBox name=Основной сервер auto=HomeProfileBox enabled=False
+type=ControlType.Button name=Раздельное туннелирование auto=HomeSplitSwitch enabled=True
+type=ControlType.Text name=Раздельное туннелирование auto= enabled=True
+type=ControlType.List name= auto=NotificationList enabled=True
