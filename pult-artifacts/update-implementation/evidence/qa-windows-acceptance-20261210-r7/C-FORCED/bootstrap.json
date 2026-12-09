@@ -1,0 +1,9 @@
+﻿{
+    "run_id":  "forced-r3-20261209-1546",
+    "task":  "MigaAccept-forced-r3-20261209-1546",
+    "create_exit":  0,
+    "query_exit":  0,
+    "share":  true,
+    "user":  "PULT-QA-WINDOWS\\pultqa",
+    "session":  0
+}
