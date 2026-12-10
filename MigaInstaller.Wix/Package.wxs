@@ -17,14 +17,6 @@
     <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
     <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
     <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
-    <!-- 3010 + REBOOT=Suppress loses the OS pending-rename record on some MSI
-         versions. Recreate it explicitly after InstallFiles, but only when the
-         manifest-declared service image still sits in a TBM*.tmp file. -->
-    <CustomAction Id="SetWritePendingFileRenameData" Property="WritePendingFileRename"
-                  Value="INSTALLFOLDER=[INSTALLFOLDER];MIGA_SERVICE_SHA256=[MIGA_SERVICE_SHA256]"
-                  Execute="immediate" />
-    <CustomAction Id="WritePendingFileRename" BinaryRef="MigaUpdateCA" DllEntry="WritePendingFileRename"
-                  Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="RestoreOldMigaService" BinaryRef="MigaServiceState" DllEntry="RestoreServiceState"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopReplacementMigaService" BinaryRef="MigaServiceState" DllEntry="StopReplacementService"
@@ -44,10 +36,6 @@
       <Custom Action="CaptureMigaServiceState" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <!-- Bring the new GUI back in the user session after the transaction. -->
       <Custom Action="UpdateRelaunch" After="InstallFinalize" Condition="MIGA_RELAUNCH = 1" />
-      <!-- InstallFiles leaves a TBM*.tmp for the in-use service. Register the
-           delete+rename explicitly so 3010 remains real even with REBOOT=Suppress. -->
-      <Custom Action="SetWritePendingFileRenameData" After="InstallFiles" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND MIGA_SERVICE_SHA256" />
-      <Custom Action="WritePendingFileRename" After="SetWritePendingFileRenameData" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND MIGA_SERVICE_SHA256" />
       <!-- On rollback, this runs last, after MSI has put the old service and its files back. -->
       <Custom Action="RestoreOldMigaService" After="InstallInitialize" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
       <!-- Flush the replacement files while the shared service is stopped. Old MSI removal

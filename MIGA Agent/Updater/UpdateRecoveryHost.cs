@@ -515,6 +515,76 @@ function Save-Marker {
     Write-Log 'recovery: marker write failed'
   }
 }
+function Get-FileSha256([string]$path) {
+  try {
+    $stream = [IO.File]::OpenRead($path)
+    try {
+      $sha = [Security.Cryptography.SHA256]::Create()
+      try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+      finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+  } catch { return $null }
+}
+function Write-PendingServiceRename([string]$installRoot, [string]$serviceHash) {
+  $result = [ordered]@{ written = $false; source = $null; error = $null }
+  try {
+    if (-not $installRoot -or -not $serviceHash) { $result.error = 'missing-input'; return [pscustomobject]$result }
+    $expected = $serviceHash.ToLowerInvariant()
+    $target = Join-Path $installRoot 'miga_client.exe'
+    if (-not (Test-Path -LiteralPath $target)) { $result.error = 'target-missing'; return [pscustomobject]$result }
+    if ((Get-FileSha256 $target) -eq $expected) { $result.error = 'already-target'; return [pscustomobject]$result }
+    $candidates = @()
+    $installLog = Join-Path $env:ProgramData ('MIGA\updates\install-' + [string]$marker.to + '.log')
+    if (Test-Path -LiteralPath $installLog) {
+      $line = Select-String -LiteralPath $installLog -Pattern '1902' -ErrorAction SilentlyContinue | Select-Object -Last 1
+      if ($line) {
+        $match = [regex]::Match($line.Line, '(TBM[0-9A-Fa-f]+\.tmp)')
+        if ($match.Success) {
+          $logged = Join-Path $installRoot $match.Groups[1].Value
+          if (Test-Path -LiteralPath $logged) { $candidates += Get-Item -LiteralPath $logged }
+        }
+      }
+    }
+    if ($candidates.Count -eq 0) {
+      $candidates = @(Get-ChildItem -LiteralPath $installRoot -Filter 'TBM*.tmp' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending)
+    }
+    $source = $null
+    foreach ($candidate in $candidates) {
+      if ((Get-FileSha256 $candidate.FullName) -eq $expected) { $source = $candidate.FullName; break }
+    }
+    if (-not $source) { $result.error = 'tbm-hash-not-found'; return [pscustomobject]$result }
+    $sourceEntry = '\??\' + $source
+    $targetEntry = '\??\' + $target
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+      'SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+    if (-not $key) { $result.error = 'registry-open-failed'; return [pscustomobject]$result }
+    try {
+      $existing = @($key.GetValue('PendingFileRenameOperations', $null,
+        [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))
+      $ops = New-Object System.Collections.Generic.List[string]
+      foreach ($item in $existing) { [void]$ops.Add([string]$item) }
+      for ($i = 0; $i + 1 -lt $ops.Count; $i += 2) {
+        if ($ops[$i] -ieq $sourceEntry -and $ops[$i + 1] -ieq $targetEntry) {
+          $result.written = $true
+          $result.source = $source
+          $result.error = 'already-scheduled'
+          return [pscustomobject]$result
+        }
+      }
+      [void]$ops.Add($targetEntry)
+      [void]$ops.Add('')
+      [void]$ops.Add($sourceEntry)
+      [void]$ops.Add($targetEntry)
+      $key.SetValue('PendingFileRenameOperations', [string[]]$ops.ToArray(),
+        [Microsoft.Win32.RegistryValueKind]::MultiString)
+      $result.written = $true
+      $result.source = $source
+      Write-Log ('recovery: pending rename written source=' + $source + ' target=' + $target)
+    } finally { $key.Dispose() }
+  } catch { $result.error = $_.Exception.Message }
+  return [pscustomobject]$result
+}
 function Get-BootTickMs {
   $tick = [Environment]::TickCount
   if ($tick -lt 0) { return [int64]$tick + 4294967296 }
@@ -639,6 +709,13 @@ $code = [MigaRecoveryNative]::ExitCode($handle)
 [MigaRecoveryNative]::Close($handle)
 $reboot = ($code -eq 3010 -or $code -eq 1641)
 Write-Log ('recovery: installer exit=' + $code + ' reboot=' + $reboot)
+if ($reboot) {
+  $pending = Write-PendingServiceRename $installDir ([string]$marker.service_sha256)
+  $marker | Add-Member -NotePropertyName pending_rename_written -NotePropertyValue ([bool]$pending.written) -Force
+  $marker | Add-Member -NotePropertyName pending_rename_source -NotePropertyValue $pending.source -Force
+  $marker | Add-Member -NotePropertyName pending_rename_error -NotePropertyValue $pending.error -Force
+  if (-not $pending.written) { Write-Log ('recovery: pending rename not written: ' + $pending.error) }
+}
 $marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
 $marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $code -Force
 $marker | Add-Member -NotePropertyName reboot_required -NotePropertyValue $reboot -Force
