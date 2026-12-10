@@ -642,6 +642,7 @@ Write-Log ('recovery: installer exit=' + $code + ' reboot=' + $reboot)
 $marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
 $marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $code -Force
 $marker | Add-Member -NotePropertyName reboot_required -NotePropertyValue $reboot -Force
+$marker | Add-Member -NotePropertyName outcome -NotePropertyValue $(if ($reboot) { 'reboot-required' } else { 'success' }) -Force
 $marker | Add-Member -NotePropertyName boot_tick_ms -NotePropertyValue $tickMs -Force
 $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
 $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue $null -Force

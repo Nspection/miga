@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.ServiceProcess;
 
@@ -109,6 +109,14 @@ namespace MIGA_Agent.Updater
                 message = recoveryError == "wait_timeout"
                     ? UpdateTexts.RecoveryWaitTimeout
                     : UpdateTexts.RecoveryResultFailed;
+            }
+            else if (versionMatches && appMatches && pendingReboot)
+            {
+                // The service is intentionally left stopped until the reboot; a pending
+                // reboot must not be reported as a failed installation.
+                outcome = PostLaunchOutcome.RebootRequired;
+                title = "Требуется перезагрузка";
+                message = UpdateTexts.RebootRequired;
             }
             else if (versionMatches && appMatches && serviceMatches)
             {

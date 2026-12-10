@@ -225,7 +225,7 @@ bool PendingRenameContains(const std::wstring& value, const std::wstring& text) 
     return value.find(text) != std::wstring::npos;
 }
 
-UINT WritePendingFileRename(MSIHANDLE install) {
+extern "C" __declspec(dllexport) UINT WINAPI WritePendingFileRename(MSIHANDLE install) {
     const std::wstring data = PropertyValue(install, L"CustomActionData");
     const auto field = [&data](const wchar_t* name) -> std::wstring {
         const std::wstring prefix = std::wstring(name) + L"=";
@@ -297,7 +297,7 @@ UINT WritePendingFileRename(MSIHANDLE install) {
         Log(install, L"UpdateCA: pending rename already contains TBM -> miga_client.exe");
         RegCloseKey(key);
         MsiSetPropertyW(install, L"MsiSystemRebootPending", L"1");
-        return 3010;
+        return ERROR_SUCCESS;
     }
 
     std::vector<std::wstring> entries;
@@ -327,7 +327,7 @@ UINT WritePendingFileRename(MSIHANDLE install) {
     }
     Log(install, L"UpdateCA: wrote PendingFileRenameOperations TBM -> miga_client.exe");
     MsiSetPropertyW(install, L"MsiSystemRebootPending", L"1");
-    return 3010;
+    return ERROR_SUCCESS;
 }
 
 extern "C" __declspec(dllexport) UINT WINAPI UpdateSignal(MSIHANDLE install) {
@@ -414,3 +414,4 @@ extern "C" __declspec(dllexport) UINT WINAPI UpdateRelaunch(MSIHANDLE install) {
         return Fail(install, L"find relaunch executable", ERROR_FILE_NOT_FOUND);
     return LaunchInInteractiveSession(install, path);
 }
+
