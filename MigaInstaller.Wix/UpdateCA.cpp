@@ -293,14 +293,15 @@ extern "C" __declspec(dllexport) UINT WINAPI WritePendingFileRename(MSIHANDLE in
         if (query != ERROR_SUCCESS) existing.clear();
     }
     const std::wstring existingText(existing.begin(), existing.end());
-    if (PendingRenameContains(existingText, source) && PendingRenameContains(existingText, destination)) {
-        Log(install, L"UpdateCA: pending rename already contains TBM -> miga_client.exe");
-        RegCloseKey(key);
-        MsiSetPropertyW(install, L"MsiSystemRebootPending", L"1");
-        return ERROR_SUCCESS;
+    const bool already = PendingRenameContains(existingText, source) && PendingRenameContains(existingText, destination);
+    if (already) {
+        Log(install, L"UpdateCA: existing pending rename found; verifying TBM hash");
     }
 
     std::vector<std::wstring> entries;
+    if (already) {
+        existing.clear();
+    }
     for (size_t offset = 0; offset < existing.size();) {
         const std::wstring item(existing.data() + offset);
         if (item.empty()) break;
