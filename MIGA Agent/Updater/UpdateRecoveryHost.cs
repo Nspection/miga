@@ -711,6 +711,12 @@ $reboot = ($code -eq 3010 -or $code -eq 1641)
 Write-Log ('recovery: installer exit=' + $code + ' reboot=' + $reboot)
 if ($reboot) {
   $pending = Write-PendingServiceRename $installDir ([string]$marker.service_sha256)
+  # MSI finalization can remove a PFRO written immediately after msiexec exits.
+  # Re-write after the transaction has settled and verify the value survives.
+  if ($pending.written) {
+    Start-Sleep 20
+    $pending = Write-PendingServiceRename $installDir ([string]$marker.service_sha256)
+  }
   $marker | Add-Member -NotePropertyName pending_rename_written -NotePropertyValue ([bool]$pending.written) -Force
   $marker | Add-Member -NotePropertyName pending_rename_source -NotePropertyValue $pending.source -Force
   $marker | Add-Member -NotePropertyName pending_rename_error -NotePropertyValue $pending.error -Force
