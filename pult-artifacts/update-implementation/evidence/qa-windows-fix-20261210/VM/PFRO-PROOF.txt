@@ -1,0 +1,20 @@
+W2 PFRO proof — manual exact target without /norestart
+=====================================================
+VM: MIGA-QA-Fix-20261210, session 1, elevated holder scheduled task
+Target: exact e14d7869... (not rebuilt)
+
+Before reboot, after FilesInUse "Не закрывать приложения" + OK:
+PendingFileRenameOperations =
+  *1\??\C:\Program Files\M.I.G.A\miga_client.exe||
+  *1\??\C:\Program Files\M.I.G.A\TBMD1E1.tmp
+  *1\??\C:\Program Files\M.I.G.A\miga_client.exe
+TBM files: TBMD1E1.tmp, TBMD95F.tmp
+miga_client.exe before reboot: 61d8a80d57466d5a81e16fe1f57908630a3c4359f7d51b011d849d2aec479983
+
+After real reboot:
+miga_client.exe = 1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481
+service = Running
+PendingFileRenameOperations = empty
+Only TBMD95F.tmp remained (old leftover)
+
+Conclusion: with /norestart, PFRO was empty and target stayed 61D8. Without /norestart, PFRO contained the TBM -> miga_client.exe rename and applied on reboot.

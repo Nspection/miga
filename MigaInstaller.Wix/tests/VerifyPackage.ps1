@@ -119,7 +119,8 @@ if ($clientDeps -notmatch 'SSH.NET' -or $clientDeps -notmatch 'System.ServicePro
 $sdkVersion = (& dotnet --version).Trim()
 $dotnetRoot = Split-Path (Get-Command dotnet).Source -Parent
 $hostModel = [Reflection.Assembly]::LoadFrom((Join-Path $dotnetRoot "sdk\$sdkVersion\Microsoft.NET.HostModel.dll"))
-$searchOptions = [Activator]::CreateInstance($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions'))
+$searchType = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions')
+$searchOptions = [System.Activator]::CreateInstance([System.Type]$searchType, $true)
 $searchOptions.Location = [Enum]::Parse($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions+SearchLocation'), 'AppRelative')
 $searchOptions.AppRelativeDotNet = 'Runtime'
 $searchBytes = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter').GetMethod('GetSearchOptionBytes', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @($searchOptions))

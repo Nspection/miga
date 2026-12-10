@@ -24,6 +24,14 @@ internal static class UpdaterTests
     {
         using var fixture = new Fixture();
         var cases = 0;
+        // Direct recovery-script harnesses must emulate the product's system-only
+        // PSModulePath even when the test runner is PowerShell 7.
+        var inheritedModulePath = Environment.GetEnvironmentVariable("PSModulePath") ?? "";
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Environment.SetEnvironmentVariable("PSModulePath", string.Join(Path.PathSeparator,
+            Path.Combine(system, "WindowsPowerShell", "v1.0", "Modules"),
+            Path.Combine(programFiles, "WindowsPowerShell", "Modules")));
 
         // A valid manifest selects the full MSI for 1.3.35 Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р Р†Р вЂљРЎвЂєР РЋРЎвЂє 1.3.36.
         var candidate = fixture.Verify(fixture.Manifest());
@@ -146,12 +154,14 @@ internal static class UpdaterTests
             @"C:\ProgramData\MIGA\updates\install-1.3.36.log", patch: false,
             @"Global\MIGAUpdate-123-abc", 4242, 133000000000000000,
             @"C:\Program Files\M.I.G.A\MIGA.exe");
-        const string expected = "/i \"C:\\ProgramData\\MIGA\\updates\\1.3.36\\MIGA-1.3.36-x64.msi\" /qb /norestart " +
+        const string expected = "/i \"C:\\ProgramData\\MIGA\\updates\\1.3.36\\MIGA-1.3.36-x64.msi\" /qb " +
                                 "/l*v \"C:\\ProgramData\\MIGA\\updates\\install-1.3.36.log\" " +
                                 "MIGA_WAIT_EVENT=\"Global\\MIGAUpdate-123-abc\" MIGA_WAIT_PID=4242 " +
                                 "MIGA_WAIT_START=133000000000000000 MIGA_RELAUNCH=1 " +
                                 "MIGA_RELAUNCH_PATH=\"C:\\Program Files\\M.I.G.A\\MIGA.exe\"";
         fixture.Equal(expected, arguments, "msiexec argument line");
+        if (arguments.Contains("/norestart", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("3010/W2: /norestart suppresses PendingFileRenameOperations");
         cases++;
 
         // Exit-code classification: 0/3010/1602/1603/1618.

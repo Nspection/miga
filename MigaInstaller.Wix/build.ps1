@@ -118,7 +118,7 @@ try {
     $package = Join-Path $env:MigaOutputRoot $relativePackage
     if ($Verify) {
         if (!$VerificationDirectory) { $VerificationDirectory = Join-Path $work 'verification' }
-        & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $PSScriptRoot 'tests\VerifyPackage.ps1') -MsiPath $package -PayloadDir $payload -BuildOutputRoot $env:MigaOutputRoot -RuntimeVersion $DotNetRuntimeVersion -ReportDirectory $VerificationDirectory
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'tests\VerifyPackage.ps1') -MsiPath $package -PayloadDir $payload -BuildOutputRoot $env:MigaOutputRoot -RuntimeVersion $DotNetRuntimeVersion -ReportDirectory $VerificationDirectory
         if ($LASTEXITCODE -ne 0) { throw 'MSI payload verification failed.' }
     }
     $finalPackage = if ($OutputDirectory) { Join-Path $OutputDirectory (Split-Path $package -Leaf) }
