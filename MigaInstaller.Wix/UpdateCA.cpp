@@ -8,14 +8,20 @@
 // starts the new GUI after InstallFinalize in the interactive session.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <msi.h>
 #include <msiquery.h>
+#include <bcrypt.h>
 #include <wtsapi32.h>
 #include <userenv.h>
 #include <cwchar>
+#include <cwctype>
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "wtsapi32.lib")
 #pragma comment(lib, "userenv.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace {
 constexpr DWORD WaitTimeoutMs = 120000;
@@ -156,6 +162,172 @@ UINT LaunchInInteractiveSession(MSIHANDLE install, const std::wstring& path) {
     CloseHandle(information.hProcess);
     return ERROR_SUCCESS;
 }
+}
+
+bool Sha256File(const std::wstring& path, std::wstring& hex) {
+    hex.clear();
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::vector<BYTE> object;
+    std::vector<BYTE> digest(32);
+    HANDLE file = INVALID_HANDLE_VALUE;
+    bool ok = false;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)))
+        return false;
+    DWORD objectSize = 0;
+    DWORD result = 0;
+    if (!BCRYPT_SUCCESS(BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
+                                          reinterpret_cast<PUCHAR>(&objectSize), sizeof(objectSize), &result, 0)))
+        goto cleanup;
+    object.resize(objectSize);
+    if (!BCRYPT_SUCCESS(BCryptCreateHash(algorithm, &hash, object.data(), objectSize, nullptr, 0, 0)))
+        goto cleanup;
+    file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        goto cleanup;
+    {
+        std::vector<BYTE> buffer(64 * 1024);
+        DWORD read = 0;
+        while (ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)) {
+            if (read == 0) break;
+            if (!BCRYPT_SUCCESS(BCryptHashData(hash, buffer.data(), read, 0)))
+                goto cleanup;
+        }
+        if (GetLastError() != ERROR_SUCCESS)
+            goto cleanup;
+    }
+    if (!BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0)))
+        goto cleanup;
+    {
+        const wchar_t digits[] = L"0123456789abcdef";
+        hex.resize(digest.size() * 2);
+        for (size_t index = 0; index < digest.size(); ++index) {
+            hex[index * 2] = digits[digest[index] >> 4];
+            hex[index * 2 + 1] = digits[digest[index] & 0x0F];
+        }
+    }
+    ok = true;
+cleanup:
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    if (hash != nullptr) BCryptDestroyHash(hash);
+    if (algorithm != nullptr) BCryptCloseAlgorithmProvider(algorithm, 0);
+    return ok;
+}
+
+std::wstring Lower(std::wstring value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    return value;
+}
+
+bool PendingRenameContains(const std::wstring& value, const std::wstring& text) {
+    return value.find(text) != std::wstring::npos;
+}
+
+UINT WritePendingFileRename(MSIHANDLE install) {
+    const std::wstring data = PropertyValue(install, L"CustomActionData");
+    const auto field = [&data](const wchar_t* name) -> std::wstring {
+        const std::wstring prefix = std::wstring(name) + L"=";
+        const auto start = data.find(prefix);
+        if (start == std::wstring::npos) return std::wstring();
+        const auto valueStart = start + prefix.size();
+        const auto end = data.find(L';', valueStart);
+        return data.substr(valueStart, end == std::wstring::npos ? std::wstring::npos : end - valueStart);
+    };
+    const std::wstring installFolder = TrimTrailingSlash(field(L"INSTALLFOLDER"));
+    const std::wstring expected = Lower(field(L"MIGA_SERVICE_SHA256"));
+    if (installFolder.empty() || expected.size() != 64) {
+        Log(install, L"UpdateCA: pending rename skipped (not an app-driven service update)");
+        return ERROR_SUCCESS;
+    }
+    const std::wstring target = installFolder + L"\\miga_client.exe";
+    std::wstring targetHash;
+    if (!Sha256File(target, targetHash)) {
+        Log(install, L"UpdateCA: pending rename skipped (service executable is missing)");
+        return ERROR_SUCCESS;
+    }
+    if (Lower(targetHash) == expected) {
+        Log(install, L"UpdateCA: pending rename skipped (service already has the target hash)");
+        return ERROR_SUCCESS;
+    }
+
+    WIN32_FIND_DATAW found{};
+    const std::wstring pattern = installFolder + L"\\TBM*.tmp";
+    HANDLE search = FindFirstFileW(pattern.c_str(), &found);
+    std::wstring pending;
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+            const std::wstring candidate = installFolder + L"\\" + found.cFileName;
+            std::wstring candidateHash;
+            if (Sha256File(candidate, candidateHash) && Lower(candidateHash) == expected) {
+                pending = candidate;
+                break;
+            }
+        } while (FindNextFileW(search, &found));
+        FindClose(search);
+    }
+    if (pending.empty()) {
+        Log(install, L"UpdateCA: pending rename skipped (no TBM image matches the manifest service hash)");
+        return ERROR_SUCCESS;
+    }
+
+    const std::wstring source = L"\\??\\" + pending;
+    const std::wstring destination = L"\\??\\" + target;
+    const std::wstring keyPath = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager";
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, keyPath.c_str(), 0, KEY_READ | KEY_WRITE, &key) != ERROR_SUCCESS) {
+        LogFile(L"UpdateCA: cannot open Session Manager for pending rename");
+        return ERROR_INSTALL_FAILURE;
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    std::vector<wchar_t> existing;
+    LONG query = RegQueryValueExW(key, L"PendingFileRenameOperations", nullptr, &type,
+                                  nullptr, &bytes);
+    if (query == ERROR_SUCCESS && type == REG_MULTI_SZ && bytes > 0) {
+        existing.resize(bytes / sizeof(wchar_t) + 1);
+        query = RegQueryValueExW(key, L"PendingFileRenameOperations", nullptr, &type,
+                                 reinterpret_cast<LPBYTE>(existing.data()), &bytes);
+        if (query != ERROR_SUCCESS) existing.clear();
+    }
+    const std::wstring existingText(existing.begin(), existing.end());
+    if (PendingRenameContains(existingText, source) && PendingRenameContains(existingText, destination)) {
+        Log(install, L"UpdateCA: pending rename already contains TBM -> miga_client.exe");
+        RegCloseKey(key);
+        MsiSetPropertyW(install, L"MsiSystemRebootPending", L"1");
+        return 3010;
+    }
+
+    std::vector<std::wstring> entries;
+    for (size_t offset = 0; offset < existing.size();) {
+        const std::wstring item(existing.data() + offset);
+        if (item.empty()) break;
+        entries.push_back(item);
+        offset += item.size() + 1;
+    }
+    entries.push_back(destination);
+    entries.push_back(std::wstring());
+    entries.push_back(source);
+    entries.push_back(destination);
+    std::vector<wchar_t> multi;
+    for (const auto& entry : entries) {
+        multi.insert(multi.end(), entry.begin(), entry.end());
+        multi.push_back(L'\0');
+    }
+    multi.push_back(L'\0');
+    const DWORD writeBytes = static_cast<DWORD>(multi.size() * sizeof(wchar_t));
+    const LONG write = RegSetValueExW(key, L"PendingFileRenameOperations", 0, REG_MULTI_SZ,
+                                      reinterpret_cast<const BYTE*>(multi.data()), writeBytes);
+    RegCloseKey(key);
+    if (write != ERROR_SUCCESS) {
+        LogFile(L"UpdateCA: cannot write PendingFileRenameOperations");
+        return ERROR_INSTALL_FAILURE;
+    }
+    Log(install, L"UpdateCA: wrote PendingFileRenameOperations TBM -> miga_client.exe");
+    MsiSetPropertyW(install, L"MsiSystemRebootPending", L"1");
+    return 3010;
 }
 
 extern "C" __declspec(dllexport) UINT WINAPI UpdateSignal(MSIHANDLE install) {
