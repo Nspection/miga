@@ -154,7 +154,7 @@ internal static class UpdaterTests
             @"C:\ProgramData\MIGA\updates\install-1.3.36.log", patch: false,
             @"Global\MIGAUpdate-123-abc", 4242, 133000000000000000,
             @"C:\Program Files\M.I.G.A\MIGA.exe");
-        const string expected = "/i \"C:\\ProgramData\\MIGA\\updates\\1.3.36\\MIGA-1.3.36-x64.msi\" /qb " +
+        const string expected = "/i \"C:\\ProgramData\\MIGA\\updates\\1.3.36\\MIGA-1.3.36-x64.msi\" /qb REBOOT=Suppress " +
                                 "/l*v \"C:\\ProgramData\\MIGA\\updates\\install-1.3.36.log\" " +
                                 "MIGA_WAIT_EVENT=\"Global\\MIGAUpdate-123-abc\" MIGA_WAIT_PID=4242 " +
                                 "MIGA_WAIT_START=133000000000000000 MIGA_RELAUNCH=1 " +

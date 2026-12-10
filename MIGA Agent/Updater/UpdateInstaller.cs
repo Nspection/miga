@@ -225,7 +225,7 @@ namespace MIGA_Agent.Updater
         {
             var switchName = patch ? "/p" : "/i";
             var arguments =
-                $"{switchName} \"{packagePath}\" /qb";
+                $"{switchName} \"{packagePath}\" /qb REBOOT=Suppress";
             if (!string.IsNullOrEmpty(logPath)) arguments += $" /l*v \"{logPath}\"";
             arguments +=
                 $" MIGA_WAIT_EVENT=\"{eventName}\"" +
