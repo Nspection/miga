@@ -372,15 +372,26 @@ $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
 if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaServiceState')) -ne $helperHash) {
     throw 'Packaged service-state helper does not match the build.'
 }
-# MIGA-1: the packed update custom action must match the built helper that contains
-# ValidateUpdateSource, otherwise the fail-closed origin check is not the reviewed code.
+# MIGA-1/MIGA-2 P3: the packed update custom action must match the built helper that contains
+# ValidateUpdateSource, otherwise the fail-closed origin check is not the reviewed code. The
+# check is fail-closed: a missing build output is an error, not a silent skip.
 $updateCa = Join-Path $BuildOutputRoot 'UpdateCA\bin\x64\Release\UpdateCA.dll'
-$updateCaHash = $null
-if (Test-Path -LiteralPath $updateCa) {
-    $updateCaHash = (Get-FileHash -LiteralPath $updateCa -Algorithm SHA256).Hash
-    if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')) -ne $updateCaHash) {
-        throw 'Packaged update custom action does not match the build.'
-    }
+if (!(Test-Path -LiteralPath $updateCa)) {
+    throw "UpdateCA build output is missing ($updateCa): the update custom action cannot be verified."
+}
+$updateCaHash = (Get-FileHash -LiteralPath $updateCa -Algorithm SHA256).Hash
+$packedUpdateCaHash = Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')
+if ($packedUpdateCaHash -ne $updateCaHash) {
+    throw 'Packaged update custom action does not match the build.'
+}
+# P3: `update_source_validation` used to be a constant $true. It now reports the fact that was
+# actually verified: exactly one ValidateUpdateSource action, ordered before InstallValidate, and
+# the packed helper byte-identical to the reviewed build.
+$validationVerified = ($validateAction.Count -eq 1) -and
+    ($sequenceActions['ValidateUpdateSource'] -lt $sequenceActions['InstallValidate']) -and
+    ($packedUpdateCaHash -eq $updateCaHash)
+if (!$validationVerified) {
+    throw 'The update-source validation contract is not verified.'
 }
 $result = [pscustomobject]@{
     msi=[IO.Path]::GetFullPath($MsiPath)
@@ -403,7 +414,7 @@ $result = [pscustomobject]@{
     upgrade_service_transaction_sequence_verified=$true
     service_state_helper_sha256=$helperHash
     contract_mode=[bool]$ContractMode
-    update_source_validation=$true
+    update_source_validation=$validationVerified
     update_source_seed_kind=[string]$seedKind[0][1]
     update_source_choice_removed_on_uninstall=$true
     update_source_cleanup_unconditioned=$true

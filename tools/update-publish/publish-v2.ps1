@@ -126,8 +126,10 @@ if (!$NoV1) {
     $v1.schema = 1
     $v1.purpose = 'miga-update-manifest-v1'
     # The invariant requires v2 sequence > the last v1 sequence. For the first release
-    # (Sequence = 1) a v1 sequence of 0 is invalid, so v1 keeps 1; this is recorded in the
-    # summary below instead of silently reporting S-1.
+    # (Sequence = 1) a v1 sequence of 0 is invalid, so v1 keeps 1; the summary reports
+    # sequence_v1_clamped = true. Release checklist (P3): after the clamped first release, use
+    # Sequence >= 3 — with Sequence = 2 the derived v1 sequence would also be 1, older v1-only
+    # clients would see no newer manifest, and the v1/v2 counter would not strictly increase.
     $v1Sequence = $Sequence - 1
     if ($v1Sequence -lt 1) { $v1Sequence = 1 }
     $v1.sequence = $v1Sequence
