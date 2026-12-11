@@ -74,3 +74,7 @@ Shared/nlohmann/json.hpp eol=lf
 # *.csproj text eol=crlf
 # *.sln text eol=crlf
 miga_android/gradlew eol=lf
+
+# MIGA-1: signed schema-2 test vectors must keep their exact bytes.
+tools/update-manifest/testdata-v2/** -text
+
