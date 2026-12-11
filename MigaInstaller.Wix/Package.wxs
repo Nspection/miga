@@ -17,6 +17,10 @@
     <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
     <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
     <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
+    <!-- MIGA-1 (D5): an immediate, fail-closed validation of the injected site origin.
+         An invalid non-empty MIGA_UPDATE_SOURCE aborts the installation before any file
+         is validated or replaced; an empty value is the ordinary (official) package. -->
+    <CustomAction Id="ValidateUpdateSource" BinaryRef="MigaUpdateCA" DllEntry="ValidateUpdateSource" Return="check" />
     <CustomAction Id="RestoreOldMigaService" BinaryRef="MigaServiceState" DllEntry="RestoreServiceState"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopReplacementMigaService" BinaryRef="MigaServiceState" DllEntry="StopReplacementService"
@@ -27,6 +31,9 @@
     <SetProperty Id="REINSTALLMODE" Value="amus" Before="CostFinalize" Sequence="execute"
                  Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
     <InstallExecuteSequence>
+      <!-- MIGA-1: validate the site origin before InstallValidate, i.e. fail-closed
+           before any file or service change when the property is provided. -->
+      <Custom Action="ValidateUpdateSource" Before="InstallValidate" Condition="MIGA_UPDATE_SOURCE" />
       <!-- App-driven update: tell the old GUI to close and wait for its PID before
            any file is validated/replaced. Manual installs pass no properties and
            keep the previous behaviour. -->
@@ -65,6 +72,11 @@
             Message="Требуется Windows 10 x64 версии 2004 или новее." />
     <Icon Id="MigaIcon.exe" SourceFile="..\MIGA Agent\Icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="MigaIcon.exe" />
+    <!-- MIGA-1 (D5): the site origin for the first update check of a personalized
+         first-install package. The value is EMPTY in the shared/official MSI; the trusted
+         packaging system injects it into the Property table BEFORE any Authenticode
+         signing (see pult-artifacts/miga-1-update-source/DEVELOPER-REPORT.md). -->
+    <Property Id="MIGA_UPDATE_SOURCE" Secure="yes" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="M.I.G.A.">
         <Directory Id="RUNTIMEFOLDER" Name="Runtime" />
@@ -108,6 +120,18 @@
       </Component>
       <Component Id="Diagnostics" Guid="*" Bitness="always64">
         <File Id="DiagnosticsExe" Source="$(var.PayloadDir)\Diagnostics\miga_diagnostics.exe" KeyPath="yes" />
+      </Component>
+      <!-- MIGA-1 (D3/D5): the installer seed. It exists only in a personalized first-install
+           package (MIGA_UPDATE_SOURCE non-empty), is tracked by MSI (removed on uninstall),
+           survives an upgrade of this component and never overrides the user's saved
+           choice in HKLM\SOFTWARE\MIGA\Client\UpdateSource (choice > seed > official). -->
+      <Component Id="UpdateSourceSeed" Guid="*" Bitness="always64"
+                 Condition="MIGA_UPDATE_SOURCE">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\MIGA\Client\UpdateSourceSeed"
+                     ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="Origin" Type="string" Value="[MIGA_UPDATE_SOURCE]" KeyPath="yes" />
+          <RegistryValue Name="Source" Type="string" Value="installer" />
+        </RegistryKey>
       </Component>
       <Component Id="ClientGui" Guid="*" Bitness="always64">
         <File Id="ClientGuiExe" Source="$(var.ClientPublishDir)\MIGA.exe" KeyPath="yes">

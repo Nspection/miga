@@ -15,6 +15,7 @@
 #include <userenv.h>
 #include <cwchar>
 #include <cwctype>
+#include <cstdio>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -414,5 +415,127 @@ extern "C" __declspec(dllexport) UINT WINAPI UpdateRelaunch(MSIHANDLE install) {
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
         return Fail(install, L"find relaunch executable", ERROR_FILE_NOT_FOUND);
     return LaunchInInteractiveSession(install, path);
+}
+
+// ---------------------------------------------------------------------------------------
+// MIGA-1 (D5): ValidateUpdateSource.
+//
+// The trusted packaging system injects the site origin into the Property table of a
+// FIRST-INSTALL package (MIGA_UPDATE_SOURCE). This immediate action validates it before
+// InstallValidate: a non-empty but malformed value must abort the installation (fail-closed)
+// instead of writing an unusable seed. An empty/absent value is the ordinary official MSI.
+//
+// Accepted origin (identical to the client rules): https://<dns-name|public-ip>[:443], no
+// path, query, fragment, userinfo, whitespace or control characters; the host is a lower-case
+// normalizable DNS name (or public IP) and is not loopback/private/link-local.
+// ---------------------------------------------------------------------------------------
+namespace {
+bool IsAsciiHostCharacter(wchar_t character) {
+    return (character >= L'a' && character <= L'z') || (character >= L'A' && character <= L'Z') ||
+           (character >= L'0' && character <= L'9') || character == L'-' || character == L'.';
+}
+
+bool IsPrivateIpv4(const std::wstring& host) {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (swscanf_s(host.c_str(), L"%u.%u.%u.%u", &a, &b, &c, &d) != 4) return false;
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;  // malformed: reject
+    if (a == 0 || a == 10 || a == 127) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 169 && b == 254) return true;
+    if (a >= 224) return true;
+    return false;
+}
+
+bool ValidUpdateSourceOrigin(const std::wstring& value, std::wstring& reason) {
+    if (value.size() > 320) {
+        reason = L"the value is longer than 320 characters";
+        return false;
+    }
+    const std::wstring prefix = L"https://";
+    if (value.size() <= prefix.size() || _wcsnicmp(value.c_str(), prefix.c_str(), prefix.size()) != 0) {
+        reason = L"the value must start with https://";
+        return false;
+    }
+    std::wstring rest = value.substr(prefix.size());
+    // A single trailing slash is tolerated; any other path is not.
+    if (!rest.empty() && rest.back() == L'/') rest.pop_back();
+    if (rest.empty()) {
+        reason = L"the host is empty";
+        return false;
+    }
+    for (const wchar_t character : rest) {
+        if (character <= 0x20 || character == 0x7f || character == L'/' || character == L'\\' ||
+            character == L'?' || character == L'#' || character == L'@') {
+            reason = L"the value contains a path, query, fragment or forbidden character";
+            return false;
+        }
+    }
+    // Optional :443 suffix; any other port is rejected here (clients require 443).
+    std::wstring host = rest;
+    const auto colon = rest.find(L':');
+    if (colon != std::wstring::npos) {
+        if (rest.compare(colon + 1, std::wstring::npos, L"443") != 0 || colon == 0) {
+            reason = L"only the default HTTPS port 443 is allowed";
+            return false;
+        }
+        host = rest.substr(0, colon);
+    }
+    if (host.size() > 253) {
+        reason = L"the host is longer than 253 characters";
+        return false;
+    }
+    for (const wchar_t character : host) {
+        if (!IsAsciiHostCharacter(character)) {
+            reason = L"the host contains a non-ASCII or invalid character";
+            return false;
+        }
+    }
+    if (host.back() == L'.') {
+        reason = L"the host must not end with a dot";
+        return false;
+    }
+    std::wstring lowered = host;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](wchar_t character) { return static_cast<wchar_t>(towlower(character)); });
+    if (lowered == L"localhost" || lowered.size() > 8 && lowered.compare(lowered.size() - 6, 6, L".local") == 0) {
+        reason = L"the host must be a public site, not a local name";
+        return false;
+    }
+    if (IsPrivateIpv4(lowered) || lowered == L"[::1]" || lowered.find(L':') != std::wstring::npos) {
+        reason = L"the host must be a public site address";
+        return false;
+    }
+    if (lowered.find(L'.') == std::wstring::npos) {
+        reason = L"the host must be a fully qualified name or a public IP address";
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
+extern "C" __declspec(dllexport) UINT WINAPI ValidateUpdateSource(MSIHANDLE install) {
+    const std::wstring value = PropertyValue(install, L"MIGA_UPDATE_SOURCE");
+    if (value.empty()) {
+        Log(install, L"ValidateUpdateSource: no site origin in this package (official source)");
+        return ERROR_SUCCESS;
+    }
+    std::wstring reason;
+    if (!ValidUpdateSourceOrigin(value, reason)) {
+        const std::wstring text =
+            L"Недопустимый адрес источника обновлений MIGA: укажите https://<сайт> без пути, параметров и пароля. "
+            L"Установка остановлена.";
+        const std::wstring detail = L"ValidateUpdateSource: rejected MIGA_UPDATE_SOURCE (" + reason + L")";
+        Log(install, detail);
+        if (const auto record = MsiCreateRecord(2)) {
+            MsiRecordSetStringW(record, 0, text.c_str());
+            MsiRecordSetStringW(record, 1, value.c_str());
+            MsiProcessMessage(install, INSTALLMESSAGE_ERROR, record);
+            MsiCloseHandle(record);
+        }
+        return ERROR_INSTALL_FAILURE;
+    }
+    Log(install, L"ValidateUpdateSource: accepted the site origin from the package");
+    return ERROR_SUCCESS;
 }
 

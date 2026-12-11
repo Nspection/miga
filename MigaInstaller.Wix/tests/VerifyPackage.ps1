@@ -4,7 +4,10 @@ param(
     [string]$ReportDirectory,
     [Parameter(Mandatory)][string]$PayloadDir,
     [string]$BuildOutputRoot,
-    [string]$RuntimeVersion = '10.0.14'
+    [string]$RuntimeVersion = '10.0.14',
+    # MIGA-1: set for a personalized first-install package (the site origin injected into
+    # the Property table before the Authenticode signing step, if any).
+    [string]$ExpectedUpdateSource
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -151,6 +154,46 @@ function Query([string]$Sql, [int]$Count) {
 }
 $level = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''INSTALLLEVEL''' 1)
 if ($level[0][0] -ne '1') { throw 'INSTALLLEVEL is not 1.' }
+
+# ---------------------------------------------------------------------------------------
+# MIGA-1 (D3/D5): update-source seed contract.
+#  * the shared/official MSI must NOT bake a site origin (the property row is absent);
+#  * a personalized first-install MSI carries MIGA_UPDATE_SOURCE in the Property table and
+#    no other place (the seed component references the property, not a literal value);
+#  * the seed is a tracked HKLM component in the Common feature (removed by uninstall);
+#  * ValidateUpdateSource is an immediate binary action executed before InstallValidate
+#    and runs only when MIGA_UPDATE_SOURCE is provided (fail-closed installation).
+# ---------------------------------------------------------------------------------------
+$updateSourceRows = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''MIGA_UPDATE_SOURCE''' 1)
+$seedOrigin = @(Query 'SELECT `Data`,`Component_` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed'' AND `Value` = ''Origin''' 2)
+$seedSource = @(Query 'SELECT `Data` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed'' AND `Value` = ''Source''' 1)
+if ($seedOrigin.Count -ne 1 -or $seedOrigin[0][0] -ne '[MIGA_UPDATE_SOURCE]') {
+    throw 'Update-source seed must reference the MIGA_UPDATE_SOURCE property.'
+}
+if ($seedSource.Count -ne 1 -or $seedSource[0][0] -ne 'installer') {
+    throw 'Update-source seed must record Source=installer.'
+}
+if ($componentFeatures[[string]$seedOrigin[0][1]] -ne 'Client') {
+    throw 'Update-source seed component must belong to the Client feature.'
+}
+$validateAction = @(Query 'SELECT `Type`,`Source`,`Target` FROM `CustomAction` WHERE `Action` = ''ValidateUpdateSource''' 3)
+if ($validateAction.Count -ne 1 -or $validateAction[0][0] -ne '1' -or $validateAction[0][1] -ne 'MigaUpdateCA' -or
+    $validateAction[0][2] -ne 'ValidateUpdateSource') {
+    throw 'Missing ValidateUpdateSource immediate custom action.'
+}
+if ($PSBoundParameters.ContainsKey('ExpectedUpdateSource')) {
+    $expected = $ExpectedUpdateSource.Trim()
+    if (!$expected.StartsWith('https://', [StringComparison]::Ordinal)) {
+        throw 'ExpectedUpdateSource must be an https origin.'
+    }
+    if ($updateSourceRows.Count -ne 1 -or $updateSourceRows[0][0] -ne $expected) {
+        throw "Personalized MSI does not carry the expected site origin: $expected"
+    }
+}
+elseif ($updateSourceRows.Count -ne 0) {
+    throw 'The shared MSI must not bake a site update origin.'
+}
+
 $commonFeature = @(Query 'SELECT `Attributes` FROM `Feature` WHERE `Feature` = ''Common''' 1)
 if (($commonFeature[0][0] -band 16) -eq 0) { throw 'Common runtime feature can be removed separately.' }
 $applicationFeature = @(Query 'SELECT `Attributes` FROM `Feature` WHERE `Feature` = ''Client''' 1)
@@ -189,6 +232,11 @@ foreach ($row in (Query 'SELECT `Action`,`Sequence`,`Condition` FROM `InstallExe
 $remove = $sequence.RemoveExistingProducts
 if ($conditions.RemoveExistingProducts -ne 'WIX_UPGRADE_DETECTED AND NOT Installed') {
     throw 'Old product removal must be skipped on clean installation.'
+}
+if (!$sequence.ContainsKey('ValidateUpdateSource') -or
+    $sequence.ValidateUpdateSource -ge $sequence.InstallValidate -or
+    $conditions.ValidateUpdateSource -ne 'MIGA_UPDATE_SOURCE') {
+    throw 'ValidateUpdateSource must run before InstallValidate and only with MIGA_UPDATE_SOURCE.'
 }
 if (!($sequence.FindRelatedProducts -lt $sequence.SetREINSTALLMODE -and
       $sequence.SetREINSTALLMODE -lt $sequence.CostFinalize -and
@@ -229,6 +277,16 @@ $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
 if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaServiceState')) -ne $helperHash) {
     throw 'Packaged service-state helper does not match the build.'
 }
+# MIGA-1: the packed update custom action must match the built helper that contains
+# ValidateUpdateSource, otherwise the fail-closed origin check is not the reviewed code.
+$updateCa = Join-Path $BuildOutputRoot 'UpdateCA\bin\x64\Release\UpdateCA.dll'
+$updateCaHash = $null
+if (Test-Path -LiteralPath $updateCa) {
+    $updateCaHash = (Get-FileHash -LiteralPath $updateCa -Algorithm SHA256).Hash
+    if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')) -ne $updateCaHash) {
+        throw 'Packaged update custom action does not match the build.'
+    }
+}
 $result = [pscustomobject]@{
     msi=[IO.Path]::GetFullPath($MsiPath)
     product_version=$productVersion
@@ -249,6 +307,11 @@ $result = [pscustomobject]@{
     same_version_upgrade_inclusive=$true
     upgrade_service_transaction_sequence_verified=$true
     service_state_helper_sha256=$helperHash
+    update_source_validation=$true
+    update_source_property_baked=[bool]$updateSourceRows.Count
+    update_source_seed_component=[string]$seedOrigin[0][1]
+    update_source_custom_action_sha256=$updateCaHash
+    personalized_update_source=$ExpectedUpdateSource
     remove_existing_products_sequence=$remove
     client_service_component_guid=[string]$service.ParentNode.Guid
     installation_executed=$false
