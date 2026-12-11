@@ -5,8 +5,8 @@
 (master = origin/master). Рабочая копия `D:\miga-wt\miga-2`.
 
 **Code-freeze SHA (все изменения кода/сборки/тестов, без evidence и этого отчёта):**
-`bd66ad0d4471dbb6ac0e108f655e0926bd499093`
-**SHA кандидата (HEAD ветки после evidence + отчёта):** `1867862699364becb9f1ae7dbaa42951e8c3680b (кандидат; финальный HEAD ветки добавляет коммит с этим отчётом — полный SHA в ответе оркестратору)`
+`107b018d6f7b0d28a4aad4aeccdfd549f97ba0b9`
+**SHA кандидата (HEAD ветки после evidence + отчёта):** `ee91039d3f800fed3ba100952c4bcd8870c78bef` (кандидат; финальный HEAD ветки добавляет коммит с этим отчётом — полный SHA в ответе оркестратору)
 Полный список коммитов — §2 и `evidence/commits.txt`.
 
 Решения владельца и команды — `pult-artifacts/miga-2/DECISIONS.md`; визуальный эталон —
@@ -59,7 +59,10 @@
 | `9d77ddd` | MIGA-2 docs: DESIGNER-UX 6.1/6.3/7.3/9.6/11; MIGA-1 report SHA and worktree claim |
 | `bd66ad0` | MIGA-2 design artifacts: approved mockup, design note and decisions |
 | `1867862` | MIGA-2 evidence: regenerate lost logs, add missing checks, honest results.json |
-| _(report)_ | MIGA-2 developer report |
+| `1ad7322` | MIGA-2 review round 2: D14 KEY_UNKNOWN/BASE64, semantic dot, fail-closed checks |
+| `107b018` | MIGA-2 docs: align 6.3/9.6 and D2 note with code; separate MIGA-1 evidence snapshots |
+| `ee91039` | MIGA-2 evidence (повторный прогон round 2): все логи, `results.json`, три build-лога, `candidate.txt` |
+| _(report)_ | MIGA-2 developer report (round 2) |
 
 `master` не менялся; коммиты обычные, без `--amend`.
 
@@ -90,18 +93,35 @@ VPS/DNS/сертификатам не выполнялись. Установка
 
 ## 4. Evidence
 
-`pult-artifacts/miga-1-update-source/evidence/`. Перегенерированы **7 утраченных логов**
-(причина — правило `.gitignore` `*.log`, из-за которого изменённые логи не попадали в коммит
-MIGA-1): `admin-bundle-build.log`, `android-unit-tests.log`, `local-stand.log`,
-`msi-personalizer.log`, `tools-python-verifier-tests.log`, `vps-mirror-tests.log`,
-`windows-tests.log`. Дополнительно созданы логи, на которые `results.json` ссылался, но которых
-не было: `windows-clientui-tests.log`, `updateca-rules.log`, `publisher-mirror-e2e.log`.
-Добавлено аддитивное исключение `.gitignore` `!pult-artifacts/**/evidence/*.log`.
+`pult-artifacts/miga-1-update-source/evidence/`.
 
-`results.json` теперь содержит только проверки, у которых есть существующий лог/JSON в
-`evidence/`; `msi-synthetic-contract` в первом прогоне был `FAIL` (WiX без restore) и не
-переписан на PASS до успешного прогона: исправление — restore перед сборкой в
-`run-evidence.ps1`, затем полный повторный прогон.
+**Точная история (уточнение round 2).** В базе `c0dd4ae` отсутствовали **7 файлов**, на которые
+ссылался `results.json`: `windows-clientui-tests.log`, `updateca-rules.log`,
+`publisher-mirror-e2e.log`, `msi-upgrade-wix-build.log`, `verifypackage-contract.log`,
+`verifypackage-personalized.log`, `verifypackage-upgrade.log`. Ещё **7 `.log` были tracked, но
+stale** (не соответствовали ни SHA, ни рабочей копии MIGA-2): `admin-bundle-build.log`,
+`android-unit-tests.log`, `local-stand.log`, `msi-personalizer.log`,
+`tools-python-verifier-tests.log`, `vps-mirror-tests.log`, `windows-tests.log` — например,
+`windows-tests.log` начинался с `attempt=1 exit=-532462766` (падение процесса .NET), а
+`android-unit-tests.log` содержал путь `D:\miga-wt\miga-1-update-source`. Причина потери
+изменённых логов — правило `.gitignore` `*.log`; добавлено аддитивное исключение
+`!pult-artifacts/**/evidence/*.log`.
+
+Все 7 stale-логов и 7 отсутствовавших файлов перегенерированы полным прогоном `run-evidence.ps1`
+(round 2). Отдельно перегенерированы из текущей рабочей копии три build-лога, которые ведёт не
+`run-evidence.ps1`: `windows-agent-build.log`, `windows-admin-build.log`,
+`windows-tests-build.log` (шапка каждого содержит команду, путь рабочей копии и HEAD; все три —
+`Ошибок: 0`).
+
+`results.json` содержит только проверки, у которых есть существующий лог/JSON в `evidence/`.
+`msi-synthetic-contract` в первом прогоне был `FAIL` (WiX без restore) и не переписан на PASS до
+успешного прогона: исправление — restore перед сборкой в `run-evidence.ps1`, затем полный
+повторный прогон; в round 2 все 15 записей — PASS.
+
+`candidate.txt` и `worktree-status.txt` — снимки кандидата MIGA-2, они перезаписываются каждым
+прогоном. Снимки MIGA-1 вынесены отдельно: `candidate-miga-1.txt` и
+`worktree-status-miga-1.txt` (восстановлены из коммита `bd66ad0`), на них ссылается отчёт
+MIGA-1.
 
 P3-1: локальный HTTPS-стенд отдаёт байты, сохранённые в `evidence/served-manifest.json`; SHA-256
 файла совпадает с `manifest_sha256` подписанного манифеста (`publisher-mirror-e2e.json`,
@@ -131,6 +151,25 @@ P3-1: локальный HTTPS-стенд отдаёт байты, сохран�
 `5eb07c…`) и `vectors.json`; из-за этого tools-набор на `c0dd4ae` падал 1/82. Обновлены две
 строки `SHA256SUMS` под закоммиченные подписанные векторы (сами векторы/манифесты не менялись),
 итог — 82/82.
+
+### 5.1 Review round 2 (правки после код-ревью)
+
+| Пункт | Что сделано (файлы) | Проверка | Статус / доказательство |
+|---|---|---|---|
+| **D14 (блокирующее)** | `UpdateSourceSection.kt`: сигнатурная ветка `lastResultText` вынесена в `signatureCodes` и включает `KEY_UNKNOWN` и `BASE64` (плюс `ENVELOPE`, `SIG_INVALID`, `CANONICAL`, `SCHEMA`); функция стала `internal` для теста | unit `signatureFailuresFromTheLastCheckUseTheSourceText`: 6 сигнатурных кодов → текст §3.6, контрольные `UPD_SOURCE_UNREACHABLE`/`UPD_FETCH` → свои тексты | PASS, Android 347 тестов |
+| P2-3 | `windows-agent-build.log`, `windows-admin-build.log`, `windows-tests-build.log` перегенерированы из `D:\miga-wt\miga-2`; в шапке — команда, путь, HEAD; ссылки в §3 отчёта | три лога: `Ошибок: 0`; путь MIGA-1 в них отсутствует | PASS |
+| P2-4 | `evidence/candidate-miga-1.txt`, `evidence/worktree-status-miga-1.txt` восстановлены из `bd66ad0`; отчёт MIGA-1 ссылается на них, `candidate.txt`/`worktree-status.txt` описаны как снимки MIGA-2 | `git show bd66ad0:…` == новые файлы | PASS |
+| P3-2 | `VerifyPackage.ps1`: `ContainsKey('ValidateUpdateSource')` и `ContainsKey('InstallValidate')` до `-lt`; `[int]`-приведение | VerifyPackage contract/upgrade/personalized PASS в повторном прогоне | PASS |
+| P3-3 | `DESIGNER-UX.md` §6.3 — текст «…этого сайта…» как в Windows/Android; §9.6 — «Включить» default (Enter), «Отключить» → «Отмена» default (Enter/Esc), как в `DownloadSiteWindow` и 04-UX §2.5 | сверка текста/кода | PASS |
+| P3-4 | `UpdateSourceStore.kt`: `isOfferNewer` (числовые компоненты, терпит суффикс `-qa`); `UpdatesSettingsRow` использует его вместо строкового `!=` | unit `availableDotUsesASemanticVersionComparison` (9 кейсов) | PASS |
+| P3-5 | Комментарий `canonicalIpv6`: RFC 5952-сжатие у Android/Python, .NET сохраняет литерал как введён — сравнение после нормализации, не побайтно | чтение кода | PASS (документация) |
+| P3-6 | `DownloadSiteWindow.cs`: `SetChecklist(3, "✓", release ?? "версия неизвестна")` | `windows-admin-build.log`/`windows-agent-build.log`: CS8604 в этой строке отсутствует, `Ошибок: 0` | PASS |
+| P3-7 | `DESIGN-NOTE.md` §4/§6/§10: принятая формула `Max(320, Min(720, WorkArea−40))` и фиксированный футер, вариант A помечен как отклонённый | чтение документа | PASS |
+| P3-1 (формулировка) | §4 отчёта: 7 файлов отсутствовали, ещё 7 tracked-логов были stale (с примерами `exit=-532462766` и путём MIGA-1) | §4 | PASS |
+
+Повторные прогоны round 2: Android **347** тестов (0 failures), tools **82/82**, Windows updater core
+**85** кейсов, VPS **25/25**, Python verifier **22/22**, сборки Agent/Admin/tests — `Ошибок: 0`;
+полный `run-evidence.ps1` — 15/15 PASS.
 
 ---
 
