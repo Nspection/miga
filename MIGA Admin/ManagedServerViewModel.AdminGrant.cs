@@ -64,7 +64,11 @@ namespace MIGA_Agent.ViewModels
                 "ADMIN_GRANT_PROTOCOL.md", "LICENSE.txt", "Noise-C-LICENSE.txt", "OpenSSL-LICENSE.txt", "libsodium-LICENSE.txt",
                 "SHA256SUMS", "ServerVersion.inc", "admin_grants.py", "admin_host_ops.py", "admin_https.py", "admin_proof.py",
                 "admin_rpc.py", "admin_vpn_ops.py", "control-ports.py", "install-admin.sh", "install-v2.sh", "install.sh",
-                "miga_server", "prepare-dependencies.sh", "server-lifecycle.py", "update-v2.py"
+                "miga_server", "prepare-dependencies.sh", "server-lifecycle.py", "update-v2.py",
+                // MIGA-1: download-site mirror and the static HTTPS page service. Both are part
+                // of the verified admin bundle (SHA256SUMS is checked by install-admin.sh).
+                "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service",
+                "miga_manifest_verify.py"
             };
             if (files.Any(file => !File.Exists(Path.Combine(package, file))))
                 throw new InvalidOperationException("В этой установке нет серверного комплекта администрирования MIGA.");

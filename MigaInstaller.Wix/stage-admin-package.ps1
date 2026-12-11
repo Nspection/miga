@@ -19,7 +19,9 @@ function Copy-MigaAdminPackage {
         'admin_grants.py', 'admin_proof.py', 'admin_rpc.py', 'admin_https.py', 'admin_vpn_ops.py', 'admin_host_ops.py',
         'server-lifecycle.py', 'control-ports.py', 'install-admin.sh', 'install.sh', 'install-v2.sh', 'update-v2.py',
         'prepare-dependencies.sh', 'ServerVersion.inc', 'miga_server',
-        'ADMIN_GRANT_PROTOCOL.md', 'LICENSE.txt', 'OpenSSL-LICENSE.txt', 'Noise-C-LICENSE.txt', 'libsodium-LICENSE.txt'
+        'ADMIN_GRANT_PROTOCOL.md', 'LICENSE.txt', 'OpenSSL-LICENSE.txt', 'Noise-C-LICENSE.txt', 'libsodium-LICENSE.txt',
+        # MIGA-1: download-site mirror, page generator and the static HTTPS service unit.
+        'miga-mirror.py', 'miga-site.py', 'miga_site_page.py', 'miga-site.service', 'miga_manifest_verify.py'
     )
     $checksums = @{}
     foreach ($line in ($manifestText -split "`n")) {

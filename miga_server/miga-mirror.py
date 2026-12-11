@@ -1,0 +1,848 @@
+#!/usr/bin/env python3
+"""miga-mirror — publish and maintain the MIGA download site on an owner VPS (MIGA-1, D6/D7).
+
+The module is part of the verified admin bundle (SHA256SUMS) and runs as root from the
+host-operations whitelist. It never touches the VPN server, its configuration, firewall,
+routes or the `miga_server` unit: it only manages a static site tree and the separate
+`miga-site.service`.
+
+Operations (all output JSON on stdout, exit code 0/1):
+  status        published state, HTTPS state, release/sequence, paths
+  check-https   validate the TLS identity and probe the published manifest
+  deploy        verify a signed site-bundle + manifest from a staging folder and publish
+  publish       alias of deploy (push mode: the folder prepared by the MIGA signing system)
+  sync          pull the signed manifest and artifacts from the official channel and publish
+  disable       stop serving the manifest (HTTP 404/410 for clients); VPN keeps working
+  enable        serve the last published manifest again
+  gc            delete obsolete releases (current + previous + retention window are kept)
+  journal       last journal lines
+
+Publication is atomic and ordered: artifacts -> manifest -> page. An interrupted or failed
+publication leaves the previous release untouched. The VPS holds public keys only; it can
+verify signatures but can never create or alter a signed release.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import ssl
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+try:
+    import fcntl  # POSIX file locking on the VPS
+except ImportError:  # pragma: no cover - Windows developer stand only
+    fcntl = None
+    import msvcrt
+
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import miga_manifest_verify as mv  # noqa: E402
+import miga_site_page as page  # noqa: E402
+
+DEFAULT_STATE_DIR = Path("/var/lib/miga-mirror")
+DEFAULT_SITE_ROOT = Path("/var/lib/miga-site/www")
+DEFAULT_TLS_DIR = Path("/etc/miga-site/tls")
+DEFAULT_LOCK = Path("/run/miga-mirror.lock")
+DEFAULT_KEYRING = Path("/etc/miga-mirror/keyring.json")
+SITE_UNIT_TEMPLATE = HERE / "miga-site.service"
+SERVICE_NAME = "miga-site.service"
+
+SITE_BUNDLE_SCHEMA = 1
+SITE_BUNDLE_PURPOSE = "miga-site-bundle-v1"
+PRODUCT = "miga"
+MAX_ARTIFACT_BYTES = 250 * 1024 * 1024
+MAX_MANIFEST_BYTES = 96 * 1024
+MAX_BUNDLE_BYTES = 64 * 1024
+VERSION = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+RELEASE_DIR = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
+RETENTION_DAYS = 30
+DEFAULT_KEEP = 2
+
+
+class MirrorError(Exception):
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(detail or code)
+        self.code = code
+        self.detail = detail
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(value: datetime) -> str:
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_bounded(path: Path, limit: int) -> bytes:
+    try:
+        size = path.stat().st_size
+    except OSError as error:
+        raise MirrorError("file_missing", str(path)) from error
+    if size > limit:
+        raise MirrorError("file_too_large", str(path))
+    return path.read_bytes()
+
+
+def write_atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name("." + path.name + ".tmp." + os.urandom(6).hex())
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------------------------------
+# Lock, state, journal
+# ---------------------------------------------------------------------------------------
+class MirrorLock:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.handle = None
+
+    def __enter__(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.handle = open(self.path, "a+")
+            if fcntl is not None:
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            raise MirrorError("mirror_busy", str(error)) from error
+        return self
+
+    def __exit__(self, *_):
+        if self.handle is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+                else:
+                    self.handle.seek(0)
+                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                self.handle.close()
+                self.handle = None
+
+
+def state_path(state_dir: Path) -> Path:
+    return state_dir / "state.json"
+
+
+def load_state(state_dir: Path) -> dict:
+    path = state_path(state_dir)
+    if not path.exists():
+        return {"schema": 1, "enabled": False, "installers": [], "shared": []}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise MirrorError("state_invalid", str(error)) from error
+    if not isinstance(state, dict) or state.get("schema") != 1:
+        raise MirrorError("state_invalid", "unsupported state schema")
+    return state
+
+
+def save_state(state_dir: Path, state: dict) -> None:
+    write_atomic(state_path(state_dir), json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"), 0o600)
+
+
+def journal(state_dir: Path, action: str, detail: str) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    line = "%s %s %s\n" % (iso(now_utc()), action, detail.replace("\n", " "))
+    with open(state_dir / "journal.log", "a", encoding="utf-8") as stream:
+        stream.write(line)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def journal_tail(state_dir: Path, lines: int) -> list[str]:
+    path = state_dir / "journal.log"
+    if not path.exists():
+        return []
+    content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return content[-lines:]
+
+
+# ---------------------------------------------------------------------------------------
+# Manifest / site-bundle verification (public keys only)
+# ---------------------------------------------------------------------------------------
+def load_keyring(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise MirrorError("keyring_unavailable", str(error)) from error
+    return data
+
+
+def verify_signed_manifest(manifest_bytes: bytes, keyring: dict, now: datetime, expected_channel: str) -> dict:
+    envelope = mv.parse_envelope(manifest_bytes)
+    payload = mv.parse_payload(envelope.payload)
+    canonical = mv.canonicalize(json.loads(envelope.payload)).encode("utf-8")
+    if canonical != envelope.payload:
+        raise MirrorError("manifest_not_canonical")
+    if not any(signature[0] == payload.key_id for signature in envelope.signatures):
+        raise MirrorError("manifest_signature_mismatch")
+    mv.verify_signatures(envelope, mv.TrustStore.load(keyring), now)
+    if payload.channel != expected_channel:
+        raise MirrorError("manifest_channel_mismatch")
+    if payload.schema != 2:
+        raise MirrorError("manifest_schema_not_supported", "the mirror publishes schema-2 manifests only")
+    if payload.revoked:
+        raise MirrorError("manifest_revoked")
+    skew = timedelta(minutes=10)
+    if now < payload.not_before - skew:
+        raise MirrorError("manifest_not_yet")
+    if now > payload.not_after + skew:
+        raise MirrorError("manifest_expired")
+    return {
+        "channel": payload.channel,
+        "sequence": payload.sequence,
+        "key_id": payload.key_id,
+        "not_after": iso(payload.not_after),
+        "windows_path": payload.windows["path"] if payload.windows else None,
+        "windows_size": payload.windows["size"] if payload.windows else None,
+        "windows_sha256": payload.windows["sha256"] if payload.windows else None,
+        "window_notes": payload.windows.get("notes_ru") if payload.windows else None,
+        "android_path": payload.android["path"] if payload.android else None,
+        "android_size": payload.android["size"] if payload.android else None,
+        "android_sha256": payload.android["sha256"] if payload.android else None,
+        "msp_path": (payload.windows or {}).get("msp", {}).get("path")
+        if payload.windows and payload.windows.get("msp") else None,
+        "msp_size": (payload.windows or {}).get("msp", {}).get("size")
+        if payload.windows and payload.windows.get("msp") else None,
+        "msp_sha256": (payload.windows or {}).get("msp", {}).get("sha256")
+        if payload.windows and payload.windows.get("msp") else None,
+        "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+    }
+
+
+def verify_site_bundle(bundle_bytes: bytes, keyring: dict, now: datetime, expected_origin: str,
+                       expected_channel: str) -> dict:
+    if len(bundle_bytes) > MAX_BUNDLE_BYTES:
+        raise MirrorError("site_bundle_too_large")
+    envelope = mv.parse_envelope(bundle_bytes)
+    try:
+        document = json.loads(envelope.payload)
+    except ValueError as error:
+        raise MirrorError("site_bundle_invalid_json", str(error)) from error
+    if not isinstance(document, dict):
+        raise MirrorError("site_bundle_invalid_json", "payload is not an object")
+    canonical = mv.canonicalize(document).encode("utf-8")
+    if canonical != envelope.payload:
+        raise MirrorError("site_bundle_not_canonical")
+    key_id = document.get("key_id")
+    if not isinstance(key_id, str) or not any(signature[0] == key_id for signature in envelope.signatures):
+        raise MirrorError("site_bundle_signature_mismatch")
+    mv.verify_signatures(envelope, mv.TrustStore.load(keyring), now)
+    allowed = {"schema", "purpose", "product", "channel", "sequence", "release", "origin",
+               "update_manifest_sha256", "installers", "generated_at", "not_before", "not_after", "key_id"}
+    unknown = set(document) - allowed
+    if unknown:
+        raise MirrorError("site_bundle_unknown_field", sorted(unknown)[0])
+    if document.get("schema") != SITE_BUNDLE_SCHEMA or document.get("purpose") != SITE_BUNDLE_PURPOSE:
+        raise MirrorError("site_bundle_schema_not_supported")
+    if document.get("product") != PRODUCT:
+        raise MirrorError("site_bundle_product_mismatch")
+    if document.get("channel") != expected_channel:
+        raise MirrorError("site_bundle_channel_mismatch")
+    if mv.normalize_origin(document.get("origin", "")) != mv.normalize_origin(expected_origin):
+        raise MirrorError("site_bundle_origin_mismatch")
+    release = document.get("release")
+    if not isinstance(release, str) or not VERSION.fullmatch(release):
+        raise MirrorError("site_bundle_release_invalid")
+    sequence = document.get("sequence")
+    if type(sequence) is not int or sequence < 1:
+        raise MirrorError("site_bundle_sequence_invalid")
+    if not isinstance(document.get("update_manifest_sha256"), str) or not HEX64.fullmatch(
+            document["update_manifest_sha256"]):
+        raise MirrorError("site_bundle_manifest_hash_invalid")
+    installers = document.get("installers")
+    if not isinstance(installers, list) or not 1 <= len(installers) <= 4:
+        raise MirrorError("site_bundle_installers_invalid")
+    seen_platforms = set()
+    for installer in installers:
+        if not isinstance(installer, dict) or set(installer) - {"platform", "name", "size", "sha256"} or \
+                not {"platform", "name", "size", "sha256"} <= set(installer):
+            raise MirrorError("site_bundle_installer_invalid")
+        if installer["platform"] not in ("windows", "android") or installer["platform"] in seen_platforms:
+            raise MirrorError("site_bundle_installer_platform_invalid")
+        seen_platforms.add(installer["platform"])
+        if not isinstance(installer["name"], str) or not NAME.fullmatch(installer["name"]):
+            raise MirrorError("site_bundle_installer_name_invalid")
+        if type(installer["size"]) is not int or not 1 <= installer["size"] <= MAX_ARTIFACT_BYTES:
+            raise MirrorError("site_bundle_installer_size_invalid")
+        if not isinstance(installer["sha256"], str) or not HEX64.fullmatch(installer["sha256"]):
+            raise MirrorError("site_bundle_installer_hash_invalid")
+    document["manifest_sha256"] = hashlib.sha256(bundle_bytes).hexdigest()
+    return document
+
+
+def release_directory(version: str) -> str:
+    return "/update/releases/%s" % version
+
+
+def verify_artifact(path: Path, size: int, sha256: str) -> None:
+    try:
+        actual_size = path.stat().st_size
+    except OSError as error:
+        raise MirrorError("artifact_missing", str(path)) from error
+    if actual_size != size:
+        raise MirrorError("artifact_size_mismatch", "%s: %d != %d" % (path.name, actual_size, size))
+    if sha256_file(path) != sha256:
+        raise MirrorError("artifact_hash_mismatch", path.name)
+
+
+# ---------------------------------------------------------------------------------------
+# Atomic publication
+# ---------------------------------------------------------------------------------------
+def publish_release(state_dir: Path, site_root: Path, state: dict, manifest_bytes: bytes,
+                    artifacts: dict[str, tuple[Path, int, str]], page_installers: list[dict],
+                    mode: str) -> dict:
+    """artifacts maps publish path -> (source file, size, sha256).
+
+    Order: artifacts, then the manifest, then the page. Every step uses a temporary file on
+    the same filesystem followed by os.replace, so readers see either the old or the new
+    file and an interrupted run never destroys the previous release.
+    """
+    release = state["release"]
+    staging = site_root / (".miga-stage." + os.urandom(6).hex())
+    staging.mkdir(parents=True, exist_ok=False)
+    try:
+        staged: list[tuple[Path, Path]] = []
+        for target_path, (source, size, sha256) in artifacts.items():
+            relative = target_path.lstrip("/")
+            destination = staging / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+            verify_artifact(destination, size, sha256)
+            staged.append((destination, site_root / relative))
+        # Publish the artifacts first, outside of the manifest/page transaction.
+        for source, target in staged:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+        staging_manifest = staging / "manifest.json"
+        staging_manifest.write_bytes(manifest_bytes)
+        manifest_path = site_root / "update" / state["channel"] / "v2" / "manifest.json"
+        write_atomic(manifest_path, manifest_bytes)
+        state["enabled"] = True
+        state["mode"] = mode
+        state["updated_at"] = iso(now_utc())
+        state["manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+        state["installers"] = page_installers
+        write_atomic(site_root / "miga" / "index.html", page.render(state).encode("utf-8"))
+        save_state(state_dir, state)
+        return state
+    except MirrorError:
+        raise
+    except OSError as error:
+        raise MirrorError("publish_failed", str(error)) from error
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def page_entries(origin: str, release: str, mode: str, installers: list[dict],
+                 shared: list[dict]) -> list[dict]:
+    source = installers if mode == "push" else shared
+    entries = []
+    for item in source:
+        kind = item.get("platform") or item.get("kind")
+        platform = "windows" if kind in ("windows", "msi", "msp") else "android"
+        entries.append({
+            "platform": platform,
+            "name": item["name"],
+            "release": release,
+            "size": item["size"],
+            "sha256": item["sha256"],
+            "path": item["path"],
+            "url": origin.rstrip("/") + item["path"],
+        })
+    return entries
+
+
+# ---------------------------------------------------------------------------------------
+# Operations
+# ---------------------------------------------------------------------------------------
+def op_status(arguments) -> dict:
+    state = load_state(arguments.state_dir)
+    result = {
+        "configured": bool(state.get("origin")),
+        "enabled": bool(state.get("enabled")),
+        "origin": state.get("origin"),
+        "host": state.get("host"),
+        "channel": state.get("channel"),
+        "release": state.get("release"),
+        "previous_release": state.get("previous_release"),
+        "sequence": state.get("sequence"),
+        "manifest_sha256": state.get("manifest_sha256"),
+        "mode": state.get("mode"),
+        "site_url": (state["origin"].rstrip("/") + "/miga/") if state.get("origin") else None,
+        "update_url": (state["origin"].rstrip("/") + "/update/%s/v2/manifest.json" % state["channel"])
+        if state.get("origin") and state.get("channel") else None,
+        "installers": state.get("installers", []),
+        "updated_at": state.get("updated_at"),
+        "journal": journal_tail(arguments.state_dir, 20),
+        "https": op_check_https(arguments)["https"],
+    }
+    return result
+
+
+def _certificate_info(certificate: Path) -> dict:
+    try:
+        decoded = ssl._ssl._test_decode_cert(str(certificate))  # noqa: SLF001 - stdlib has no public API
+    except (ValueError, OSError):
+        decoded = None
+    if not decoded:
+        return {"state": "untrusted", "not_after": None, "subject": None}
+    not_after = decoded.get("notAfter")
+    try:
+        expiry = datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), timezone.utc)
+    except (TypeError, ValueError):
+        return {"state": "untrusted", "not_after": None, "subject": decoded.get("subject")}
+    days = (expiry - now_utc()).days
+    if days < 0:
+        return {"state": "expired", "not_after": iso(expiry), "subject": decoded.get("subject")}
+    if days <= 14:
+        return {"state": "expiring", "not_after": iso(expiry), "subject": decoded.get("subject"),
+                "days_left": days}
+    return {"state": "working", "not_after": iso(expiry), "subject": decoded.get("subject"),
+            "days_left": days}
+
+
+def op_check_https(arguments) -> dict:
+    certificate = arguments.tls_dir / "cert.pem"
+    private_key = arguments.tls_dir / "key.pem"
+    state = load_state(arguments.state_dir)
+    info = {"state": "missing", "not_after": None}
+    if certificate.is_file() and private_key.is_file():
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(str(certificate), str(private_key))
+        except (ssl.SSLError, OSError) as error:
+            info = {"state": "untrusted", "detail": str(error), "not_after": None}
+        else:
+            info = _certificate_info(certificate)
+    else:
+        info["detail"] = "certificate or private key is missing"
+    if info["state"] in ("working", "expiring") and state.get("origin") and state.get("enabled"):
+        url = state["origin"].rstrip("/") + "/update/%s/v2/manifest.json" % state["channel"]
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=15) as response:
+                body = response.read(MAX_MANIFEST_BYTES + 1)
+            if hashlib.sha256(body).hexdigest() != state.get("manifest_sha256"):
+                info = dict(info, state="mismatch", detail="the site serves a different manifest")
+            else:
+                info["manifest_ok"] = True
+                info["url"] = url
+        except urllib.error.HTTPError as error:
+            info = dict(info, state="unreachable" if error.code >= 500 else "no_manifest",
+                        detail="HTTP %d" % error.code)
+        except (urllib.error.URLError, ssl.SSLError, OSError) as error:
+            reason = getattr(error, "reason", error)
+            state_name = "untrusted" if isinstance(error, ssl.SSLError) or isinstance(
+                reason, ssl.SSLCertVerificationError) else "error"
+            info = dict(info, state=state_name, detail=str(reason)[:200])
+    return {"https": info}
+
+
+def _require_origin(value: str) -> str:
+    try:
+        return mv.normalize_origin(value)
+    except mv.VerifyError as error:
+        raise MirrorError("invalid_origin", error.detail) from error
+
+
+def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> dict:
+    channel = arguments.channel
+    keyring = load_keyring(arguments.keyring)
+    now = now_utc()
+    bundle_path = staging / "site-bundle.json"
+    manifest_path = staging / "update" / channel / "v2" / "manifest.json"
+    if not bundle_path.is_file():
+        raise MirrorError("site_bundle_missing")
+    if not manifest_path.is_file():
+        raise MirrorError("manifest_missing")
+    bundle = verify_site_bundle(read_bounded(bundle_path, MAX_BUNDLE_BYTES), keyring, now, origin, channel)
+    manifest_bytes = read_bounded(manifest_path, MAX_MANIFEST_BYTES)
+    if hashlib.sha256(manifest_bytes).hexdigest() != bundle["update_manifest_sha256"]:
+        raise MirrorError("site_bundle_manifest_hash_mismatch")
+    manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
+    if manifest["sequence"] != bundle["sequence"]:
+        raise MirrorError("site_bundle_sequence_mismatch")
+    previous = load_state(arguments.state_dir)
+    if isinstance(previous.get("sequence"), int) and manifest["sequence"] < previous["sequence"]:
+        raise MirrorError("sequence_rolled_back",
+                          "%s < %s" % (manifest["sequence"], previous["sequence"]))
+    release = bundle["release"]
+    directory = release_directory(release)
+    artifacts: dict[str, tuple[Path, int, str]] = {}
+    shared = []
+    for platform, path_key, size_key, sha_key, extension in (
+            ("windows", "windows_path", "windows_size", "windows_sha256", ".msi"),
+            ("android", "android_path", "android_size", "android_sha256", ".apk"),
+            ("windows", "msp_path", "msp_size", "msp_sha256", ".msp")):
+        path = manifest.get(path_key)
+        if not path:
+            continue
+        kind = "msp" if extension == ".msp" else extension.lstrip(".")
+        source = staging / path.lstrip("/")
+        verify_artifact(source, manifest[size_key], manifest[sha_key])
+        artifacts[path] = (source, manifest[size_key], manifest[sha_key])
+        shared.append({"kind": kind, "platform": platform, "name": Path(path).name,
+                       "path": path, "size": manifest[size_key], "sha256": manifest[sha_key]})
+    installers = []
+    for installer in bundle["installers"]:
+        extension = ".msi" if installer["platform"] == "windows" else ".apk"
+        path = "%s/site/%s" % (directory, installer["name"])
+        source = staging / path.lstrip("/")
+        verify_artifact(source, installer["size"], installer["sha256"])
+        artifacts[path] = (source, installer["size"], installer["sha256"])
+        installers.append({"platform": installer["platform"], "name": installer["name"],
+                           "path": path, "size": installer["size"], "sha256": installer["sha256"]})
+    state = {
+        "schema": 1,
+        "origin": origin,
+        "host": urllib.parse.urlsplit(origin).hostname,
+        "channel": channel,
+        "release": release,
+        "previous_release": previous.get("release"),
+        "sequence": manifest["sequence"],
+        "mode": mode,
+        "generated_at": iso(now),
+        "notes_ru": manifest.get("window_notes") or bundle.get("notes_ru"),
+        "shared": shared,
+        "installers": installers,
+    }
+    try:
+        state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes, artifacts,
+                                page_entries(origin, release, mode, installers, shared), mode)
+    except MirrorError as error:
+        raise MirrorError(error.code, error.detail + " (the previous release stayed on the site)")
+    journal(arguments.state_dir, "publish", "release=%s sequence=%s mode=%s origin=%s"
+            % (release, manifest["sequence"], mode, origin))
+    return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": mode,
+            "origin": origin, "manifest_sha256": state["manifest_sha256"],
+            "url": origin.rstrip("/") + "/miga/"}
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def op_deploy(arguments) -> dict:
+    origin = _require_origin(arguments.origin)
+    staging = Path(arguments.staging)
+    if not staging.is_dir():
+        raise MirrorError("staging_missing", str(staging))
+    with MirrorLock(arguments.lock):
+        result = _publish_from_staging(arguments, staging, origin, "push")
+        if arguments.manage_service and _is_root() and Path("/run/systemd/system").is_dir():
+            _install_service(arguments)
+        return result
+
+
+def _install_service(arguments) -> None:
+    import subprocess
+
+    # Dedicated unprivileged account: the site service can only read the published tree and
+    # bind 443. The VPN server user and configuration are never touched.
+    subprocess.run(["/usr/sbin/useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin",
+                    "miga-site"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The published tree must be traversable/readable by the service user (content is public).
+    for directory, _dirs, files in os.walk(arguments.site_root):
+        os.chmod(directory, 0o755)
+        for name in files:
+            path = Path(directory) / name
+            if not path.is_symlink():
+                os.chmod(path, 0o644)
+    template = SITE_UNIT_TEMPLATE.read_text(encoding="utf-8")
+    unit = template.replace("@ROOT@", str(arguments.site_root)) \
+        .replace("@TLS_DIR@", str(arguments.tls_dir)) \
+        .replace("@PORT@", str(arguments.site_port))
+    target = Path("/etc/systemd/system") / SERVICE_NAME
+    write_atomic(target, unit.encode("utf-8"), 0o644)
+    os.chmod(target, 0o644)
+    os.system("systemctl daemon-reload >/dev/null 2>&1")
+    code = os.system("systemctl enable --now %s >/dev/null 2>&1" % SERVICE_NAME)
+    if code != 0:
+        raise MirrorError("site_service_failed", "systemctl enable --now failed")
+
+
+def _download(url: str, destination: Path, limit: int) -> None:
+    if not url.startswith("https://"):
+        raise MirrorError("insecure_upstream", url)
+    request = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            length = response.headers.get("Content-Length")
+            if length is not None and int(length) > limit:
+                raise MirrorError("artifact_too_large", url)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            with open(destination, "wb") as stream:
+                while True:
+                    chunk = response.read(256 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > limit:
+                        raise MirrorError("artifact_too_large", url)
+                    stream.write(chunk)
+                stream.flush()
+                os.fsync(stream.fileno())
+    except urllib.error.HTTPError as error:
+        raise MirrorError("upstream_http_error", "HTTP %d for %s" % (error.code, url)) from error
+    except (urllib.error.URLError, OSError) as error:
+        raise MirrorError("upstream_unreachable", str(error)) from error
+
+
+def op_sync(arguments) -> dict:
+    origin = _require_origin(arguments.origin)
+    upstream = _require_origin(arguments.upstream)
+    channel = arguments.channel
+    keyring = load_keyring(arguments.keyring)
+    manifest_url = upstream.rstrip("/") + "/update/%s/v2/manifest.json" % channel
+    with MirrorLock(arguments.lock):
+        staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+        try:
+            manifest_file = staging / "manifest.json"
+            _download(manifest_url, manifest_file, MAX_MANIFEST_BYTES)
+            manifest_bytes = manifest_file.read_bytes()
+            now = now_utc()
+            manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
+            previous = load_state(arguments.state_dir)
+            if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
+                journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
+                return {"ok": True, "up_to_date": True, "release": previous.get("release"),
+                        "sequence": previous.get("sequence")}
+            shared = []
+            artifacts: dict[str, tuple[Path, int, str]] = {}
+            for path_key, size_key, sha_key, kind, platform in (
+                    ("windows_path", "windows_size", "windows_sha256", "msi", "windows"),
+                    ("android_path", "android_size", "android_sha256", "apk", "android"),
+                    ("msp_path", "msp_size", "msp_sha256", "msp", "windows")):
+                path = manifest.get(path_key)
+                if not path:
+                    continue
+                target = staging / path.lstrip("/")
+                _download(upstream.rstrip("/") + path, target, MAX_ARTIFACT_BYTES)
+                verify_artifact(target, manifest[size_key], manifest[sha_key])
+                artifacts[path] = (target, manifest[size_key], manifest[sha_key])
+                shared.append({"kind": kind, "platform": platform, "name": Path(path).name,
+                               "path": path, "size": manifest[size_key], "sha256": manifest[sha_key]})
+            if not shared:
+                raise MirrorError("manifest_has_no_artifacts")
+            release = _release_from_path(manifest.get("windows_path") or manifest["android_path"])
+            state = {
+                "schema": 1,
+                "origin": origin,
+                "host": urllib.parse.urlsplit(origin).hostname,
+                "channel": channel,
+                "release": release,
+                "previous_release": previous.get("release"),
+                "sequence": manifest["sequence"],
+                "mode": "pull",
+                "generated_at": iso(now),
+                "notes_ru": manifest.get("window_notes"),
+                "shared": shared,
+                "installers": [],
+            }
+            state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
+                                    artifacts, page_entries(origin, release, "pull", [], shared), "pull")
+            journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
+                    % (release, manifest["sequence"], upstream))
+            return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": "pull",
+                    "origin": origin, "upstream": upstream, "url": origin.rstrip("/") + "/miga/"}
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _release_from_path(path: str) -> str:
+    parts = path.strip("/").split("/")
+    if len(parts) >= 4 and parts[0] == "update" and parts[1] == "releases" and VERSION.fullmatch(parts[2]):
+        return parts[2]
+    raise MirrorError("manifest_path_invalid", path)
+
+
+def op_disable(arguments) -> dict:
+    with MirrorLock(arguments.lock):
+        state = load_state(arguments.state_dir)
+        if not state.get("origin"):
+            raise MirrorError("not_configured")
+        manifest_path = arguments.site_root / "update" / state["channel"] / "v2" / "manifest.json"
+        if manifest_path.exists():
+            os.replace(manifest_path, manifest_path.with_suffix(".json.disabled"))
+        state["enabled"] = False
+        save_state(arguments.state_dir, state)
+        page_state = dict(state, installers=[])
+        write_atomic(arguments.site_root / "miga" / "index.html", page.render(page_state).encode("utf-8"))
+        journal(arguments.state_dir, "disable", "release=%s" % state.get("release"))
+        return {"ok": True, "enabled": False, "release": state.get("release")}
+
+
+def op_enable(arguments) -> dict:
+    with MirrorLock(arguments.lock):
+        state = load_state(arguments.state_dir)
+        if not state.get("origin"):
+            raise MirrorError("not_configured")
+        manifest_path = arguments.site_root / "update" / state["channel"] / "v2" / "manifest.json"
+        disabled = manifest_path.with_suffix(".json.disabled")
+        if disabled.exists():
+            os.replace(disabled, manifest_path)
+        elif not manifest_path.exists():
+            raise MirrorError("nothing_to_enable")
+        state["enabled"] = True
+        save_state(arguments.state_dir, state)
+        page_state = dict(state)
+        page_state["installers"] = state.get("installers", [])
+        write_atomic(arguments.site_root / "miga" / "index.html", page.render(page_state).encode("utf-8"))
+        journal(arguments.state_dir, "enable", "release=%s" % state.get("release"))
+        return {"ok": True, "enabled": True, "release": state.get("release")}
+
+
+def op_gc(arguments) -> dict:
+    with MirrorLock(arguments.lock):
+        state = load_state(arguments.state_dir)
+        releases_root = arguments.site_root / "update" / "releases"
+        if not releases_root.is_dir():
+            return {"ok": True, "removed": []}
+        current = state.get("release")
+        protected = {current, state.get("previous_release")}
+        keep = max(DEFAULT_KEEP, arguments.keep)
+        candidates = sorted((entry for entry in releases_root.iterdir()
+                             if entry.is_dir() and RELEASE_DIR.fullmatch(entry.name)
+                             and entry.name not in protected),
+                            key=lambda path: [int(part) for part in path.name.split(".")], reverse=True)
+        removed = []
+        for entry in candidates[keep:]:
+            age = now_utc() - datetime.fromtimestamp(entry.stat().st_mtime, timezone.utc)
+            if age < timedelta(days=max(RETENTION_DAYS, arguments.min_age_days)):
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
+            removed.append(entry.name)
+        if removed:
+            journal(arguments.state_dir, "gc", "removed=" + ",".join(removed))
+        return {"ok": True, "removed": removed}
+
+
+def op_journal(arguments) -> dict:
+    return {"lines": journal_tail(arguments.state_dir, arguments.lines)}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="MIGA mirror site management (public keys only).")
+    parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    parser.add_argument("--site-root", type=Path, default=DEFAULT_SITE_ROOT)
+    parser.add_argument("--tls-dir", type=Path, default=DEFAULT_TLS_DIR)
+    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    subparsers = parser.add_subparsers(dest="operation", required=True)
+
+    def common(sub, with_keyring: bool = False) -> None:
+        sub.add_argument("--channel", choices=("qa", "stable"), default="qa")
+        if with_keyring:
+            sub.add_argument("--keyring", type=Path, default=DEFAULT_KEYRING)
+        sub.add_argument("--json", action="store_true")
+
+    sub = subparsers.add_parser("status")
+    common(sub)
+    sub.set_defaults(handler=op_status)
+
+    sub = subparsers.add_parser("check-https")
+    common(sub)
+    sub.set_defaults(handler=op_check_https)
+
+    sub = subparsers.add_parser("deploy")
+    common(sub, with_keyring=True)
+    sub.add_argument("--origin", required=True)
+    sub.add_argument("--staging", required=True)
+    sub.add_argument("--manage-service", action="store_true")
+    sub.add_argument("--site-port", type=int, default=443)
+    sub.set_defaults(handler=op_deploy)
+
+    sub = subparsers.add_parser("publish")
+    common(sub, with_keyring=True)
+    sub.add_argument("--origin", required=True)
+    sub.add_argument("--staging", required=True)
+    sub.add_argument("--manage-service", action="store_true")
+    sub.set_defaults(handler=op_deploy)
+
+    sub = subparsers.add_parser("sync")
+    common(sub, with_keyring=True)
+    sub.add_argument("--origin", required=True)
+    sub.add_argument("--upstream", required=True)
+    sub.set_defaults(handler=op_sync)
+
+    sub = subparsers.add_parser("disable")
+    common(sub)
+    sub.set_defaults(handler=op_disable)
+
+    sub = subparsers.add_parser("enable")
+    common(sub)
+    sub.set_defaults(handler=op_enable)
+
+    sub = subparsers.add_parser("gc")
+    common(sub)
+    sub.add_argument("--keep", type=int, default=DEFAULT_KEEP)
+    sub.add_argument("--min-age-days", type=int, default=RETENTION_DAYS)
+    sub.set_defaults(handler=op_gc)
+
+    sub = subparsers.add_parser("journal")
+    common(sub)
+    sub.add_argument("--lines", type=int, default=80)
+    sub.set_defaults(handler=op_journal)
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    parser = build_parser()
+    arguments = parser.parse_args(argv)
+    try:
+        result = arguments.handler(arguments)
+    except MirrorError as error:
+        payload = {"ok": False, "error": error.code, "detail": error.detail}
+        print(json.dumps(payload, ensure_ascii=False))
+        return 1
+    except mv.VerifyError as error:
+        print(json.dumps({"ok": False, "error": "signature_invalid", "detail": error.detail},
+                         ensure_ascii=False))
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

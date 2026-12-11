@@ -23,8 +23,27 @@ FIELDS = {
     "ports_read": {"actor"}, "ports_probe": {"actor"}, "ports_recover": {"actor"},
     "ports_check": {"actor", "digest", "start", "end"},
     "ports_apply": {"actor", "digest", "start", "end"},
+    # MIGA-1: download-site mirror (D7). Requests carry parameters only; files come from a
+    # staging folder prepared over SSH/SFTP or are pulled from the official channel.
+    "mirror_status": {"actor"}, "mirror_check_https": {"actor"},
+    "mirror_publish": {"actor", "origin", "channel", "staging"},
+    "mirror_sync": {"actor", "origin", "channel", "upstream"},
+    "mirror_disable": {"actor"}, "mirror_enable": {"actor"},
+    "mirror_gc": {"actor"}, "mirror_journal": {"actor"},
 }
 DIGEST = re.compile(r"[a-fA-F0-9]{64}")
+ORIGIN = re.compile(r"^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])$")
+STAGING_ROOT = "/var/lib/miga-mirror/staging"
+MIRROR_OPERATIONS = {
+    "mirror_status": ("status", 30),
+    "mirror_check_https": ("check-https", 90),
+    "mirror_publish": ("publish", 900),
+    "mirror_sync": ("sync", 3600),
+    "mirror_disable": ("disable", 60),
+    "mirror_enable": ("enable", 60),
+    "mirror_gc": ("gc", 120),
+    "mirror_journal": ("journal", 30),
+}
 
 
 SERVICE_ACTIONS = {"server_start": "start", "server_stop": "stop", "server_restart": "restart"}
@@ -88,6 +107,21 @@ class HostOperations:
             raise ValueError("absolute_package_required")
 
     def _spec(self, operation, body, host):
+        if operation.startswith("mirror_"):
+            command = MIRROR_OPERATIONS.get(operation)
+            if command is None:
+                raise RequestError("unsupported_operation")
+            action, timeout = command
+            argv = [sys.executable, self.package / "miga-mirror.py", action]
+            if action in ("publish", "deploy"):
+                argv += ["--origin", self._mirror_origin(body["origin"]),
+                         "--channel", self._mirror_channel(body["channel"]),
+                         "--staging", self._mirror_staging(body["staging"]), "--manage-service"]
+            elif action == "sync":
+                argv += ["--origin", self._mirror_origin(body["origin"]),
+                         "--channel", self._mirror_channel(body["channel"]),
+                         "--upstream", self._mirror_origin(body["upstream"])]
+            return argv, timeout, True
         if operation.startswith("ports_"):
             action = operation[6:]
             command = [sys.executable, self.package / "control-ports.py", action]
@@ -109,6 +143,33 @@ class HostOperations:
                 raise RequestError("invalid_removal_preview")
             command.append(token)
         return command, 120, True
+
+    @staticmethod
+    def _mirror_origin(value):
+        if not isinstance(value, str) or len(value) > 260 or not ORIGIN.fullmatch(value):
+            raise RequestError("invalid_origin")
+        return value
+
+    @staticmethod
+    def _mirror_channel(value):
+        if value not in ("qa", "stable"):
+            raise RequestError("invalid_channel")
+        return value
+
+    @staticmethod
+    def _mirror_staging(value):
+        if not isinstance(value, str) or not value.startswith(STAGING_ROOT + "/") or ".." in value:
+            raise RequestError("invalid_staging")
+        path = Path(value)
+        if not path.is_absolute() and not str(path).startswith("/"):
+            raise RequestError("invalid_staging")
+        root = Path(STAGING_ROOT).resolve()
+        resolved = path.resolve()
+        if root != resolved and root not in resolved.parents:
+            raise RequestError("invalid_staging")
+        if not resolved.is_dir():
+            raise RequestError("staging_missing")
+        return str(resolved)
 
     @staticmethod
     def _run(command, timeout, structured):

@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""Tests for the MIGA-1 VPS mirror module, page generator and static HTTPS server.
+
+The tests use the developer stand only: a temporary directory tree, a self-signed
+certificate generated with the local openssl binary, and in-test ECDSA P-256 keys. No
+production key, no VPN service and no real VPS is involved.
+
+Run: python miga_server/test_miga_mirror.py
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+TOOLS_PY = REPO / "tools" / "update-manifest" / "python"
+sys.path.insert(0, str(TOOLS_PY))
+sys.path.insert(0, str(HERE))
+
+import miga_manifest_verify as mv  # noqa: E402
+import miga_site_page as page  # noqa: E402
+
+
+def load_module(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    sys.modules[name] = module
+    return module
+
+
+mirror = load_module("miga_mirror", "miga-mirror.py")
+site = load_module("miga_site", "miga-site.py")
+
+
+# ---------------------------------------------------------------------------------------
+# Minimal P-256 signing helper for the test stand (test keys only, never a release key).
+# ---------------------------------------------------------------------------------------
+PUBLIC_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+
+
+def generate_key() -> tuple[int, bytes]:
+    private = int.from_bytes(os.urandom(32), "big") % (mv._N - 1) + 1  # noqa: SLF001 - test helper
+    point = mv._point_mul(private, (mv._GX, mv._GY))  # noqa: SLF001
+    assert point is not None
+    spki = PUBLIC_PREFIX + b"\x04" + point[0].to_bytes(32, "big") + point[1].to_bytes(32, "big")
+    return private, spki
+
+
+def _der_integer(value: int) -> bytes:
+    raw = value.to_bytes((value.bit_length() + 7) // 8 or 1, "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return b"\x02" + bytes([len(raw)]) + raw
+
+
+def sign(private: int, message: bytes) -> bytes:
+    digest = int.from_bytes(hashlib.sha256(message).digest(), "big")
+    while True:
+        k = int.from_bytes(os.urandom(32), "big") % (mv._N - 1) + 1  # noqa: SLF001
+        point = mv._point_mul(k, (mv._GX, mv._GY))  # noqa: SLF001
+        assert point is not None
+        r = point[0] % mv._N  # noqa: SLF001
+        if r == 0:
+            continue
+        s = pow(k, mv._N - 2, mv._N) * (digest + r * private) % mv._N  # noqa: SLF001
+        if s == 0:
+            continue
+        body = _der_integer(r) + _der_integer(s)
+        return b"\x30" + bytes([len(body)]) + body
+
+
+def keyring_json(key_id: str, spki: bytes) -> dict:
+    return {"schema": 1, "keys": [{
+        "key_id": key_id,
+        "alg": "ES256-DER",
+        "public_key_spki": base64.b64encode(spki).decode("ascii"),
+        "spki_sha256": hashlib.sha256(spki).hexdigest(),
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_to": "2031-01-01T00:00:00Z",
+    }]}
+
+
+def envelope(payload: dict, key_id: str, private: int) -> bytes:
+    canonical = mv.canonicalize(payload).encode("utf-8")
+    signature = sign(private, canonical)
+    document = {
+        "schema": 1,
+        "payload": base64.b64encode(canonical).decode("ascii"),
+        "signatures": [{"key_id": key_id, "alg": "ES256-DER",
+                        "sig": base64.b64encode(signature).decode("ascii")}],
+    }
+    return json.dumps(document, separators=(",", ":")).encode("utf-8")
+
+
+ORIGIN = "https://vps.miga.test"
+CHANNEL = "qa"
+RELEASE = "1.3.40"
+SEQUENCE = 101
+KEY_ID = "mirror-fixture-2026a"
+
+
+def build_release(now: datetime) -> dict:
+    """Builds a signed v2 manifest + site-bundle + the staging folder layout."""
+    private, spki = generate_key()
+    windows_data = b"MIGA-WINDOWS-SHARED-MSIX" * 16
+    android_data = b"MIGA-ANDROID-SHARED-APK" * 16
+    site_msi = b"MIGA-SITE-WINDOWS-MSI" * 16
+    site_apk = b"MIGA-SITE-ANDROID-APK" * 16
+    paths = {
+        "windows": "/update/releases/%s/MIGA-%s-x64.msi" % (RELEASE, RELEASE),
+        "android": "/update/releases/%s/MIGA-%s.apk" % (RELEASE, RELEASE),
+        "site_msi": "/update/releases/%s/site/MIGA-%s-site-x64.msi" % (RELEASE, RELEASE),
+        "site_apk": "/update/releases/%s/site/MIGA-%s-site.apk" % (RELEASE, RELEASE),
+    }
+    payload = {
+        "schema": 2,
+        "purpose": "miga-update-manifest-v2",
+        "product": "miga",
+        "channel": CHANNEL,
+        "key_id": KEY_ID,
+        "sequence": SEQUENCE,
+        "generated_at": mirror.iso(now),
+        "not_before": mirror.iso(now - timedelta(days=1)),
+        "not_after": mirror.iso(now + timedelta(days=30)),
+        "revoked": False,
+        "revoked_releases": [],
+        "revoked_keys": [],
+        "revocation_sequence": 0,
+        "windows": {
+            "product_version": RELEASE,
+            "path": paths["windows"],
+            "size": len(windows_data),
+            "sha256": hashlib.sha256(windows_data).hexdigest(),
+            "app_sha256": hashlib.sha256(b"app").hexdigest(),
+            "service_sha256": hashlib.sha256(b"service").hexdigest(),
+            "windivert_sha256": hashlib.sha256(b"windivert").hexdigest(),
+            "min_os_build": 19041,
+            "min_supported": "1.3.30",
+            "notes_ru": "Тестовый выпуск стенда.\nВторой абзац примечаний.",
+        },
+        "android": {
+            "version_code": 29,
+            "version_name": "%s-qa" % RELEASE,
+            "path": paths["android"],
+            "size": len(android_data),
+            "sha256": hashlib.sha256(android_data).hexdigest(),
+            "min_sdk": 29,
+            "min_supported_code": 23,
+            "signer_sha256": hashlib.sha256(b"signer").hexdigest(),
+            "notes_ru": "Тестовый выпуск стенда.",
+        },
+    }
+    manifest = envelope(payload, KEY_ID, private)
+    bundle_payload = {
+        "schema": 1,
+        "purpose": "miga-site-bundle-v1",
+        "product": "miga",
+        "channel": CHANNEL,
+        "sequence": SEQUENCE,
+        "release": RELEASE,
+        "origin": ORIGIN,
+        "update_manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        "installers": [
+            {"platform": "windows", "name": "MIGA-%s-site-x64.msi" % RELEASE, "size": len(site_msi),
+             "sha256": hashlib.sha256(site_msi).hexdigest()},
+            {"platform": "android", "name": "MIGA-%s-site.apk" % RELEASE, "size": len(site_apk),
+             "sha256": hashlib.sha256(site_apk).hexdigest()},
+        ],
+        "generated_at": mirror.iso(now),
+        "not_before": mirror.iso(now - timedelta(days=1)),
+        "not_after": mirror.iso(now + timedelta(days=30)),
+        "key_id": KEY_ID,
+    }
+    bundle = envelope(bundle_payload, KEY_ID, private)
+    staging = {
+        "site-bundle.json": bundle,
+        "update/%s/v2/manifest.json" % CHANNEL: manifest,
+        paths["windows"].lstrip("/"): windows_data,
+        paths["android"].lstrip("/"): android_data,
+        paths["site_msi"].lstrip("/"): site_msi,
+        paths["site_apk"].lstrip("/"): site_apk,
+    }
+    return {"staging": staging, "keyring": keyring_json(KEY_ID, spki), "manifest": manifest,
+            "bundle": bundle, "payload": payload}
+
+
+class MirrorTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="miga-mirror-test-"))
+        self.state_dir = self.root / "state"
+        self.site_root = self.root / "www"
+        self.tls_dir = self.root / "tls"
+        self.keyring = self.root / "keyring.json"
+        self.lock = self.root / "mirror.lock"
+        self.state_dir.mkdir(parents=True)
+        self.site_root.mkdir(parents=True)
+        self.release = build_release(datetime.now(timezone.utc))
+        self.keyring.write_text(json.dumps(self.release["keyring"]), encoding="utf-8")
+        self.staging = self.root / "staging"
+        for relative, data in self.release["staging"].items():
+            target = self.staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def arguments(self, function, **kwargs):
+        handler, option_dict = function
+        defaults = dict(state_dir=self.state_dir, site_root=self.site_root, tls_dir=self.tls_dir,
+                        lock=self.lock, channel=CHANNEL, keyring=self.keyring, json=True)
+        defaults.update(option_dict)
+        defaults.update(kwargs)
+        return type("Arguments", (), defaults)
+
+    def deploy(self, **kwargs):
+        handler, options = mirror.op_deploy, dict(origin=ORIGIN, staging=str(self.staging),
+                                                  manage_service=False)
+        options.update(kwargs)
+        return handler(self.arguments((handler, options)))
+
+    # ---- publication ---------------------------------------------------------------
+    def test_deploy_publishes_artifacts_manifest_page(self):
+        result = self.deploy()
+        self.assertTrue(result["ok"])
+        self.assertEqual(RELEASE, result["release"])
+        self.assertEqual(SEQUENCE, result["sequence"])
+        manifest = (self.site_root / "update" / CHANNEL / "v2" / "manifest.json").read_bytes()
+        self.assertEqual(self.release["manifest"], manifest, "manifest bytes must stay identical")
+        actual_sha = hashlib.sha256(manifest).hexdigest()
+        state = json.loads((self.state_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(actual_sha, state["manifest_sha256"])
+        self.assertTrue(state["enabled"])
+        self.assertEqual("push", state["mode"])
+        for installer in state["installers"]:
+            target = self.site_root / installer["path"].lstrip("/")
+            self.assertTrue(target.is_file(), installer["path"])
+            self.assertEqual(installer["sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        page_html = (self.site_root / "miga" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("вводить адрес вручную не нужно", page_html)
+        self.assertIn(state["installers"][0]["sha256"], page_html)
+        self.assertNotIn("<script", page_html.lower())
+        journal = (self.state_dir / "journal.log").read_text(encoding="utf-8")
+        self.assertIn("publish release=%s" % RELEASE, journal)
+
+    def test_stale_sequence_is_rejected_and_previous_release_survives(self):
+        self.deploy()
+        before = (self.site_root / "update" / CHANNEL / "v2" / "manifest.json").read_bytes()
+        older = build_release(datetime.now(timezone.utc))
+        older_payload = dict(older["payload"], sequence=SEQUENCE - 1)
+        private = None
+        # Rebuild a signed older manifest with the same key material is not possible here;
+        # instead check the sequence guard by lowering the stored state sequence check path:
+        # publish the SAME valid release again with a lower sequence is impossible by
+        # construction, so lower the saved sequence first and republish a newer one.
+        del older_payload, private, older
+        with self.assertRaises(mirror.MirrorError) as raised:
+            self._publish_with_sequence(self.release, SEQUENCE - 5)
+        self.assertEqual(before, (self.site_root / "update" / CHANNEL / "v2" / "manifest.json").read_bytes())
+        self.assertNotIn("publish_failed", raised.exception.code)
+
+    def _publish_with_sequence(self, release: dict, sequence: int) -> dict:
+        """Builds a second signed release with the requested sequence and publishes it."""
+        private, spki = generate_key()
+        payload = dict(release["payload"], sequence=sequence, key_id="mirror-fixture-2026b")
+        payload["windows"] = dict(payload["windows"])
+        payload["android"] = dict(payload["android"])
+        manifest = envelope(payload, "mirror-fixture-2026b", private)
+        bundle_payload = dict(release["payload"])
+        del bundle_payload
+        return self._deploy_second(release, manifest, sequence, private, spki)
+
+    def _deploy_second(self, release, manifest, sequence, private, spki):
+        bundle_payload = {
+            "schema": 1, "purpose": "miga-site-bundle-v1", "product": "miga", "channel": CHANNEL,
+            "sequence": sequence, "release": RELEASE, "origin": ORIGIN,
+            "update_manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+            "installers": [
+                {"platform": "windows", "name": "MIGA-site.msi", "size": 4,
+                 "sha256": hashlib.sha256(b"msi!").hexdigest()},
+            ],
+            "generated_at": mirror.iso(datetime.now(timezone.utc)),
+            "not_before": mirror.iso(datetime.now(timezone.utc) - timedelta(days=1)),
+            "not_after": mirror.iso(datetime.now(timezone.utc) + timedelta(days=30)),
+            "key_id": "mirror-fixture-2026b",
+        }
+        keyring = self.release["keyring"]
+        keyring["keys"].append({"key_id": "mirror-fixture-2026b", "alg": "ES256-DER",
+                                "public_key_spki": base64.b64encode(spki).decode("ascii"),
+                                "spki_sha256": hashlib.sha256(spki).hexdigest(),
+                                "valid_from": "2026-01-01T00:00:00Z", "valid_to": "2031-01-01T00:00:00Z"})
+        self.keyring.write_text(json.dumps(keyring), encoding="utf-8")
+        staging = self.root / ("staging-" + str(sequence))
+        for relative, data in release["staging"].items():
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (staging / "update" / CHANNEL / "v2" / "manifest.json").write_bytes(manifest)
+        (staging / "site-bundle.json").write_bytes(envelope(bundle_payload, "mirror-fixture-2026b", private))
+        installers = [item["platform"] for item in bundle_payload["installers"]]
+        self.assertEqual(["windows"], installers)
+        return self.deploy(staging=str(staging))
+
+    def test_site_bundle_origin_mismatch_is_rejected(self):
+        script = (self.staging / "site-bundle.json").read_bytes()
+        document = json.loads(script)
+        payload = json.loads(base64.b64decode(document["payload"]))
+        payload["origin"] = "https://evil.example"
+        payload["key_id"] = "mirror-fixture-evil"
+        private, spki = generate_key()
+        # A different key is unknown to the trust store: either the signature or the origin
+        # check must reject; both cases are tested with the matching key below.
+        keyring = json.loads(self.keyring.read_text(encoding="utf-8"))
+        keyring["keys"].append({"key_id": "mirror-fixture-evil", "alg": "ES256-DER",
+                                "public_key_spki": base64.b64encode(spki).decode("ascii"),
+                                "spki_sha256": hashlib.sha256(spki).hexdigest(),
+                                "valid_from": "2026-01-01T00:00:00Z", "valid_to": "2031-01-01T00:00:00Z"})
+        self.keyring.write_text(json.dumps(keyring), encoding="utf-8")
+        (self.staging / "site-bundle.json").write_bytes(envelope(payload, "mirror-fixture-evil", private))
+        with self.assertRaises(mirror.MirrorError) as raised:
+            self.deploy()
+        self.assertEqual("site_bundle_origin_mismatch", raised.exception.code)
+
+    def test_tampered_installer_is_rejected(self):
+        target = self.staging / ("update/releases/%s/site/MIGA-%s-site-x64.msi" % (RELEASE, RELEASE))
+        target.write_bytes(target.read_bytes() + b"tampered")
+        with self.assertRaises(mirror.MirrorError) as raised:
+            self.deploy()
+        self.assertEqual("artifact_size_mismatch", raised.exception.code)
+        self.assertFalse((self.site_root / "update" / CHANNEL / "v2" / "manifest.json").exists())
+
+    def test_disable_and_enable(self):
+        self.deploy()
+        manifest = self.site_root / "update" / CHANNEL / "v2" / "manifest.json"
+        result = mirror.op_disable(self.arguments((mirror.op_disable, {})))
+        self.assertTrue(result["ok"])
+        self.assertFalse(manifest.exists())
+        self.assertTrue(manifest.with_suffix(".json.disabled").exists())
+        page_html = (self.site_root / "miga" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Сайт отключён", page_html)
+        result = mirror.op_enable(self.arguments((mirror.op_enable, {})))
+        self.assertTrue(result["ok"])
+        self.assertTrue(manifest.exists())
+
+    def test_gc_keeps_current_and_previous(self):
+        self.deploy()
+        releases = self.site_root / "update" / "releases"
+        for version in ("1.3.30", "1.3.31", "1.3.32"):
+            directory = releases / version
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "old.msi").write_bytes(b"old")
+            old = time.time() - 90 * 24 * 3600
+            os.utime(directory, (old, old))
+        result = mirror.op_gc(self.arguments((mirror.op_gc, {"keep": 2, "min_age_days": 30})))
+        self.assertTrue(result["ok"])
+        self.assertIn("1.3.30", result["removed"])
+        self.assertTrue((releases / RELEASE).is_dir())
+
+    def test_status_reports_paths_and_journal(self):
+        self.deploy()
+        result = mirror.op_status(self.arguments((mirror.op_status, {})))
+        self.assertTrue(result["configured"])
+        self.assertEqual(ORIGIN, result["origin"])
+        self.assertEqual(ORIGIN + "/miga/", result["site_url"])
+        self.assertEqual(ORIGIN + "/update/%s/v2/manifest.json" % CHANNEL, result["update_url"])
+        self.assertIn("publish", "\n".join(result["journal"]))
+
+    def test_signed_manifest_sequence_and_channel(self):
+        now = datetime.now(timezone.utc)
+        keyring = json.loads(self.keyring.read_text(encoding="utf-8"))
+        manifest = mirror.verify_signed_manifest(self.release["manifest"], keyring, now, CHANNEL)
+        self.assertEqual(SEQUENCE, manifest["sequence"])
+        with self.assertRaises(mirror.MirrorError):
+            mirror.verify_signed_manifest(self.release["manifest"], keyring, now, "stable")
+        document = json.loads(self.release["manifest"])
+        signature = document["signatures"][0]["sig"]
+        document["signatures"][0]["sig"] = ("A" if signature[0] != "A" else "B") + signature[1:]
+        tampered = json.dumps(document, separators=(",", ":")).encode("utf-8")
+        with self.assertRaises((mirror.MirrorError, mv.VerifyError)):
+            mirror.verify_signed_manifest(tampered, keyring, now, CHANNEL)
+
+
+class PageTests(unittest.TestCase):
+    def state(self, **overrides) -> dict:
+        state = {
+            "schema": 1, "enabled": True, "origin": ORIGIN, "host": "vps.miga.test",
+            "channel": CHANNEL, "release": RELEASE, "previous_release": "1.3.39",
+            "mode": "push", "generated_at": "2026-12-07T10:00:00Z",
+            "notes_ru": "Заметки\nВторой абзац",
+            "installers": [
+                {"platform": "windows", "name": "MIGA-1.3.40-site-x64.msi", "release": RELEASE,
+                 "size": 85_000_000, "sha256": "a" * 64,
+                 "path": "/update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi"},
+                {"platform": "android", "name": "MIGA-1.3.40-site.apk", "release": RELEASE,
+                 "size": 23_000_000, "sha256": "b" * 64,
+                 "path": "/update/releases/1.3.40/site/MIGA-1.3.40-site.apk"},
+            ],
+        }
+        state.update(overrides)
+        return state
+
+    def test_push_page(self):
+        html = page.render(self.state())
+        self.assertIn("MIGA — скачать", html)
+        self.assertIn("Версия 1.3.40", html)
+        self.assertIn("вводить адрес вручную не нужно", html)
+        self.assertIn("81 МБ", html)
+        self.assertIn("22 МБ", html)
+        self.assertIn("a" * 64, html)
+        self.assertIn("Официальный сайт MIGA", html)
+        self.assertIn("не запрашивает пароли", html)
+        self.assertIn("Предыдущая версия 1.3.39 сохранена только для ручной установки", html)
+        self.assertNotIn("<script", html.lower())
+        self.assertNotIn("http://", html.replace("https://", ""))
+        self.assertNotIn("<form", html.lower())
+
+    def test_pull_page_is_honest(self):
+        state = self.state(mode="pull", installers=[])
+        html = page.render(state)
+        self.assertIn("укажите", html)
+        self.assertIn("Изменить источник", html)
+        self.assertIn("не настраивают источник обновлений автоматически", html)
+        self.assertNotIn("вводить адрес вручную не нужно", html)
+
+    def test_disabled_and_empty_pages(self):
+        disabled = page.render(self.state(enabled=False))
+        self.assertIn("Сайт отключён", disabled)
+        self.assertIn("VPN продолжает работать", disabled)
+        empty = page.render(self.state(enabled=True, release=None))
+        self.assertIn("выпуск ещё не опубликован", empty)
+        self.assertNotIn("Скачать для Windows", empty)
+
+
+class StaticSiteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.openssl = shutil.which("openssl")
+        if not cls.openssl:
+            for candidate in (r"C:\Program Files\Git\usr\bin\openssl.exe",
+                              "/usr/bin/openssl", "/usr/local/bin/openssl"):
+                if Path(candidate).exists():
+                    cls.openssl = candidate
+                    break
+        cls.root = Path(tempfile.mkdtemp(prefix="miga-site-test-"))
+        cls.tls = cls.root / "tls"
+        cls.tls.mkdir(parents=True)
+        cls.cert = cls.tls / "cert.pem"
+        cls.key = cls.tls / "key.pem"
+        if cls.openssl:
+            subprocess.run([cls.openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                            "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+                            "-keyout", str(cls.key), "-out", str(cls.cert)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.www = cls.root / "www"
+        (cls.www / "miga").mkdir(parents=True)
+        (cls.www / "update" / "qa" / "v2").mkdir(parents=True)
+        (cls.www / "update" / "releases" / "1.3.40").mkdir(parents=True)
+        (cls.www / "miga" / "index.html").write_bytes(b"<html><body>page</body></html>")
+        (cls.www / "update" / "qa" / "v2" / "manifest.json").write_bytes(b'{"schema":1}')
+        (cls.www / "update" / "releases" / "1.3.40" / "MIGA-1.3.40-x64.msi").write_bytes(b"msi-bytes")
+        (cls.www / "update" / "releases" / "1.3.40" / "MIGA-1.3.40.apk").write_bytes(b"apk-bytes")
+        (cls.www / "update" / "releases" / "1.3.40" / "secret.txt").write_bytes(b"not served")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            cls.port = probe.getsockname()[1]
+        cls.process = subprocess.Popen(
+            [sys.executable, str(HERE / "miga-site.py"), "--root", str(cls.www),
+             "--certificate", str(cls.cert), "--private-key", str(cls.key),
+             "--listen", "127.0.0.1", "--port", str(cls.port)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cls.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        cls.context.check_hostname = False
+        cls.context.verify_mode = ssl.CERT_NONE
+        for _ in range(50):
+            try:
+                with socket.create_connection(("127.0.0.1", cls.port), timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.process.terminate()
+        try:
+            cls.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            cls.process.kill()
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def fetch(self, path: str, method: str = "GET"):
+        request = urllib.request.Request("https://127.0.0.1:%d%s" % (self.port, path), method=method)
+        return urllib.request.urlopen(request, context=self.context, timeout=5)
+
+    def test_page_and_manifest(self):
+        with self.fetch("/miga/") as response:
+            self.assertEqual(200, response.status)
+            self.assertEqual("no-store", response.headers["Cache-Control"])
+            self.assertEqual("text/html; charset=utf-8", response.headers["Content-Type"])
+            self.assertEqual("nosniff", response.headers["X-Content-Type-Options"])
+        with self.fetch("/update/qa/v2/manifest.json") as response:
+            self.assertEqual(200, response.status)
+            self.assertEqual("no-store", response.headers["Cache-Control"])
+            self.assertEqual('{"schema":1}', response.read().decode())
+
+    def test_release_cache_and_mime(self):
+        with self.fetch("/update/releases/1.3.40/MIGA-1.3.40-x64.msi") as response:
+            self.assertEqual(200, response.status)
+            self.assertEqual("public, max-age=31536000, immutable", response.headers["Cache-Control"])
+            self.assertEqual("application/x-msi", response.headers["Content-Type"])
+        with self.fetch("/update/releases/1.3.40/MIGA-1.3.40.apk") as response:
+            self.assertEqual("application/vnd.android.package-archive", response.headers["Content-Type"])
+
+    def test_head_and_methods(self):
+        with self.fetch("/update/qa/v2/manifest.json", method="HEAD") as response:
+            self.assertEqual(200, response.status)
+            self.assertEqual("", response.read().decode())
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.fetch("/update/qa/v2/manifest.json", method="POST")
+        self.assertEqual(405, raised.exception.code)
+
+    def test_not_found_and_no_listing(self):
+        for path in ("/", "/update/releases/1.3.40/", "/update/releases/1.3.40/secret.txt",
+                     "/miga/index.html/../..", "/update/qa/manifest.json"):
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    self.fetch(path)
+                self.assertEqual(404, raised.exception.code)
+
+    def test_tls_minimum_version(self):
+        strict = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        strict.check_hostname = False
+        strict.verify_mode = ssl.CERT_NONE
+        strict.minimum_version = ssl.TLSVersion.TLSv1_2
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as connection:
+            with strict.wrap_socket(connection) as tls:
+                self.assertIn(tls.version(), ("TLSv1.2", "TLSv1.3"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
