@@ -9,19 +9,19 @@ Daemon will be stopped at the end of the build
 > Task :app:packageDebugResources
 > Task :app:processDebugNavigationResources
 > Task :app:javaPreCompileDebug
+> Task :app:parseDebugLocalResources
 > Task :app:mapDebugSourceSetPaths
 > Task :app:checkDebugAarMetadata
 > Task :app:compileDebugNavigationResources
-> Task :app:parseDebugLocalResources
+> Task :app:generateDebugRFile
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
-> Task :app:generateDebugRFile
 > Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:javaPreCompileDebugUnitTest
 > Task :app:processDebugManifestForPackage
+> Task :app:javaPreCompileDebugUnitTest
 > Task :app:processDebugResources
 > Task :core:compileKotlin
 > Task :core:compileJava NO-SOURCE
@@ -44,7 +44,7 @@ BUILD SUCCESSFUL in 1m 42s
 28 actionable tasks: 28 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-1-update-source\Build\android
-Remove-Item : Cannot remove item D:\miga-wt\miga-1-update-source\Build\.work\11a9fa8ff90a495f921aa6b3cec04324\app\inter
+Remove-Item : Cannot remove item D:\miga-wt\miga-1-update-source\Build\.work\b45f26a33e204fee8f6539d0c972a3bf\app\inter
 mediates\built_in_kotlinc\debug\compileDebugKotlin\classes\org\miga\android\ListsScreenKt$AppPickerDialog$lambda$420$la
 mbda$419$lambda$413$lambda$412$$inlined$items$default$1.class: Could not find a part of the path 'ListsScreenKt$AppPick
 erDialog$lambda$420$lambda$419$lambda$413$lambda$412$$inlined$items$default$1.class'.

@@ -1,3 +1,6 @@
+d9ae8fa MIGA-1 review B7: major upgrade keeps saved update source and installer seed
+22c3aa3 MIGA-1 evidence: candidate tag wording
+135c6e3 MIGA-1 review round 2 evidence: B1-B6 and P2 fixes verified end to end
 edf0e07 MIGA-1 review P2: source UI texts/state, single-flight, CA/verifier parity, admin confirmations
 fbfff42 MIGA-1 review B3-B6: runnable static site, publish --manage-service, site/ downloads, one sequence counter
 bafce1c MIGA-1 review B1/B2: seed Kind=site + real registry test; working VerifyPackage

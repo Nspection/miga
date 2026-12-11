@@ -3,14 +3,22 @@ B4: both syntaxes are accepted and reach the same namespace fields. ... ok
 test_deploy_publishes_artifacts_manifest_page (__main__.MirrorTestCase.test_deploy_publishes_artifacts_manifest_page) ... ok
 test_disable_and_enable (__main__.MirrorTestCase.test_disable_and_enable) ... ok
 test_gc_keeps_current_and_previous (__main__.MirrorTestCase.test_gc_keeps_current_and_previous) ... ok
+test_install_service_reports_published_and_service_state_separately (__main__.MirrorTestCase.test_install_service_reports_published_and_service_state_separately)
+P2 �5.4: a missing systemd must not hide that the release was published. ... ok
+test_prepare_runtime_checks_tls_paths_as_run_user (__main__.MirrorTestCase.test_prepare_runtime_checks_tls_paths_as_run_user)
+The runtime preparation asks the run-user probe about the TLS dir/cert/key. ... ok
 test_publish_accepts_manage_service_and_prepares_runtime (__main__.MirrorTestCase.test_publish_accepts_manage_service_and_prepares_runtime)
 B3/B4: `publish --manage-service` must work and prepare a runnable runtime. ... ok
 test_published_page_links_are_servable_paths (__main__.MirrorTestCase.test_published_page_links_are_servable_paths)
 B5: every download-page link is a path miga-site.py serves (incl. site/). ... ok
+test_run_user_access_is_fail_closed (__main__.MirrorTestCase.test_run_user_access_is_fail_closed)
+P2 �5.3: the service account must be able to traverse/read the script and TLS key. ... ok
 test_signed_manifest_sequence_and_channel (__main__.MirrorTestCase.test_signed_manifest_sequence_and_channel) ... ok
 test_site_bundle_origin_mismatch_is_rejected (__main__.MirrorTestCase.test_site_bundle_origin_mismatch_is_rejected) ... ok
 test_site_bundle_sequence_must_equal_manifest_sequence (__main__.MirrorTestCase.test_site_bundle_sequence_must_equal_manifest_sequence)
 B6: the publisher VPS contract is one release counter (bundle == manifest). ... ok
+test_site_server_has_single_post_handler (__main__.MirrorTestCase.test_site_server_has_single_post_handler)
+P2 �5.3: no duplicate do_POST definitions (dead code). ... ok
 test_stale_sequence_is_rejected_and_previous_release_survives (__main__.MirrorTestCase.test_stale_sequence_is_rejected_and_previous_release_survives) ... ok
 test_status_reports_paths_and_journal (__main__.MirrorTestCase.test_status_reports_paths_and_journal) ... ok
 test_tampered_installer_is_rejected (__main__.MirrorTestCase.test_tampered_installer_is_rejected) ... ok
@@ -26,7 +34,7 @@ test_release_cache_and_mime (__main__.StaticSiteTests.test_release_cache_and_mim
 test_tls_minimum_version (__main__.StaticSiteTests.test_tls_minimum_version) ... ok
 
 ----------------------------------------------------------------------
-Ran 21 tests in 5.292s
+Ran 25 tests in 5.850s
 
 OK
 

@@ -1,7 +1,16 @@
-attempt=1 exit=0
+attempt=1 exit=-532462766
 D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
 D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
 D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
+Agent invitation: valid hostname + 9 rejection cases passed
+Unhandled exception. System.Exception: stale preview leaves no temporary files
+   at ConfigMigrationTests.Check(Boolean condition, String message)
+   at ConfigMigrationTests.CheckSnapshotsAsync(String directory, String legacy)
+   at ConfigMigrationTests.RunAsync()
+   at Program.<Main>$(String[] args)
+   at Program.<Main>(String[] args)
+
+attempt=2 exit=0
 Agent invitation: valid hostname + 9 rejection cases passed
 Windows migration: rules, invitation states, atomic persistence and 16 rejection cases passed
 Diagnostic certificate pin: matching, substitution, malformed and short fingerprint cases passed
@@ -11,5 +20,5 @@ Admin migration: independent list, one-time import, no password/profile/rules, c
 QR image: full synthetic invitation encode/decode roundtrip passed
 Invitation handoff: bounded input rejection and real same-user/session named pipe between isolated process aliases passed
 MSI identity: SKIPPED (no built MIGA MSI in Build)
-Updater core: 78 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
+Updater core: 80 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
 

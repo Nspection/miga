@@ -146,11 +146,12 @@
 ### 8. Тесты/фикстуры
 - `tools/update-manifest` .NET: 82/82 (было 46; добавлено 36 v2-кейсов), в т.ч. path-атаки, origin, schema 1→2,
   sequence-store, паритетные векторы; воспроизводимость из чистого checkout исправлена.
-- Python-верификатор: 19/19.
+- Python-верификатор: 22/22.
 - VPS mirror: 16/16 (атомарность, бандл/подпись/хэши, origin/tamper, disable/enable, gc, страница, HTTPS-сервер).
 - Windows: 71/71 updater-кейсов + полный набор приглашений/миграций/админ-автосохранения — PASS.
 - Android: 337/337 unit-тестов (было 329; +origin/schedule, +frozen v2 vector parity, +legacy v1 rejection).
-- MSI-контракт проверен на синтетической сборке (см. evidence/msi-contract.json).
+- MSI-контракт проверен на синтетической сборке (см. evidence/msi-contract-synthetic.json,
+evidence/verifypackage-upgrade.json для upgrade-контракта B7).
 
 ---
 
@@ -266,7 +267,7 @@
 |---|---|---|---|
 | **B1** | seed MSI писал только `Origin`/`Source`; клиент без `Kind` считал seed официальным и отбрасывал адрес — первая проверка после установки шла на официальный канал | `Package.wxs` пишет `Kind=site`; клиент читает **реальный реестр** (`RegistryUpdateSourceStore`, LocalMachine в prod, CurrentUser-ветка в тестах), legacy-seed без `Kind` трактуется как site при валидном origin | Тесты: seed `Kind=site` → resolver выбирает сайт; legacy seed без Kind → сайт; явный выбор важнее seed; `SeedSuperseded`. Контракт MSI: `verifypackage-contract.json` (`seed_kind=site`), `msi-contract-synthetic.json` |
 | **B2** | `VerifyPackage.ps1` обращался к несуществующей колонке `Registry.Data` → `OpenView,Sql`, скрипт падал до seed/CA-проверок; `build.ps1 -Verify` всегда throw | SQL переписан на реальные колонки (`Name`/`Value`/`Component_`; `RemoveRegistryKey` = строка `Registry` с `Name='-'`), добавлен `-ContractMode` для контрактной проверки синтетического пакета, проверка `Kind=site`, удаления выбора при uninstall, позиции CA до `InstallValidate` | `verifypackage-contract.log`/`.json` (PASS на синтетическом пакете), `verifypackage-personalized.log`/`.json` (PASS с `-ExpectedUpdateSource`); включено в `run-evidence.ps1` |
-| **B3** | `miga-site.service` не мог запуститься: `User=miga-site` против root-only admin-bundle (0700/0600); права TLS-ключа не выставлялись | `prepare_site_runtime`: отдельный world-readable `/usr/local/lib/miga-site` (0755/0644), TLS `0750/0644/0640` (key — group-read для сервиса), read-only дерево сайта, unit c `@SERVICE_SCRIPT@`/`@SERVICE_DIR@`/`@RUN_USER@`, без `Conflicts=nothing`, fail-closed проверка прав | `test_miga_mirror.py::test_publish_accepts_manage_service_and_prepares_runtime` (режимы файлов, unit, ExecStart), VPS mirror suite 21/21 |
+| **B3** | `miga-site.service` не мог запуститься: `User=miga-site` против root-only admin-bundle (0700/0600); права TLS-ключа не выставлялись | `prepare_site_runtime`: отдельный world-readable `/usr/local/lib/miga-site` (0755/0644), TLS `0750/0644/0640` (key — group-read для сервиса), read-only дерево сайта, unit c `@SERVICE_SCRIPT@`/`@SERVICE_DIR@`/`@RUN_USER@`, без `Conflicts=nothing`, fail-closed проверка прав | `test_miga_mirror.py::test_publish_accepts_manage_service_and_prepares_runtime` (режимы файлов, unit, ExecStart), VPS mirror suite 25/25 |
 | **B4** | `publish --manage-service` → `AttributeError` (нет `--site-port` у `publish`) | `--site-port/--service-dir/--unit-dir/--run-user` — глобальные и дополнительно принимаются после `deploy`/`publish` (`argparse.SUPPRESS`); `_install_service` переиспользует проверенный runtime | Тот же тест: парсинг `publish ... --manage-service` даёт `site_port`, runtime готовится; `deploy ... --site-port 18443` после подкоманды тоже принимается |
 | **B5** | кнопки push-страницы вели на `/update/releases/<v>/site/<file>`, `miga-site.py` такие пути не отдавал (404) | `RELEASE_PATH` маршрутизирует необязательный `site/` (валидация, immutable); TRACE/CONNECT → 405 | `test_push_page_installer_links_are_served` (оба установщика 200, MIME/Cache-Control, traversal 404), e2e `publisher-mirror-e2e` (оба установщика 200 через HTTPS) |
 | **B6** | `publish-v2.ps1` ставил bundle `sequence=S+1`, mirror требовал равенства → `site_bundle_sequence_mismatch` | Один счётчик выпуска: `bundle.sequence == manifest.sequence`, mirror отвергает расхождение с указанием значений | `test_site_bundle_sequence_must_equal_manifest_sequence` (регрессия) + сквозной `test-publisher-mirror-e2e.ps1`: reference publisher → staging принимается mirror → страница/манифест/оба установщика отдаются по HTTPS; байты манифеста совпадают (PASS 15/15) |
@@ -291,6 +292,14 @@
 
 
 ---
+
+
+**Версии и совместимость (RELEASE_COMPATIBILITY.md).** Проверялись Windows/Admin 1.3.40 (MSI 1.3.40;
+upgrade-контракт с синтетическим 1.3.41), Android 1.3.40 (versionCode 29), общий формат: envelope
+schema 1 + payload schema 2 (`miga-update-manifest-v2`); v1-payload сознательно отвергается
+v2-клиентом. Ранее заявленная поддержка ОС/устройств не менялась, миграции данных и форматов не
+прекращались. Открытые условия приёмки: W-UI-02/05/06 и upgrade на Windows VM, AVD-сценарии,
+systemd на тестовом VPS (Q1–Q3) — BLOCKED, контракты/таблицы проверены локально.
 
 ## 8. Исправление B7 (major upgrade MSI сохраняет источник и seed)
 
@@ -355,10 +364,11 @@
 циклов (не MIGA-1; вычистка — отдельная гигиеническая задача), а также runtime-проверки на
 VM/AVD/VPS (Q1–Q3, BLOCKED).
 
-**Обновлённая матрица прогонов (попытка 2):** tools .NET **82/82**, Python verifier **22/22**,
-VPS mirror **25/25**, Windows full suite PASS (updater **80**), Android unit PASS, VerifyPackage
-contract + personalized PASS, CA rules **28/28**, publisher→mirror e2e **15/15**, admin bundle
-structure PASS, MSI C++/WiX builds PASS. Подробности и логи — `evidence/results.json`.
+**Обновлённая матрица прогонов (попытка 3):** tools .NET **82/82**, Python verifier **22/22**,
+VPS mirror **25/25**, Windows full suite PASS (updater **80**), named-lists ClientUi PASS, Android unit
+**341/341**, VerifyPackage contract + personalized + upgrade PASS, CA rules **28/28**,
+publisher→mirror e2e **15/15**, admin bundle structure PASS, MSI C++/WiX builds PASS.
+Подробности и логи — `evidence/results.json`.
 
 ---
 
@@ -394,12 +404,15 @@ pwsh -File tools/update-publish/stand-v2.ps1 -OutRoot D:\miga-wt\_scratch\MIGA-1
 3. AVD: установить персонализированный APK (тот же signer/versionCode), проверить seed, смену источника,
    перезапуск процесса, ошибки, отсутствие fallback.
 
-**Перепроверка после исправлений B1–B6 (для ревью/приёмки):** 1) установить персонализированный
+**Перепроверка после исправлений B1–B7 (для ревью/приёмки):** 1) установить персонализированный
 MSI на Windows VM и убедиться, что `HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed` содержит
-`Kind=site`/`Origin` и первая проверка идёт на сайт; 2) `build.ps1 -Verify` на реальном MSI
-проходит и проверяет seed/CA/позицию CA; 3) на тестовом VPS `deploy/publish --manage-service`
-поднимает `miga-site.service` (`systemctl is-active`), страница push-режима отдаёт 200 на обе
-кнопки, staging из `publish-v2.ps1` принимается `miga-mirror.py`.
+`Kind=site`/`Origin` и первая проверка идёт на сайт; 2) **B7/upgrade:** сохранить выбор сайта,
+установить общий MSI 1.3.41 — `HKLM\SOFTWARE\MIGA\Client\UpdateSource` и действующий источник
+должны сохраниться (W-UI-05), затем uninstall — выбор и seed удаляются; 3) `build.ps1 -Verify`
+на реальном MSI проходит и проверяет seed/CA/позицию CA/upgrade-контракт; 4) на тестовом VPS
+`deploy/publish --manage-service` поднимает `miga-site.service` (`systemctl is-active`), страница
+push-режима отдаёт 200 на обе кнопки, staging из `publish-v2.ps1` принимается `miga-mirror.py`,
+а сбой службы после публикации показывается отдельно.
 
 **Границы цикла соблюдены:** основной checkout `D:\miga-dev` не менялся, master не тронут, боевой
 сайт/VPS/DNS/сертификаты и физический телефон не затрагивались, приватные ключи не использовались.

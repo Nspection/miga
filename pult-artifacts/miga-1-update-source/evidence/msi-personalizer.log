@@ -2,14 +2,14 @@
   "source_msi": "D:\\miga-wt\\_scratch\\MIGA-1\\msi-evidence\\out\\ru-RU\\MIGA-1.3.40-x64.msi",
   "personalized_msi": "D:\\miga-wt\\_scratch\\MIGA-1\\msi-evidence\\personalized.msi",
   "update_source": "https://vps.example.com",
-  "product_code": "{9AE02C2E-D57B-4005-B111-4128047AAC76}",
+  "product_code": "{2CA6C666-C291-4B20-90CB-7C77761BD65C}",
   "upgrade_code": "{2654C1FC-1389-4A26-8E91-7BC1FEF638DC}",
   "product_version": "1.3.40",
   "product_language": "1049",
   "identity_unchanged": true,
   "seed_references_property": true,
   "authenticode": "none",
-  "sha256": "8fed717f38b66723e6058c9cf8b43466fbe3b8e2f24fd86c495046a68fd4dddf",
+  "sha256": "5b1d933b50b0ff1a65a3759cdaf145cbbcada2c7a1d019db8cac4d908b2fa485",
   "size": 2310144,
   "note": "Unsigned first-install MSI: Authenticode is an open release condition (Q3)."
 }

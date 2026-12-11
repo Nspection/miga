@@ -31,6 +31,10 @@
     "result": "PASS",
     "log": "evidence/verifypackage-contract.json"
   },
+  "msi-upgrade-contract": {
+    "result": "PASS",
+    "log": "evidence/verifypackage-upgrade.json"
+  },
   "updateca-origin-rules": {
     "result": "PASS",
     "log": "evidence/updateca-rules.log"

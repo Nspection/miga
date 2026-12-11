@@ -1,12 +1,12 @@
 {
   "msi": "D:\\miga-wt\\_scratch\\MIGA-1\\msi-evidence\\personalized.msi",
   "product_version": "1.3.40",
-  "product_code": "{9AE02C2E-D57B-4005-B111-4128047AAC76}",
-  "sha256": "8FED717F38B66723E6058C9CF8B43466FBE3B8E2F24FD86C495046A68FD4DDDF",
+  "product_code": "{2CA6C666-C291-4B20-90CB-7C77761BD65C}",
+  "sha256": "5B1D933B50B0FF1A65A3759CDAF145CBBCADA2C7A1D019DB8CAC4D908B2FA485",
   "size": 2310144,
   "features": {
-    "Client": 1,
-    "Common": 1
+    "Common": 1,
+    "Client": 1
   },
   "verified_file_count": 0,
   "files": [],
@@ -25,9 +25,18 @@
   "update_source_validation": true,
   "update_source_seed_kind": "site",
   "update_source_choice_removed_on_uninstall": true,
+  "update_source_cleanup_unconditioned": true,
+  "update_source_upgrade_contract": {
+    "cleanup_component_unconditioned": true,
+    "cleanup_component_guid": null,
+    "seed_component_guid": null,
+    "remove_existing_products_after_install_execute": true,
+    "baseline_msi": "",
+    "component_identities_stable": null
+  },
   "update_source_property_baked": true,
   "update_source_seed_component": "[MIGA_UPDATE_SOURCE]",
-  "update_source_custom_action_sha256": "ADC3B5AC8C8555E45636CD7A422C054AF270B19A9DDB01CFC2786B45B68AB374",
+  "update_source_custom_action_sha256": "85E6481AD914200E211B64B0B6B3C4633540B505C00A05257DFAB1DA72A99572",
   "personalized_update_source": "https://vps.example.com",
   "remove_existing_products_sequence": 6501,
   "client_service_component_guid": "{E4C5364D-39C7-591B-8569-B3624AA4F584}",
