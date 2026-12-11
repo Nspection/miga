@@ -1,3 +1,5 @@
+d5a11a8 MIGA-1 evidence: named-lists 1.3.35 ClientUi suite after merge
+eea6753 MIGA-1: developer report, evidence bundle and UI acceptance updates
 f6dc155 MIGA-1 admin UIs: Windows «Сайт загрузок…» window, Android admin SITE section
 c61ee69 MIGA-1 Android client: schema-2 manifest, stored source, daily check, updates pages
 bd934f7 MIGA-1 publisher/reference: v2 release tooling, site-bundle, personalizers, local stand
@@ -10,3 +12,4 @@ e48280f Merge master fccfdfe (named routing lists fixes 1.3.35) into MIGA-1 upda
 fccfdfe Prepare named routing lists fixes release 1.3.35
 5a08906 fix(named-lists): пустая библиотека и подпись полного режима по замечаниям второго ревью
 3cc1820 fix(named-lists): замечания ревью 1.3.34, деградация библиотеки, предупреждение v1-экспорта
+candidate tag: miga-1-developer-candidate

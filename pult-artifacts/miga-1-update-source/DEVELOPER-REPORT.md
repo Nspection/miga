@@ -165,7 +165,7 @@
 
 **SHA кандидата (HEAD ветки):** точный полный SHA указан в финальном отчёте оркестратору; на коммит
 кандидата поставлен тег `miga-1-developer-candidate` (`git rev-parse miga-1-developer-candidate`).
-`evidence/commits.txt` и `evidence/worktree-status.txt` фиксируют список коммитов и чистоту дерева.
+Авторитетный список коммитов — `git log b7fbc9b..HEAD`; `evidence/commits.txt` — снимок на момент сбора evidence, а чистота дерева на кандидате проверяется `git status --porcelain` (пусто, см. `evidence/worktree-status.txt`).
 
 ---
 

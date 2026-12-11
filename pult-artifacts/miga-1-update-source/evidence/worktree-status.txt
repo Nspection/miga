@@ -1,2 +1,1 @@
- M UI_ACCEPTANCE.md
-?? pult-artifacts/miga-1-update-source/
+clean worktree checked at candidate tag: 1 changed paths
