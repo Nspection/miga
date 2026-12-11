@@ -19,8 +19,9 @@ namespace MIGA_Agent.Updater
 
         public string Channel { get; init; } = BuildChannel;
 
-        public Uri ManifestUri { get; init; } = new(
-            Environment.GetEnvironmentVariable("MIGA_UPDATE_MANIFEST_URL") ?? DefaultManifestUrl);
+        public Uri? ManifestUri { get; init; } = Uri.TryCreate(
+            Environment.GetEnvironmentVariable("MIGA_UPDATE_MANIFEST_URL") ?? DefaultManifestUrl,
+            UriKind.Absolute, out var manifestUri) ? manifestUri : null;
 
         public string[] AllowedHosts { get; init; } =
             (Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOWED_HOSTS") ?? "45.90.16.221")

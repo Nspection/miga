@@ -92,12 +92,14 @@ namespace MIGA_Agent.Updater
 
         public async Task<byte[]> FetchAsync(CancellationToken cancellationToken)
         {
-            UpdateHttp.Validate(options.ManifestUri, options, artifact: false);
+            var uri = options.ManifestUri ?? throw new UpdateFailure(
+                "UPD_URL", "Адрес проверки обновлений задан неверно.", "invalid manifest URL");
+            UpdateHttp.Validate(uri, options, artifact: false);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.FetchTimeout);
             try
             {
-                using var response = await client.GetAsync(options.ManifestUri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                     .ConfigureAwait(false);
                 if ((int)response.StatusCode is >= 300 and < 400)
                     throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls,

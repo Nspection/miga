@@ -56,7 +56,7 @@ internal object UpdateNetwork {
         requireAllowedUrl(release.url)
         if (release.size > UpdateDefaults.MAX_ARTIFACT_BYTES) updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
         destination.parentFile?.mkdirs()
-        val temporary = File(destination.parentFile, destination.name + ".part")
+        val temporary = File.createTempFile(destination.name + "-", ".part", destination.parentFile)
         try {
             val connection = open(release.url, UpdateDefaults.DOWNLOAD_TIMEOUT_MS)
             try {
@@ -89,18 +89,18 @@ internal object UpdateNetwork {
             } finally {
                 connection.disconnect()
             }
+            ensureActive()
             if (destination.exists() && !destination.delete()) updateFailure(UpdateCodes.STORAGE, "previous artifact is locked")
             if (!temporary.renameTo(destination)) updateFailure(UpdateCodes.STORAGE, "artifact could not be stored")
             destination
         } catch (exception: CancellationException) {
-            temporary.delete()
             throw exception
         } catch (exception: UpdateException) {
-            temporary.delete()
             throw exception
         } catch (exception: Exception) {
-            temporary.delete()
             updateFailure(UpdateCodes.FETCH, exception.message ?: "artifact download failed")
+        } finally {
+            temporary.delete()
         }
     }
 

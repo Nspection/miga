@@ -16,12 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,22 +103,9 @@ internal object UpdateTexts {
 internal fun UpdateSection(
     coordinator: UpdateCoordinator,
     tunnelActive: Boolean,
-    onStartTunnel: () -> Unit,
-    onStopTunnel: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val state by coordinator.state.collectAsStateWithLifecycle()
-    val currentStart by rememberUpdatedState(onStartTunnel)
-    val currentStop by rememberUpdatedState(onStopTunnel)
-    val currentActive by rememberUpdatedState(tunnelActive)
-    DisposableEffect(Unit) {
-        coordinator.tunnel = object : TunnelControl {
-            override fun isActive(): Boolean = currentActive
-            override fun stop() = currentStop()
-            override fun start() = currentStart()
-        }
-        onDispose { coordinator.tunnel = null }
-    }
 
     var showConfirm by remember { mutableStateOf(false) }
     var showPermission by remember { mutableStateOf(false) }

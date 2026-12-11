@@ -75,7 +75,8 @@ public partial class MainViewModel
         {
             if (HomeSessionConfirmed)
                 return HomeSplitEnabled ? "Подключено · Трафик по правилам" : "Подключено · " + HomePrimary?.DisplayName;
-            if (_localState == ServiceControllerStatus.Stopped && !_serviceTransitionInProgress) return "Не подключено";
+            if (_localState == ServiceControllerStatus.Stopped && !_serviceTransitionInProgress)
+                return ServiceStartBlockReason ?? "Не подключено";
             return HomeSessionText switch
             {
                 "Запускается…" or "Ожидаем ответа сервера" or "Проверяем состояние сессии…" => "Подключение…",
@@ -239,7 +240,7 @@ public partial class MainViewModel
     private bool CanToggleHome() => CanInteractWithConfiguration && !_serviceTransitionInProgress &&
         !ApplyConfigurationCommand.IsRunning && !Servers.Any(server => server.IsBusy) &&
         (_localState == ServiceControllerStatus.Running ||
-         _localState == ServiceControllerStatus.Stopped && HomeHasProfiles);
+         _localState == ServiceControllerStatus.Stopped && HomeHasProfiles && ServiceStartBlockReason == null);
 
     [RelayCommand(CanExecute = nameof(CanToggleHome))]
     private async Task HomeToggle()

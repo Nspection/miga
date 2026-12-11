@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,6 +94,7 @@ internal class UpdateCoordinator(
 
     var tunnel: TunnelControl? = null
     private var job: Job? = null
+    private var drainingDownload = false
     private var verified: VerifiedUpdate? = null
     private var artifact: File? = null
     private var localManifest: ByteArray? = null
@@ -151,6 +153,7 @@ internal class UpdateCoordinator(
                     }
                     is InstallEvent.Failed -> {
                         activeSessionId = null
+                        pending.clear()
                         if (InstallInvalidation.shouldInvalidate(event.code)) {
                             // A failed install invalidates the cached artifact so a stale APK is
                             // never retried; an ordinary cancel keeps it retryable.
@@ -244,7 +247,6 @@ internal class UpdateCoordinator(
         val release = verified?.release ?: return
         if (job?.isActive == true) return
         val existing = artifact
-        val wasActive = tunnel?.isActive() == true
         job = scope.launch {
             try {
                 var file = existing
@@ -302,7 +304,7 @@ internal class UpdateCoordinator(
                     publish { it.copy(stage = UpdateStage.NEEDS_PERMISSION, busy = false) }
                     return@launch
                 }
-                beginInstall(file, wasActive)
+                beginInstall(file)
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
@@ -354,7 +356,7 @@ internal class UpdateCoordinator(
             try {
                 val gate = revalidateBeforeInstall(file, reason)
                 verified = gate
-                beginInstall(file, tunnel?.isActive() == true)
+                beginInstall(file)
             } catch (exception: UpdateException) {
                 resetHandoff(exception.code, exception.message)
             } catch (exception: Exception) {
@@ -368,13 +370,21 @@ internal class UpdateCoordinator(
     }
 
     fun cancelDownload() {
-        job?.cancel()
-        job = null
-        artifact?.delete()
-        artifact = null
-        handoff.reset()
-        clearPendingInstall()
-        publish { it.copy(stage = if (verified != null) UpdateStage.AVAILABLE else UpdateStage.IDLE, busy = false, downloaded = 0) }
+        val download = job ?: return
+        if (drainingDownload || mutable.value.stage != UpdateStage.DOWNLOADING) return
+        drainingDownload = true
+        job = scope.launch {
+            try {
+                download.cancelAndJoin()
+                artifact?.delete()
+                artifact = null
+                handoff.reset()
+                clearPendingInstall()
+                publish { it.copy(stage = if (verified != null) UpdateStage.AVAILABLE else UpdateStage.IDLE, busy = false, downloaded = 0) }
+            } finally {
+                drainingDownload = false
+            }
+        }
     }
 
     fun retry() {
@@ -581,14 +591,16 @@ internal class UpdateCoordinator(
         pausedWarning()?.let { warning -> publish { it.copy(pausedWarning = warning) } }
     }
 
-    private suspend fun beginInstall(file: File, tunnelWasActive: Boolean) {
+    private suspend fun beginInstall(file: File) {
         val release = verified ?: return
         // B3: one SingleFlight covers every entry into beginInstall (confirm/continue/resume).
         if (!installFlight.tryEnter()) {
             Log.i(TAG, "beginInstall ignored: another hand-off is in flight")
             return
         }
+        val tunnelWasActive = tunnel?.isActive() == true
         try {
+            pending.clear()
             publish { it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive) }
             marker.writeCommitted(
                 fromVersionCode = currentInstalled()?.versionCode ?: 0,

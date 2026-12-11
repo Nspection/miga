@@ -9,7 +9,7 @@ namespace MIGA_Agent.Views
     {
         private void OpenUpdates_Click(object sender, RoutedEventArgs e)
         {
-            if (DataContext is not MainViewModel model) return;
+            if (DataContext is not MainViewModel model || _updateCoordinator == null) return;
             var window = new UpdateWindow(_updateCoordinator, model) { Owner = this };
             window.Closed += (_, _) => RefreshUpdateEntry();
             window.Show();
@@ -18,7 +18,7 @@ namespace MIGA_Agent.Views
 
         private void RefreshUpdateEntry()
         {
-            UpdatesEntryDetail.Text = UpdateTexts.CardDetail(_updateCoordinator.Installed.ReleaseVersion);
+            UpdatesEntryDetail.Text = UpdateTexts.CardDetail(_updateCoordinator?.Installed.ReleaseVersion);
         }
 
         /// <summary>

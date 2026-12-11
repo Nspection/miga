@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.miga.android.update.UpdateSection
+import org.miga.android.update.TunnelControl
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,6 +72,20 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val appliedLists = appliedState?.lists
     val listsMode = library?.mode == RoutesMode.LISTS
     val status by model.status.collectAsStateWithLifecycle()
+    val updateTunnelActive by rememberUpdatedState(tunnelOn(status.phase))
+    val startUpdateTunnel by rememberUpdatedState(onStart)
+    val stopUpdateTunnel by rememberUpdatedState(onStop)
+    DisposableEffect(model.update) {
+        val control = object : TunnelControl {
+            override fun isActive() = updateTunnelActive
+            override fun start() = startUpdateTunnel()
+            override fun stop() = stopUpdateTunnel()
+        }
+        model.update.tunnel = control
+        onDispose {
+            if (model.update.tunnel === control) model.update.tunnel = null
+        }
+    }
     val message by model.message.collectAsStateWithLifecycle()
     val themePreference = remember { ThemePreference(context.applicationContext) }
     val theme by themePreference.choice.collectAsState(initial = ThemeChoice.SYSTEM)
@@ -515,8 +530,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     UpdateSection(
                         coordinator = model.update,
                         tunnelActive = tunnelOn(status.phase),
-                        onStartTunnel = onStart,
-                        onStopTunnel = onStop,
                         onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
                     )
                 }

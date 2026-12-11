@@ -26,6 +26,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/update-publish/publish
 `publish.ps1` uses the `miga-update` CLI from
 `tools/update-manifest/src/Miga.UpdateManifest.Cli/bin/Release/net10.0/`.
 The private key is read only from `-KeyFile`; it is not copied into the output.
+The script stages and signs a new publication outside the served directory.
+It keeps published package filenames immutable and switches the manifest only
+after the packages are present. Use a new package filename if the build bytes
+changed, and pass every platform package the new manifest should advertise.
+To publish a signed pause, use a template with `revoked: true` and omit packages.
 
 ## Local HTTPS
 

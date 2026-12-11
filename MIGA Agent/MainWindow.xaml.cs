@@ -29,12 +29,12 @@ namespace MIGA_Agent.Views
         private readonly System.Windows.Threading.DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromSeconds(3) };
         private readonly NotificationCenter _notificationCenter;
         private readonly IDialogService _dialogService;
-        private readonly UpdateCoordinator _updateCoordinator;
+        private readonly UpdateCoordinator? _updateCoordinator;
 
         private readonly AdminConfigService? _adminConfig;
 
         public MainWindow(MainViewModel viewModel, NotificationCenter notificationCenter, IDialogService dialogService,
-            UpdateCoordinator updateCoordinator, AdminConfigService? adminConfig = null)
+            AdminConfigService? adminConfig = null, UpdateCoordinator? updateCoordinator = null)
         {
             InitializeComponent();
             _notificationCenter = notificationCenter;
@@ -66,7 +66,8 @@ namespace MIGA_Agent.Views
             };
             Loaded += (_, _) => { UpdateListsModeUi(); UpdateListsTunnel(); };
             _adminConfig = adminConfig;
-            UpdatesEntryDetail.Text = UpdateTexts.CardDetail(updateCoordinator.Installed.ReleaseVersion);
+            UpdatesEntryButton.IsEnabled = updateCoordinator != null;
+            RefreshUpdateEntry();
             NotificationList.ItemsSource = notificationCenter.Items;
             DataContext = viewModel;
             viewModel.PropertyChanged += (_, e) =>

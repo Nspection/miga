@@ -171,6 +171,9 @@ namespace MIGA_Agent.Updater
         /// <summary>User text for the retained attempt; the window adds the two actions.</summary>
         public static string RetryText(UpdateMarker marker)
         {
+            if (marker.ServiceMissing) return UpdateTexts.ServiceMissing;
+            if (marker.Outcome == UpdateOutcomes.Failed && marker.ServiceStartError != null)
+                return UpdateTexts.RollbackServiceNotStarted;
             if (marker.InstallerExitCode == 1618 || marker.Outcome == UpdateOutcomes.Busy)
                 return UpdateTexts.Busy;
             if (marker.InstallerExitCode == 1602) return UpdateTexts.Cancelled(marker.From);

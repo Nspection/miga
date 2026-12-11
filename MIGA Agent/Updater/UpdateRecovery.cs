@@ -65,14 +65,14 @@ namespace MIGA_Agent.Updater
                 UpdateLog.Info($"post-launch boot ticks current={currentTick} stored={storedTick} " +
                                $"elapsed={elapsed} reboot={bootChanged}");
             }
-            // Secondary confirmation: after a reboot the current boot instant is later
-            // than the completed recovery result. This catches a quick reboot where the
-            // new uptime is numerically larger than the old one.
+            // The recorded boot instant also distinguishes a quick reboot whose new
+            // uptime happens to be greater than the preceding uptime.
             var currentBoot = options.CurrentBootTimeOverride ??
                               DateTimeOffset.UtcNow.AddMilliseconds(0 - (options.CurrentTickOverride ??
                                   Environment.TickCount64));
-            if (marker.RecoveryResultAt is { } recoveryResultAt &&
-                currentBoot > recoveryResultAt.AddMinutes(2))
+            if ((marker.BootTimeUtc is { } oldBoot && currentBoot > oldBoot.AddSeconds(5)) ||
+                (marker.BootTimeUtc == null && marker.RecoveryResultAt is { } recoveryResultAt &&
+                 currentBoot > recoveryResultAt.AddMinutes(2)))
                 bootChanged = true;
             if (bootChanged)
             {
@@ -93,10 +93,14 @@ namespace MIGA_Agent.Updater
             var serviceMatches = marker.ServiceSha256 is not { Length: > 0 } || string.Equals(serviceHash, marker.ServiceSha256, StringComparison.OrdinalIgnoreCase);
             var driverMatches = marker.WindivertSha256 is not { Length: > 0 } || string.Equals(driverHash, marker.WindivertSha256, StringComparison.OrdinalIgnoreCase);
             var recoveryError = marker.RecoveryError;
-            var pendingReboot = !driverMatches || marker.RebootRequired ||
+            var filesMatch = appMatches && serviceMatches && driverMatches;
+            var pendingReboot = marker.RebootRequired ||
                 marker.InstallerExitCode is 3010 or 1641 ||
                 (options.PendingRebootOverride ?? InstalledRelease.PendingReboot());
-            if (marker.WasServiceRunning && recoveryError == null && !pendingReboot && !marker.ServiceMissing)
+            var previousVersionPresent = marker.From != null &&
+                string.Equals(installed.ReleaseVersion, marker.From, StringComparison.Ordinal);
+            if (marker.WasServiceRunning && recoveryError == null && !pendingReboot && !marker.ServiceMissing &&
+                (versionMatches ? filesMatch : previousVersionPresent))
                 TryStartService(options.ServiceName);
 
             PostLaunchOutcome outcome;
@@ -110,7 +114,7 @@ namespace MIGA_Agent.Updater
                     ? UpdateTexts.RecoveryWaitTimeout
                     : UpdateTexts.RecoveryResultFailed;
             }
-            else if (versionMatches && appMatches && pendingReboot)
+            else if (versionMatches && pendingReboot && (!bootChanged || filesMatch))
             {
                 // The service is intentionally left stopped until the reboot; a pending
                 // reboot must not be reported as a failed installation.
@@ -118,39 +122,30 @@ namespace MIGA_Agent.Updater
                 title = "Требуется перезагрузка";
                 message = UpdateTexts.RebootRequired;
             }
-            else if (versionMatches && appMatches && serviceMatches)
+            else if (versionMatches && !filesMatch)
             {
-                if (pendingReboot)
-                {
-                    outcome = PostLaunchOutcome.RebootRequired;
-                    title = "Требуется перезагрузка";
-                    message = UpdateTexts.RebootRequired;
-                }
-                else if (marker.ServiceMissing)
-                {
-                    outcome = PostLaunchOutcome.Failed;
-                    title = "Служба MIGA не найдена";
-                    message = UpdateTexts.ServiceMissing;
-                }
-                else if (marker.WasServiceRunning &&
-                         (marker.ServiceStartError != null || !IsServiceRunning(options.ServiceName)))
-                {
-                    outcome = PostLaunchOutcome.Failed;
-                    title = "Обновление не завершилось";
-                    message = UpdateTexts.ServiceNotStarted;
-                }
-                else
-                {
-                    outcome = PostLaunchOutcome.Success;
-                    title = UpdateTexts.Success(marker.To ?? "");
-                    message = marker.WasTunnelActive ? UpdateTexts.TunnelWasOff : "Настройки и маршруты сохранены.";
-                }
-            }
-            else if (versionMatches && !appMatches)
-            {
-                outcome = PostLaunchOutcome.RebootRequired;
-                title = "Требуется перезагрузка";
+                outcome = PostLaunchOutcome.Failed;
+                title = "Обновление не завершилось";
                 message = UpdateTexts.FilesMismatch;
+            }
+            else if (marker.ServiceMissing)
+            {
+                outcome = PostLaunchOutcome.Failed;
+                title = "Служба MIGA не найдена";
+                message = UpdateTexts.ServiceMissing;
+            }
+            else if (marker.WasServiceRunning && !pendingReboot && !IsServiceRunning(options.ServiceName))
+            {
+                outcome = PostLaunchOutcome.Failed;
+                title = "Служба MIGA не запустилась";
+                message = versionMatches ? UpdateTexts.ServiceNotStarted : UpdateTexts.RollbackServiceNotStarted;
+                marker.ServiceStartError ??= "start_failed";
+            }
+            else if (versionMatches)
+            {
+                outcome = PostLaunchOutcome.Success;
+                title = UpdateTexts.Success(marker.To ?? "");
+                message = marker.WasTunnelActive ? UpdateTexts.TunnelWasOff : "Настройки и маршруты сохранены.";
             }
             else if (marker.InstallerExitCode == 1602)
             {
@@ -189,9 +184,7 @@ namespace MIGA_Agent.Updater
                 PostLaunchOutcome.Busy => UpdateOutcomes.Busy,
                 _ => UpdateOutcomes.Failed
             };
-            // The marker must not say reboot-required while reboot_required is false: that
-            // contradiction hides a real pending reboot and was reported in the 3010 round.
-            if (outcome == PostLaunchOutcome.RebootRequired) marker.RebootRequired = true;
+            marker.RebootRequired = outcome == PostLaunchOutcome.RebootRequired;
             marker.Detail = $"installed={installed.ReleaseVersion} app_match={appMatches} service_match={serviceMatches}";
             marker.ReportedAt = DateTimeOffset.UtcNow;
             UpdateMarkerStore.WriteResult(options, marker, marker.Outcome, marker.Detail);
@@ -200,9 +193,19 @@ namespace MIGA_Agent.Updater
             return new PostLaunchReport(outcome, title, message, marker.To);
         }
 
-        public static bool IsRecoveryPending(UpdateOptions options)
+        public static string? ServiceStartBlockReason(UpdateOptions options)
         {
             var marker = UpdateMarkerStore.Read(options);
+            if (marker is { RebootRequired: true } || marker?.InstallerExitCode is 3010 or 1641)
+                return UpdateTexts.RebootRequired;
+            return IsRecoveryPending(marker) ? "Дождитесь завершения обновления MIGA." : null;
+        }
+
+        public static bool IsRecoveryPending(UpdateOptions options) =>
+            IsRecoveryPending(UpdateMarkerStore.Read(options));
+
+        private static bool IsRecoveryPending(UpdateMarker? marker)
+        {
             return marker?.RecoveryPath != null && !marker.RecoveryComplete &&
                    marker.RecoveryError == null &&
                    DateTimeOffset.UtcNow - (marker.RecoveryResultAt ?? marker.StartedAt) < TimeSpan.FromMinutes(10);

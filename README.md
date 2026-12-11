@@ -1,5 +1,7 @@
 # Make Internet Great Again (M.I.G.A.)
 
+[Политика совместимости и выпуска MIGA](RELEASE_COMPATIBILITY.md)
+
 ## Общая информация
 
 Приложение направляет выбранный IPv4-трафик TCP и UDP с Windows или Android через Linux-сервер. IPv6 и локальный трафик обычно идут напрямую.

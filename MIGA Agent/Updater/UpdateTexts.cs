@@ -127,7 +127,7 @@ namespace MIGA_Agent.Updater
         public const string Busy = "Windows занята другой установкой. Установка не начата — дождитесь завершения и нажмите «Повторить обновление».";
         public const string LogMissing = "Журнал обновления не найден. Откройте журнал приложения в разделе «Диагностика».";
         public const string DefenderRemoved = "Windows Defender удалил файл обновления. Установка не начата.";
-        public const string FilesMismatch = "Файлы обновления не совпадают. Завершите перезагрузку или повторите установку.";
+        public const string FilesMismatch = "Файлы установленной версии не совпадают с пакетом. Откройте журнал и запустите полный MSI этой версии для восстановления.";
 
         public static string NoCompatiblePackage(string? releaseVersion) =>
             $"Для версии {releaseVersion ?? "MIGA"} нет подходящего пакета обновления. Установите полный пакет с сайта MIGA.";
@@ -142,6 +142,8 @@ namespace MIGA_Agent.Updater
             "Каталог обновлений имеет небезопасные права доступа. Обновление отключено до устранения причины.";
         public const string ServiceNotStarted =
             "Файлы обновления установлены, но служба MIGA не запустилась. Перезагрузите Windows и проверьте состояние службы.";
+        public const string RollbackServiceNotStarted =
+            "Служба MIGA не запустилась после прерванного обновления. Откройте журнал обновления для диагностики.";
         public const string ReleaseRevokedOffered =
             "Предлагаемая версия обновления отозвана. Установка не начата. Установите исправленную версию с сайта MIGA.";
         public const string ReleaseRevokedBoth =

@@ -54,6 +54,13 @@ namespace MIGA_Agent.Views
                 UpdateLog.Info($"retained reboot-required attempt: exit={marker.InstallerExitCode}");
                 ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
             }
+            else if (marker is { Outcome: UpdateOutcomes.Failed } &&
+                     string.Equals(installed, marker.To, StringComparison.Ordinal))
+            {
+                var text = marker.ServiceMissing ? UpdateTexts.ServiceMissing :
+                    marker.ServiceStartError != null ? UpdateTexts.ServiceNotStarted : UpdateTexts.FilesMismatch;
+                ShowFailure(text, retryAvailable: false);
+            }
         }
 
         private void RefreshHeader()

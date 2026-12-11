@@ -636,6 +636,8 @@ internal static class UpdaterTests
         var rebootMarker = UpdateMarkerStore.Read(rebootOptions)!;
         fixture.Equal(UpdateOutcomes.RebootRequired, rebootMarker.Outcome, "3010 marker outcome");
         fixture.Equal(true, rebootMarker.RebootRequired, "3010 marker must set reboot_required");
+        fixture.Equal(UpdateTexts.RebootRequired, UpdateRecovery.ServiceStartBlockReason(rebootOptions)!,
+            "3010 blocks a manual service start");
         if (UpdateMarkerStore.OffersRetry(rebootMarker, "1.3.35"))
             throw new Exception("a reboot-required attempt must not offer a retry");
         cases++;
@@ -668,6 +670,24 @@ internal static class UpdaterTests
         });
         var afterReboot = UpdateRecovery.EvaluateAndApply(afterRebootOptions);
         fixture.Equal(PostLaunchOutcome.Success, afterReboot!.Outcome, "3010 after reboot");
+        if (UpdateRecovery.ServiceStartBlockReason(afterRebootOptions) != null)
+            throw new Exception("a completed reboot still blocks manual service start");
+        cases++;
+
+        var oldBoot = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var partialOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.36",
+            currentTick: 200000, currentBoot: oldBoot.AddSeconds(20));
+        Directory.CreateDirectory(partialOptions.InstallDirectory);
+        UpdateMarkerStore.Write(partialOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 3010,
+            BootTickMs = 100000, BootTimeUtc = oldBoot, RebootRequired = true, RecoveryComplete = true,
+            AppSha256 = new string('a', 64), WindivertSha256 = new string('b', 64),
+        });
+        var partial = UpdateRecovery.EvaluateAndApply(partialOptions)!;
+        fixture.Equal(PostLaunchOutcome.Failed, partial.Outcome, "post-reboot mismatched files need repair");
+        fixture.Equal(UpdateTexts.FilesMismatch, partial.Message, "partial update repair text");
+        fixture.Equal(false, UpdateMarkerStore.Read(partialOptions)!.RebootRequired, "partial update must not re-arm reboot");
         cases++;
 
         // A3: a missing service after install is a distinct failure, not a silent stop.
@@ -681,6 +701,20 @@ internal static class UpdaterTests
         var missingService = UpdateRecovery.EvaluateAndApply(missingServiceOptions);
         fixture.Equal(PostLaunchOutcome.Failed, missingService!.Outcome, "service missing outcome");
         fixture.Equal(UpdateTexts.ServiceMissing, missingService.Message, "service missing text");
+        cases++;
+
+        var failedRollbackOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.35");
+        Directory.CreateDirectory(failedRollbackOptions.InstallDirectory);
+        UpdateMarkerStore.Write(failedRollbackOptions, new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.35", To = "1.3.36", InstallerExitCode = 1602,
+            ServiceMissing = true, RecoveryComplete = true, WasServiceRunning = true,
+        });
+        var failedRollback = UpdateRecovery.EvaluateAndApply(failedRollbackOptions)!;
+        fixture.Equal(PostLaunchOutcome.Failed, failedRollback.Outcome, "cancelled update with missing old service");
+        fixture.Equal(UpdateTexts.ServiceMissing, failedRollback.Message, "failed rollback text");
+        fixture.Equal(1602, UpdateMarkerStore.Read(failedRollbackOptions)!.InstallerExitCode!.Value,
+            "failed rollback keeps native installer result");
         cases++;
 
         // A3/A7: Win32 1060/1072 means the service is absent (not a stop error), while
