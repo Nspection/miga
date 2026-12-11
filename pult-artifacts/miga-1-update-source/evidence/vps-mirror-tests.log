@@ -34,7 +34,7 @@ test_release_cache_and_mime (__main__.StaticSiteTests.test_release_cache_and_mim
 test_tls_minimum_version (__main__.StaticSiteTests.test_tls_minimum_version) ... ok
 
 ----------------------------------------------------------------------
-Ran 25 tests in 6.192s
+Ran 25 tests in 6.878s
 
 OK
 

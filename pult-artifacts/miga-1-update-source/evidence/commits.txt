@@ -1,3 +1,7 @@
+107b018 MIGA-2 docs: align 6.3/9.6 and D2 note with code; separate MIGA-1 evidence snapshots
+1ad7322 MIGA-2 review round 2: D14 KEY_UNKNOWN/BASE64, semantic dot, fail-closed checks
+af6b489 MIGA-2 developer report: items 1-19, builds, evidence, compatibility and handoff
+1867862 MIGA-2 evidence: regenerate lost logs, add missing checks, honest results.json
 bd66ad0 MIGA-2 design artifacts: approved mockup, design note and decisions
 9d77ddd MIGA-2 docs: DESIGNER-UX 6.1/6.3/7.3/9.6/11; MIGA-1 report SHA and worktree claim
 d0f1917 MIGA-2 installer/tools: refresh stale v2 checksums, fail-closed VerifyPackage, publish clamp note

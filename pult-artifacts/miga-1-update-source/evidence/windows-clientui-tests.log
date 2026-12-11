@@ -9,6 +9,35 @@ D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета
 D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
   Miga.UpdateManifest -> D:\miga-wt\miga-2\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
   miga_diagnostics -> D:\miga-wt\miga-2\Build\miga_diagnostics\bin\Release\net10.0-windows\miga_diagnostics.dll
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(333,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(423,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(433,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(496,24): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(550,21): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(333,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(423,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(433,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(496,24): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(550,21): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
   MIGA Agent -> D:\miga-wt\miga-2\Build\MIGA Agent\bin\Release\net10.0-windows\MIGA.dll
 
 Сборка успешно завершена.
@@ -19,10 +48,39 @@ D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета
 D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
 D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
 D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
-    Предупреждений: 6
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(333,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(423,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(433,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(496,24): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(550,21): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent_ztemzts2_wpftmp.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(333,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(423,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(433,20): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(496,24): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-2\MIGA Admin\DownloadSiteWindow.cs(550,21): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj]
+    Предупреждений: 35
     Ошибок: 0
 
-Прошло времени 00:00:01.65
+Прошло времени 00:00:06.82
   Определение проектов для восстановления...
 D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference. [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
 D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий) [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
@@ -44,7 +102,7 @@ D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета
     Предупреждений: 6
     Ошибок: 0
 
-Прошло времени 00:00:01.52
+Прошло времени 00:00:02.36
 Bound VPS build: mismatch, matched build, failed checksum and stale result checked
 Bound VPS SSH: one login, duplicate coalescing, fresh rights and both fingerprints checked
 Port update: the selected profile was written without saving the unrelated draft

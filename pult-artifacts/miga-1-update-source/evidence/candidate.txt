@@ -1,4 +1,4 @@
-code-freeze commit (all code/build/test fixes): bd66ad0d4471dbb6ac0e108f655e0926bd499093
+code-freeze commit (all code/build/test fixes): 107b018d6f7b0d28a4aad4aeccdfd549f97ba0b9
 evidence and report are committed after this SHA in the same branch;
 the exact candidate SHA is the branch HEAD reported in
 pult-artifacts/miga-2/DEVELOPER-REPORT.md and to the orchestrator.

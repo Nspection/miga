@@ -1,12 +1,12 @@
 {
   "msi": "D:\\miga-wt\\_scratch\\MIGA-2\\msi-evidence\\out-upgrade\\ru-RU\\MIGA-1.3.41-x64.msi",
   "product_version": "1.3.41",
-  "product_code": "{7C845905-EE16-4C2E-9738-96F52A640530}",
-  "sha256": "ECB027C4FE3FB33A915C67CF10D9E8BA7A0440B07DBFFB70C4FDD48D6966A773",
+  "product_code": "{6E930BC2-A539-4D4B-B530-8B1204C514E2}",
+  "sha256": "FE8C0C21EEBA73EBE9CDC92251379732C6E7C14E0AFBF7D4C1C10D941FF448C6",
   "size": 2310144,
   "features": {
-    "Common": 1,
-    "Client": 1
+    "Client": 1,
+    "Common": 1
   },
   "verified_file_count": 0,
   "files": [],

@@ -9,19 +9,19 @@ Daemon will be stopped at the end of the build
 > Task :app:packageDebugResources
 > Task :app:processDebugNavigationResources
 > Task :app:javaPreCompileDebug
+> Task :app:parseDebugLocalResources
+> Task :app:checkDebugAarMetadata
 > Task :app:mapDebugSourceSetPaths
 > Task :app:compileDebugNavigationResources
-> Task :app:checkDebugAarMetadata
-> Task :app:parseDebugLocalResources
+> Task :app:generateDebugRFile
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
-> Task :app:generateDebugRFile
-> Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
-> Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:processDebugManifestForPackage
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest
+> Task :app:mergeDebugResources
 > Task :app:processDebugResources
 > Task :core:compileKotlin
 > Task :core:compileJava NO-SOURCE
@@ -40,11 +40,11 @@ w: file:///D:/miga-wt/miga-2/miga_android/app/src/main/kotlin/org/miga/android/P
 > Task :app:processDebugUnitTestJavaRes
 > Task :app:testDebugUnitTest
 
-BUILD SUCCESSFUL in 2m 6s
+BUILD SUCCESSFUL in 2m 34s
 28 actionable tasks: 28 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-2\Build\android
-Remove-Item : Cannot remove item D:\miga-wt\miga-2\Build\.work\27acc028d88443c68a24f70bec575ffa\app\intermediates\built
+Remove-Item : Cannot remove item D:\miga-wt\miga-2\Build\.work\416402b42e054301a54a27e90e33115e\app\intermediates\built
 _in_kotlinc\debugUnitTest\compileDebugUnitTestKotlin\classes\org\miga\android\AdminClientIssuanceJournalTest$lookupUses
 ExactIdOnLaterPageWithoutAddingToTheFirstPage$1$result$1.class: Could not find a part of the path 'AdminClientIssuanceJ
 ournalTest$lookupUsesExactIdOnLaterPageWithoutAddingToTheFirstPage$1$result$1.class'.

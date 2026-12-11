@@ -1,4 +1,7 @@
 attempt=1 exit=0
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\tests\InvitationTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\tests\InvitationTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-2\MIGA Agent\tests\InvitationTests.csproj]
 Agent invitation: valid hostname + 9 rejection cases passed
 Windows migration: rules, invitation states, atomic persistence and 16 rejection cases passed
 Diagnostic certificate pin: matching, substitution, malformed and short fingerprint cases passed

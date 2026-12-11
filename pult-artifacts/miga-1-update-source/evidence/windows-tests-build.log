@@ -1,11 +1,13 @@
+# dotnet build "MIGA Agent/tests/InvitationTests.csproj" -c Release
+# worktree D:\miga-wt\miga-2, HEAD af6b489e29ba98d91725381ddc85ac28ea1313ff, 2026-12-12T00:41:33.3938526+03:00
   Определение проектов для восстановления...
   Все проекты обновлены для восстановления.
-  Miga.UpdateManifest -> D:\miga-wt\miga-1-update-source\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
-  InvitationTests -> D:\miga-wt\miga-1-update-source\Build\InvitationTests\bin\Release\net10.0-windows\InvitationTests.dll
+  Miga.UpdateManifest -> D:\miga-wt\miga-2\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
+  InvitationTests -> D:\miga-wt\miga-2\Build\InvitationTests\bin\Release\net10.0-windows\InvitationTests.dll
 
 Сборка успешно завершена.
     Предупреждений: 0
     Ошибок: 0
 
-Прошло времени 00:00:01.17
+Прошло времени 00:00:02.89
 

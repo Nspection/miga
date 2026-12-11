@@ -1,8 +1,8 @@
 {
   "msi": "D:\\miga-wt\\_scratch\\MIGA-2\\msi-evidence\\personalized.msi",
   "product_version": "1.3.40",
-  "product_code": "{EF2D53BE-59DA-4D94-BB13-F73FC50B6C87}",
-  "sha256": "7DAFE9B47CE263091ED1E2F70CAD0E6AFA3F8523EBDD4D797306ADF4ADB14B25",
+  "product_code": "{72C17E44-6713-4100-A818-715ED757AE00}",
+  "sha256": "530E12B933F8786F98BCEC4362F59ACEA200384C0C1E79B1D75F3EBB1E2DEAF9",
   "size": 2310144,
   "features": {
     "Client": 1,

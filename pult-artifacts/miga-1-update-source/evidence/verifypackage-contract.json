@@ -1,12 +1,12 @@
 {
   "msi": "D:\\miga-wt\\_scratch\\MIGA-2\\msi-evidence\\out\\ru-RU\\MIGA-1.3.40-x64.msi",
   "product_version": "1.3.40",
-  "product_code": "{EF2D53BE-59DA-4D94-BB13-F73FC50B6C87}",
-  "sha256": "F0766378035554092E915FCEB23828B9A1601713B5F1E8F6E99501986B3568D5",
+  "product_code": "{72C17E44-6713-4100-A818-715ED757AE00}",
+  "sha256": "08DF65367AE61EA14926707C5D665F06EB55929B4491B0C7DEF8494A2233ECD2",
   "size": 2310144,
   "features": {
-    "Common": 1,
-    "Client": 1
+    "Client": 1,
+    "Common": 1
   },
   "verified_file_count": 0,
   "files": [],

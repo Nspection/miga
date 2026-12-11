@@ -1,6 +1,3 @@
- M .gitignore
- M pult-artifacts/miga-1-update-source/evidence/admin-bundle-build.log
- M pult-artifacts/miga-1-update-source/evidence/admin-bundle.json
  M pult-artifacts/miga-1-update-source/evidence/android-unit-tests.log
  M pult-artifacts/miga-1-update-source/evidence/android-unit-tests.txt
  M pult-artifacts/miga-1-update-source/evidence/candidate.txt
@@ -8,26 +5,20 @@
  M pult-artifacts/miga-1-update-source/evidence/local-stand.log
  M pult-artifacts/miga-1-update-source/evidence/msi-contract-synthetic.json
  M pult-artifacts/miga-1-update-source/evidence/msi-personalizer.log
- M pult-artifacts/miga-1-update-source/evidence/msi-servicestate-build.log
- M pult-artifacts/miga-1-update-source/evidence/msi-updateca-build.log
- M pult-artifacts/miga-1-update-source/evidence/msi-wix-build.log
  M pult-artifacts/miga-1-update-source/evidence/publisher-mirror-e2e.json
+ M pult-artifacts/miga-1-update-source/evidence/publisher-mirror-e2e.log
+ M pult-artifacts/miga-1-update-source/evidence/served-manifest.json
  M pult-artifacts/miga-1-update-source/evidence/tools-python-verifier-tests.log
  M pult-artifacts/miga-1-update-source/evidence/verifypackage-contract.json
+ M pult-artifacts/miga-1-update-source/evidence/verifypackage-contract.log
  M pult-artifacts/miga-1-update-source/evidence/verifypackage-personalized.json
+ M pult-artifacts/miga-1-update-source/evidence/verifypackage-personalized.log
  M pult-artifacts/miga-1-update-source/evidence/verifypackage-upgrade.json
+ M pult-artifacts/miga-1-update-source/evidence/verifypackage-upgrade.log
  M pult-artifacts/miga-1-update-source/evidence/vps-mirror-tests.log
+ M pult-artifacts/miga-1-update-source/evidence/windows-admin-build.log
+ M pult-artifacts/miga-1-update-source/evidence/windows-agent-build.log
+ M pult-artifacts/miga-1-update-source/evidence/windows-clientui-tests.log
+ M pult-artifacts/miga-1-update-source/evidence/windows-tests-build.log
  M pult-artifacts/miga-1-update-source/evidence/windows-tests.log
- M pult-artifacts/miga-1-update-source/evidence/worktree-status.txt
- M pult-artifacts/miga-1-update-source/run-evidence.ps1
- M pult-artifacts/miga-1-update-source/test-publisher-mirror-e2e.ps1
-?? pult-artifacts/miga-1-update-source/evidence/msi-upgrade-wix-build.log
-?? pult-artifacts/miga-1-update-source/evidence/msi-wix-restore.log
-?? pult-artifacts/miga-1-update-source/evidence/publisher-mirror-e2e.log
-?? pult-artifacts/miga-1-update-source/evidence/served-manifest.json
-?? pult-artifacts/miga-1-update-source/evidence/updateca-rules.log
-?? pult-artifacts/miga-1-update-source/evidence/verifypackage-contract.log
-?? pult-artifacts/miga-1-update-source/evidence/verifypackage-personalized.log
-?? pult-artifacts/miga-1-update-source/evidence/verifypackage-upgrade.log
-?? pult-artifacts/miga-1-update-source/evidence/windows-clientui-tests.log
-?? pult-artifacts/miga-2/DEVELOPER-REPORT.md
+ M pult-artifacts/miga-2/DEVELOPER-REPORT.md
