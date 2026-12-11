@@ -34,5 +34,9 @@
   "admin-bundle": {
     "result": "PASS",
     "log": "evidence/admin-bundle.json"
+  },
+  "windows-named-lists-clientui": {
+    "result": "PASS",
+    "log": "evidence/windows-clientui-tests.log"
   }
 }

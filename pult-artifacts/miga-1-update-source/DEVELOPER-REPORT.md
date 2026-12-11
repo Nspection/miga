@@ -5,8 +5,8 @@
 **Рабочая копия:** `D:\miga-wt\miga-1-update-source` (worktree), ветка `deepseek/miga-1-update-source`.
 **Нулевой шаг:** merge `master` `fccfdfeff744c8e61d9fd866fd5b5c9aa9b427d9` (named lists 1.3.35) выполнен
 коммитом `e48280f`, конфликт только в `miga_android/app/build.gradle.kts` (блок versionCode/versionName),
-разрешён сохранением значений update-ветки; остальное авто-мержилось. Named-lists-тесты в составе общего
-Windows-набора проходят.
+разрешён сохранением значений update-ветки; остальное авто-мержилось. Named-lists-тесты 1.3.35 после merge прогоняются отдельным набором `ClientUiTests`
+(`evidence/windows-clientui-tests.log`) и проходят; общий Windows-набор также зелёный.
 
 **Дата:** 2026-12-11. **Секреты:** приватные ключи, пароли и production-сертификаты не читались,
 не создавались и не передаются. Все ключи в тестах/стенде — одноразовые тестовые.
@@ -182,6 +182,7 @@ Windows-набора проходят.
 | Python verifier (те же векторы) | PASS 19/19 | `evidence/tools-python-verifier-tests.log` |
 | VPS mirror + page + static HTTPS | PASS 16/16 | `evidence/vps-mirror-tests.log` |
 | Windows client full suite (incl. updater 71) | PASS | `evidence/windows-tests.log` |
+| Named lists 1.3.35 после merge (ClientUi/списки, 29 наборов) | PASS | `evidence/windows-clientui-tests.log` |
 | Android unit tests | PASS 337/337 | `evidence/android-unit-tests.txt`, `evidence/android-unit-tests.log` |
 | `dotnet build "MIGA Agent"` / `MIGA Admin` / тестовый проект | PASS (0 ошибок) | `evidence/windows-agent-build.log`, `evidence/windows-admin-build.log`, `evidence/windows-tests-build.log` |
 | MSI: `UpdateCA`/`ServiceState` C++ + WiX-сборка | PASS (синтетический payload) | `evidence/msi-contract.json`, `evidence/msi-*-build.log` |
