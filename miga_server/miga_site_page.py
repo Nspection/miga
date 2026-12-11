@@ -81,7 +81,7 @@ def _sha_block(state: dict) -> str:
         return ""
     return """
 <details>
-  <summary>SHA-256 файлов</summary>
+  <summary>SHA-256 файлов (раскрывается)</summary>
 """ + "\n".join(rows) + """
 </details>"""
 
@@ -170,7 +170,9 @@ def render(state: dict) -> str:
     body.append("""
 <p class="muted">Обновления проверяются по подписи MIGA. Сайт не может подменить файл: MIGA проверяет
 подпись издателя, SHA-256, канал и номер выпуска.</p>""")
-    if previous:
+    # D19: the previous release is only meaningful next to a published release. In the
+    # disabled and «nothing published» states the page must not print a stale release block.
+    if enabled and release and previous:
         body.append(f"""
 <p class="muted">Предыдущая версия {html.escape(str(previous))} сохранена только для ручной установки.
 Старые сборки без механизма обновлений не обновляются автоматически — их нужно устанавливать вручную.</p>""")

@@ -651,35 +651,44 @@ def _ensure_run_user(run_user: str) -> None:
                           % (run_user, result.returncode, (result.stderr or b"").decode("utf-8", "replace")[:200])) from error
 
 
+def _mode_access_probe(path: Path) -> bool:
+    """Mode-bit fallback: readable by someone and traversable through every parent."""
+    try:
+        for parent in [path, *path.parents]:
+            mode = os.stat(parent).st_mode
+            if parent == path:
+                if not (mode & 0o044):
+                    return False
+            elif not (mode & 0o011):
+                return False
+        return True
+    except OSError:
+        return False
+
+
 def _default_access_probe(run_user: str):
     """Returns probe(path) -> bool for "the run user can read this path and traverse parents".
 
     On a POSIX host running as root the real service account is asked (`sudo -n -u ... test -r`),
     which also covers parent-directory traversal; elsewhere (developer Windows stand, tests) the
-    available mode bits are checked, with an injectable probe for negative tests.
+    available mode bits are checked, with an injectable probe for negative tests. Review P3: a
+    host without `sudo` must still answer with a structured `site_permissions_invalid`, so a
+    missing binary (or any OSError) falls back to the mode-bit probe instead of raising
+    FileNotFoundError through the JSON CLI boundary.
     """
-    if os.name == "posix" and _is_root():
+    if os.name == "posix" and _is_root() and shutil.which("sudo"):
         def probe(path: Path) -> bool:
             import subprocess
 
-            result = subprocess.run(["sudo", "-n", "-u", run_user, "test", "-r", str(path)],
-                                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                result = subprocess.run(["sudo", "-n", "-u", run_user, "test", "-r", str(path)],
+                                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                return _mode_access_probe(path)
             return result.returncode == 0
         return probe
 
-    def probe(path: Path) -> bool:
-        try:
-            for parent in [path, *path.parents]:
-                mode = os.stat(parent).st_mode
-                if parent == path:
-                    if not (mode & 0o044):
-                        return False
-                elif not (mode & 0o011):
-                    return False
-            return True
-        except OSError:
-            return False
-    return probe
+    return _mode_access_probe
 
 
 def _verify_run_user_access(paths, run_user: str, probe=None) -> None:
@@ -738,7 +747,9 @@ def prepare_site_runtime(arguments) -> dict:
         raise MirrorError("site_permissions_invalid", "cannot inspect %s: %s" % (parent, error)) from error
     if not (mode & 0o011):
         # Only the site-owned TLS parent is adjusted; ancestors above it are checked but never
-        # chmod-ed (that would weaken unrelated system directories).
+        # chmod-ed (that would weaken unrelated system directories). Review P3 for admins: a
+        # parent created as 0700 becomes 0711 — the service user can traverse it but cannot
+        # list it, so the TLS directory stays private and its exact path must be known.
         _ensure_mode(parent, mode | 0o011, strict=True)
     for ancestor in parent.parents:
         try:

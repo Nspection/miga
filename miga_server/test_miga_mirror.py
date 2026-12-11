@@ -586,6 +586,8 @@ class PageTests(unittest.TestCase):
         self.assertIn("a" * 64, html)
         self.assertIn("Официальный сайт MIGA", html)
         self.assertIn("не запрашивает пароли", html)
+        # D19: the disclosure title says that it expands.
+        self.assertIn("<summary>SHA-256 файлов (раскрывается)</summary>", html)
         self.assertIn("Предыдущая версия 1.3.39 сохранена только для ручной установки", html)
         self.assertNotIn("<script", html.lower())
         self.assertNotIn("http://", html.replace("https://", ""))
@@ -603,9 +605,13 @@ class PageTests(unittest.TestCase):
         disabled = page.render(self.state(enabled=False))
         self.assertIn("Сайт отключён", disabled)
         self.assertIn("VPN продолжает работать", disabled)
+        # D19: no stale previous-release block without a published release.
+        self.assertNotIn("Предыдущая версия", disabled)
+        self.assertNotIn("SHA-256 файлов", disabled)
         empty = page.render(self.state(enabled=True, release=None))
         self.assertIn("выпуск ещё не опубликован", empty)
         self.assertNotIn("Скачать для Windows", empty)
+        self.assertNotIn("Предыдущая версия", empty)
 
 
 class StaticSiteTests(unittest.TestCase):
