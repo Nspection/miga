@@ -1,4 +1,3 @@
 code-freeze commit (all code/build/test fixes of attempt 2): edf0e079bc8082e4d41d4a6dc16d6a6f5c7786ca
-candidate (final commit with evidence+report): resolved by annotated tag miga-1-developer-candidate;
-run: git rev-parse miga-1-developer-candidate
+candidate (final commit with evidence+report): tag miga-1-developer-candidate; run: git rev-parse miga-1-developer-candidate
 base: b7fbc9b7ba21f5db84e871b6b7c9b8b660463ab4; mandatory merge of master fccfdfe = e48280f
