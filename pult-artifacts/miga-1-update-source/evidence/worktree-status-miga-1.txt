@@ -1,0 +1,20 @@
+ M pult-artifacts/miga-1-update-source/DEVELOPER-REPORT.md
+ M pult-artifacts/miga-1-update-source/evidence/admin-bundle-build.log
+ M pult-artifacts/miga-1-update-source/evidence/admin-bundle.json
+ M pult-artifacts/miga-1-update-source/evidence/android-unit-tests.log
+ M pult-artifacts/miga-1-update-source/evidence/android-unit-tests.txt
+ M pult-artifacts/miga-1-update-source/evidence/candidate.txt
+ M pult-artifacts/miga-1-update-source/evidence/commits.txt
+ M pult-artifacts/miga-1-update-source/evidence/local-stand.log
+ M pult-artifacts/miga-1-update-source/evidence/msi-contract-synthetic.json
+ D pult-artifacts/miga-1-update-source/evidence/msi-contract.json
+ M pult-artifacts/miga-1-update-source/evidence/msi-personalizer.log
+ M pult-artifacts/miga-1-update-source/evidence/publisher-mirror-e2e.json
+ M pult-artifacts/miga-1-update-source/evidence/results.json
+ M pult-artifacts/miga-1-update-source/evidence/tools-python-verifier-tests.log
+ M pult-artifacts/miga-1-update-source/evidence/verifypackage-contract.json
+ M pult-artifacts/miga-1-update-source/evidence/verifypackage-personalized.json
+ M pult-artifacts/miga-1-update-source/evidence/vps-mirror-tests.log
+ M pult-artifacts/miga-1-update-source/evidence/windows-tests.log
+ M pult-artifacts/miga-1-update-source/evidence/worktree-status.txt
+?? pult-artifacts/miga-1-update-source/evidence/verifypackage-upgrade.json
