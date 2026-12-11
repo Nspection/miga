@@ -197,6 +197,40 @@ class UpdateSourceStoreTest {
     }
 
     @Test
+    fun signatureFailuresFromTheLastCheckUseTheSourceText() {
+        // D14 (04-UX §3.6): unknown key and broken base64 are signature failures too; the
+        // source block must not fall back to the generic "check failed" text.
+        fun failed(code: String) = UpdateLastCheckRecord(
+            Instant.parse("2026-12-11T12:00:00Z"), UpdateLastCheckRecord.OUTCOME_FAILED, code, null)
+        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.KEY_UNKNOWN)))
+        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.BASE64)))
+        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.SIG_INVALID)))
+        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.ENVELOPE)))
+        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.CANONICAL)))
+        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.SCHEMA)))
+        // Other failures keep their own texts.
+        assertEquals(UpdateSourceTexts.UNREACHABLE, lastResultText(failed(UpdateCodes.SOURCE_UNREACHABLE)))
+        assertEquals(UpdateSourceTexts.FAILED, lastResultText(failed("UPD_FETCH")))
+        assertEquals("Источник не изменён.", UpdateSourceTexts.NOT_CHANGED)
+        assertTrue(!UpdateSourceTexts.SIGNATURE.contains("Установка", ignoreCase = true))
+    }
+
+    @Test
+    fun availableDotUsesASemanticVersionComparison() {
+        // P3: after installing 1.3.40 the offered 1.3.40 must not keep the dot, even when the
+        // installed versionName carries a suffix; a genuinely newer offer does.
+        assertTrue(isOfferNewer("1.3.40", "1.3.38"))
+        assertTrue(!isOfferNewer("1.3.40", "1.3.40"))
+        assertTrue(!isOfferNewer("1.3.40-qa", "1.3.40"))
+        assertTrue(!isOfferNewer("1.3.40", "1.3.40-qa"))
+        assertTrue(isOfferNewer("1.3.40", "1.3.38-qa"))
+        assertTrue(isOfferNewer("1.3.40", "1.3.39.9"))
+        assertTrue(!isOfferNewer(null, "1.3.40"))
+        assertTrue(isOfferNewer("1.3.40", null))
+        assertTrue(!isOfferNewer("nightly", "1.3.40"))
+    }
+
+    @Test
     fun signatureFailureUsesTheSourceTextNotTheInstallText() {
         // D14: a failed source check must not read like a failed installation.
         assertEquals("Подпись данных об обновлении не подтверждена. Источник не сохранён.",

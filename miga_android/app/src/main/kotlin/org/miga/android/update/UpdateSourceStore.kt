@@ -194,9 +194,10 @@ internal object UpdateOrigin {
     }
 
     /**
-     * P3: the same canonical IPv6 text the .NET client (`Uri.Host`) and the Python verifier
-     * (RFC 5952 via `ipaddress`) produce — lower case, no leading zeros, the longest run of
-     * zero groups compressed to `::`.
+     * P3: canonical IPv6 text in the RFC 5952 compressed form (lower case, no leading zeros,
+     * the longest zero run as `::`), i.e. the same text the Python verifier produces. The
+     * .NET client keeps `Uri.Host` as the bracketed literal the user typed (it does not
+     * compress), so origins are compared after this normalization, never byte-for-byte.
      */
     internal fun canonicalIpv6(bytes: ByteArray): String {
         val groups = IntArray(8) { ((bytes[it * 2].toInt() and 0xFF) shl 8) or (bytes[it * 2 + 1].toInt() and 0xFF) }
@@ -266,7 +267,7 @@ internal object UpdateSourceTexts {
     const val INTRO = "Введите адрес сайта с обновлениями MIGA. MIGA проверит HTTPS, подпись и версию, прежде чем сохранить источник."
     const val HINT = "Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443."
     const val DAILY_HINT = "MIGA проверяет обновления при запуске и раз в сутки, пока приложение открыто. Скачивание — только после вашего согласия."
-    const val KIND_SEED = "Источник задан установщиком. Его можно изменить."
+    const val KIND_SEED = "Источник задан установщиком этого сайта. Его можно изменить."
     const val KIND_SELECTED = "Источник выбран вручную."
     const val KIND_SELECTED_OFFICIAL = "Выбран вручную. Источник из установщика больше не используется."
     const val KIND_DEFAULT = "Источник по умолчанию."
@@ -385,10 +386,34 @@ internal data class UpdateLastCheckRecord(
 }
 
 /**
+ * P3: semantic "is the offered version newer" comparison, mirroring Windows
+ * `UpdateLog.IsOfferNewer`. Only the leading numeric components are compared, so a
+ * `1.3.40-qa` versionName after install is not treated as a different build and the
+ * available-update dot does not stay behind; an unparsable offer never yields the dot.
+ */
+internal fun isOfferNewer(offered: String?, installed: String?): Boolean {
+    val offeredParts = versionComponents(offered) ?: return false
+    val installedParts = versionComponents(installed) ?: return true
+    val size = maxOf(offeredParts.size, installedParts.size)
+    for (index in 0 until size) {
+        val left = offeredParts.getOrElse(index) { 0 }
+        val right = installedParts.getOrElse(index) { 0 }
+        if (left != right) return left > right
+    }
+    return false
+}
+
+private fun versionComponents(value: String?): List<Int>? {
+    val text = value?.trim().orEmpty()
+    val match = Regex("^\\d+(?:\\.\\d+)*").find(text) ?: return null
+    val parts = match.value.split('.').map { it.toIntOrNull() ?: return null }
+    return parts.takeIf { it.isNotEmpty() }
+}
+
+/**
  * 24 h automatic check schedule (D8): due at process start and every 24 h while the app is
  * open; a manual check resets the timer; failures do not shorten the interval.
- */
-internal object UpdateCheckSchedule {
+ */internal object UpdateCheckSchedule {
     val INTERVAL_SECONDS: Long = 24 * 60 * 60
 
     fun isDue(lastCheck: UpdateLastCheckRecord?, now: Instant): Boolean {

@@ -502,7 +502,7 @@ internal sealed class DownloadSiteWindow : Window
             var serviceError = root.TryGetProperty("service", out var service) && service.ValueKind == JsonValueKind.Object
                 ? Text(service, "service_error")
                 : null;
-            SetChecklist(3, "✓", release);
+            SetChecklist(3, "✓", release ?? "версия неизвестна");
             _operation.Text = serviceStarted
                 ? $"Опубликовано: {release}. Сайт доступен по адресу {_origin}/miga/."
                 : $"Опубликовано: {release}, но служба сайта не запущена: {serviceError ?? "проверьте журнал VPS"}. Прежний сайт заменён новым выпуском.";

@@ -386,9 +386,12 @@ if ($packedUpdateCaHash -ne $updateCaHash) {
 }
 # P3: `update_source_validation` used to be a constant $true. It now reports the fact that was
 # actually verified: exactly one ValidateUpdateSource action, ordered before InstallValidate, and
-# the packed helper byte-identical to the reviewed build.
+# the packed helper byte-identical to the reviewed build. Fail-closed: a missing sequence key is
+# an error, not $null coerced to 0 by the -lt comparison.
 $validationVerified = ($validateAction.Count -eq 1) -and
-    ($sequenceActions['ValidateUpdateSource'] -lt $sequenceActions['InstallValidate']) -and
+    $sequenceActions.ContainsKey('ValidateUpdateSource') -and
+    $sequenceActions.ContainsKey('InstallValidate') -and
+    ([int]$sequenceActions['ValidateUpdateSource'] -lt [int]$sequenceActions['InstallValidate']) -and
     ($packedUpdateCaHash -eq $updateCaHash)
 if (!$validationVerified) {
     throw 'The update-source validation contract is not verified.'

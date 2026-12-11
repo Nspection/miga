@@ -139,7 +139,17 @@ private fun lastCheckText(record: UpdateLastCheckRecord?): String {
     }
 }
 
-private fun lastResultText(record: UpdateLastCheckRecord?): String = when (record?.outcome) {
+/**
+ * D14 (04-UX §3.6): signature-family failures use the source text, never the install text.
+ * `KEY_UNKNOWN`/`BASE64` belong here too — an unknown signing key or a broken base64 envelope
+ * is a signature failure, not a generic network error (review round 2).
+ */
+private val signatureCodes = setOf(
+    UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID,
+    UpdateCodes.CANONICAL, UpdateCodes.SCHEMA,
+)
+
+internal fun lastResultText(record: UpdateLastCheckRecord?): String = when (record?.outcome) {
     UpdateLastCheckRecord.OUTCOME_UP_TO_DATE -> "У вас последняя версия ${record.version ?: "MIGA"}."
     UpdateLastCheckRecord.OUTCOME_AVAILABLE -> "Доступна версия ${record.version ?: ""}."
     UpdateLastCheckRecord.OUTCOME_CANCELLED -> UpdateSourceTexts.CANCELLED
@@ -151,9 +161,7 @@ private fun lastResultText(record: UpdateLastCheckRecord?): String = when (recor
         UpdateCodes.CHANNEL -> UpdateSourceTexts.CHANNEL
         UpdateCodes.NOT_YET, UpdateCodes.EXPIRED -> UpdateSourceTexts.WINDOW
         UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED -> UpdateSourceTexts.REVOKED
-        else -> if (record.code?.startsWith("UPD_SIG") == true || record.code == UpdateCodes.SCHEMA ||
-            record.code == UpdateCodes.ENVELOPE || record.code == UpdateCodes.CANONICAL) UpdateSourceTexts.SIGNATURE
-        else UpdateSourceTexts.FAILED
+        else -> if (record.code in signatureCodes) UpdateSourceTexts.SIGNATURE else UpdateSourceTexts.FAILED
     }
     else -> ""
 }
@@ -438,10 +446,10 @@ internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Un
         lastCheck = runCatching { coordinator.lastCheckRecord() }.getOrNull()
     }
     val record = lastCheck
-    // W-UI-11 parity: once the offered version is installed the dot disappears and the row
-    // falls back to «Обновлений нет».
+    // W-UI-11 parity (P3): a semantic version comparison, not a string identity check, so a
+    // `1.3.40-qa` versionName after install does not leave the dot behind.
     val available = record?.outcome == UpdateLastCheckRecord.OUTCOME_AVAILABLE &&
-        !record.version.isNullOrEmpty() && record.version != state.installedVersionName
+        isOfferNewer(record.version, state.installedVersionName)
     val detail = when {
         state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
         record == null -> "Проверка ещё не выполнялась"
