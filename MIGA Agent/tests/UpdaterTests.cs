@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 using MIGA_Agent.Updater;
 using Miga.UpdateManifest;
 
@@ -1155,6 +1156,87 @@ internal static class UpdaterTests
         Check(candidate.Artifact.Url.StartsWith(origin + "/update/releases/", StringComparison.Ordinal),
             "artifact URL is resolved on the configured source origin");
         cases++;
+
+
+        // ---- B1: the real registry reading path (CurrentUser test hive) -----------------
+        // A personalized first-install MSI writes HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed
+        // with Kind=site, Origin=[MIGA_UPDATE_SOURCE], Source=installer. The client must
+        // resolve that seed to the owner site; a seed without Kind is treated as a site seed
+        // for backward compatibility, while an explicit saved choice always wins.
+        var testRoot = @"SOFTWARE\MIGA\Tests\" + Guid.NewGuid().ToString("N");
+        var selectionPath = testRoot + @"\UpdateSource";
+        var seedPath = testRoot + @"\UpdateSourceSeed";
+        try
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))
+            using (var seedKey = baseKey.CreateSubKey(seedPath, writable: true))
+            {
+                seedKey.SetValue("Kind", "site", RegistryValueKind.String);
+                seedKey.SetValue("Origin", "https://vps.example.com", RegistryValueKind.String);
+                seedKey.SetValue("Source", "installer", RegistryValueKind.String);
+            }
+            var store = new RegistryUpdateSourceStore(selectionPath, seedPath, RegistryHive.CurrentUser);
+            var readSeed = store.ReadSeed();
+            Check(readSeed is { Kind: UpdateSourceKind.Site, Origin: "https://vps.example.com" },
+                "registry seed with Kind=site is read as a site seed");
+            var registryResolved = UpdateSourceResolver.Resolve(store, options);
+            Check(registryResolved.Kind == UpdateSourceKind.Site && registryResolved.Priority == UpdateSourcePriority.Seed &&
+                  registryResolved.Origin == "https://vps.example.com",
+                "a personalized MSI seed routes the first check to the owner site");
+            cases++;
+
+            // Legacy fallback: a seed without Kind but with a valid origin is a site seed.
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))
+            using (var seedKey = baseKey.OpenSubKey(seedPath, writable: true))
+            {
+                Check(seedKey != null, "test seed key exists");
+                seedKey!.DeleteValue("Kind", throwOnMissingValue: false);
+            }
+            var legacyStore = new RegistryUpdateSourceStore(selectionPath, seedPath, RegistryHive.CurrentUser);
+            Check(legacyStore.ReadSeed() is { Kind: UpdateSourceKind.Site },
+                "seed without Kind falls back to a site seed when the origin is valid");
+            Check(UpdateSourceResolver.Resolve(legacyStore, options).Origin == "https://vps.example.com",
+                "legacy seed still routes to the owner site");
+            cases++;
+
+            // Explicit saved choice wins and the UI explains that the installer suggestion is not applied.
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))
+            using (var choiceKey = baseKey.CreateSubKey(selectionPath, writable: true))
+            {
+                choiceKey.SetValue("Kind", "official", RegistryValueKind.String);
+                choiceKey.SetValue("Source", "user", RegistryValueKind.String);
+            }
+            var choiceStore = new RegistryUpdateSourceStore(selectionPath, seedPath, RegistryHive.CurrentUser);
+            var choice = UpdateSourceResolver.Resolve(choiceStore, options);
+            Check(choice.Kind == UpdateSourceKind.Official && choice.Priority == UpdateSourcePriority.Selected &&
+                  choice.SeedSuperseded,
+                "an explicit official choice beats the seed and records SeedSuperseded");
+            Check(choice.KindText == UpdateTexts.SourceKindSavedOverSeed,
+                "the UI shows the 'saved choice over seed' state");
+            cases++;
+
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))
+            using (var choiceKey = baseKey.CreateSubKey(selectionPath, writable: true))
+            {
+                choiceKey.SetValue("Kind", "site", RegistryValueKind.String);
+                choiceKey.SetValue("Origin", "https://site-b.example", RegistryValueKind.String);
+                choiceKey.SetValue("Source", "user", RegistryValueKind.String);
+            }
+            var siteChoice = UpdateSourceResolver.Resolve(
+                new RegistryUpdateSourceStore(selectionPath, seedPath, RegistryHive.CurrentUser), options);
+            Check(siteChoice.Origin == "https://site-b.example" && siteChoice.SeedSuperseded,
+                "a saved site choice wins over a different installer seed");
+            cases++;
+        }
+        finally
+        {
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
+                baseKey.DeleteSubKeyTree(testRoot, throwOnMissingSubKey: false);
+            }
+            catch (Exception) { }
+        }
 
         return cases;
     }

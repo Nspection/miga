@@ -124,14 +124,29 @@
       <!-- MIGA-1 (D3/D5): the installer seed. It exists only in a personalized first-install
            package (MIGA_UPDATE_SOURCE non-empty), is tracked by MSI (removed on uninstall),
            survives an upgrade of this component and never overrides the user's saved
-           choice in HKLM\SOFTWARE\MIGA\Client\UpdateSource (choice > seed > official). -->
+           choice in HKLM\SOFTWARE\MIGA\Client\UpdateSource (choice > seed > official).
+           Kind=site is part of the contract: without it the client cannot tell a seed from
+           an explicit official choice (review finding B1). -->
       <Component Id="UpdateSourceSeed" Guid="*" Bitness="always64"
                  Condition="MIGA_UPDATE_SOURCE">
         <RegistryKey Root="HKLM" Key="SOFTWARE\MIGA\Client\UpdateSourceSeed"
                      ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="Kind" Type="string" Value="site" />
           <RegistryValue Name="Origin" Type="string" Value="[MIGA_UPDATE_SOURCE]" KeyPath="yes" />
           <RegistryValue Name="Source" Type="string" Value="installer" />
         </RegistryKey>
+      </Component>
+      <!-- Designer §3.3 п.3: uninstall removes both the seed and the explicit saved choice.
+           The seed above is tracked; the choice is owned by the client, so an MSI
+           RemoveRegistryKey component deletes it on uninstall only (never on upgrade). -->
+      <Component Id="UpdateSourceChoiceCleanup" Guid="*" Bitness="always64"
+                 Condition="NOT WIX_UPGRADE_DETECTED">
+        <!-- A marker registry value provides the required component KeyPath; the
+             RemoveRegistryKey rows delete the client's saved choice on uninstall only. -->
+        <RegistryValue Root="HKLM" Key="SOFTWARE\MIGA\Client" Name="UpdateSourceCleanupMarker"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveRegistryKey Root="HKLM" Key="SOFTWARE\MIGA\Client\UpdateSource"
+                           Action="removeOnUninstall" />
       </Component>
       <Component Id="ClientGui" Guid="*" Bitness="always64">
         <File Id="ClientGuiExe" Source="$(var.ClientPublishDir)\MIGA.exe" KeyPath="yes">

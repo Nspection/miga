@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory)][string]$PayloadDir,
     [string]$BuildOutputRoot,
     [string]$RuntimeVersion = '10.0.14',
+    # MIGA-1 evidence: verify the MSI contract tables (property/seed/CA/upgrades) on a
+    # package built with a synthetic payload, without payload hash/version assertions.
+    [switch]$ContractMode,
     # MIGA-1: set for a personalized first-install package (the site origin injected into
     # the Property table before the Authenticode signing step, if any).
     [string]$ExpectedUpdateSource
@@ -57,6 +60,12 @@ function RelativeDirectory([string]$Id) {
     if ($prefix) { return Join-Path $prefix ([string]$node.Name) }
     return [string]$node.Name
 }
+$files = @()
+$targetPaths = @{}
+$runtimeFiles = @()
+$service = $xml.SelectSingleNode('//*[local-name()="ServiceInstall" and @Name="MigaClient"]')
+$shortcuts = @($xml.SelectNodes('//*[local-name()="Shortcut"]'))
+if (!$ContractMode) {
 foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $name = [string]$file.Name
     $component = $file.ParentNode
@@ -142,6 +151,7 @@ foreach ($application in @(@('MIGA', 'MIGA Agent', 'Client'), @('miga_diagnostic
     $searchOffset = [MigaBundleSearch]::Find($bytes, $searchBytes)
     if ($searchOffset -lt 0 -or $searchOffset -gt 1048576 -or [MigaBundleSearch]::Find($bytes, $configBytes) -lt 0) { throw "Embedded FDD/private-only config mismatch: $name" }
 }
+}
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $database = $installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@([IO.Path]::GetFullPath($MsiPath),0))
 function Query([string]$Sql, [int]$Count) {
@@ -165,16 +175,25 @@ if ($level[0][0] -ne '1') { throw 'INSTALLLEVEL is not 1.' }
 #    and runs only when MIGA_UPDATE_SOURCE is provided (fail-closed installation).
 # ---------------------------------------------------------------------------------------
 $updateSourceRows = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''MIGA_UPDATE_SOURCE''' 1)
-$seedOrigin = @(Query 'SELECT `Data`,`Component_` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed'' AND `Value` = ''Origin''' 2)
-$seedSource = @(Query 'SELECT `Data` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed'' AND `Value` = ''Source''' 1)
-if ($seedOrigin.Count -ne 1 -or $seedOrigin[0][0] -ne '[MIGA_UPDATE_SOURCE]') {
+$seedRows = @(Query 'SELECT `Name`, `Value`, `Component_` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed''' 3)
+$seedOrigin = @($seedRows | Where-Object { $_[0] -eq 'Origin' })
+$seedKind = @($seedRows | Where-Object { $_[0] -eq 'Kind' })
+$seedSource = @($seedRows | Where-Object { $_[0] -eq 'Source' })
+if ($seedOrigin.Count -ne 1 -or $seedOrigin[0][1] -ne '[MIGA_UPDATE_SOURCE]') {
     throw 'Update-source seed must reference the MIGA_UPDATE_SOURCE property.'
 }
-if ($seedSource.Count -ne 1 -or $seedSource[0][0] -ne 'installer') {
+if ($seedKind.Count -ne 1 -or $seedKind[0][1] -ne 'site') {
+    throw 'Update-source seed must record Kind=site (review finding B1).'
+}
+if ($seedSource.Count -ne 1 -or $seedSource[0][1] -ne 'installer') {
     throw 'Update-source seed must record Source=installer.'
 }
-if ($componentFeatures[[string]$seedOrigin[0][1]] -ne 'Client') {
+if ($componentFeatures[[string]$seedOrigin[0][2]] -ne 'Client') {
     throw 'Update-source seed component must belong to the Client feature.'
+}
+$removeKeys = @(Query 'SELECT `Root`, `Key`, `Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSource'' AND `Name` = ''-''' 3)
+if ($removeKeys.Count -ne 1 -or $removeKeys[0][0] -ne '2' -or ($removeKeys[0][2] -ne '-' -and -not [string]::IsNullOrEmpty($removeKeys[0][2]))) {
+    throw 'Uninstall must remove the saved update source choice (HKLM, removeOnUninstall).'
 }
 $validateAction = @(Query 'SELECT `Type`,`Source`,`Target` FROM `CustomAction` WHERE `Action` = ''ValidateUpdateSource''' 3)
 if ($validateAction.Count -ne 1 -or $validateAction[0][0] -ne '1' -or $validateAction[0][1] -ne 'MigaUpdateCA' -or
@@ -307,7 +326,10 @@ $result = [pscustomobject]@{
     same_version_upgrade_inclusive=$true
     upgrade_service_transaction_sequence_verified=$true
     service_state_helper_sha256=$helperHash
+    contract_mode=[bool]$ContractMode
     update_source_validation=$true
+    update_source_seed_kind=[string]$seedKind[0][1]
+    update_source_choice_removed_on_uninstall=$true
     update_source_property_baked=[bool]$updateSourceRows.Count
     update_source_seed_component=[string]$seedOrigin[0][1]
     update_source_custom_action_sha256=$updateCaHash

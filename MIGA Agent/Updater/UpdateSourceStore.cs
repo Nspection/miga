@@ -27,7 +27,8 @@ namespace MIGA_Agent.Updater
     /// The effective update source. `Origin` is always a canonical https origin without a path;
     /// the manifest is fetched from `ManifestUri` and artifacts resolve on the same origin.
     /// </summary>
-    public sealed record UpdateSource(UpdateSourceKind Kind, string Origin, UpdateSourcePriority Priority, string Channel)
+    public sealed record UpdateSource(UpdateSourceKind Kind, string Origin, UpdateSourcePriority Priority,
+        string Channel, bool SeedSuperseded = false)
     {
         public bool IsOfficial => Kind == UpdateSourceKind.Official;
 
@@ -42,6 +43,8 @@ namespace MIGA_Agent.Updater
 
         public string KindText => Priority switch
         {
+            // Designer §3.3/§7.2: an explicit choice is older than the seed, and the UI says so.
+            UpdateSourcePriority.Selected when SeedSuperseded => UpdateTexts.SourceKindSavedOverSeed,
             UpdateSourcePriority.Selected when IsOfficial => UpdateTexts.SourceKindSelectedOfficial,
             UpdateSourcePriority.Selected => UpdateTexts.SourceKindSelected,
             UpdateSourcePriority.Seed => UpdateTexts.SourceKindSeed,
@@ -192,16 +195,23 @@ namespace MIGA_Agent.Updater
 
         private readonly string selectionKeyPath;
         private readonly string seedKeyPath;
+        private readonly RegistryHive hive;
 
-        public RegistryUpdateSourceStore(string selectionKeyPath = SelectionKeyPath, string seedKeyPath = SeedKeyPath)
+        /// <summary>
+        /// `hive` is LocalMachine in production. The tests use CurrentUser with a unique
+        /// subkey so the real registry-reading path is covered without touching HKLM.
+        /// </summary>
+        public RegistryUpdateSourceStore(string selectionKeyPath = SelectionKeyPath, string seedKeyPath = SeedKeyPath,
+            RegistryHive hive = RegistryHive.LocalMachine)
         {
             this.selectionKeyPath = selectionKeyPath;
             this.seedKeyPath = seedKeyPath;
+            this.hive = hive;
         }
 
-        public UpdateSourceChoice? ReadSelection() => Read(selectionKeyPath);
+        public UpdateSourceChoice? ReadSelection() => Read(selectionKeyPath, isSeed: false);
 
-        public UpdateSourceChoice? ReadSeed() => Read(seedKeyPath);
+        public UpdateSourceChoice? ReadSeed() => Read(seedKeyPath, isSeed: true);
 
         public void SaveSite(string origin)
         {
@@ -212,17 +222,35 @@ namespace MIGA_Agent.Updater
 
         public void SaveOfficial() => Write(selectionKeyPath, UpdateSourceKind.Official, null, "user");
 
-        private static UpdateSourceChoice? Read(string path)
+        private UpdateSourceChoice? Read(string path, bool isSeed)
         {
             try
             {
-                using var key = Registry.LocalMachine.OpenSubKey(path);
+                using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+                using var key = baseKey.OpenSubKey(path);
                 if (key == null) return null;
                 var kindText = key.GetValue("Kind") as string;
-                var kind = string.Equals(kindText, "site", StringComparison.OrdinalIgnoreCase)
-                    ? UpdateSourceKind.Site
-                    : UpdateSourceKind.Official;
                 var originText = key.GetValue("Origin") as string;
+                UpdateSourceKind kind;
+                if (string.Equals(kindText, "site", StringComparison.OrdinalIgnoreCase))
+                {
+                    kind = UpdateSourceKind.Site;
+                }
+                else if (kindText == null && isSeed)
+                {
+                    // Backward compatibility with a seed written by an older package: a seed
+                    // record always means "site" when it carries a valid origin; only an
+                    // explicit saved choice may be official without an origin.
+                    kind = UpdateOrigin.TryNormalize(originText, out _, out _)
+                        ? UpdateSourceKind.Site
+                        : UpdateSourceKind.Official;
+                    if (kind == UpdateSourceKind.Site)
+                        UpdateLog.Warn("update source seed has no Kind; treating a valid Origin as a site seed");
+                }
+                else
+                {
+                    kind = UpdateSourceKind.Official;
+                }
                 if (kind == UpdateSourceKind.Site)
                 {
                     if (!UpdateOrigin.TryNormalize(originText, out var normalized, out var error))
@@ -249,10 +277,11 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        private static void Write(string path, UpdateSourceKind kind, string? origin, string source)
+        private void Write(string path, UpdateSourceKind kind, string? origin, string source)
         {
-            using var key = Registry.LocalMachine.CreateSubKey(path, writable: true)
-                            ?? throw new InvalidOperationException($"cannot create HKLM\\{path}");
+            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+            using var key = baseKey.CreateSubKey(path, writable: true)
+                            ?? throw new InvalidOperationException($"cannot create {hive}\\{path}");
             key.SetValue("Kind", kind == UpdateSourceKind.Site ? "site" : "official", RegistryValueKind.String);
             if (origin == null) key.DeleteValue("Origin", throwOnMissingValue: false);
             else key.SetValue("Origin", origin, RegistryValueKind.String);
@@ -298,15 +327,17 @@ namespace MIGA_Agent.Updater
         public static UpdateSource Resolve(IUpdateSourceStore store, UpdateOptions options)
         {
             var selection = store.ReadSelection();
+            var seed = store.ReadSeed();
+            var seedSite = seed is { Kind: UpdateSourceKind.Site, Origin: { } seedOriginValue } ? seedOriginValue : null;
             if (selection is { Kind: UpdateSourceKind.Site, Origin: { } origin })
-                return new UpdateSource(UpdateSourceKind.Site, origin, UpdateSourcePriority.Selected, options.Channel);
+                return new UpdateSource(UpdateSourceKind.Site, origin, UpdateSourcePriority.Selected, options.Channel,
+                    SeedSuperseded: seedSite != null && !string.Equals(seedSite, origin, StringComparison.Ordinal));
             if (selection is { Kind: UpdateSourceKind.Official })
                 return new UpdateSource(UpdateSourceKind.Official, options.OfficialOrigin, UpdateSourcePriority.Selected,
-                    options.Channel);
+                    options.Channel, SeedSuperseded: seedSite != null);
 
-            var seed = store.ReadSeed();
-            if (seed is { Kind: UpdateSourceKind.Site, Origin: { } seedOrigin })
-                return new UpdateSource(UpdateSourceKind.Site, seedOrigin, UpdateSourcePriority.Seed, options.Channel);
+            if (seedSite != null)
+                return new UpdateSource(UpdateSourceKind.Site, seedSite, UpdateSourcePriority.Seed, options.Channel);
 
             return new UpdateSource(UpdateSourceKind.Official, options.OfficialOrigin, UpdateSourcePriority.Default,
                 options.Channel);
