@@ -34,16 +34,18 @@ import org.miga.android.VariantRow
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class PreflightStatus { WAITING, RUNNING, DONE, FAILED, SKIPPED }
+private enum class PreflightStatus { WAITING, RUNNING, DONE, FAILED }
 
 private data class PreflightStep(val title: String, val status: PreflightStatus)
 
 /**
- * «Источник обновлений» block of the Android «Настройки → Обновления» page (DESIGNER §6).
+ * «Источник обновлений» block of the Android «Настройки → Обновления» page (04-UX §3.2).
  * The block never changes the source by itself: «Изменить источник…» opens the preflight
  * screen, «Вернуть официальный» asks for confirmation and writes an explicit official choice.
  */
@@ -128,7 +130,13 @@ internal fun UpdateSourcePanel(
 private fun lastCheckText(record: UpdateLastCheckRecord?): String {
     if (record == null) return "Проверка ещё не выполнялась"
     val local = record.checkedAt.atZone(java.time.ZoneId.systemDefault())
-    return "Проверено сегодня в %02d:%02d".format(local.hour, local.minute)
+    val time = "%02d:%02d".format(local.hour, local.minute)
+    // D15: «сегодня» only for the current date; an older check names its date.
+    return if (local.toLocalDate() == java.time.LocalDate.now()) {
+        "Проверено сегодня в $time"
+    } else {
+        "Проверено ${local.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru")))} в $time"
+    }
 }
 
 private fun lastResultText(record: UpdateLastCheckRecord?): String = when (record?.outcome) {
@@ -151,7 +159,7 @@ private fun lastResultText(record: UpdateLastCheckRecord?): String = when (recor
 }
 
 /**
- * «Изменить источник» screen (DESIGNER §7.1): local validation, five preflight steps and
+ * «Изменить источник» screen (DESIGNER §7.3): local validation, five preflight steps and
  * «Сохранить» enabled only after a fully successful check. Nothing is saved on failure or
  * cancellation; the previous source stays in force.
  */
@@ -222,7 +230,9 @@ internal fun UpdateSourceScreen(
             value = address,
             onValueChange = { value ->
                 address = value
-                inputError = null
+                // D16: inline validation while typing; an empty field stays without an error
+                // (the Windows client shows «Введите адрес сайта.» immediately — see DECISIONS).
+                inputError = inlineValidationError(value)
                 canSave = false
                 steps = initialSteps()
             },
@@ -245,7 +255,10 @@ internal fun UpdateSourceScreen(
                 CircularProgressIndicator(Modifier.heightIn(min = 20.dp, max = 20.dp))
                 Text("Проверяем источник…", style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = {
-                    // P2: cancel the preflight; nothing is saved and the previous source stays.
+                    // P2/P3: cancelling the preflight cancels the coroutine between steps; the
+                    // blocking HttpURLConnection call of the current step cannot be aborted
+                    // mid-request, so the UI reports the cancellation when the call returns.
+                    // Nothing is saved either way and the previous source stays in force.
                     checkJob?.cancel()
                 }) { Text("Отменить проверку") }
             }
@@ -258,14 +271,12 @@ internal fun UpdateSourceScreen(
                 PreflightStatus.DONE -> "✓"
                 PreflightStatus.RUNNING -> "⟳"
                 PreflightStatus.FAILED -> "!"
-                PreflightStatus.SKIPPED -> "—"
                 PreflightStatus.WAITING -> "·"
             }
             val status = when (step.status) {
                 PreflightStatus.RUNNING -> "проверяем…"
                 PreflightStatus.DONE -> "готово"
                 PreflightStatus.FAILED -> "ошибка"
-                PreflightStatus.SKIPPED -> "пропущено"
                 PreflightStatus.WAITING -> "ожидание"
             }
             Text("$marker ${step.title}: $status",
@@ -277,9 +288,17 @@ internal fun UpdateSourceScreen(
                     liveRegion = LiveRegionMode.Polite
                 })
         }
+        val resultIsError = !canSave && resultText != UpdateSourceTexts.NOT_RUN &&
+            resultText != UpdateSourceTexts.CHECKED && resultText != UpdateSourceTexts.CANCELLED
         Text(resultText, style = MaterialTheme.typography.bodyMedium,
-            color = if (canSave) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            color = when {
+                canSave -> MaterialTheme.colorScheme.primary
+                resultIsError -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.semantics {
+                liveRegion = if (resultIsError) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = canSave, onClick = {
                 scope.launch {
@@ -310,9 +329,7 @@ private class PreflightOutcome(val steps: List<PreflightStep>, val error: String
 private suspend fun preflight(coordinator: UpdateCoordinator, originInput: String): PreflightOutcome {
     val steps = initialSteps().toMutableList()
     fun set(index: Int, status: PreflightStatus) {
-        for (position in index until steps.size) {
-            if (position > index) steps[position] = steps[position].copy(status = PreflightStatus.SKIPPED)
-        }
+        // D12: future steps stay «ожидание»; only the steps actually reached report a status.
         steps[index] = steps[index].copy(status = status)
     }
     val origin = UpdateOrigin.normalizeOrNull(originInput)
@@ -323,10 +340,16 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
     val bytes = try {
         withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(origin) }
     } catch (failure: UpdateException) {
+        if (failure.code == UpdateCodes.NO_MANIFEST) {
+            // D13: 404/410 is «нет данных», not an HTTPS failure: the connection worked and
+            // «Манифест обновлений» is the step that failed.
+            set(0, PreflightStatus.DONE)
+            set(1, PreflightStatus.FAILED)
+            return PreflightOutcome(steps, UpdateSourceTexts.NO_MANIFEST_STEP)
+        }
         set(0, PreflightStatus.FAILED)
         return PreflightOutcome(steps, when (failure.code) {
             UpdateCodes.TLS -> UpdateSourceTexts.TLS
-            UpdateCodes.NO_MANIFEST -> UpdateSourceTexts.NO_MANIFEST
             else -> UpdateSourceTexts.UNREACHABLE
         })
     }
@@ -351,7 +374,7 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
     set(2, PreflightStatus.DONE)
 
     // Step 4: sequence must not roll back, must not reuse a sequence with different bytes,
-    // and the revocation state must not regress (DESIGNER §4.4).
+    // and the revocation state must not regress (DESIGNER §7.3).
     set(3, PreflightStatus.RUNNING)
     val stored = runCatching { coordinator.readStoredState() }.getOrNull()
     val policyError = UpdateSourcePreflightPolicy.evaluate(
@@ -399,9 +422,13 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
     return PreflightOutcome(steps, null)
 }
 
+/** D16: inline error for a non-empty field; an empty field is not an error on Android. */
+private fun inlineValidationError(value: String): String? =
+    if (value.isBlank()) null else UpdateOrigin.validationError(value)
+
 /**
  * Entry row in «Настройки» (DESIGNER §6.1): the same status model as the Windows entry.
- * The dot is not used on Android; the text always carries the state.
+ * D11: an 8 dp dot marks an available update; the text always carries the state as well.
  */
 @Composable
 internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Unit) {
@@ -411,12 +438,16 @@ internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Un
         lastCheck = runCatching { coordinator.lastCheckRecord() }.getOrNull()
     }
     val record = lastCheck
+    // W-UI-11 parity: once the offered version is installed the dot disappears and the row
+    // falls back to «Обновлений нет».
+    val available = record?.outcome == UpdateLastCheckRecord.OUTCOME_AVAILABLE &&
+        !record.version.isNullOrEmpty() && record.version != state.installedVersionName
     val detail = when {
         state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
         record == null -> "Проверка ещё не выполнялась"
-        record.outcome == UpdateLastCheckRecord.OUTCOME_AVAILABLE -> "Доступна версия ${record.version ?: ""}"
+        available -> "Доступна версия ${record.version}"
         record.outcome == UpdateLastCheckRecord.OUTCOME_FAILED -> "Проверка не удалась · источник не изменён"
         else -> lastCheckText(record).replace("Проверено", "Обновлений нет · проверено")
     }
-    VariantRow("Обновления", detail, onClick = onOpen)
+    VariantRow("Обновления", detail, showDot = available, onClick = onOpen)
 }

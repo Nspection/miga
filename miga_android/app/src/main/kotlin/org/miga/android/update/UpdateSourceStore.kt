@@ -30,9 +30,12 @@ internal data class UpdateSource(
     val manifestUrl: String get() = UpdateOrigin.trim(origin) + UpdateDefaults.MANIFEST_PATH
     val host: String get() = runCatching { URI(origin).host }.getOrDefault(origin)
 
-    /** DESIGNER §6.3/§7.2 text for the origin priority. */
+    /** DESIGNER §6.3 text for the origin priority. */
     val kindText: String
         get() = when {
+            // P3: an adopted seed over a *new* personalization keeps the saved site but says
+            // that the new installer suggestion is not applied.
+            priority == UpdateSourcePriority.SEED && seedSuperseded -> UpdateSourceTexts.KIND_SAVED_OVER_SEED
             priority == UpdateSourcePriority.SEED -> UpdateSourceTexts.KIND_SEED
             priority == UpdateSourcePriority.SELECTED && seedSuperseded -> UpdateSourceTexts.KIND_SAVED_OVER_SEED
             priority == UpdateSourcePriority.SELECTED && isOfficial -> UpdateSourceTexts.KIND_SELECTED_OFFICIAL
@@ -40,11 +43,15 @@ internal data class UpdateSource(
             else -> UpdateSourceTexts.KIND_DEFAULT
         }
 }
-
 /**
  * Pure source priority (D4): saved choice > installer seed > official origin. A seed that
  * equals the official origin is NOT a site seed — the shared APK must show «Источник по
  * умолчанию» and no «Вернуть официальный» button (review P2 #1).
+ *
+ * MIGA-2 п.18 (parity with Windows `UpdateCoordinator.AdoptSeed`): a personalized APK seeds
+ * the owner site, but a later shared APK update no longer carries that seed. Adopting the
+ * seed as an explicit saved choice on first use keeps the owner site after the update; the
+ * `installer-adopted` marker keeps the «Источник задан установщиком» wording.
  */
 internal object UpdateSourceResolver {
     fun resolve(
@@ -56,7 +63,9 @@ internal object UpdateSourceResolver {
         val siteSeed = seedOrigin?.let { UpdateOrigin.normalizeOrNull(it) }
             ?.takeIf { !it.equals(UpdateOrigin.normalizeOrNull(officialOrigin), ignoreCase = true) }
         if (selection?.kind == UpdateSourceKind.SITE && selection.origin != null) {
-            return UpdateSource(UpdateSourceKind.SITE, selection.origin, UpdateSourcePriority.SELECTED, channel,
+            val adopted = selection.source == UpdateSourceChoice.SOURCE_INSTALLER_ADOPTED
+            return UpdateSource(UpdateSourceKind.SITE, selection.origin,
+                if (adopted) UpdateSourcePriority.SEED else UpdateSourcePriority.SELECTED, channel,
                 seedSuperseded = siteSeed != null && !siteSeed.equals(selection.origin, ignoreCase = true))
         }
         if (selection?.kind == UpdateSourceKind.OFFICIAL) {
@@ -70,15 +79,34 @@ internal object UpdateSourceResolver {
     }
 }
 
+/**
+ * MIGA-2 п.18: decides whether the effective installer seed must be persisted as an explicit
+ * saved choice. Pure, so the policy is unit-tested without an Android context.
+ */
+internal object UpdateSourceAdoption {
+    /** The origin to persist, or null when there is nothing to adopt. */
+    fun adopt(resolved: UpdateSource, selection: UpdateSourceChoice?): String? {
+        if (selection != null) return null
+        if (resolved.kind != UpdateSourceKind.SITE || resolved.priority != UpdateSourcePriority.SEED) return null
+        return UpdateOrigin.normalizeOrNull(resolved.origin)
+    }
+}
+
 /** A saved source value; `origin` is null for the explicit "official" choice. */
 internal data class UpdateSourceChoice(
     val kind: UpdateSourceKind,
     val origin: String?,
     val setAt: String,
-)
+    /** Empty for a user choice, [SOURCE_INSTALLER_ADOPTED] for an adopted installer seed. */
+    val source: String = "",
+) {
+    companion object {
+        const val SOURCE_INSTALLER_ADOPTED = "installer-adopted"
+    }
+}
 
 /**
- * Canonical origin rules shared with the Windows client (DESIGNER §4.6, D1/D3): https only,
+ * Canonical origin rules shared with the Windows client (DESIGNER §6.3, D1/D3): https only,
  * port 443 only, no path/query/fragment/userinfo, public DNS name or public IP, lower case,
  * no trailing dot, length limits.
  */
@@ -103,7 +131,18 @@ internal object UpdateOrigin {
         val path = uri.path.orEmpty()
         if (path.isNotEmpty() && path != "/") return null
         if (uri.port != -1 && uri.port != 443) return null
-        val host = uri.host?.trimEnd('.')?.lowercase() ?: return null
+        val rawHost = uri.host ?: return null
+        if (rawHost.startsWith("[")) {
+            // P3: public IPv6 literals are accepted by the Windows client, the signing CA and
+            // the Python verifier; Android accepts the same set and the same canonical form.
+            val inner = rawHost.removePrefix("[").removeSuffix("]")
+            val address = runCatching { java.net.InetAddress.getByName(inner) }.getOrNull()
+            if (address == null || address !is java.net.Inet6Address) return null
+            if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress ||
+                address.isMulticastAddress || address.isAnyLocalAddress) return null
+            return "https://[" + canonicalIpv6(address.address) + "]"
+        }
+        val host = rawHost.trimEnd('.').lowercase()
         if (host.isEmpty() || host.length > MAX_HOST) return null
         if (!host.contains('.')) return null
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".localhost")) return null
@@ -122,7 +161,7 @@ internal object UpdateOrigin {
         return "https://$host"
     }
 
-    /** The exact local validation text from DESIGNER §4.6, or null when the input is valid. */
+    /** The exact local validation text from DESIGNER §6.3, or null when the input is valid. */
     fun validationError(input: String): String? {
         val text = input.trim()
         if (text.isEmpty()) return UpdateSourceTexts.ORIGIN_EMPTY
@@ -136,6 +175,13 @@ internal object UpdateOrigin {
         val path = withoutScheme.substringAfter('/', "")
         if (path.isNotEmpty() && path != "/") return UpdateSourceTexts.ORIGIN_PATH
         val portPart = hostPart.substringAfter(':', "")
+        if (hostPart.startsWith("[")) {
+            // P3: IPv6 literal — the port (if any) follows the closing bracket.
+            val rest = hostPart.substringAfter(']', "")
+            if (rest.isNotEmpty() && rest != ":443") return UpdateSourceTexts.ORIGIN_PORT
+            if (normalizeOrNull(text) == null) return UpdateSourceTexts.ORIGIN_LOCAL
+            return null
+        }
         if (portPart.isNotEmpty() && portPart != "443") return UpdateSourceTexts.ORIGIN_PORT
         if (normalizeOrNull(text) == null) return UpdateSourceTexts.ORIGIN_LOCAL
         return null
@@ -145,6 +191,44 @@ internal object UpdateOrigin {
         val a = runCatching { URI(left) }.getOrNull() ?: return false
         val b = runCatching { URI(right) }.getOrNull() ?: return false
         return a.scheme.equals(b.scheme, ignoreCase = true) && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
+    }
+
+    /**
+     * P3: the same canonical IPv6 text the .NET client (`Uri.Host`) and the Python verifier
+     * (RFC 5952 via `ipaddress`) produce — lower case, no leading zeros, the longest run of
+     * zero groups compressed to `::`.
+     */
+    internal fun canonicalIpv6(bytes: ByteArray): String {
+        val groups = IntArray(8) { ((bytes[it * 2].toInt() and 0xFF) shl 8) or (bytes[it * 2 + 1].toInt() and 0xFF) }
+        var bestStart = -1
+        var bestLength = 0
+        var index = 0
+        while (index < 8) {
+            if (groups[index] != 0) {
+                index++
+                continue
+            }
+            var end = index
+            while (end < 8 && groups[end] == 0) end++
+            if (end - index > bestLength && end - index >= 2) {
+                bestStart = index
+                bestLength = end - index
+            }
+            index = end
+        }
+        val text = StringBuilder()
+        index = 0
+        while (index < 8) {
+            if (index == bestStart) {
+                text.append("::")
+                index += bestLength
+                continue
+            }
+            if (text.isNotEmpty() && text.last() != ':') text.append(':')
+            text.append(Integer.toHexString(groups[index]))
+            index++
+        }
+        return text.toString()
     }
 }
 
@@ -165,8 +249,11 @@ internal object UpdateSourceTexts {
     const val NOT_RUN = "Проверка ещё не выполнялась."
     const val UNREACHABLE = "Сайт источника недоступен. Проверьте подключение к интернету или верните официальный источник."
     const val NO_MANIFEST = "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник."
+    /** Step-level text for 404/410 at the fixed manifest path (04-UX §3.6, D13). */
+    const val NO_MANIFEST_STEP = "По этому адресу нет данных об обновлениях MIGA."
     const val TLS = "Не удалось установить защищённое соединение с сайтом источника. Повторите позже."
-    const val SIGNATURE = "Подпись обновления не подтверждена. Установка не начнётся."
+    /** D14: the signature failure never sounds like an install failure in the source context. */
+    const val SIGNATURE = "Подпись данных об обновлении не подтверждена. Источник не сохранён."
     const val STALE = "Данные на сайте устарели: на нём выпуск старше уже проверенного."
     const val SEQUENCE_CONFLICT =
         "Манифест на сайте изменён без увеличения номера выпуска. Источник не сохранён."
@@ -199,6 +286,7 @@ internal class UpdateSourceStore(private val context: Context) {
         val KIND = stringPreferencesKey("kind")
         val ORIGIN = stringPreferencesKey("origin")
         val SET_AT = stringPreferencesKey("set_at")
+        val SOURCE = stringPreferencesKey("source")
         val CHECK_AT = stringPreferencesKey("checked_at")
         val CHECK_OUTCOME = stringPreferencesKey("checked_outcome")
         val CHECK_CODE = stringPreferencesKey("checked_code")
@@ -214,7 +302,8 @@ internal class UpdateSourceStore(private val context: Context) {
         }
         val origin = preferences[Keys.ORIGIN]
         if (kind == UpdateSourceKind.SITE && (origin == null || UpdateOrigin.normalizeOrNull(origin) == null)) return null
-        return UpdateSourceChoice(kind, origin, preferences[Keys.SET_AT].orEmpty())
+        return UpdateSourceChoice(kind, origin, preferences[Keys.SET_AT].orEmpty(),
+            preferences[Keys.SOURCE].orEmpty())
     }
 
     /**
@@ -233,6 +322,23 @@ internal class UpdateSourceStore(private val context: Context) {
             preferences[Keys.KIND] = "site"
             preferences[Keys.ORIGIN] = normalized
             preferences[Keys.SET_AT] = Instant.now().toString()
+            preferences[Keys.SOURCE] = "user"
+        }
+    }
+
+    /**
+     * MIGA-2 п.18: persists the currently effective installer seed as an explicit choice so a
+     * later shared APK update (which has no owner seed) cannot silently reset the owner site to
+     * the official channel. Mirrors windows `RegistryUpdateSourceStore.SaveAdoptedSeed`.
+     */
+    suspend fun saveAdoptedSeed(origin: String) {
+        val normalized = UpdateOrigin.normalizeOrNull(origin)
+            ?: throw UpdateException(UpdateCodes.URL, "invalid update source origin")
+        context.updateSourceDataStore.edit { preferences ->
+            preferences[Keys.KIND] = "site"
+            preferences[Keys.ORIGIN] = normalized
+            preferences[Keys.SET_AT] = Instant.now().toString()
+            preferences[Keys.SOURCE] = UpdateSourceChoice.SOURCE_INSTALLER_ADOPTED
         }
     }
 
@@ -241,6 +347,7 @@ internal class UpdateSourceStore(private val context: Context) {
             preferences[Keys.KIND] = "official"
             preferences.remove(Keys.ORIGIN)
             preferences[Keys.SET_AT] = Instant.now().toString()
+            preferences[Keys.SOURCE] = "user"
         }
     }
 
@@ -291,7 +398,7 @@ internal object UpdateCheckSchedule {
 }
 
 /**
- * Step 4 of the source preflight (DESIGNER §4.4): the offered signed data must be newer than
+ * Step 4 of the source preflight (DESIGNER §7.3): the offered signed data must be newer than
  * the saved state, must not reuse a sequence with different bytes, must not be revoked and
  * must not roll the revocation counter back. Pure function so it is unit-tested.
  */

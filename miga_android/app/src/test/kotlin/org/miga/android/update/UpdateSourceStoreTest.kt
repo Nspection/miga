@@ -10,7 +10,7 @@ import java.time.Instant
 
 /**
  * MIGA-1 source rules that do not need an Android context: canonical origin validation
- * (DESIGNER §4.6), the fixed manifest path on every origin, and the 24-hour schedule (D8).
+ * (DESIGNER §6.3), the fixed manifest path on every origin, and the 24-hour schedule (D8).
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
@@ -113,6 +113,97 @@ class UpdateSourceStoreTest {
         assertEquals(UpdateSourcePriority.SEED, resolved.priority)
         assertEquals("https://vps.example.com", resolved.origin)
         assertEquals(UpdateSourceTexts.KIND_SEED, resolved.kindText)
+    }
+
+    @Test
+    fun installerSeedIsAdoptedAsADurableChoice() {
+        // MIGA-2 п.18 (parity with Windows UpdateCoordinator.AdoptSeed): the personalized APK
+        // seed is persisted once, so a later shared APK update (no seed) keeps the owner site.
+        val seeded = UpdateSourceResolver.resolve(
+            selection = null,
+            seedOrigin = "https://vps.example.com",
+            officialOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            channel = UpdateDefaults.CHANNEL,
+        )
+        val adoptedOrigin = UpdateSourceAdoption.adopt(seeded, selection = null)
+        assertEquals("https://vps.example.com", adoptedOrigin)
+
+        val adoptedChoice = UpdateSourceChoice(
+            UpdateSourceKind.SITE,
+            adoptedOrigin,
+            "2026-12-11T00:00:00Z",
+            UpdateSourceChoice.SOURCE_INSTALLER_ADOPTED,
+        )
+        val afterAdoption = UpdateSourceResolver.resolve(
+            adoptedChoice, null, UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
+        assertEquals("https://vps.example.com", afterAdoption.origin)
+        assertEquals(UpdateSourcePriority.SEED, afterAdoption.priority)
+        assertEquals(UpdateSourceTexts.KIND_SEED, afterAdoption.kindText)
+        assertTrue(!afterAdoption.seedSuperseded)
+
+        // After the shared APK update the seed component is gone; the saved choice still wins.
+        val afterSharedUpdate = UpdateSourceResolver.resolve(
+            adoptedChoice, null, UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
+        assertEquals("https://vps.example.com", afterSharedUpdate.origin)
+        assertTrue(!afterSharedUpdate.isOfficial)
+
+        // Adoption runs once: an explicit choice (even official) is never overwritten, and the
+        // shared build whose seed is the official origin has nothing to adopt.
+        assertNull(UpdateSourceAdoption.adopt(afterAdoption, adoptedChoice))
+        val officialChoice = UpdateSourceChoice(
+            UpdateSourceKind.OFFICIAL, null, "2026-12-11T00:00:00Z")
+        assertNull(UpdateSourceAdoption.adopt(
+            UpdateSourceResolver.resolve(officialChoice, "https://vps.example.com",
+                UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL), officialChoice))
+        val sharedSeed = UpdateSourceResolver.resolve(
+            null, UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
+        assertEquals(UpdateSourcePriority.DEFAULT, sharedSeed.priority)
+        assertNull(UpdateSourceAdoption.adopt(sharedSeed, null))
+    }
+
+    @Test
+    fun aNewPersonalizationDoesNotSilentlyReplaceTheAdoptedSeed() {
+        // P3: adopted seed + a new MSI/APK personalization: the saved site stays, and the UI
+        // says that the new installer suggestion is not applied.
+        val adopted = UpdateSourceChoice(
+            UpdateSourceKind.SITE,
+            "https://vps.example.com",
+            "2026-12-11T00:00:00Z",
+            UpdateSourceChoice.SOURCE_INSTALLER_ADOPTED,
+        )
+        val overNewSeed = UpdateSourceResolver.resolve(
+            selection = adopted,
+            seedOrigin = "https://new-owner.example.com",
+            officialOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            channel = UpdateDefaults.CHANNEL,
+        )
+        assertEquals("https://vps.example.com", overNewSeed.origin)
+        assertEquals(UpdateSourcePriority.SEED, overNewSeed.priority)
+        assertTrue(overNewSeed.seedSuperseded)
+        assertEquals(UpdateSourceTexts.KIND_SAVED_OVER_SEED, overNewSeed.kindText)
+    }
+
+    @Test
+    fun acceptsPublicIpv6OriginsLikeTheOtherClients() {
+        // P3: Windows, the signing CA and the Python verifier accept public IPv6 literals with
+        // the same canonical form; Android must not reject a source the others accept.
+        assertEquals("https://[2001:db8::1]", UpdateOrigin.normalizeOrNull("https://[2001:DB8::1]/"))
+        assertNull(UpdateOrigin.normalizeOrNull("https://[::1]"))
+        assertNull(UpdateOrigin.normalizeOrNull("https://[fe80::1]"))
+        assertNull(UpdateOrigin.normalizeOrNull("https://[::ffff:192.168.0.1]"))
+        assertNull(UpdateOrigin.validationError("https://[2001:db8::1]"))
+        assertEquals(UpdateSourceTexts.ORIGIN_PORT,
+            UpdateOrigin.validationError("https://[2001:db8::1]:8443"))
+    }
+
+    @Test
+    fun signatureFailureUsesTheSourceTextNotTheInstallText() {
+        // D14: a failed source check must not read like a failed installation.
+        assertEquals("Подпись данных об обновлении не подтверждена. Источник не сохранён.",
+            UpdateSourceTexts.SIGNATURE)
+        assertTrue(!UpdateSourceTexts.SIGNATURE.contains("Установка", ignoreCase = true))
+        assertEquals("Источник не изменён.", UpdateSourceTexts.NOT_CHANGED)
+        assertEquals("По этому адресу нет данных об обновлениях MIGA.", UpdateSourceTexts.NO_MANIFEST_STEP)
     }
 
     @Test

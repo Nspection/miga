@@ -125,7 +125,27 @@ internal class UpdateCoordinator(
         }
     }
 
-    suspend fun resolveSource(): UpdateSource = withContext(Dispatchers.IO) { sourceStore.resolve() }
+    /**
+     * D4/MIGA-2 п.18: the source is resolved before every check and persistence of the
+     * installer seed as a saved choice happens exactly once (see [adoptSeed]).
+     */
+    private suspend fun effectiveSource(): UpdateSource = withContext(Dispatchers.IO) {
+        val resolved = sourceStore.resolve()
+        val origin = UpdateSourceAdoption.adopt(resolved, sourceStore.selection())
+        if (origin == null) return@withContext resolved
+        try {
+            // Mirrors Windows UpdateCoordinator.AdoptSeed: adoption is a durability improvement,
+            // a failed write must not block checks.
+            sourceStore.saveAdoptedSeed(origin)
+            Log.i(TAG, "installer seed adopted as saved update source: $origin")
+            sourceStore.resolve()
+        } catch (error: Exception) {
+            Log.w(TAG, "installer seed adoption failed: ${error.message}")
+            resolved
+        }
+    }
+
+    suspend fun resolveSource(): UpdateSource = effectiveSource()
 
     /** Last resolved source, for synchronous UI checks (duplicate address etc.). */
     val CurrentSourceSnapshot: UpdateSource
@@ -229,7 +249,7 @@ internal class UpdateCoordinator(
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
                 // D4: the source is resolved on every check; a changed choice never needs a restart.
-                val source = withContext(Dispatchers.IO) { sourceStore.resolve() }
+                val source = effectiveSource()
                 currentSource = source
                 verifier = UpdateVerifier(origin = source.origin)
                 val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
