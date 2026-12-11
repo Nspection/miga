@@ -1,0 +1,207 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
+using MIGA_Agent.Updater;
+
+namespace MIGA_Agent.Views
+{
+    /// <summary>
+    /// «Изменить источник обновлений» (DESIGNER §4): local origin validation, then the five
+    /// mandatory preflight steps. «Сохранить» is enabled only after a fully successful
+    /// preflight; cancelling or failing never changes the saved source.
+    /// </summary>
+    public partial class UpdateSourceWindow : Window
+    {
+        private readonly UpdateCoordinator coordinator;
+        private readonly UpdateSourcePreflight preflight;
+        private CancellationTokenSource? cancellation;
+        private string? normalizedOrigin;
+        private bool checking;
+
+        public UpdateSourceWindow(UpdateCoordinator coordinator)
+        {
+            InitializeComponent();
+            this.coordinator = coordinator;
+            preflight = new UpdateSourcePreflight(coordinator.Options, coordinator.Verifier);
+            var source = coordinator.ReloadSource();
+            if (!source.IsOfficial)
+            {
+                AddressBox.Text = source.Origin;
+                AddressBox.CaretIndex = AddressBox.Text.Length;
+            }
+            RenderSteps(UpdateSourcePreflight.InitialSteps());
+            ResultText.Text = UpdateTexts.SourceCheckNotRun;
+            ResultText.Visibility = Visibility.Visible;
+            Loaded += (_, _) => AddressBox.Focus();
+        }
+
+        private void AddressBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+        {
+            if (checking) return;
+            ValidateInput();
+        }
+
+        private void AddressBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            _ = StartCheckAsync();
+        }
+
+        private bool ValidateInput()
+        {
+            normalizedOrigin = null;
+            SaveSourceButton.IsEnabled = false;
+            RenderSteps(UpdateSourcePreflight.InitialSteps());
+            ResultText.Visibility = Visibility.Collapsed;
+            var text = AddressBox.Text;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                ShowInputError(UpdateTexts.OriginEmpty, allowEmpty: true);
+                return false;
+            }
+            if (!UpdateOrigin.TryNormalize(text, out var origin, out var error))
+            {
+                ShowInputError(error, allowEmpty: false);
+                return false;
+            }
+            var current = coordinator.CurrentSource;
+            if (current.Kind == UpdateSourceKind.Site && string.Equals(current.Origin, origin, StringComparison.Ordinal))
+            {
+                ShowInputError(UpdateTexts.SourceAlreadySelected, allowEmpty: false);
+                return false;
+            }
+            if (UpdateOrigin.SameOrigin(origin, coordinator.Options.OfficialOrigin))
+            {
+                ShowInputError(UpdateTexts.SourceIsOfficial, allowEmpty: false);
+                return false;
+            }
+            InputErrorText.Visibility = Visibility.Collapsed;
+            HintText.Text = origin;
+            normalizedOrigin = origin;
+            IpWarningText.Visibility = System.Net.IPAddress.TryParse(new Uri(origin).Host, out _)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            return true;
+        }
+
+        private void ShowInputError(string message, bool allowEmpty)
+        {
+            InputErrorText.Text = message;
+            InputErrorText.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+            IpWarningText.Visibility = Visibility.Collapsed;
+            HintText.Text = allowEmpty
+                ? UpdateTexts.SourceAddressHint
+                : UpdateTexts.SourceAddressHint;
+        }
+
+        private async void CheckSourceButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (checking)
+            {
+                cancellation?.Cancel();
+                return;
+            }
+            await StartCheckAsync();
+        }
+
+        private async Task StartCheckAsync()
+        {
+            if (checking) return;
+            if (!ValidateInput() || normalizedOrigin is not { } origin) return;
+            checking = true;
+            cancellation = new CancellationTokenSource();
+            CheckSourceButton.Content = UpdateTexts.SourceCancelCheckButton;
+            SaveSourceButton.IsEnabled = false;
+            ResultText.Visibility = Visibility.Collapsed;
+            InputErrorText.Visibility = Visibility.Collapsed;
+            var progress = new Progress<System.Collections.Generic.IReadOnlyList<SourcePreflightStep>>(RenderSteps);
+            try
+            {
+                var result = await preflight.CheckAsync(origin, coordinator.Options.Channel, progress,
+                    cancellation.Token);
+                RenderSteps(result.Steps);
+                if (result.Success)
+                {
+                    ResultText.Text = UpdateTexts.SourceChecked;
+                    ResultText.Foreground = (System.Windows.Media.Brush)FindResource("TextFillColorSecondaryBrush");
+                    ResultText.Visibility = Visibility.Visible;
+                    SaveSourceButton.IsEnabled = true;
+                    SaveSourceButton.IsDefault = true;
+                }
+                else
+                {
+                    ResultText.Text = result.ErrorText ?? UpdateTexts.SourceCheckFailed;
+                    ResultText.Foreground = new System.Windows.Media.SolidColorBrush(
+                        System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35));
+                    ResultText.Visibility = Visibility.Visible;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                ResultText.Text = UpdateTexts.SourceCheckCancelled;
+                ResultText.Visibility = Visibility.Visible;
+                RenderSteps(UpdateSourcePreflight.InitialSteps());
+            }
+            finally
+            {
+                checking = false;
+                cancellation?.Dispose();
+                cancellation = null;
+                CheckSourceButton.Content = UpdateTexts.SourceCheckButton;
+            }
+        }
+
+        private void RenderSteps(System.Collections.Generic.IReadOnlyList<SourcePreflightStep> steps)
+        {
+            var texts = new[] { StepText1, StepText2, StepText3, StepText4, StepText5 };
+            for (var index = 0; index < texts.Length && index < steps.Count; index++)
+            {
+                var step = steps[index];
+                var marker = step.Status switch
+                {
+                    SourcePreflightStatus.Done => "✓",
+                    SourcePreflightStatus.Running => "⟳",
+                    SourcePreflightStatus.Failed => "!",
+                    SourcePreflightStatus.Skipped => "—",
+                    _ => "·"
+                };
+                texts[index].Text = $"{marker} {step.Title}: {step.StatusText}";
+                texts[index].Foreground = step.Status == SourcePreflightStatus.Failed
+                    ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35))
+                    : (System.Windows.Media.Brush)FindResource("TextFillColorPrimaryBrush");
+            }
+            for (var index = steps.Count; index < texts.Length; index++) texts[index].Text = "";
+        }
+
+        private void SaveSourceButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (!SaveSourceButton.IsEnabled || normalizedOrigin is not { } origin) return;
+            try
+            {
+                coordinator.SaveSiteSource(origin);
+                DialogResult = true;
+            }
+            catch (ArgumentException error)
+            {
+                ResultText.Text = error.Message;
+                ResultText.Visibility = Visibility.Visible;
+            }
+        }
+
+        private void CancelButton_Click(object sender, RoutedEventArgs e)
+        {
+            cancellation?.Cancel();
+            DialogResult = false;
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            cancellation?.Cancel();
+            base.OnClosed(e);
+        }
+    }
+}

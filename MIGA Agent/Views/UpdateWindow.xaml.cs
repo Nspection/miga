@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 
@@ -68,20 +69,69 @@ namespace MIGA_Agent.Views
             var installed = coordinator.Installed;
             InstalledText.Text = UpdateTexts.InstalledVersion(installed.ReleaseVersion);
             BuildText.Text = UpdateTexts.BuildLine(InstalledRelease.ExeVersion(), coordinator.Options.Channel);
-            var state = coordinator.Store.Read(coordinator.Options.Channel);
-            CheckedText.Text = UpdateTexts.CheckedAt(state?.CheckedAt);
+            RefreshSourceBlock();
+        }
+
+        /// <summary>D3/D8: shows the effective source, its origin priority and the last result.</summary>
+        private void RefreshSourceBlock()
+        {
+            var source = coordinator.ReloadSource();
+            SourceNameText.Text = source.DisplayName;
+            SourceUrlText.Text = source.ManifestUri.ToString();
+            SourceChannelText.Text = string.Format(UpdateTexts.SourceChannelLine,
+                coordinator.Options.Channel.ToUpperInvariant());
+            SourceOriginKindText.Text = source.KindText;
+            ResetSourceButton.Visibility = source.IsOfficial ? Visibility.Collapsed : Visibility.Visible;
+            var last = coordinator.LastCheck;
+            CheckedText.Text = UpdateTexts.CheckedAt(last?.CheckedAt);
+            LastResultText.Text = coordinator.LastResultText();
+            var failed = last is { Outcome: UpdateLastCheck.OutcomeFailed };
+            LastResultText.Foreground = failed
+                ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35))
+                : (System.Windows.Media.Brush)FindResource("TextFillColorPrimaryBrush");
+            AutomationProperties.SetName(SourceCard,
+                $"Источник обновлений. {source.DisplayName}. Адрес манифеста {source.ManifestUri}. " +
+                $"Канал {coordinator.Options.Channel}.");
+        }
+
+        private async void ChangeSourceButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (installing) return;
+            var window = new UpdateSourceWindow(coordinator) { Owner = this };
+            if (window.ShowDialog() != true) return;
+            RefreshHeader();
+            // DESIGNER §3.5: after saving a source one check runs without downloading anything.
+            await RunCheckAsync(manual: true);
+        }
+
+        private async void ResetSourceButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (installing) return;
+            if (!UpdateDialog.Confirm(this, UpdateTexts.SourceResetTitle, UpdateTexts.SourceResetMessage,
+                    UpdateTexts.SourceResetAccept, UpdateTexts.CancelButton, defaultAccept: false))
+                return;
+            coordinator.SaveOfficialSource();
+            RefreshHeader();
+            await RunCheckAsync(manual: true);
         }
 
         private async void CheckButton_Click(object sender, RoutedEventArgs e)
         {
             if (installing) return;
+            await RunCheckAsync(manual: true);
+        }
+
+        private async Task RunCheckAsync(bool manual)
+        {
+            if (installing) return;
             CheckButton.IsEnabled = false;
-            CheckButton.Content = UpdateTexts.CheckButton;
+            ChangeSourceButton.IsEnabled = false;
             AvailableCard.Visibility = Visibility.Collapsed;
             Progress.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
             HideErrorActions();
-            StatusText.Text = UpdateTexts.Checking;
+            LastResultText.Text = UpdateTexts.Checking;
+            StatusText.Text = "";
             try
             {
                 var result = await coordinator.CheckAsync(CancellationToken.None);
@@ -93,24 +143,25 @@ namespace MIGA_Agent.Views
                         break;
                     case UpdateCheckStatus.UpToDate:
                         candidate = null;
-                        StatusText.Text = UpdateTexts.UpToDate(result.Installed.ReleaseVersion);
-                        CheckButton.Content = UpdateTexts.CheckAgainButton;
+                        StatusText.Text = "";
                         break;
                     default:
                         candidate = null;
-                        StatusText.Text = result.Failure?.UserText ?? UpdateTexts.Authenticity;
-                        CheckButton.Content = UpdateTexts.CheckAgainButton;
+                        // A check error never opens the install/error card and never changes
+                        // the source: recovery is available from the source block buttons.
+                        StatusText.Text = "";
                         break;
                 }
             }
             catch (Exception error)
             {
                 UpdateLog.Error("check failed", error);
-                StatusText.Text = UpdateTexts.Authenticity;
+                LastResultText.Text = UpdateTexts.SourceCheckFailed;
             }
             finally
             {
                 CheckButton.IsEnabled = true;
+                ChangeSourceButton.IsEnabled = true;
             }
         }
 
@@ -130,7 +181,6 @@ namespace MIGA_Agent.Views
             InstallButton.Content = UpdateTexts.UpdateButton(value.Windows.ProductVersion);
             InstallButton.Visibility = Visibility.Visible;
             StatusText.Text = "";
-            CheckButton.Content = UpdateTexts.CheckAgainButton;
         }
 
         private void DetailsButton_Click(object sender, RoutedEventArgs e)

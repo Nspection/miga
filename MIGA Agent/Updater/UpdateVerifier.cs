@@ -23,13 +23,20 @@ namespace MIGA_Agent.Updater
         UpdatePayload Payload,
         string ManifestSha256,
         DateTimeOffset CheckedAt,
-        IReadOnlyList<string> SignatureKeyIds);
+        IReadOnlyList<string> SignatureKeyIds,
+        string Origin);
 
     /// <summary>
     /// Fail-closed verification pipeline from ARCH-A-SECURITY §6 and ARCH-A-REVOCATION:
     /// Authentic (envelope → signatures → canonical → schema → channel → time) →
     /// RecordRevocation (before any early return) → Policy (sequence/retry → revocation
     /// markers → applicability → artifact URL).
+    /// </summary>
+    /// <summary>
+    /// MIGA-1 clients read payload schema 2 only (D1): the artifact is addressed by an
+    /// origin-relative path, so the same signed manifest works on the official host and on
+    /// any owner VPS. The downstream installer code keeps the schema-1 shaped view through
+    /// <see cref="PayloadAdapter"/>; no trust check is skipped or weakened.
     /// </summary>
     public sealed class UpdateVerifier
     {
@@ -40,6 +47,11 @@ namespace MIGA_Agent.Updater
         private readonly IUpdateStateStore store;
         private readonly Func<DateTimeOffset> clock;
 
+        /// <summary>Saved replay/revocation state (read-only use by the source preflight).</summary>
+        public IUpdateStateStore Store => store;
+
+        public UpdateOptions ClientOptions => options;
+
         public UpdateVerifier(UpdateOptions options, IUpdateStateStore store, Func<DateTimeOffset>? clock = null)
         {
             this.options = options;
@@ -47,14 +59,17 @@ namespace MIGA_Agent.Updater
             this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         }
 
-        public AuthenticManifest VerifyAuthentic(byte[] manifestBytes)
-        {
+        public AuthenticManifest VerifyAuthentic(byte[] manifestBytes, string? sourceOrigin = null)
+        {            var origin = sourceOrigin ?? options.OfficialOrigin;
             using var trust = TrustStore.LoadKeyring(UpdateOptions.KeyringBytes(options));
             var now = clock();
             var envelope = EnvelopeCodec.Parse(manifestBytes);
             var preview = CanonicalJson.ReadPreview(envelope.PayloadBytes);
-            if (preview.Schema != envelope.Schema)
-                throw new UpdateFailure("UPD_ENVELOPE", UpdateTexts.Authenticity, "envelope.schema differs from payload.schema");
+            // The envelope is always schema 1; the payload must be schema 2 (MIGA-1 clients do
+            // not read the legacy v1 payload, not even from the official source).
+            if (preview.Schema != PayloadV2Codec.Schema)
+                throw new UpdateFailure("UPD_SCHEMA", UpdateTexts.Authenticity,
+                    $"payload.schema {preview.Schema} is not {PayloadV2Codec.Schema}");
             if (!envelope.Signatures.Any(signature => string.Equals(signature.KeyId, preview.KeyId, StringComparison.Ordinal)))
                 throw new UpdateFailure("UPD_ENVELOPE", UpdateTexts.Authenticity, "no signature matches payload.key_id");
 
@@ -73,7 +88,16 @@ namespace MIGA_Agent.Updater
             if (!canonical.AsSpan().SequenceEqual(envelope.PayloadBytes))
                 throw new UpdateFailure("UPD_CANONICAL", UpdateTexts.Authenticity, "payload is not canonical");
 
-            var payload = PayloadCodec.Parse(canonical);
+            UpdatePayloadV2 payloadV2;
+            try
+            {
+                payloadV2 = PayloadV2Codec.Parse(canonical);
+            }
+            catch (UpdateManifestException error)
+            {
+                throw UpdateFailure.FromManifest(error.Code, error.Message);
+            }
+            var payload = PayloadAdapter.FromV2(payloadV2, origin);
             if (!string.Equals(payload.Channel, options.Channel, StringComparison.Ordinal))
                 throw new UpdateFailure("UPD_CHANNEL", UpdateTexts.Stale,
                     $"manifest channel '{payload.Channel}' does not match build channel '{options.Channel}'");
@@ -88,7 +112,7 @@ namespace MIGA_Agent.Updater
 
             var manifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
             return new AuthenticManifest(payload, manifestSha256, now,
-                envelope.Signatures.Select(signature => signature.KeyId).ToArray());
+                envelope.Signatures.Select(signature => signature.KeyId).ToArray(), origin);
         }
 
         /// <summary>
@@ -216,15 +240,15 @@ namespace MIGA_Agent.Updater
                     $"manifest version {windows.ProductVersion} is not newer than installed {installed.ReleaseVersion}");
 
             var artifact = SelectArtifact(windows, installed, options.UseMsp);
-            ValidateArtifactUrl(artifact.Url);
+            ValidateArtifactUrl(artifact.Url, authentic.Origin);
             return new UpdateCandidate(payload, windows, artifact, manifestSha256, payload.KeyId,
                 authentic.CheckedAt, installedRevoked);
         }
 
         /// <summary>Test/consumer facade: authentic → revocation → policy.</summary>
-        public UpdateCandidate Verify(byte[] manifestBytes, InstalledProduct installed)
+        public UpdateCandidate Verify(byte[] manifestBytes, InstalledProduct installed, string? sourceOrigin = null)
         {
-            var authentic = VerifyAuthentic(manifestBytes);
+            var authentic = VerifyAuthentic(manifestBytes, sourceOrigin);
             RecordRevocation(authentic);
             return VerifyPolicy(authentic, installed);
         }
@@ -259,18 +283,73 @@ namespace MIGA_Agent.Updater
             return new UpdateArtifact("msi", windows.Url, windows.Size, windows.Sha256, null);
         }
 
-        private void ValidateArtifactUrl(string value)
+        private void ValidateArtifactUrl(string value, string sourceOrigin)
         {
             if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
                 !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || uri.PathAndQuery.Length <= 1)
+                uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || uri.Query.Length != 0 ||
+                uri.PathAndQuery.Length <= 1)
                 throw new UpdateFailure("UPD_URL", UpdateTexts.Authenticity, "artifact URL is not a clean https URL");
-            if (!options.AllowedHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase))
-                throw new UpdateFailure("UPD_URL", UpdateTexts.Authenticity, $"artifact host '{uri.Host}' is not allowlisted");
+            // D1: the artifact origin must be the origin the manifest was fetched from. This is
+            // what replaces the old fixed host allowlist; the trust anchor stays the signature.
+            if (!UpdateOrigin.SameOrigin(value, sourceOrigin))
+                throw new UpdateFailure("UPD_URL", UpdateTexts.Authenticity,
+                    $"artifact origin '{uri.Host}' is not the manifest origin");
             if (!options.AllowNonStandardHttpsPort && uri.Port != 443)
                 throw new UpdateFailure("UPD_URL", UpdateTexts.Authenticity, $"artifact port {uri.Port} is not 443");
         }
 
         public static bool LooksLikeSha256(string? value) => value != null && Sha256Pattern.IsMatch(value);
+    }
+
+    /// <summary>
+    /// Adapter from the signed schema-2 payload to the record shape the existing installer
+    /// pipeline consumes. Only reading/mapping is done here; validation was already performed
+    /// by the schema-2 codec and the verifier.
+    /// </summary>
+    internal static class PayloadAdapter
+    {
+        public static UpdatePayload FromV2(UpdatePayloadV2 payload, string origin)
+        {
+            var originUri = new Uri(origin, UriKind.Absolute);
+            WindowsRelease? windows = null;
+            if (payload.Windows is { } w)
+            {
+                MspPatch? msp = null;
+                if (w.Msp is { } m)
+                {
+                    msp = new MspPatch(ArtifactPath.Resolve(originUri.ToString(), m.Path).ToString(), m.Size,
+                        m.Sha256, m.BaseProductVersion);
+                }
+                windows = new WindowsRelease(
+                    ProductVersion: w.ProductVersion,
+                    Url: ArtifactPath.Resolve(originUri.ToString(), w.Path).ToString(),
+                    Size: w.Size,
+                    Sha256: w.Sha256,
+                    AppSha256: w.AppSha256,
+                    ServiceSha256: w.ServiceSha256,
+                    WindivertSha256: w.WindivertSha256,
+                    MinOsBuild: w.MinOsBuild,
+                    MinSupported: w.MinSupported,
+                    NotesRu: w.NotesRu,
+                    Msp: msp);
+            }
+            return new UpdatePayload(
+                Schema: PayloadV2Codec.Schema,
+                Purpose: PayloadV2Codec.Purpose,
+                Product: payload.Product,
+                Channel: payload.Channel,
+                KeyId: payload.KeyId,
+                Sequence: payload.Sequence,
+                GeneratedAt: payload.GeneratedAt,
+                NotBefore: payload.NotBefore,
+                NotAfter: payload.NotAfter,
+                Revoked: payload.Revoked,
+                RevokedReleases: payload.RevokedReleases,
+                RevokedKeys: payload.RevokedKeys,
+                RevocationSequence: payload.RevocationSequence,
+                Windows: windows,
+                Android: null);
+        }
     }
 }

@@ -518,8 +518,17 @@
                                 <Button Tag="Diagnostics" Click="NavigateSection_Click" Style="{StaticResource ShellChoiceStyle}">
                                     <StackPanel><TextBlock Text="Диагностика" FontWeight="Bold"/><TextBlock Text="Служба, проверка трафика и журнал" Foreground="{StaticResource ShellMuted}"/></StackPanel>
                                 </Button>
-                                <Button x:Name="UpdatesEntryButton" Click="OpenUpdates_Click" Style="{StaticResource ShellChoiceStyle}">
-                                    <StackPanel><TextBlock Text="Версия и обновления" FontWeight="Bold"/><TextBlock x:Name="UpdatesEntryDetail" Text="Проверка и установка" Foreground="{StaticResource ShellMuted}"/></StackPanel>
+                                <Button x:Name="UpdatesEntryButton" Click="OpenUpdates_Click" Style="{StaticResource ShellChoiceStyle}"
+                                        AutomationProperties.Name="Версия и обновления">
+                                    <StackPanel>
+                                        <TextBlock Text="Версия и обновления" FontWeight="Bold"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="UpdatesEntryDetail" Text="Проверка ещё не выполнялась" Foreground="{StaticResource ShellMuted}"/>
+                                            <Ellipse x:Name="UpdatesEntryDot" Width="8" Height="8" Margin="6,0,0,0"
+                                                     VerticalAlignment="Center" Fill="{StaticResource ShellPurple}"
+                                                     Visibility="Collapsed" AutomationProperties.Name="Доступно обновление MIGA"/>
+                                        </StackPanel>
+                                    </StackPanel>
                                 </Button>
                             </StackPanel>
                         </Border>

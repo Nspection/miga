@@ -25,6 +25,9 @@ namespace MIGA_Agent.Updater
 
     public sealed record BackupResult(string Directory, IReadOnlyList<string> Files);
 
+    /// <summary>Settings-entry status: text plus the "update available" dot state (DESIGNER §5.1).</summary>
+    public sealed record UpdateTextsEntry(string Text, bool UpdateAvailable);
+
     /// <summary>
     /// Orchestrates check в†’ verify в†’ state в†’ download в†’ identity в†’ preflight в†’ backup в†’
     /// service stop в†’ msiexec handshake. UI-agnostic; every failure is fail-closed.
@@ -33,10 +36,16 @@ namespace MIGA_Agent.Updater
     {
         private readonly ManifestFetcher fetcher;
         private readonly PackageDownloader downloader;
+        private readonly IUpdateSourceStore sourceStore;
+        private readonly UpdateLastCheckStore lastCheck;
 
-        public UpdateCoordinator(UpdateOptions options, IUpdateStateStore? store = null, HttpMessageHandler? handler = null)
+        public UpdateCoordinator(UpdateOptions options, IUpdateStateStore? store = null, HttpMessageHandler? handler = null,
+            IUpdateSourceStore? sourceStore = null, UpdateLastCheckStore? lastCheck = null)
         {
             Options = options;
+            this.sourceStore = sourceStore ?? new RegistryUpdateSourceStore();
+            this.lastCheck = lastCheck ?? UpdateLastCheckStore.Create(options);
+            CurrentSource = UpdateSourceResolver.Resolve(this.sourceStore, options);
             try
             {
                 Store = store ?? new FileUpdateStateStore(options);
@@ -53,7 +62,8 @@ namespace MIGA_Agent.Updater
             fetcher = new ManifestFetcher(options, UpdateHttp.CreateClient(options, handler));
             downloader = new PackageDownloader(options, UpdateHttp.CreateClient(options, handler));
             UpdateLog.Configure(options.LogPath);
-            UpdateLog.Info($"updater started channel={options.Channel} install_dir={options.InstallDirectory}");
+            UpdateLog.Info($"updater started channel={options.Channel} install_dir={options.InstallDirectory} " +
+                           $"source={CurrentSource.Origin} priority={CurrentSource.Priority}");
         }
 
         public UpdateOptions Options { get; }
@@ -70,31 +80,77 @@ namespace MIGA_Agent.Updater
 
         public InstalledProduct Installed => InstalledRelease.Read(Options);
 
+        /// <summary>Effective source after the D3 priority (saved choice &gt; seed &gt; official).</summary>
+        public UpdateSource CurrentSource { get; private set; }
+
+        public UpdateLastCheck? LastCheck => lastCheck.Read();
+
+        /// <summary>Explicit user change (only after a successful preflight by the caller).</summary>
+        public void SaveSiteSource(string origin)
+        {
+            sourceStore.SaveSite(origin);
+            RefreshSource("user");
+        }
+
+        /// <summary>«Вернуть официальный» writes an explicit `official` choice: the seed stops applying.</summary>
+        public void SaveOfficialSource()
+        {
+            sourceStore.SaveOfficial();
+            RefreshSource("user");
+        }
+
+        private void RefreshSource(string why)
+        {
+            CurrentSource = UpdateSourceResolver.Resolve(sourceStore, Options);
+            UpdateLog.Info($"update source changed ({why}): {CurrentSource.Origin} " +
+                           $"kind={CurrentSource.Kind} priority={CurrentSource.Priority}");
+        }
+
+        /// <summary>Re-reads the stored choice/seed, e.g. after the installer seed appeared.</summary>
+        public UpdateSource ReloadSource()
+        {
+            RefreshSource("reload");
+            return CurrentSource;
+        }
+
         public async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
         {
             var installed = Installed;
+            RefreshSource("check");
+            var source = CurrentSource;
             if (StateFailure is { } stateFailure)
-                return new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, stateFailure);
+            {
+                var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, stateFailure);
+                lastCheck.RecordResult(failed, source);
+                return failed;
+            }
             try
             {
-                var manifest = await fetcher.FetchAsync(cancellationToken).ConfigureAwait(false);
-                var candidate = Verifier.Verify(manifest, installed);
+                var manifest = await fetcher.FetchAsync(source.ManifestUri, source.Origin, cancellationToken)
+                    .ConfigureAwait(false);
+                var candidate = Verifier.Verify(manifest, installed, source.Origin);
                 UpdateLog.Info($"manifest verified sequence={candidate.Payload.Sequence} key={candidate.SigningKeyId} " +
                                $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind} " +
-                               $"installed_revoked={candidate.InstalledReleaseRevoked}");
-                return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
+                               $"installed_revoked={candidate.InstalledReleaseRevoked} source={source.Origin}");
+                var available = new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
+                lastCheck.RecordResult(available, source);
+                return available;
             }
             catch (UpdateFailure failure) when (failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
             {
                 // F-05: "manifest is not newer" and "no package for this platform" are
                 // normal no-update outcomes, not errors. The UI must show UpToDate.
                 UpdateLog.Info($"no update {failure.WireCode}: {failure.Message}");
-                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
+                var upToDate = new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
+                lastCheck.RecordResult(upToDate, source);
+                return upToDate;
             }
             catch (UpdateFailure failure)
             {
                 UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
-                return new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, failure);
+                var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, failure);
+                lastCheck.RecordResult(failed, source);
+                return failed;
             }
             catch (OperationCanceledException)
             {
@@ -103,9 +159,39 @@ namespace MIGA_Agent.Updater
             catch (Exception error)
             {
                 UpdateLog.Error("check failed", error);
-                return new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
+                var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
                     new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error));
+                lastCheck.RecordResult(failed, source);
+                return failed;
             }
+        }
+
+        /// <summary>Display-only status for the settings entry and the update window block.</summary>
+        public UpdateTextsEntry EntryStatus()
+        {
+            var last = LastCheck;
+            if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
+                return new UpdateTextsEntry(UpdateTexts.EntryAvailable(last.Version ?? ""), true);
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeFailed, StringComparison.Ordinal))
+                return new UpdateTextsEntry(UpdateTexts.EntryFailed, false);
+            return new UpdateTextsEntry(
+                UpdateTexts.EntryUpToDate(last.CheckedAt), false);
+        }
+
+        /// <summary>Last-result text for the update window (DESIGNER §3.4).</summary>
+        public string LastResultText()
+        {
+            var last = LastCheck;
+            if (last == null) return UpdateTexts.SourceCheckNotRun;
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
+                return UpdateTexts.Available(last.Version ?? "");
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeUpToDate, StringComparison.Ordinal))
+                return UpdateTexts.UpToDate(last.Version);
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeCancelled, StringComparison.Ordinal))
+                return UpdateTexts.SourceCheckCancelled;
+            var text = UpdateTexts.ForWireCode(last.WireCode);
+            return text + "\n" + UpdateTexts.SourceNotChanged;
         }
 
         public Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,

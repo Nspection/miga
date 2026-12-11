@@ -100,7 +100,12 @@ internal static class UpdaterTests
         cases++;
         fixture.Expect(fixture.Manifest(windowsBlock: false), "UPD_PLATFORM");
         cases++;
-        fixture.Expect(fixture.Manifest(packageUrl: "https://evil.example/MIGA.msi"), "UPD_URL");
+        // Path attacks (D1): a validly signed schema-2 payload whose artifact path is unsafe
+        // is rejected by the closed schema before any download or install is considered.
+        var attackPayload = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(fixture.PayloadBytes())
+            .Replace("\"path\":\"/update/releases/1.3.36/MIGA-1.3.36-x64.msi\"",
+                "\"path\":\"/update/releases/../MIGA.msi\""));
+        fixture.Expect(fixture.Envelope(attackPayload), "UPD_SCHEMA");
         cases++;
 
         // State store: record/read, DPAPI witness, decrease rejection, ACL hardening.
@@ -997,8 +1002,175 @@ internal static class UpdaterTests
         cases++;
 
         cases += DownloaderTestsAsync(fixture).GetAwaiter().GetResult();
-        Console.WriteLine($"Updater core: {cases} cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight)");
+        cases += Miga1SourceTests(fixture);
+        Console.WriteLine($"Updater core: {cases} cases passed (manifest, policy, state, MSI identity, args, marker, " +
+                          "recovery, preflight, v2 source/scheduler)");
         return;
+    }
+
+    /// <summary>
+    /// MIGA-1 additions: origin validation, source priority (choice &gt; seed &gt; official),
+    /// display-only last-check, 24 h scheduler, UPD_NO_MANIFEST / UPD_SOURCE_UNREACHABLE.
+    /// </summary>
+    private static int Miga1SourceTests(Fixture fixture)
+    {
+        var cases = 0;
+        void Check(bool condition, string what)
+        {
+            if (!condition) throw new Exception(what);
+        }
+
+        // ---- origin validation (DESIGNER §4.6) -------------------------------------
+        Check(UpdateOrigin.TryNormalize("https://vps.example.com", out var normalized, out _) &&
+              normalized == "https://vps.example.com", "valid origin");
+        Check(UpdateOrigin.TryNormalize("HTTPS://VPS.Example.COM./", out normalized, out _) &&
+              normalized == "https://vps.example.com", "origin is lower-cased and de-dotted");
+        Check(UpdateOrigin.TryNormalize("https://203.0.113.10", out _, out _), "public IP origin is allowed");
+        foreach (var bad in new[]
+                 {
+                     "", "ftp://vps.example.com", "http://vps.example.com", "vps.example.com",
+                     "https://user:pass@vps.example.com", "https://vps.example.com/update",
+                     "https://vps.example.com?x=1", "https://vps.example.com#frag",
+                     "https://vps.example.com:8443", "https://localhost", "https://127.0.0.1",
+                     "https://10.0.0.5", "https://192.168.1.5", "https://169.254.1.1",
+                     "https://[::1]", "https://intranet", "https://printer.local"
+                 })
+            Check(!UpdateOrigin.TryNormalize(bad, out _, out _), $"origin must be rejected: '{bad}'");
+        cases++;
+
+        // ---- priority: choice > seed > official ------------------------------------
+        var options = fixture.Options(fixture.NewRoot());
+        var seedOnly = new InMemoryUpdateSourceStore(seedOrigin: "https://site-a.example");
+        var resolved = UpdateSourceResolver.Resolve(seedOnly, options);
+        Check(resolved.Kind == UpdateSourceKind.Site && resolved.Priority == UpdateSourcePriority.Seed &&
+              resolved.Origin == "https://site-a.example", "seed is used without a saved choice");
+        Check(resolved.ManifestUri.ToString() == "https://site-a.example/update/qa/v2/manifest.json",
+            "manifest path is fixed per channel");
+
+        var withChoice = new InMemoryUpdateSourceStore(selectionOrigin: "https://site-b.example",
+            seedOrigin: "https://site-a.example");
+        resolved = UpdateSourceResolver.Resolve(withChoice, options);
+        Check(resolved.Origin == "https://site-b.example" && resolved.Priority == UpdateSourcePriority.Selected,
+            "saved choice beats the installer seed");
+
+        withChoice.SaveOfficial();
+        resolved = UpdateSourceResolver.Resolve(withChoice, options);
+        Check(resolved.Kind == UpdateSourceKind.Official && resolved.Priority == UpdateSourcePriority.Selected &&
+              resolved.Origin == options.OfficialOrigin,
+            "«Вернуть официальный» is an explicit choice and the seed does not come back");
+        cases++;
+
+        // An invalid seed is ignored (never blocks or redirects silently to a bad origin).
+        var invalidSeed = new InMemoryUpdateSourceStore();
+        // Saving through the store validates input, so the invalid value is injected directly.
+        var seedProperty = typeof(InMemoryUpdateSourceStore).GetField("seed",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        seedProperty.SetValue(invalidSeed, new UpdateSourceChoice(UpdateSourceKind.Site, null, DateTimeOffset.UtcNow));
+        resolved = UpdateSourceResolver.Resolve(invalidSeed, options);
+        Check(resolved.Kind == UpdateSourceKind.Official, "an invalid seed falls back to the official origin");
+        cases++;
+
+        // ---- last-check is display-only and the 24 h schedule follows it -------------
+        var root = fixture.NewRoot();
+        var lastCheck = new UpdateLastCheckStore(Path.Combine(root, "last-check.json"));
+        Check(lastCheck.Read() == null, "last-check starts empty");
+        var stored = new UpdateLastCheck(Now, UpdateLastCheck.OutcomeFailed, "UPD_NO_MANIFEST", "1.3.36",
+            "https://site-a.example", "qa");
+        lastCheck.Record(stored);
+        var read = lastCheck.Read();
+        Check(read != null && read.WireCode == "UPD_NO_MANIFEST" && read.Origin == "https://site-a.example",
+            "last-check roundtrip");
+        cases++;
+
+        var clockNow = Now;
+        var freshStore = new UpdateLastCheckStore(Path.Combine(fixture.NewRoot(), "last-check.json"));
+        var freshSchedule = new UpdateCheckSchedule(freshStore, () => clockNow);
+        Check(freshSchedule.IsDue(), "no last-check at all: the startup check is due");
+        lastCheck.Record(stored with { CheckedAt = Now.AddHours(-1) });
+        Check(!new UpdateCheckSchedule(lastCheck, () => clockNow).IsDue(),
+            "a check less than 24 h old is not repeated at startup");
+        lastCheck.Record(stored with { CheckedAt = Now.AddHours(-25) });
+        var schedule = new UpdateCheckSchedule(lastCheck, () => clockNow);
+        Check(schedule.IsDue(), "a check older than 24 h is due at startup");
+        Check(schedule.TryBegin(out var lease) && lease != null, "first check takes the single-flight lease");
+        Check(!schedule.TryBegin(out _), "a second check is refused while the first is running");
+        lease!.Dispose();
+        Check(!schedule.IsDue(), "after an attempt the next automatic check is 24 h later");
+        clockNow = Now.AddHours(23);
+        Check(!schedule.IsDue(), "23 h after the attempt the check is not due");
+        clockNow = Now.AddHours(24).AddMinutes(1);
+        Check(schedule.IsDue(), "24 h after the attempt the check is due again");
+        schedule.NoteManualCheck();
+        Check(!schedule.IsDue(), "a manual check resets the 24 h timer");
+        cases++;
+
+        // The display-only file never votes on trust: deleting it cannot change the sequence.
+        File.Delete(lastCheck.FilePath);
+        Check(lastCheck.Read() == null, "last-check can be deleted without side effects");
+        cases++;
+
+        // ---- transport errors: 404/410 is UPD_NO_MANIFEST, no answer is unreachable ----
+        var manifestRoot = fixture.NewRoot();
+        var transportOptions = fixture.Options(manifestRoot);
+        var origin = transportOptions.OfficialOrigin;
+        var manifestUri = new Uri(origin + "/update/qa/v2/manifest.json");
+        using (var notFound = new HttpClient(new StatusHandler(HttpStatusCode.NotFound)))
+        {
+            var fetcher = new ManifestFetcher(transportOptions, notFound);
+            try
+            {
+                _ = fetcher.FetchAsync(manifestUri, origin, CancellationToken.None).GetAwaiter().GetResult();
+                throw new Exception("404 was accepted as a manifest");
+            }
+            catch (UpdateFailure failure) when (failure.WireCode == "UPD_NO_MANIFEST") { }
+        }
+        using (var gone = new HttpClient(new StatusHandler(HttpStatusCode.Gone)))
+        {
+            var fetcher = new ManifestFetcher(transportOptions, gone);
+            try
+            {
+                _ = fetcher.FetchAsync(manifestUri, origin, CancellationToken.None).GetAwaiter().GetResult();
+                throw new Exception("410 was accepted as a manifest");
+            }
+            catch (UpdateFailure failure) when (failure.WireCode == "UPD_NO_MANIFEST") { }
+        }
+        using (var unreachable = new HttpClient(new ThrowingHandler()))
+        {
+            var fetcher = new ManifestFetcher(transportOptions, unreachable);
+            try
+            {
+                _ = fetcher.FetchAsync(manifestUri, origin, CancellationToken.None).GetAwaiter().GetResult();
+                throw new Exception("connection failure was accepted as a manifest");
+            }
+            catch (UpdateFailure failure) when (failure.WireCode == "UPD_SOURCE_UNREACHABLE") { }
+        }
+        cases++;
+
+        // The artifact origin is re-checked against the manifest origin, not a fixed allowlist.
+        fixture.Expect(fixture.Envelope(Encoding.UTF8.GetBytes(
+            Encoding.UTF8.GetString(fixture.PayloadBytes())
+                .Replace("\"path\":\"/update/releases/1.3.36/MIGA-1.3.36-x64.msi\"",
+                    "\"path\":\"/update/releases//MIGA-1.3.36-x64.msi\""))), "UPD_SCHEMA");
+        var candidate = fixture.Verify(fixture.Manifest());
+        Check(candidate.Artifact.Url.StartsWith(origin + "/update/releases/", StringComparison.Ordinal),
+            "artifact URL is resolved on the configured source origin");
+        cases++;
+
+        return cases;
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status));
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            throw new HttpRequestException("no route to host");
     }
 
     private static RecoveryStartResult StartWithSimulatedReadiness(Fixture fixture, TimeSpan launchDelay,
@@ -1241,22 +1413,22 @@ internal static class UpdaterTests
         public InstalledProduct Installed(UpdateOptions options) =>
             new(options.InstalledVersionOverride!, null, "test");
 
-        public byte[] PayloadBytes() => PayloadCodec.Write(Payload(
+        public byte[] PayloadBytes() => PayloadV2Codec.Write(Payload(
             productVersion: "1.3.36", notBefore: Now.AddDays(-1), notAfter: Now.AddDays(30),
-            windowsBlock: true, packageUrl: "https://45.90.16.221/miga-1336/MIGA-1.3.36-x64.msi",
+            windowsBlock: true, packagePath: "/update/releases/1.3.36/MIGA-1.3.36-x64.msi",
             keyId: KeyIdA, sequence: 42, revoked: false, revokedKeys: [], revokedReleases: [],
             revocationSequence: 0));
 
         public byte[] Manifest(string productVersion = "1.3.36", DateTimeOffset? notBefore = null,
             DateTimeOffset? notAfter = null, bool windowsBlock = true,
-            string packageUrl = "https://45.90.16.221/miga-1336/MIGA-1.3.36-x64.msi",
+            string packagePath = "/update/releases/1.3.36/MIGA-1.3.36-x64.msi",
             string signingKey = "a", long sequence = 42, bool revoked = false,
             string[]? revokedKeys = null, string[]? revokedReleases = null, long revocationSequence = 0)
         {
             var signerKeyId = signingKey == "b" ? KeyIdB : KeyIdA;
-            var payload = Payload(productVersion, notBefore, notAfter, windowsBlock, packageUrl,
+            var payload = Payload(productVersion, notBefore, notAfter, windowsBlock, packagePath,
                 signerKeyId, sequence, revoked, revokedKeys ?? [], revokedReleases ?? [], revocationSequence);
-            var bytes = PayloadCodec.Write(payload);
+            var bytes = PayloadV2Codec.Write(payload);
             return EnvelopeCodec.Create(bytes,
                 [ManifestSigner.Sign(bytes, signerKeyId, signingKey == "b" ? keyB : keyA)]);
         }
@@ -1314,13 +1486,13 @@ internal static class UpdaterTests
                 throw new Exception($"{what}: expected '{expected}', got '{actual}'");
         }
 
-        private static UpdatePayload Payload(string productVersion, DateTimeOffset? notBefore,
-            DateTimeOffset? notAfter, bool windowsBlock, string packageUrl, string keyId, long sequence,
+        private static UpdatePayloadV2 Payload(string productVersion, DateTimeOffset? notBefore,
+            DateTimeOffset? notAfter, bool windowsBlock, string packagePath, string keyId, long sequence,
             bool revoked, string[] revokedKeys, string[] revokedReleases, long revocationSequence)
         {
-            var windows = new WindowsRelease(
+            var windows = new WindowsReleaseV2(
                 ProductVersion: productVersion,
-                Url: packageUrl,
+                Path: packagePath,
                 Size: 1024,
                 Sha256: new string('a', 64),
                 AppSha256: new string('b', 64),
@@ -1335,10 +1507,10 @@ internal static class UpdaterTests
             if (generatedAt >= effectiveNotAfter) generatedAt = effectiveNotAfter.AddMinutes(-1);
             if (revokedKeys.Length > 0 || revokedReleases.Length > 0)
                 revocationSequence = Math.Max(1, revocationSequence);
-            return new UpdatePayload(
-                Schema: 1,
-                Purpose: PayloadCodec.Purpose,
-                Product: PayloadCodec.Product,
+            return new UpdatePayloadV2(
+                Schema: 2,
+                Purpose: PayloadV2Codec.Purpose,
+                Product: PayloadV2Codec.Product,
                 Channel: "qa",
                 KeyId: keyId,
                 Sequence: sequence,

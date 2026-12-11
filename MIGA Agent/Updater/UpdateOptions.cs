@@ -12,20 +12,39 @@ namespace MIGA_Agent.Updater
     public sealed class UpdateOptions
     {
         public const string BuildChannel = "qa";
-        public const string DefaultManifestUrl = "https://45.90.16.221/update/qa/manifest.json";
+
+        /// <summary>Official build origin (D1). The official v1 manifest path is untouched.</summary>
+        public const string DefaultOfficialOrigin = "https://45.90.16.221";
+
         public const string MigaUpgradeCode = "{2654C1FC-1389-4A26-8E91-7BC1FEF638DC}";
         public const string MigaProductName = "M.I.G.A.";
         public const int MigaProductLanguage = 1049;
 
         public string Channel { get; init; } = BuildChannel;
 
-        public Uri? ManifestUri { get; init; } = Uri.TryCreate(
-            Environment.GetEnvironmentVariable("MIGA_UPDATE_MANIFEST_URL") ?? DefaultManifestUrl,
-            UriKind.Absolute, out var manifestUri) ? manifestUri : null;
+        /// <summary>
+        /// Compile-time gate for test seams. Environment overrides are NOT read by a release
+        /// build: the source can only be changed through the stored choice or the installer seed.
+        /// </summary>
+        public static bool EnvironmentOverridesEnabled =>
+#if DEBUG
+            true;
+#else
+            false;
+#endif
 
-        public string[] AllowedHosts { get; init; } =
-            (Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOWED_HOSTS") ?? "45.90.16.221")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        /// <summary>Official origin used when neither a stored choice nor a valid seed exists.</summary>
+        public string OfficialOrigin { get; init; } = EnvironmentOverridesEnabled
+            ? NormalizedOverride(Environment.GetEnvironmentVariable("MIGA_UPDATE_OFFICIAL_ORIGIN")) ?? DefaultOfficialOrigin
+            : DefaultOfficialOrigin;
+
+        /// <summary>Manifest path for schema 2: fixed, independent of the hosting site (D1).</summary>
+        public string ManifestPath => $"/update/{Channel}/v2/manifest.json";
+
+        public string LastCheckPath => Path.Combine(UpdatesRoot, "last-check.json");
+
+        private static string? NormalizedOverride(string? value) =>
+            UpdateOrigin.TryNormalize(value, out var normalized, out _) ? normalized : null;
 
         public string UpdatesRoot { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "updates");
@@ -88,7 +107,7 @@ namespace MIGA_Agent.Updater
 
         /// <summary>Only enabled for local test servers; production verifies TLS on 443.</summary>
         public bool AllowNonStandardHttpsPort { get; init; } =
-            Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOW_LOCAL") == "1";
+            EnvironmentOverridesEnabled && Environment.GetEnvironmentVariable("MIGA_UPDATE_ALLOW_LOCAL") == "1";
 
         /// <summary>Embedded trust store. Replace the development keys before a release build.</summary>
         public string TrustKeyringJson { get; init; } = UpdateTrust.DefaultKeyringJson;

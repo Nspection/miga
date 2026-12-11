@@ -68,6 +68,7 @@ namespace MIGA_Agent.Views
             _adminConfig = adminConfig;
             UpdatesEntryButton.IsEnabled = updateCoordinator != null;
             RefreshUpdateEntry();
+            StartUpdateScheduler();
             NotificationList.ItemsSource = notificationCenter.Items;
             DataContext = viewModel;
             viewModel.PropertyChanged += (_, e) =>
@@ -89,6 +90,7 @@ namespace MIGA_Agent.Views
             Loaded += (_, _) => _homeRefreshTimer.Start();
             Closed += (_, _) =>
             {
+                StopUpdateScheduler();
                 _homeRefreshTimer.Stop();
                 _adminPanel?.Dispose();
             };

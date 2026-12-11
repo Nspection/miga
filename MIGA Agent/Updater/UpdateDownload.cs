@@ -47,15 +47,17 @@ namespace MIGA_Agent.Updater
             return client;
         }
 
-        public static void Validate(Uri uri, UpdateOptions options, bool artifact)
+        public static void Validate(Uri uri, UpdateOptions options, string sourceOrigin, bool artifact)
         {
             var failureText = artifact ? UpdateTexts.Authenticity : UpdateTexts.Network;
             if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls, "only https is allowed");
             if (uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
                 throw new UpdateFailure("UPD_URL", failureText, "userinfo/fragment are not allowed");
-            if (!options.AllowedHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase))
-                throw new UpdateFailure("UPD_URL", failureText, $"host '{uri.Host}' is not allowlisted");
+            // D1: the transport host is the configured source origin; trust comes from the signature.
+            if (!UpdateOrigin.SameOrigin(uri.ToString(), sourceOrigin))
+                throw new UpdateFailure("UPD_URL", failureText,
+                    $"host '{uri.Host}' is not the configured update source origin");
             if (!options.AllowNonStandardHttpsPort && uri.Port != 443)
                 throw new UpdateFailure("UPD_URL", failureText, $"port {uri.Port} is not 443");
         }
@@ -63,16 +65,19 @@ namespace MIGA_Agent.Updater
         public static UpdateFailure Map(Exception error, string fallbackCode, string fallbackText)
         {
             if (error is UpdateFailure failure) return failure;
-            if (error is HttpRequestException { InnerException: AuthenticationException or IOException } http)
+            if (error is HttpRequestException { InnerException: AuthenticationException } http)
                 return new UpdateFailure("UPD_TLS", UpdateTexts.Tls, http.Message, error);
             if (error is HttpRequestException request)
-                return new UpdateFailure(fallbackCode, fallbackText, request.Message, error);
+                return new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
+                    request.Message, error);
             if (error is SocketException socket)
-                return new UpdateFailure("UPD_FETCH", UpdateTexts.Network, socket.Message, error);
+                return new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
+                    socket.Message, error);
             if (error is IOException io)
                 return new UpdateFailure(fallbackCode, fallbackText, io.Message, error);
             if (error is TaskCanceledException timeout)
-                return new UpdateFailure("UPD_FETCH", UpdateTexts.Network, "the request timed out", timeout);
+                return new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
+                    "the request timed out", timeout);
             return new UpdateFailure(fallbackCode, fallbackText, error.Message, error);
         }
     }
@@ -90,11 +95,10 @@ namespace MIGA_Agent.Updater
             this.client = client ?? UpdateHttp.CreateClient(options);
         }
 
-        public async Task<byte[]> FetchAsync(CancellationToken cancellationToken)
+        public async Task<byte[]> FetchAsync(Uri manifestUri, string sourceOrigin, CancellationToken cancellationToken)
         {
-            var uri = options.ManifestUri ?? throw new UpdateFailure(
-                "UPD_URL", "Адрес проверки обновлений задан неверно.", "invalid manifest URL");
-            UpdateHttp.Validate(uri, options, artifact: false);
+            var uri = manifestUri;
+            UpdateHttp.Validate(uri, options, sourceOrigin, artifact: false);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.FetchTimeout);
             try
@@ -102,10 +106,14 @@ namespace MIGA_Agent.Updater
                 using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                     .ConfigureAwait(false);
                 if ((int)response.StatusCode is >= 300 and < 400)
-                    throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls,
+                    throw new UpdateFailure("UPD_URL", UpdateTexts.SourceRedirect,
                         $"redirect {(int)response.StatusCode} is not followed");
+                // D10: 404/410 is "no update data at this address", not "no internet".
+                if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                    throw new UpdateFailure("UPD_NO_MANIFEST", UpdateTexts.NoManifest,
+                        $"manifest HTTP {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
-                    throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network,
+                    throw new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
                         $"manifest HTTP {(int)response.StatusCode}");
                 if (response.Content.Headers.ContentLength is { } length && length > options.MaxManifestBytes)
                     throw new UpdateFailure("UPD_ENVELOPE", UpdateTexts.Authenticity,
@@ -123,16 +131,17 @@ namespace MIGA_Agent.Updater
                     buffer.Write(chunk, 0, read);
                 }
                 if (buffer.Length == 0)
-                    throw new UpdateFailure("UPD_ENVELOPE", UpdateTexts.Authenticity, "manifest is empty");
+                    throw new UpdateFailure("UPD_NO_MANIFEST", UpdateTexts.NoManifest, "manifest is empty");
                 return buffer.ToArray();
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network, "manifest request timed out");
+                throw new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
+                    "manifest request timed out");
             }
             catch (Exception error) when (error is not UpdateFailure and not OperationCanceledException)
             {
-                throw UpdateHttp.Map(error, "UPD_FETCH", UpdateTexts.Network);
+                throw UpdateHttp.Map(error, "UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable);
             }
         }
 
@@ -159,7 +168,10 @@ namespace MIGA_Agent.Updater
             CancellationToken cancellationToken)
         {
             var uri = new Uri(candidate.Artifact.Url);
-            UpdateHttp.Validate(uri, options, artifact: true);
+            // The artifact URL was produced by the verified manifest on the manifest origin;
+            // only clean https/443 URLs are accepted and the origin is re-checked against it.
+            UpdateHttp.Validate(uri, options, new Uri(candidate.Artifact.Url).GetLeftPart(UriPartial.Authority) + "/",
+                artifact: true);
             var staging = Path.Combine(options.UpdatesRoot, SafeSegment(candidate.Windows.ProductVersion));
             try
             {

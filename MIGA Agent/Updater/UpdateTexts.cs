@@ -134,6 +134,111 @@ namespace MIGA_Agent.Updater
 
         public const string Network = "Не удалось проверить обновления: нет связи с сервером. Проверьте подключение к интернету.";
         public const string Tls = "Не удалось установить защищённое соединение с сервером обновлений. Повторите позже.";
+
+        // ---- MIGA-1: update source (D3/D9/D10, DESIGNER §3.4/§4.7) --------------------
+        /// <summary>UPD_SOURCE_UNREACHABLE: the site the user (or installer) chose does not answer.</summary>
+        public const string SourceUnreachable =
+            "Сайт источника недоступен. Проверьте подключение к интернету или верните официальный источник.";
+        /// <summary>UPD_NO_MANIFEST: HTTP 404/410/empty body at the fixed manifest path.</summary>
+        public const string NoManifest =
+            "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.";
+        public const string SourceTls =
+            "Не удалось установить защищённое соединение с сайтом источника. Повторите позже.";
+        public const string SourceRedirect = "Сайт перенаправляет на другой адрес. Такой источник не принимается.";
+        public const string SourceSignature = "Подпись обновления не подтверждена. Установка не начнётся.";
+        public const string SourceStale = "Данные на сайте устарели: на нём выпуск старше уже проверенного.";
+        public const string SourceChannel = "Сайт отдаёт обновления другого канала.";
+        public const string SourceWindow = "Данные на сайте недействительны по сроку. Повторите позже.";
+        public const string SourceRevoked = "Обновление отозвано издателем. Установка не начнётся.";
+        public const string SourceNoPlatform = "На сайте нет обновлений для этой платформы.";
+        public const string SourceArtifact = "Файл обновления на сайте не подходит или повреждён.";
+        public const string SourceNotChanged = "Источник не изменён.";
+        public const string SourceCheckFailed = "Не удалось проверить обновления. Повторите попытку.";
+        public const string SourceCheckCancelled = "Проверка отменена.";
+        public const string SourceOfficialName = "Официальный сайт MIGA";
+        public static string SourceOwnerName(string host) => $"Сайт владельца: {host}";
+        public const string SourceChannelLine = "Канал {0} (из сборки приложения)";
+        public const string SourceKindSeed = "Источник задан установщиком этого сайта. Его можно изменить.";
+        public const string SourceKindSelected = "Источник выбран вручную.";
+        public const string SourceKindSelectedOfficial =
+            "Выбран вручную. Источник из установщика больше не используется.";
+        public const string SourceKindDefault = "Источник по умолчанию.";
+        public const string SourceKindSavedOverSeed =
+            "Сохранён выбранный источник. Предложение установщика не применяется.";
+        public const string DailyHint =
+            "MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.";
+        public const string ChangeSourceButton = "Изменить…";
+        public const string ResetSourceButton = "Вернуть официальный";
+        public const string CheckNowButton = "Проверить сейчас";
+        public const string SourceTitle = "Источник обновлений";
+        public const string SourceAlreadySelected = "Этот источник уже выбран.";
+        public const string SourceIsOfficial = "Официальный источник выбирается кнопкой «Вернуть официальный».";
+        public const string SourceSaved = "Источник обновлений сохранён.";
+        public const string SourceChecked = "Источник проверен. Можно сохранить.";
+        public const string SourceCheckNotRun = "Проверка ещё не выполнялась.";
+        public const string SourceCheckRunning = "Проверяем источник…";
+        public const string SourceResetTitle = "Вернуть официальный источник?";
+        public const string SourceResetMessage =
+            "Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.";
+        public const string SourceResetAccept = "Вернуть";
+        public const string SourceRestoreTitle = "Изменить источник обновлений";
+        public const string SourceIntro =
+            "Введите адрес сайта с обновлениями MIGA. MIGA проверит HTTPS, подпись и версию, прежде чем сохранить источник.";
+        public const string SourceAddressLabel = "Адрес сайта";
+        public const string SourceAddressHint = "Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443.";
+        public const string SourceCheckSectionTitle = "Проверка источника";
+        public const string SourceCheckButton = "Проверить";
+        public const string SourceCancelCheckButton = "Отменить проверку";
+        public const string SourceSaveButton = "Сохранить";
+        public const string SourceIpWarning =
+            "Для IP-адреса сертификат обычно действует недолго. Попросите владельца настроить домен.";
+
+        // Origin input validation (DESIGNER §4.6).
+        public const string OriginEmpty = "Введите адрес сайта.";
+        public const string OriginSchemeRequired = "Адрес должен начинаться с https://.";
+        public const string OriginHttpNotAllowed = "Обновления принимаются только по HTTPS. Замените http:// на https://.";
+        public const string OriginUserInfo = "В адресе не должно быть имени пользователя и пароля.";
+        public const string OriginPathNotAllowed = "Укажите только адрес сайта — без пути, параметров и #.";
+        public const string OriginPort = "Укажите стандартный порт 443 или не указывайте порт.";
+        public const string OriginLocal = "Укажите адрес сайта в интернете, а не локальный или служебный адрес.";
+        public const string OriginTooLong = "Адрес слишком длинный.";
+        public const string OriginMalformed = "Адрес сайта указан неверно.";
+
+        // Preflight steps and errors (DESIGNER §4.4/§4.7).
+        public const string PreflightTlsStep = "Защищённое соединение (HTTPS)";
+        public const string PreflightManifestStep = "Манифест обновлений";
+        public const string PreflightSignatureStep = "Подпись обновления";
+        public const string PreflightWindowStep = "Канал и время публикации";
+        public const string PreflightArtifactStep = "Файл обновления";
+        public const string PreflightWaiting = "ожидание";
+        public const string PreflightRunning = "проверяем…";
+        public const string PreflightDone = "готово";
+        public const string PreflightFailedStatus = "ошибка";
+        public const string PreflightSkipped = "пропущено";
+        public const string PreflightUnreachable = "Сайт не отвечает. Проверьте адрес и подключение к интернету.";
+        public const string PreflightTls = "Сертификат сайта недействителен, истёк или не является доверенным.";
+        public const string PreflightRedirect = "Сайт перенаправляет на другой адрес. Такой источник не принимается.";
+        public const string PreflightNoManifest = "По этому адресу нет данных об обновлениях MIGA.";
+        public const string PreflightBadManifest = "Сайт вернул файл, который не является манифестом обновлений MIGA.";
+        public const string PreflightSignature = "Подпись обновления не подтверждена. Источник не сохранён.";
+        public const string PreflightChannel = "Сайт публикует другой канал обновлений.";
+        public const string PreflightExpired = "Данные на сайте недействительны по сроку.";
+        public const string PreflightStale = "Данные на сайте устарели: на нём выпуск старше уже проверенного.";
+        public const string PreflightSequenceConflict =
+            "Манифест на сайте изменён без увеличения номера выпуска. Источник не сохранён.";
+        public const string PreflightRevoked = "Обновление или ключ подписи отозваны издателем. Источник не сохранён.";
+        public const string PreflightNoPlatform = "На сайте нет обновлений для этой платформы (Windows).";
+        public const string PreflightArtifact = "Файл обновления на сайте недоступен или не совпадает с подписанным манифестом.";
+
+        // Settings entry (DESIGNER §5.1).
+        public static string EntryAvailable(string version) => $"Доступна версия {version}";
+        public static string EntryUpToDate(DateTimeOffset? checkedAt) =>
+            checkedAt is { } value ? $"Обновлений нет · проверено сегодня в {value.ToLocalTime():HH:mm}" : "Обновлений нет";
+        public const string EntryFailed = "Проверка не удалась · источник не изменён";
+        public const string EntryNever = "Проверка ещё не выполнялась";
+        public const string EntryChecking = "Проверяем обновления…";
+        public const string EntryRebootRequired = "Требуется перезагрузка";
+
         public const string Authenticity = "Подлинность данных об обновлении не подтверждена. Установка не начата.";
         public const string Stale = "Данные об обновлении устарели. Проверьте обновления ещё раз.";
         public const string SequenceConflict =
@@ -203,7 +308,28 @@ namespace MIGA_Agent.Updater
             UpdateErrorCode.UpdHash => Corrupt,
             UpdateErrorCode.UpdInstallBusy => Busy,
             UpdateErrorCode.UpdState => StateDivergence,
+            UpdateErrorCode.UpdSourceUnreachable => SourceUnreachable,
+            UpdateErrorCode.UpdNoManifest => NoManifest,
             _ => Authenticity
+        };
+
+        /// <summary>Wire-code → user text for checks performed by the client itself (not the codec).</summary>
+        public static string ForWireCode(string? wireCode) => wireCode switch
+        {
+            null or "OK" => "",
+            "UPD_SOURCE_UNREACHABLE" => SourceUnreachable,
+            "UPD_NO_MANIFEST" => NoManifest,
+            "UPD_TLS" => SourceTls,
+            "UPD_URL" => SourceRedirect,
+            "UPD_ENVELOPE" or "UPD_BASE64" or "UPD_KEY_UNKNOWN" or "UPD_KEY_INVALID" or "UPD_SIG_INVALID"
+                or "UPD_CANONICAL" or "UPD_SCHEMA" => SourceSignature,
+            "UPD_SEQUENCE" or "UPD_SEQUENCE_CONFLICT" => SourceStale,
+            "UPD_CHANNEL" => SourceChannel,
+            "UPD_NOT_YET" or "UPD_EXPIRED" => SourceWindow,
+            "UPD_REVOKED" or "UPD_KEY_REVOKED" or "UPD_REVOKED_OFFERED" => SourceRevoked,
+            "UPD_PLATFORM" or "UPD_APPLICABILITY" or "UPD_DOWNGRADE" => SourceNoPlatform,
+            "UPD_SIZE" or "UPD_HASH" => SourceArtifact,
+            _ => SourceCheckFailed
         };
 
         private const string NoCompatiblePackageText = "Для этой версии MIGA нет подходящего пакета обновления. Установите полный пакет с сайта MIGA.";
