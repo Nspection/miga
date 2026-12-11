@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIGA-2 · интерактивный макет (Windows / Android / страница VPS)</title>
+<!--
+  MIGA-2 «исправить неблокирующие находки ревью (UI/evidence/доки)».
+  Один самодостаточный файл: без CDN, без сети, без внешних ресурсов.
+  База: c0dd4ae908486b1c7dcf22e40849a2dbd2198743 (ветка deepseek/miga-2-review-fixes).
+  Источники текстов: MIGA Agent/Updater/UpdateTexts.cs, UpdateWindow.xaml(.cs),
+  UpdateSourceWindow.xaml(.cs), UpdateCoordinator.cs, MainWindow.Updates.cs,
+  miga_android/.../update/UpdateSourceSection.kt, UpdateSection.kt, UpdateSourceStore.kt,
+  AdminManagement.kt, MIGA Admin/DownloadSiteWindow.cs, miga_server/miga_site_page.py,
+  pult-artifacts/update-implementation/DESIGNER-UX.md, pult-artifacts/download-site-design/04-UX.md,
+  UI_ACCEPTANCE.md.
+  Режимы: обычный (с панелью сценариев) и ?embed=1 (только устройство, 1:1 для скриншотов).
+-->
+<style>
+/* ============================================================ tokens */
+:root{
+  --w-bg:#f3f3f3; --w-surface:#fbfbfb; --w-card:#ffffff; --w-line:#e5e5e5; --w-line2:#d6d6d6;
+  --w-text:#1b1b1f; --w-muted:#53617b; --w-accent:#4f3fd6; --w-accent-press:#4338ba;
+  --w-error:#a12a35; --w-warn:#7a4e00; --w-ok:#12755f; --w-okbg:#e8f5ee; --w-okline:#bfe3cf;
+  --w-warnbg:#fff6e0; --w-warnline:#f0d9a8; --w-errbg:#fdecee; --w-errline:#f2c6cb;
+  --a-bg:#fef7ff; --a-surface:#fffbfe; --a-card:#f7f2fa; --a-primary:#6750a4; --a-primary-c:#eaddff;
+  --a-text:#1d1b20; --a-muted:#49454f; --a-line:#cac4d0; --a-error:#b3261e; --a-ok:#1b6b4f;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:var(--ui);color:var(--w-text);background:#20242c;font-size:14px}
+button{font-family:inherit}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* ============================================================ shell (обычный режим) */
+.app{display:grid;grid-template-rows:auto 1fr;height:100vh;min-height:0}
+.topbar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px 16px;background:#171a20;color:#e7e9ee;border-bottom:1px solid #2c313b}
+.topbar b{font-size:15px;letter-spacing:.2px}
+.topbar .sub{font-size:12px;color:#9aa3b2}
+.tabs{display:flex;gap:4px;background:#22262e;padding:3px;border-radius:8px}
+.tabs button{border:0;background:transparent;color:#c9cfda;padding:6px 12px;border-radius:6px;font-size:13px;cursor:pointer}
+.tabs button[aria-selected="true"]{background:#3b4250;color:#fff;font-weight:600}
+.toggles{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#c9cfda;align-items:center}
+.toggles label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.main{display:grid;grid-template-columns:352px 1fr;min-height:0}
+@media (max-width:1100px){.main{grid-template-columns:1fr}.side{max-height:44vh}}
+.side{overflow:auto;background:#f4f5f8;border-right:1px solid #d9dde5;padding:12px 12px 40px}
+.stage{overflow:auto;background:#20242c;padding:18px;display:flex;justify-content:center;align-items:flex-start}
+.side h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#66708a;margin:14px 0 6px}
+.side h2:first-child{margin-top:0}
+.screenlist{display:flex;flex-direction:column;gap:4px}
+.screenlist button{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid #dde1e9;background:#fff;border-radius:8px;padding:7px 9px;cursor:pointer;font-size:13px;color:#1b1b1f}
+.screenlist button small{color:#66708a;font-size:11px}
+.screenlist button[aria-current="true"]{border-color:#4f3fd6;background:#f1efff;box-shadow:inset 3px 0 0 #4f3fd6}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chips button{border:1px solid #d5d9e2;background:#fff;border-radius:999px;padding:4px 9px;font-size:12px;cursor:pointer;color:#2b3040}
+.chips button[aria-pressed="true"]{background:#4f3fd6;border-color:#4f3fd6;color:#fff}
+.panel{border:1px solid #dde1e9;background:#fff;border-radius:8px;padding:9px 10px;margin:8px 0;font-size:12px;color:#2b3040}
+.panel table{border-collapse:collapse;width:100%;font-size:12px}
+.panel th,.panel td{text-align:left;padding:3px 4px;border-bottom:1px solid #eceef3;vertical-align:top}
+.panel th{color:#66708a;font-weight:600}
+.pass{color:#0e6b4f;font-weight:700}
+.fail{color:#a12a35;font-weight:700}
+.warn{color:#8a5a00;font-weight:700}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;font-size:12px}
+.kv span:nth-child(odd){color:#66708a}
+.a11y-list{display:flex;flex-direction:column;gap:5px}
+.a11y-list code{font-family:var(--mono);font-size:11px;background:#f4f5f8;border:1px solid #e2e5ec;border-radius:4px;padding:3px 5px;display:block;white-space:pre-wrap;color:#252a35}
+.note{font-size:11.5px;color:#5a6478;line-height:1.45}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:#5a6478}
+
+/* ============================================================ desktop frame 1366x768 */
+.desktop{position:relative;width:1366px;height:768px;flex:none;overflow:hidden;background:#2f3a4d;
+  background-image:radial-gradient(1200px 600px at 20% 0%,#4a5a76 0%,#2f3a4d 60%,#232c3a 100%)}
+.desktop .fitwrap{position:absolute;inset:0;transform-origin:top left}
+.desk-area{position:relative;overflow:hidden;background:transparent}
+.taskbar{position:absolute;left:0;right:0;bottom:0;height:48px;background:rgba(24,28,36,.86);
+  display:flex;align-items:center;justify-content:center;gap:14px;border-top:1px solid rgba(255,255,255,.08)}
+.taskbar i{display:block;width:22px;height:22px;border-radius:5px;background:rgba(255,255,255,.22)}
+.taskbar i.on{background:#7c6cff;width:30px;height:30px;border-radius:8px}
+.dbg{position:absolute;z-index:60;left:10px;top:10px;max-width:430px;background:rgba(12,16,22,.9);color:#e9edf5;
+  border:1px solid #4c5770;border-radius:8px;padding:8px 10px;font-size:11px;font-family:var(--mono);line-height:1.5;pointer-events:none}
+.dbg b{color:#ffd479}
+
+/* ============================================================ Windows skins */
+.win{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--w-surface);
+  border:1px solid #c9c9c9;border-radius:8px;box-shadow:0 18px 50px rgba(6,10,18,.45);overflow:hidden;display:flex;flex-direction:column}
+.win-titlebar{height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 4px 0 12px;background:#f3f3f3;border-bottom:1px solid #e3e3e3;user-select:none}
+.win-titlebar .t{font-size:12.5px;color:#1b1b1f;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.win-titlebar .tb{width:44px;height:30px;display:grid;place-items:center;color:#3b3b40;font-size:12px;border-radius:4px}
+.win-titlebar .tb.x:hover{background:#e81123;color:#fff}
+.win-scroll{flex:1;min-height:0;overflow:auto;overflow-x:hidden;padding:22px;background:var(--w-surface)}
+.win-scroll.nopad{padding:0}
+.win-foot{flex:none;border-top:1px solid var(--w-line);padding:10px 22px;display:flex;justify-content:flex-end;background:var(--w-surface)}
+.win-overlay{position:absolute;inset:0;background:rgba(20,24,32,.34);display:flex;align-items:center;justify-content:center;padding:16px;z-index:30}
+.win-modal{background:var(--w-surface);border:1px solid #c9c9c9;border-radius:8px;box-shadow:0 22px 60px rgba(0,0,0,.4);
+  width:100%;display:flex;flex-direction:column;overflow:hidden;max-height:100%}
+.win-modal header{height:34px;display:flex;align-items:center;padding:0 12px;background:#f3f3f3;border-bottom:1px solid #e3e3e3;font-size:12.5px}
+.win-modal .body{padding:18px 20px;overflow:auto;font-size:13px;line-height:1.5}
+.win-modal .foot{border-top:1px solid var(--w-line);padding:10px 16px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+h1.w{font-size:22px;font-weight:700;margin:0 0 12px;letter-spacing:-.2px}
+.installed{font-size:16px;font-weight:600;margin:0}
+.buildline{font-size:12px;color:var(--w-muted);margin:2px 0 12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.card{border:1px solid var(--w-line);border-radius:8px;background:var(--w-card);padding:14px}
+.card+.card{margin-top:10px}
+.card h3{font-size:13px;font-weight:600;margin:0 0 6px}
+.sname{font-size:15px;font-weight:600;margin:0;overflow-wrap:anywhere}
+.surl{font-size:12px;color:var(--w-muted);margin-top:2px;overflow-wrap:anywhere}
+.smeta{font-size:12px;color:var(--w-muted);margin-top:2px}
+.skind{font-size:12px;color:var(--w-muted);margin-top:6px}
+.checked{font-size:12px;color:var(--w-muted);margin-top:10px}
+.lastres{font-size:13px;margin-top:2px;white-space:pre-line}
+.lastres.err{color:var(--w-error)}
+.hint{font-size:12px;color:var(--w-muted);margin-top:6px;line-height:1.45}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.row.split{justify-content:space-between}
+.row .right{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.btn{min-height:32px;padding:0 12px;border:1px solid var(--w-line2);border-radius:4px;background:#fdfdfd;color:var(--w-text);
+  font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;justify-content:center}
+.btn:hover{background:#f3f3f8}
+.btn:active{background:#ecebf4}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--w-accent);border-color:var(--w-accent);color:#fff;font-weight:600}
+.btn.primary:hover{background:var(--w-accent-press)}
+.btn.pad{min-width:120px}
+.btn.pad-lg{min-width:170px}
+.btn.pad-xl{min-width:190px}
+.btn.danger{color:var(--w-error);border-color:#e2b9be;background:#fff8f9}
+.btn.link{border:0;background:transparent;color:var(--w-accent);text-decoration:underline;padding:0 2px;min-height:0}
+.progress{height:6px;border-radius:3px;background:#e7e7ee;overflow:hidden;margin-top:10px}
+.progress i{display:block;height:100%;background:var(--w-accent);width:0;transition:width .35s ease}
+.progress.indet i{width:35%;animation:indet 1.1s infinite ease-in-out}
+@keyframes indet{0%{margin-left:-35%}100%{margin-left:100%}}
+.status{font-size:13px;margin-top:14px}
+.installnote{font-weight:600;font-size:13px;margin-top:4px}
+.errtext{font-size:13px;white-space:pre-line;line-height:1.5}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--w-accent);flex:none;display:inline-block}
+/* settings list */
+.wset{display:flex;flex-direction:column;gap:8px;max-width:560px}
+.wset .choice{display:flex;align-items:center;gap:10px;text-align:left;border:1px solid var(--w-line);background:var(--w-card);
+  border-radius:8px;padding:10px 12px;cursor:pointer;font-family:inherit}
+.wset .choice:hover{background:#f7f7fb}
+.wset .choice .txt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.wset .choice b{font-size:13px}
+.wset .choice .detail{display:flex;align-items:center;gap:6px;color:var(--w-muted);font-size:12px;flex-wrap:wrap}
+.wset .choice .chev{margin-left:auto;color:#8a8f9e;font-size:16px}
+/* steps (D9) */
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.steps li{font-size:12px;display:flex;gap:6px;align-items:baseline;color:var(--w-text)}
+.steps li .mk{width:10px;flex:none;font-family:var(--mono)}
+.steps li[data-status="failed"]{color:var(--w-error)}
+.steps li[data-status="waiting"]{color:#6b7180}
+.steps li[data-status="skipped"]{color:#6b7180}
+.fieldlabel{font-size:13px;font-weight:600;margin:14px 0 6px}
+.input{width:100%;min-height:32px;border:1px solid var(--w-line2);border-radius:4px;padding:5px 8px;font:inherit;font-size:13px;background:#fff}
+.input:focus{outline:2px solid var(--w-accent);outline-offset:-1px}
+.input.bad{border-color:var(--w-error)}
+.inperr{font-size:12px;color:var(--w-error);margin-top:4px;min-height:0}
+.ipwarn{font-size:12px;color:var(--w-muted);margin-top:4px}
+.result{font-size:12px;margin-top:8px;color:var(--w-muted)}
+.result.bad{color:var(--w-error)}
+.result.ok{color:var(--w-muted)}
+.subhead{font-size:13px;font-weight:600;margin:16px 0 6px}
+.stepcaption{font-size:11px;color:var(--w-muted);margin:0 0 4px}
+/* admin */
+.admin-state{width:100%;border:1px solid var(--w-line2);border-radius:4px;background:#fff;font-size:12.5px;line-height:1.55;
+  padding:8px 6px;white-space:pre-line;min-height:64px;overflow:auto;font-family:var(--ui)}
+.mono{font-family:var(--mono);font-size:11.5px}
+.copyrow{display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap}
+.copyrow .grow{flex:1;min-width:220px;border:1px solid var(--w-line2);border-radius:4px;background:#fff;padding:4px 6px;font-size:12px;overflow-wrap:anywhere}
+.checklist{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:3px;font-size:12.5px}
+.checklist li{display:flex;gap:7px;align-items:baseline}
+.checklist .mk{width:12px;font-family:var(--mono)}
+.checklist li.done{color:var(--w-text)}
+.checklist li.wait{color:#6b7180}
+.checklist li.fail{color:var(--w-error)}
+.modebox{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.modebox label{display:flex;gap:6px;align-items:center;border:1px solid var(--w-line2);border-radius:999px;padding:5px 10px;font-size:12px;cursor:pointer;background:#fff}
+.modebox input{margin:0}
+.pubbox{margin-top:10px;border-top:1px dashed var(--w-line2);padding-top:10px}
+.dialogline{white-space:pre-line}
+.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--w-line2);border-bottom-width:2px;border-radius:4px;padding:1px 4px;background:#fff}
+
+/* ============================================================ Android frame 360x800 */
+.phone{position:relative;width:360px;height:800px;flex:none;background:var(--a-bg);border-radius:26px;overflow:hidden;
+  box-shadow:0 18px 50px rgba(6,10,18,.45);border:1px solid #2a2a33;display:flex;flex-direction:column}
+.phone .statusbar{height:26px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:11px;color:#3c3b44}
+.appbar{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px 0 6px;background:var(--a-bg)}
+.appbar .back{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-size:18px;color:var(--a-text);cursor:pointer;border:0;background:transparent}
+.appbar .back:hover{background:rgba(0,0,0,.05)}
+.appbar h1{font-size:18px;font-weight:500;margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phone .content{flex:1;min-height:0;overflow:auto;padding:0 0 20px}
+.arow{display:flex;align-items:center;gap:12px;min-height:48px;padding:8px 16px;cursor:pointer;background:transparent;border:0;width:100%;text-align:left;font-family:inherit}
+.arow:hover{background:rgba(103,80,164,.06)}
+.arow .lead{width:24px;text-align:center;font-size:18px;color:var(--a-muted);flex:none}
+.arow .dott{width:8px;height:8px;border-radius:50%;background:var(--a-primary);flex:none}
+.arow .txt{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.arow .t{font-size:16px;color:var(--a-text)}
+.arow .d{font-size:13px;color:var(--a-muted)}
+.arow .chev{color:var(--a-muted);font-size:16px}
+.asection{padding:14px 16px 4px}
+.asection h2{font-size:15px;font-weight:500;margin:0 0 6px;color:var(--a-text)}
+.acard{background:var(--a-card);border-radius:12px;padding:12px;margin:0 12px 10px}
+.acard .k{font-size:12px;color:var(--a-muted);letter-spacing:.02em}
+.acard .v{font-size:15px;color:var(--a-text);margin-top:2px;overflow-wrap:anywhere}
+.acard .m{font-size:12.5px;color:var(--a-muted);margin-top:3px;overflow-wrap:anywhere}
+.acard .m.err{color:var(--a-error)}
+.abtn{min-height:48px;border-radius:22px;border:1px solid var(--a-line);background:transparent;color:var(--a-primary);
+  font-size:14px;font-weight:600;padding:0 18px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.abtn.filled{background:var(--a-primary);border-color:var(--a-primary);color:#fff}
+.abtn[disabled]{opacity:.38;cursor:not-allowed}
+.abtn.text{border:0;background:transparent;padding:0 10px}
+.arowbtn{width:100%;min-height:48px;border:0;background:transparent;display:flex;align-items:center;gap:12px;padding:8px 16px;
+  text-align:left;font-family:inherit;cursor:pointer}
+.arowbtn:hover{background:rgba(103,80,164,.06)}
+.arowbtn .txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.arowbtn .t{font-size:16px;color:var(--a-text)}
+.arowbtn .d{font-size:13px;color:var(--a-muted)}
+.arowbtn[disabled]{opacity:.5;cursor:not-allowed}
+.achip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--a-line);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--a-text);background:transparent;cursor:pointer}
+.astep{display:flex;gap:8px;align-items:baseline;font-size:13px;color:var(--a-text);padding:1px 0}
+.astep .mk{width:12px;font-family:var(--mono);flex:none}
+.astep[data-status="failed"]{color:var(--a-error)}
+.astep[data-status="waiting"]{color:var(--a-muted)}
+.astep[data-status="running"]{color:var(--a-text)}
+.afield{margin:0 16px}
+.afield label{display:block;font-size:12px;color:var(--a-muted);margin-bottom:4px}
+.afield input{width:100%;min-height:56px;border:1px solid var(--a-line);border-radius:4px 4px 0 0;border-bottom-width:2px;
+  padding:8px 12px;font-size:16px;font-family:inherit;background:var(--a-surface);color:var(--a-text)}
+.afield input:focus{outline:0;border-bottom-color:var(--a-primary)}
+.afield.bad input{border-color:var(--a-error);border-bottom-color:var(--a-error)}
+.afield .sup{font-size:12px;color:var(--a-muted);padding:4px 12px 0}
+.afield.bad .sup{color:var(--a-error)}
+.amsg{font-size:13px;color:var(--a-text);padding:2px 16px 0;line-height:1.45;white-space:pre-line}
+.aindicator{height:4px;border-radius:2px;background:var(--a-primary-c);overflow:hidden;margin:8px 0 0}
+.aindicator i{display:block;height:100%;background:var(--a-primary);width:0;transition:width .3s ease}
+.snack{position:absolute;left:12px;right:12px;bottom:16px;background:#322f35;color:#f5eff7;border-radius:8px;padding:12px 14px;
+  font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.3);z-index:40;display:flex;gap:10px;align-items:center}
+.snack b{color:#d0bcff;font-weight:600;margin-left:auto;cursor:pointer;white-space:nowrap}
+.mdlg{position:absolute;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;padding:22px;z-index:35}
+.mdlg .box{background:var(--a-surface);border-radius:28px;padding:22px 20px 14px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.mdlg h3{font-size:18px;font-weight:500;margin:0 0 10px;color:var(--a-text)}
+.mdlg p{font-size:14px;line-height:1.45;color:var(--a-muted);margin:0;white-space:pre-line}
+.mdlg .acts{display:flex;justify-content:flex-end;gap:4px;margin-top:16px;flex-wrap:wrap}
+.andnote{font-size:12px;color:var(--a-muted);padding:0 16px;line-height:1.45}
+.democtl{border:1px dashed #9b8ec9;background:#f5f0ff;border-radius:8px;padding:8px 10px;margin:10px 12px;font-size:12px;color:#3f3560}
+.democtl label{display:block;font-weight:600;margin-bottom:4px}
+.democtl select,.democtl input{font:inherit;font-size:12px;border:1px solid #b9aede;border-radius:6px;padding:4px 6px;background:#fff;color:#2c2540}
+.tabbar{flex:none;display:flex;border-top:1px solid #e7e0ec;background:var(--a-surface);height:52px}
+.tabbar div{flex:1;display:grid;place-items:center;font-size:10.5px;color:var(--a-muted)}
+.tabbar div.on{color:var(--a-primary);font-weight:600}
+
+/* ============================================================ site page (VPS) */
+.sitewrap{width:1366px;height:768px;flex:none;background:#e9ecf1;overflow:hidden;position:relative}
+.browser{position:absolute;inset:0;display:flex;flex-direction:column;background:#fff}
+.browser .bar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;background:#dfe3e9;border-bottom:1px solid #c9ced8}
+.browser .dots{display:flex;gap:6px}
+.browser .dots i{width:10px;height:10px;border-radius:50%;background:#c2c8d2;display:block}
+.browser .addr{flex:1;background:#fff;border:1px solid #c9ced8;border-radius:999px;height:26px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:#4a5364}
+.browser .view{flex:1;min-height:0;overflow:auto;background:#fff}
+.site-doc{max-width:720px;margin:0 auto;padding:24px;line-height:1.5;color:#101828;font-size:14px}
+.site-doc h1{font-size:28px;margin:0 0 4px}
+.site-doc h2{font-size:18px;margin:28px 0 8px}
+.site-doc .muted{color:#53617b}
+.site-doc .release{border:1px solid #d0d7e2;border-radius:10px;padding:16px;margin:16px 0}
+.site-doc .button{display:inline-block;padding:10px 16px;border-radius:8px;background:#4338ba;color:#fff;text-decoration:none;font-weight:600}
+.site-doc .button[aria-disabled="true"]{background:#aab2c2}
+.site-doc .sha{font-family:var(--mono);font-size:12px;word-break:break-all}
+.site-doc details{margin:8px 0}
+.site-doc summary{cursor:pointer;color:#4338ba;font-weight:600;font-size:14px}
+.site-doc .warning{border-left:3px solid #b07a00;padding-left:10px;margin:10px 0}
+.site-doc footer{margin-top:32px}
+.site-doc a{color:#4338ba}
+.site-doc ol{padding-left:22px}
+span.ann{display:none;margin-left:6px;font-size:10.5px;font-weight:600;color:#7b3fbf;background:#f6ecff;border:1px dashed #c9a6ef;
+  border-radius:999px;padding:1px 6px;vertical-align:middle;white-space:nowrap}
+body.ann span.ann{display:inline-block}
+.d5box label{display:flex;gap:6px;align-items:center;font-size:12px;padding:2px 0;cursor:pointer}
+.d5out{border:1px solid #dde1e9;background:#fbfbff;border-radius:6px;padding:6px 8px;margin-top:6px;font-size:12px;display:flex;gap:6px;align-items:center}
+.sidetabs{display:flex;gap:4px;margin-bottom:8px}
+</style>
+<style>
+body.embed{background:#000}
+body.embed .app{grid-template-rows:1fr;height:100vh}
+body.embed .topbar,body.embed .side{display:none}
+body.embed .main{display:block}
+body.embed .stage{padding:0;background:#000;display:block;overflow:hidden;height:100vh}
+body.embed .desktop,body.embed .phone,body.embed .sitewrap{margin:0}
+body.embed .phone{border-radius:0;border:0;box-shadow:none}
+body.embed .fit{width:auto;margin:0;transform:none}
+.fit{display:block;transform-origin:top center;width:max-content;margin:0 auto}
+.steps li .vst{color:#6b7180;font-size:11.5px}
+.win.dialog{position:relative;left:auto;top:auto;transform:none;max-width:100%}
+.checklist li.run .mk{color:#4f3fd6}
+</style>
+</head><body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div>
+      <b>MIGA-2 · интерактивный UX-макет</b>
+      <div class="sub">неблокирующие находки ревью MIGA-1 · база c0dd4ae · демонстрационные данные, сеть не используется</div>
+    </div>
+    <div class="tabs" id="platformTabs" role="tablist" aria-label="Платформа">
+      <button role="tab" data-platform="windows">Windows</button>
+      <button role="tab" data-platform="android">Android</button>
+      <button role="tab" data-platform="site">Страница на VPS</button>
+    </div>
+    <div class="toggles">
+      <label><input type="checkbox" id="tAnn"> пометки D-пунктов</label>
+      <label><input type="checkbox" id="tA11y"> доступные имена</label>
+      <label><input type="checkbox" id="tFix"> вариант B: «Закрыть» вне прокрутки</label>
+      <label>порог D2:
+        <select id="tFloor" style="font:inherit;font-size:12px;border-radius:6px;padding:2px 4px">
+          <option value="480">480 (как в решении)</option>
+          <option value="320">320 (предложение)</option>
+        </select>
+      </label>
+    </div>
+  </header>
+  <div class="main" id="main">
+    <aside class="side" id="side" aria-label="Сценарии и проверки"></aside>
+    <section class="stage" id="stage" aria-label="Макет"></section>
+  </div>
+</div>
+<script>
+(function(){
+'use strict';
+/* ============================================================================ helpers */
+var NODES=Array.prototype.slice;
+function $(s,r){return (r||document).querySelector(s);}
+function $$(s,r){return NODES.call((r||document).querySelectorAll(s));}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+var params=new URLSearchParams(location.search);
+var EMBED=params.get('embed')==='1';
+
+/* Демонстрационные данные. Версии/размеры — примеры из документов и тестовых данных. */
+var D={
+  ver:'1.3.35', exe:'1.3.5.0', next:'1.3.36', channel:'QA',
+  msi:'78 МБ', apk:'23 МБ', date:'7 декабря 2026',
+  host:'update.example.com', origin:'https://update.example.com',
+  officialOrigin:'https://45.90.16.221',
+  manifest:'/update/qa/v2/manifest.json',
+  andVer:'1.3.18', andNext:'1.3.19', day:'5 декабря 2026', time:'14:05',
+  notes:'— Ускорено подключение к серверу.\n— Исправлена ошибка в списках маршрутов.\n— Обновлён экран обновлений: источник и проверка.'
+};
+
+/* Тексты: MIGA Agent/Updater/UpdateTexts.cs, UpdateSourceWindow.xaml, UpdateSourcePreflight.cs,
+   miga_android/.../update/{UpdateSourceStore,UpdateSourceSection,UpdateSection}.kt,
+   MIGA Admin/DownloadSiteWindow.cs, miga_server/miga_site_page.py,
+   DESIGNER-UX.md §5, 04-UX.md §2.3/§2.5/§3.6, UI_ACCEPTANCE.md. */
+var T={
+  winTitle:'Версия и обновления',
+  installedVersion:function(v){return 'Установлена версия '+v;},
+  buildLine:function(v){return 'Сборка приложения '+v;},              // D1: без канала
+  source:'Источник обновлений',
+  officialName:'Официальный сайт MIGA',
+  ownerName:function(h){return 'Сайт владельца: '+h;},
+  channelLine:function(c){return 'Канал '+c+' (из сборки приложения)';},
+  kind:{default:'Источник по умолчанию.',seed:'Источник задан установщиком этого сайта. Его можно изменить.',
+    selected:'Источник выбран вручную.',officialSelected:'Выбран вручную. Источник из установщика больше не используется.',
+    savedOverSeed:'Сохранён выбранный источник. Предложение установщика не применяется.'},
+  checkedToday:'Проверено сегодня в '+D.time, checkedOther:'Проверено '+D.day+' в '+D.time,
+  never:'Проверка ещё не выполнялась',
+  dailyHint:'MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.',
+  dailyHintAnd:'MIGA проверяет обновления при запуске и раз в сутки, пока приложение открыто. Скачивание — только после вашего согласия.',
+  change:'Изменить…', reset:'Вернуть официальный', checkNow:'Проверить сейчас',
+  check:'Проверяем обновления…', verifying:'Проверяем файл…',
+  upToDate:function(v){return 'У вас последняя версия '+v+'.';},
+  available:function(v){return 'Доступна версия '+v;},
+  availableDot:function(v){return 'Доступна версия '+v;},
+  meta:function(){return D.msi+' · '+D.date;},
+  important:'Важное обновление',
+  details:'Подробнее', updateTo:function(v){return 'Обновить до '+v;},
+  close:'Закрыть', cancel:'Отмена', retryUpdate:'Повторить обновление', openLog:'Открыть журнал',
+  downloading:'Скачиваем 34 из 78 МБ…', installing:'Устанавливаем. MIGA закроется на 1–2 минуты и вернётся сама.',
+  doNotClose:'Не закрывайте окно установки.',
+  confirmTitle:function(v){return 'Обновить MIGA до '+v+'?';},
+  confirmText:'Скачается 78 МБ.\nMIGA закроется на 1–2 минуты.\nТуннель прервётся.\nНастройки, приглашения и маршруты сохранятся.',
+  confirmAccept:'Скачать и установить',
+  notChanged:'Источник не изменён.',
+  /* источник: ошибки проверки (UpdateTexts.ForWireCode) */
+  errUnreachable:'Сайт источника недоступен. Проверьте подключение к интернету или верните официальный источник.',
+  errNoManifest:'На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.',
+  errSignature:'Подпись обновления не подтверждена. Установка не начнётся.',
+  errTls:'Не удалось установить защищённое соединение с сайтом источника. Повторите позже.',
+  /* диалог источника */
+  sourceTitle:'Изменить источник обновлений',
+  sourceIntro:'Введите адрес сайта с обновлениями MIGA. MIGA проверит HTTPS, подпись и версию, прежде чем сохранить источник.',
+  addressLabel:'Адрес сайта',
+  addressHint:'Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443.',
+  checkSection:'Проверка источника',
+  checkBtn:'Проверить', cancelCheckBtn:'Отменить проверку', saveBtn:'Сохранить',
+  sourceChecked:'Источник проверен. Можно сохранить.', sourceCancelled:'Проверка отменена.',
+  sourceNotRun:'Проверка ещё не выполнялась.',
+  ipWarn:'Для IP-адреса сертификат обычно действует недолго. Попросите владельца настроить домен.',
+  resetTitle:'Вернуть официальный источник?',
+  resetText:'Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.',
+  resetAccept:'Вернуть',
+  stepTitles:['Защищённое соединение (HTTPS)','Манифест обновлений','Подпись обновления','Канал и время публикации','Файл обновления'],
+  stepStatus:{waiting:'ожидание',running:'проверяем…',done:'готово',failed:'ошибка',skipped:'пропущено'},
+  stepMark:{waiting:'·',running:'⟳',done:'✓',failed:'!',skipped:'—'},
+  /* preflight errors */
+  pfUnreachable:'Сайт не отвечает. Проверьте адрес и подключение к интернету.',
+  pfTls:'Сертификат сайта недействителен, истёк или не является доверенным.',
+  pfNoManifest:'По этому адресу нет данных об обновлениях MIGA.',
+  pfBadManifest:'Сайт вернул файл, который не является манифестом обновлений MIGA.',
+  pfSignature:'Подпись обновления не подтверждена. Источник не сохранён.',
+  /* D14 — Android: отказ подписи */
+  andSignature:'Подпись данных об обновлении не подтверждена. Источник не сохранён.',
+  /* валидация адреса (§4.6) */
+  origin:{empty:'Введите адрес сайта.',scheme:'Адрес должен начинаться с https://.',
+    http:'Обновления принимаются только по HTTPS. Замените http:// на https://.',
+    userinfo:'В адресе не должно быть имени пользователя и пароля.',
+    path:'Укажите только адрес сайта — без пути, параметров и #.',
+    port:'Укажите стандартный порт 443 или не указывайте порт.',
+    local:'Укажите адрес сайта в интернете, а не локальный или служебный адрес.',
+    tooLong:'Адрес слишком длинный.',already:'Этот источник уже выбран.',
+    official:'Официальный источник выбирается кнопкой «Вернуть официальный».'},
+  /* строка «Настройки» (D5) */
+  entryAvailable:function(v){return 'Доступна версия '+v;},
+  entryUpToDate:'Обновлений нет · проверено сегодня в '+D.time,
+  entryFailed:'Проверка не удалась · источник не изменён',
+  entryNever:'Проверка ещё не выполнялась',
+  entryReboot:'Требуется перезагрузка',
+  /* Windows-админка «Сайт загрузок…» */
+  adminTitle:'Сайт загрузок',
+  adminSub:'Публикация и отключение сайта не останавливают VPN и службу MIGA.',
+  adminStateTitle:'Состояние сайта',
+  adminModeTitle:'Режим публикации',
+  adminModeFolder:'Из папки (Windows-админка)',
+  adminModeSync:'Синхронизация с официального канала',
+  adminModeHint:{folder:'Публикуется папка, подготовленная системой подписи MIGA: подписанный набор сайта и файлы MSI/APK.',
+    sync:'Сайт скачает и опубликует общий подписанный выпуск с официального канала.'},
+  openPage:'Открыть страницу',
+  copySiteLabel:'Страница для скачивания',
+  copyUpdateLabel:'Адрес обновлений',
+  copySiteBtn:'Копировать ссылку',
+  copyUpdateBtn:'Копировать адрес',
+  copied:'Адрес скопирован.',
+  httpsWorking:'HTTPS работает. Сертификат действителен до 12 февраля 2027.',
+  httpsExpiring:function(n){return 'Сертификат истекает через '+n+' дней. Обновите его, иначе сайт перестанет работать.';},
+  httpsMissing:'HTTPS не настроен. Без действующего сертификата сайт нельзя включить.',
+  httpsUntrusted:'Сертификат не является доверенным. Клиенты не примут этот сайт.',
+  httpsExpired:'Срок действия сертификата истёк. Сайт недоступен клиентам.',
+  httpsMismatch:'Сайт отдаёт не те файлы, что опубликованы. Проверьте HTTPS и повторите.',
+  httpsUnknown:'Не удалось проверить HTTPS. Проверьте сервер и сертификат.',
+  stEnabled:'Сайт включён. Опубликована версия 1.3.36, канал QA.',
+  stPrev:'Предыдущая версия 1.3.35 сохранена для ручной установки.',
+  stServiceOn:'Служба сайта: работает.',
+  stServiceOff:'Служба сайта не запущена. Сайт не отвечает клиентам до её запуска.',
+  stDisabled:'Сайт отключён. Клиенты не получают обновления с этого адреса.',
+  stNotConfigured:'Сайт загрузок не настроен на этом VPS.',
+  stNoRelease:'Сайт включён, но выпуск ещё не опубликован.',
+  stChecking:'Проверяем состояние сайта…',
+  stReady:'Сайт загрузок: включён.',
+  btnRefreshState:'Проверить состояние', btnCheckHttps:'Проверить HTTPS', btnSync:'Обновить сайт',
+  btnPublish:'Опубликовать из папки…', btnDisable:'Отключить сайт…', btnEnable:'Включить сайт…',
+  btnJournal:'Открыть журнал',
+  publishHint:'«Обновить сайт» синхронизирует общий подписанный выпуск с официального канала. «Опубликовать из папки…» загружает папку, подготовленную системой подписи MIGA (подписанный набор сайта и файлы MSI/APK).',
+  pubChecks:['Манифест подписан','Версия 1.3.36','Файлы совпадают с манифестом','Версия выше опубликованной'],
+  pubCheckWait:'ожидание', pubCheckRun:'проверяем…', pubCheckDone:'готово', pubCheckFail:'ошибка',
+  pubUploadFiles:function(p){return 'Загружаем файлы на VPS… '+p+'%';},
+  pubPublishing:'Публикуем…', pubVerifySite:'Проверяем сайт…',
+  pubDone:'Опубликовано: 1.3.36. Сайт доступен по адресу '+D.origin+'/miga/.',
+  pubCancel:'Отменить публикацию',
+  pubCancelled:'Публикация отменена. Прежний выпуск остался на сайте.',
+  syncRun:'Синхронизируем подписанный выпуск с официального канала…',
+  syncUpToDate:'Версия на официальном сайте не выше опубликованной. Публикация не требуется.',
+  syncDone:'Сайт обновлён: версия 1.3.36, канал QA.',
+  journalTitle:'Журнал сайта загрузок',
+  journalLines:['2026-12-11T14:05:12Z publish release=1.3.36 sequence=42 mode=push origin='+D.origin,
+    '2026-12-11T14:05:09Z staging verified: site-bundle.json signature ok',
+    '2026-12-11T14:05:02Z artifact MIGA-1.3.36-x64.msi sha256 ok size=81788928',
+    '2026-12-11T14:04:58Z artifact MIGA-1.3.36-arm64.apk sha256 ok size=24117248',
+    '2026-12-11T14:04:55Z service miga-site.service started',
+    '2026-12-11T14:04:51Z tls identity: cert.pem not_after=2027-02-12'],
+  confirmDisableTitle:'Отключить сайт загрузок?',
+  confirmDisableText:'Клиенты, которые берут обновления с этого сайта, получат ответ «данных нет» и смогут вернуться на официальный источник. VPN и служба MIGA продолжат работать. Файлы предыдущих выпусков останутся на сервере.',
+  confirmEnableTitle:'Включить сайт загрузок?',
+  confirmEnableText:'MIGA снова начнёт отдавать текущий подписанный выпуск на этом VPS. VPN и сервер MIGA продолжат работать.',
+  disableAccept:'Отключить', enableAccept:'Включить',
+  /* Android */
+  andSettingsRow:'Обновления', andSettingsDetail:'Источник и проверка обновлений',
+  andUpdatesTitle:'Обновления', andSourceTitle:'Изменить источник',
+  andAvailable:function(v){return 'Доступна версия '+v;},
+  andAvailableMeta:D.apk+' · '+D.date,
+  andNoUpdate:'Обновлений нет. Установлена последняя версия '+D.andNext+'.',
+  andInstalled:function(v){return 'Установлена версия '+v;},
+  andConfirmTitle:'Обновить MIGA до '+D.andNext+'?',
+  andConfirmText:'Файл 23 МБ. MIGA закроется на время установки.\nТуннель отключится.\nНастройки, правила и списки сохранятся.',
+  andUpdateTo:function(v){return 'Обновить до '+v;},
+  andResetRowDetail:'Обновления с официального сайта MIGA',
+  andChangeRow:'Изменить источник…', andChangeDetail:'Проверить адрес и сохранить',
+  andSaved:'Источник обновлений сохранён.',
+  andRestored:'Официальный источник обновлений восстановлен.',
+  andIntro:'Введите адрес сайта с обновлениями MIGA. MIGA проверит HTTPS, подпись и версию, прежде чем сохранить источник.',
+  andStepsTitle:'Проверка источника',
+  andRunning:'Проверяем источник…',
+  andChecked:'Источник проверен. Можно сохранить.',
+  andNotRun:'Проверка ещё не выполнялась.',
+  /* Android-админка «Сайт загрузок» */
+  andAdminTitle:'Сайт загрузок', andAdminSection:'Сайт загрузок',
+  andReleaseTitle:'Выпуск',
+  andReleaseLine:'Версия 1.3.36 · канал QA',
+  andReleaseSizes:'Windows MSI 78 МБ · Android APK 23 МБ',
+  andReleasePrev:'Предыдущая версия 1.3.35 — только ручная установка',
+  andSyncRun:'Обновляем сайт… 34%',
+  andCancel:'Отменить',
+  andJournalEmpty:'Журнал пуст.',
+  andHint:'С этого телефона доступна только синхронизация с официального сайта. Для публикации своей папки используйте Windows-админку.',
+  andStateTitle:'Состояние сайта',
+  andReleaseNone:'Выпуск не опубликован'
+};
+
+/* ============================================================================ state */
+var state={
+  platform:'windows',
+  screen:{windows:'win-settings',android:'and-settings',site:'site'},
+  scenes:{'win-settings':'available','win-update':'available','win-source':'initial','win-admin':'enabled',
+    'and-settings':'available','and-updates':'official','and-source':'initial','and-admin':'enabled',site:'published'},
+  srcKind:'official',
+  scale:100, ann:false, a11y:false, fix:false, floor:480,
+  facts:{available:true,reboot:false,failed:false,checked:true},
+  winInput:'', andInput:'',
+  winSteps:null, winResult:'', winSave:false, winChecking:false,
+  andSteps:null, andResult:'', andSave:false, andRunning:false,
+  dialog:null, snack:'', msg:'',
+  pub:{pct:0,step:-1,running:false,done:false},
+  sync:{pct:0,running:false,done:false},
+  adminMode:'folder',
+  siteMode:'push',
+  iv:null,
+  d2:null
+};
+function stopTimers(){ if(state.iv){clearInterval(state.iv);state.iv=null;} }
+
+/* ============================================================================ source model */
+function currentSource(){
+  if(state.srcKind==='site') return {official:false,name:T.ownerName(D.host),url:D.origin+D.manifest,kind:T.kind.selected,channel:T.channelLine(D.channel)};
+  return {official:true,name:T.officialName,url:D.officialOrigin+D.manifest,kind:T.kind['default'],channel:T.channelLine(D.channel)};
+}
+function checkedLine(which){
+  if(state.scenes[which]==='never') return T.never;
+  return 'other'===state['checkedMode']?T.checkedOther:T.checkedToday;
+}
+
+/* ============================================================================ origin validation (DESIGNER §4.6) */
+function validateOrigin(raw,opts){
+  opts=opts||{};
+  var t=(raw||'').trim();
+  if(!t) return {error:opts.emptyQuiet?'':T.origin.empty,origin:null};
+  if(t.length>320) return {error:T.origin.tooLong};
+  if(/^http:\/\//i.test(t)) return {error:T.origin.http};
+  if(!/^https:\/\//i.test(t)) return {error:T.origin.scheme};
+  if(t.indexOf('@')>=0) return {error:T.origin.userinfo};
+  if(t.indexOf('?')>=0||t.indexOf('#')>=0) return {error:T.origin.path};
+  var rest=t.slice(8), hostPart=rest.split('/')[0], path=rest.slice(hostPart.length);
+  if(path && path!=='/') return {error:T.origin.path};
+  var port=hostPart.indexOf(':')>=0?hostPart.split(':')[1]:'';
+  if(port && port!=='443') return {error:T.origin.port};
+  var host=hostPart.split(':')[0].replace(/\.$/,'').toLowerCase();
+  if(!host||host.length>253||host.indexOf('.')<0) return {error:T.origin.local};
+  if(host==='localhost'||/\.(local|localhost)$/.test(host)) return {error:T.origin.local};
+  var labels=host.split('.');
+  if(labels.some(function(l){return !l||l.length>63||!/^[a-z0-9-]+$/.test(l);})) return {error:T.origin.local};
+  if(/^\d+\.\d+\.\d+\.\d+$/.test(host)){
+    var o=host.split('.').map(Number);
+    if(o.some(function(x){return x>255;})) return {error:T.origin.local};
+    if(o[0]===10||o[0]===127||o[0]===0||(o[0]===192&&o[1]===168)||(o[0]===172&&o[1]>=16&&o[1]<=31)||
+       (o[0]===169&&o[1]===254)||o[0]>=224) return {error:T.origin.local};
+  }
+  var origin='https://'+host;
+  if(state.srcKind==='site'&&origin===D.origin) return {error:T.origin.already};
+  if(origin===D.officialOrigin) return {error:T.origin.official};
+  return {error:'',origin:origin,ip:/^\d+\.\d+\.\d+\.\d+$/.test(host)};
+}
+
+/* ============================================================================ small builders */
+function stepsHtml(steps,opts){
+  opts=opts||{};
+  if(!steps) return '';
+  return '<ul class="steps" data-a11y="Список шагов проверки, обновления не чаще раза в 2 с">'+steps.map(function(s){
+    var st=T.stepStatus[s.status], mk=T.stepMark[s.status];
+    return '<li data-status="'+s.status+'" data-a11y="'+esc(s.title+': '+st)+'" aria-label="'+esc(s.title+': '+st)+'">'+
+      '<span class="mk" aria-hidden="true">'+mk+'</span><span class="t">'+esc(s.title)+'</span>'+
+      (opts.visibleStatus?'<span class="vst">· '+esc(st)+'</span>':'')+
+      '<span class="sr-only">'+esc(st)+'</span></li>';
+  }).join('')+'</ul>';
+}
+function andSteps(steps){
+  if(!steps) return '';
+  return steps.map(function(s){
+    var st=T.stepStatus[s.status], mk=T.stepMark[s.status];
+    return '<div class="astep" data-status="'+s.status+'" aria-label="'+esc(s.title+': '+st)+'">'+
+      '<span class="mk" aria-hidden="true">'+mk+'</span><span>'+esc(s.title)+'</span></div>';
+  }).join('');
+}
+function baseSteps(){ return T.stepTitles.map(function(t){return {title:t,status:'waiting'};}); }
+
+/* ============================================================================ Windows: «Настройки» */
+function entryStatus(){
+  var f=state.facts;
+  if(f.available) return {text:T.entryAvailable(D.next),dot:true,key:'available'};
+  if(f.reboot) return {text:T.entryReboot,dot:false,key:'reboot'};
+  if(f.failed) return {text:T.entryFailed,dot:false,key:'failed'};
+  if(f.checked) return {text:T.entryUpToDate,dot:false,key:'uptodate'};
+  return {text:T.entryNever,dot:false,key:'never'};
+}
+function winSettingsBody(){
+  var e=entryStatus();
+  return '<h1 class="w">Настройки</h1>'+
+  '<div class="wset">'+
+    '<div class="choice" tabindex="0"><div class="txt"><b>Туннель и маршрутизация</b>'+
+      '<span class="detail">Раздельное туннелирование, маршруты по спискам</span></div><span class="chev">›</span></div>'+
+    '<div class="choice" tabindex="0"><div class="txt"><b>Диагностика</b>'+
+      '<span class="detail">Служба, проверка трафика и журнал</span></div><span class="chev">›</span></div>'+
+    '<button class="choice" data-act="open-update" data-a11y="Версия и обновления. '+esc(e.text)+'">'+
+      '<div class="txt"><b>Версия и обновления'+ann('D5')+'</b>'+
+      '<span class="detail"><span>'+esc(e.text)+'</span>'+
+      (e.dot?'<span class="dot" data-a11y="Доступно обновление MIGA"></span>':'')+'</span></div>'+
+      '<span class="chev">›</span></button>'+
+  '</div>'+
+  '<p class="hint" style="max-width:560px">Строка показывает одно состояние по приоритету: доступна версия → требуется перезагрузка → проверка не удалась → обновлений нет / проверка ещё не выполнялась.'+ann('D5')+'</p>';
+}
+function ann(code){ return '<span class="ann">'+code+'</span>'; }
+
+/* ============================================================================ Windows: окно «Версия и обновления» */
+function winUpdateBody(){
+  var sc=state.scenes['win-update'];
+  var src=currentSource();
+  var last, errStyle=false, card='', status='', progress='', cancel='', errCard='', note='';
+  switch(sc){
+    case 'never': last=T.sourceNotRun; break;
+    case 'checking': last=T.check; break;
+    case 'uptodate': last=T.upToDate(D.ver); card=''; break;
+    case 'available': last=T.available(D.next); card=availableCard(false); break;
+    case 'available-important': last=T.available(D.next); card=availableCard(true); break;
+    case 'downloading':
+      last=T.available(D.next); card=availableCard(false);
+      status=T.downloading; progress='<div class="progress"><i style="width:44%"></i></div>';
+      cancel='<div class="row"><button class="btn pad-lg">Отменить загрузку</button></div>'; break;
+    case 'verifying':
+      last=T.available(D.next); card=availableCard(false); status=T.verifying;
+      progress='<div class="progress indet"><i></i></div>'; break;
+    case 'installing':
+      last=T.available(D.next); status=T.installing; note='<div class="installnote">'+T.doNotClose+'</div>';
+      progress='<div class="progress indet"><i></i></div>'; break;
+    case 'error-unreachable': last=T.errUnreachable+'\n'+T.notChanged; errStyle=true; break;
+    case 'error-nomanifest': last=T.errNoManifest+'\n'+T.notChanged; errStyle=true; break;
+    case 'error-signature': last=T.errSignature+'\n'+T.notChanged; errStyle=true; break;
+    case 'error-tls': last=T.errTls+'\n'+T.notChanged; errStyle=true; break;
+    case 'retained-failed': last=T.upToDate(D.ver);
+      errCard='<div class="card" data-a11y="Состояние обновления"><div class="errtext">Установка не завершилась. MIGA осталась прежней версии '+D.ver+'. Нажмите «Повторить обновление» или откройте журнал.</div>'+
+        '<div class="row"><button class="btn primary pad-xl">Повторить обновление</button><button class="btn pad">Открыть журнал</button></div></div>'; break;
+    case 'retained-reboot': last=T.upToDate(D.ver);
+      errCard='<div class="card" data-a11y="Состояние обновления"><div class="errtext">Обновление установлено. Для работы туннеля нужна перезагрузка.</div>'+
+        '<div class="row"><button class="btn pad">Открыть журнал</button></div></div>'; break;
+  }
+  var body='<h1 class="w">Версия и обновления</h1>'+
+    '<p class="installed">'+esc(T.installedVersion(D.ver))+'</p>'+
+    '<div class="buildline">'+esc(T.buildLine(D.exe))+ann('D1')+'</div>'+
+    '<div class="card">'+
+      '<h3>'+T.source+'</h3>'+
+      '<p class="sname">'+esc(src.name)+'</p>'+
+      '<div class="surl">'+esc(src.url)+'</div>'+
+      '<div class="smeta">'+esc(src.channel)+ann('D1')+'</div>'+
+      '<div class="skind">'+esc(src.kind)+'</div>'+
+      '<div class="checked">'+esc(checkedLine('win-update'))+'</div>'+
+      '<div class="lastres'+(errStyle?' err':'')+'" aria-live="polite">'+esc(last)+'</div>'+
+      '<div class="hint">'+esc(T.dailyHint)+'</div>'+
+      '<div class="row split">'+
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+          '<button class="btn pad" data-act="open-source">'+T.change+'</button>'+
+          (src.official?'':'<button class="btn pad-lg" data-act="ask-reset">'+T.reset+'</button>')+
+          ann('D4')+
+        '</div>'+
+        '<div class="right"><button class="btn primary pad-xl" data-act="run-check"'+
+          (sc==='checking'?' disabled':'')+'>'+T.checkNow+'</button>'+ann('D4')+'</div>'+
+      '</div>'+
+    '</div>'+
+    card+status+note+progress+cancel+errCard;
+  return body;
+}
+function availableCard(important){
+  return '<div class="card">'+
+    '<div style="font-size:15px;font-weight:600">'+esc(T.available(D.next))+'</div>'+
+    '<div class="smeta">'+esc(T.meta())+'</div>'+
+    (important?'<div style="color:#7a4e00;font-size:12px;font-weight:600;margin-top:6px">'+T.important+ann('D5')+'</div>':'')+
+    '<div style="margin-top:6px;max-height:110px;overflow:auto;font-size:13px;line-height:1.45;white-space:pre-line">'+esc(D.notes)+'</div>'+
+    '<div class="row"><button class="btn pad" data-act="details">'+T.details+'</button>'+
+    '<button class="btn primary pad-lg" data-act="ask-install">'+esc(T.updateTo(D.next))+'</button></div></div>';
+}
+
+/* ============================================================================ Windows: диалог источника */
+function winSourceBody(){
+  var v=validateOrigin(state.winInput);
+  var steps=state.winSteps;
+  var res=state.winResult, resCls=state.winSave?'ok':'';
+  return '<div class="sbody">'+
+    '<p style="font-size:13px;margin:0">'+esc(T.sourceIntro)+'</p>'+
+    '<div class="fieldlabel">'+esc(T.addressLabel)+'</div>'+
+    '<input class="input'+(v.error?' bad':'')+'" id="winAddr" value="'+esc(state.winInput)+'" '+
+      'placeholder="https://example.com" aria-label="Адрес сайта обновлений" data-a11y="Адрес сайта обновлений">'+
+    '<div class="hint" style="margin-top:4px">'+esc(T.addressHint)+'</div>'+
+    (v.error?'<div class="inperr" role="alert" aria-live="assertive">'+esc(v.error)+'</div>':'')+
+    (v.ip&&!v.error?'<div class="ipwarn">'+esc(T.ipWarn)+'</div>':'')+
+    '<div class="subhead">'+esc(T.checkSection)+'</div>'+
+    (steps?stepsHtml(steps):stepsHtml(baseSteps()))+
+    (res?'<div class="result '+(resCls||'bad')+'" aria-live="assertive" data-a11y="'+esc(res)+'">'+esc(res)+'</div>':'')+
+    '<div class="democtl"><label>Демонстрационный ответ сервера (имитация, сеть не используется)</label>'+
+      '<select id="winOutcome">'+
+        ['success|успешная проверка','notfound|404 — данных об обновлениях нет','tls|отказ TLS','signature|подпись не подтверждена','unreachable|сайт не отвечает']
+          .map(function(o){var p=o.split('|');return '<option value="'+p[0]+'"'+(state.winOutcome===p[0]?' selected':'')+'>'+p[1]+'</option>';}).join('')+
+      '</select><div class="note" style="margin-top:4px">Так владелец видит каждый исход без сети: ответы имитируются локально.</div></div>'+
+  '</div>';
+}
+function winSourceFoot(){
+  return '<div class="win-foot" style="justify-content:flex-end;gap:8px">'+
+    '<button class="btn pad" data-act="check-source" id="winCheckBtn">'+(state.winChecking?T.cancelCheckBtn:T.checkBtn)+'</button>'+
+    '<button class="btn primary pad" data-act="save-source"'+((state.winSave&&!state.winChecking)?'':' disabled')+'>'+T.saveBtn+'</button>'+
+    '<button class="btn pad" data-act="close-dialog">'+T.cancel+'</button></div>';
+}
+
+/* ============================================================================ Windows: админка «Сайт загрузок…» */
+function adminState(){
+  var sc=state.scenes['win-admin'];
+  if(sc==='not-configured') return {text:T.stNotConfigured,enabled:false,configured:false,https:T.httpsMissing};
+  if(sc==='disabled') return {text:T.stDisabled,enabled:false,configured:true,https:T.httpsWorking};
+  if(sc==='cert-expiring') return {text:T.stEnabled,enabled:true,configured:true,https:T.httpsExpiring(7)};
+  return {text:T.stEnabled,enabled:true,configured:true,https:T.httpsWorking};
+}
+
+function winAdminBody(){
+  var st=adminState();
+  var pub=state.pub, sync=state.sync;
+  var lines=[st.text];
+  if(st.enabled){ lines.push(T.stPrev); lines.push(T.stServiceOn);
+    lines.push('Windows MSI '+D.msi+' · Android APK '+D.apk); }
+  var pubHtml='';
+  if(pub.running||pub.done){
+    pubHtml='<div class="card"><h3>Публикация обновления'+ann('D17')+'</h3>'+
+      '<ul class="checklist">'+T.pubChecks.map(function(c,i){
+        var doneAt=[15,30,70,100][i], done=pub.pct>=doneAt, run=!done&&pub.pct>=doneAt-12;
+        return '<li class="'+(done?'done':run?'run':'wait')+'"><span class="mk">'+(done?'✓':run?'⟳':'·')+'</span>'+esc(c)+'</li>';
+      }).join('')+'</ul>'+
+      '<div class="progress"><i style="width:'+pub.pct+'%"></i></div>'+
+      '<div class="status" aria-live="polite">'+esc(pub.running?(pub.pct<70?T.pubUploadFiles(pub.pct):pub.pct<100?T.pubPublishing:T.pubVerifySite):state.msg)+'</div>'+
+      (pub.running?'<div class="row"><button class="btn danger pad-lg" data-act="publish-cancel">'+T.pubCancel+'</button></div>':'')+
+      '</div>';
+  }
+  if(sync.running||sync.done){
+    pubHtml+='<div class="card"><h3>Синхронизация</h3>'+
+      '<div class="status" aria-live="polite">'+esc(sync.running?T.syncRun:state.msg)+'</div>'+
+      '<div class="progress"><i style="width:'+sync.pct+'%"></i></div>'+
+      (sync.running?'<div class="row"><button class="btn danger pad-lg" data-act="sync-cancel">'+T.pubCancel+'</button></div>':'')+
+      '</div>';
+  }
+  var stEnabled=st.enabled, httpsReady=st.https.indexOf('действителен')>=0||st.https.indexOf('истекает')>=0;
+  var html='<h1 class="w" style="font-size:20px;margin-bottom:4px">'+T.adminTitle+'</h1>'+
+    '<p style="font-size:13px;margin:0 0 10px">'+esc(T.adminSub)+'</p>'+
+    '<div class="card"><h3>'+T.adminModeTitle+ann('D17')+'</h3>'+
+      '<div class="modebox">'+
+        '<label><input type="radio" name="amode" data-act="admin-mode" data-arg="folder"'+(state.adminMode==='folder'?' checked':'')+'>'+esc(T.adminModeFolder)+'</label>'+
+        '<label><input type="radio" name="amode" data-act="admin-mode" data-arg="sync"'+(state.adminMode==='sync'?' checked':'')+'>'+esc(T.adminModeSync)+'</label>'+
+      '</div></div>'+pubHtml+
+    '<div class="card"><h3>'+T.adminStateTitle+'</h3>'+
+      '<div class="admin-state" style="font-family:var(--ui);font-size:12.5px">'+esc(lines.join('\n'))+'</div>'+
+      '<div class="hint">HTTPS: '+esc(st.https)+ann('D17')+'</div></div>'+
+    '<div class="card"><h3>'+T.copySiteLabel+'</h3>'+
+      '<div class="copyrow"><div class="grow">'+esc(D.origin+'/miga/')+'</div>'+
+      '<button class="btn" data-act="copy" data-arg="site">'+T.copySiteBtn+'</button>'+
+      '<button class="btn" data-act="open-page">'+T.openPage+ann('D17')+'</button></div>'+
+      '<h3 style="margin-top:8px">'+T.copyUpdateLabel+'</h3>'+
+      '<div class="copyrow"><div class="grow">'+esc(D.origin+D.manifest)+'</div>'+
+      '<button class="btn" data-act="copy" data-arg="update">'+T.copyUpdateBtn+'</button></div></div>'+
+    '<div class="status" style="margin-top:6px" aria-live="polite">'+esc(state.msg)+'</div>'+
+    '<div class="row" style="margin-top:8px">'+
+      '<button class="btn" data-act="admin-refresh">'+T.btnRefreshState+'</button>'+
+      '<button class="btn" data-act="admin-https">'+T.btnCheckHttps+'</button>'+
+      (state.adminMode==='sync'
+        ? '<button class="btn" data-act="admin-sync">'+T.btnSync+'</button>'
+        : '<button class="btn" data-act="admin-publish">'+T.btnPublish+'</button>')+
+      (stEnabled?'<button class="btn danger" data-act="confirm" data-arg="disable">'+T.btnDisable+'</button>'
+                :'<button class="btn" data-act="confirm" data-arg="enable"'+(st.configured&&httpsReady?'':' disabled')+'>'+T.btnEnable+'</button>')+
+      '<button class="btn" data-act="journal">'+T.btnJournal+'</button>'+
+      '</div>';
+  return html;
+}
+/* ============================================================================ Windows window frame */
+function winFrame(o){
+  var pad=o.pad===false?' nopad':'';
+  var foot=o.foot||'';
+  return '<div class="win" data-win style="width:'+o.width+'px">'+
+    '<div class="win-titlebar"><span class="t">'+esc(o.title)+'</span><span class="tb">—</span><span class="tb">▢</span><span class="tb x" data-act="win-close" title="Закрыть">✕</span></div>'+
+    '<div class="win-scroll'+pad+'">'+o.body+'</div>'+foot+'</div>';
+}
+/* ============================================================================ Android: «Настройки» */
+function andEntry(){
+  switch(state.scenes['and-settings']){
+    case 'available': return {detail:T.entryAvailable(D.andNext),dot:true};
+    case 'uptodate': return {detail:T.entryUpToDate,dot:false};
+    case 'failed': return {detail:T.entryFailed,dot:false};
+    case 'never': return {detail:T.entryNever,dot:false};
+    case 'checking': return {detail:T.check,dot:false};
+  }
+  return {detail:T.entryNever,dot:false};
+}
+function andSettingsContent(){
+  var e=andEntry();
+  return '<button class="arow" data-act="and-open-updates" data-a11y="Обновления. '+esc(e.detail)+'">'+
+    '<span class="lead">⟳</span>'+
+    '<span class="txt"><span class="t" style="display:flex;align-items:center;gap:8px">'+
+      (e.dot?'<span class="dott" data-a11y="Доступно обновление MIGA"></span>':'')+
+      '<span>Обновления'+ann('D11')+'</span></span>'+
+      '<span class="d">'+esc(e.detail)+'</span></span>'+
+    '<span class="chev">›</span></button>'+
+  '<div class="arow"><span class="lead">◈</span><span class="txt"><span class="t">Обмен</span><span class="d">Профили, правила и приглашения</span></span><span class="chev">›</span></div>'+
+  '<div class="arow"><span class="lead">◎</span><span class="txt"><span class="t">О приложении</span><span class="d">'+esc(T.andInstalled(D.andVer))+'</span></span><span class="chev">›</span></div>'+
+  '<div class="arow"><span class="lead">✽</span><span class="txt"><span class="t">Диагностика</span><span class="d">Служба, трафик и журнал</span></span><span class="chev">›</span></div>';
+}
+/* ============================================================================ Android: страница «Обновления» */
+function andUpdatesContent(){
+  var sc=state.scenes['and-updates'];
+  var src=currentSource();
+  var checked=sc==='checked-other'?T.checkedOther:T.checkedToday;
+  var last='', err=false;
+  if(sc==='failed-signature'){ last=T.andSignature; err=true; }
+  else if(sc==='failed-unreachable'){ last=T.errUnreachable; err=true; }
+  else if(sc==='available'){ last=T.andAvailable(D.andNext); }
+  else if(sc==='no-update'){ last=T.upToDate(D.andNext); }
+  else { last=T.andAvailable(D.andNext); }
+  var html='<div class="acard">'+
+    '<div class="k">Источник обновлений</div>'+
+    '<div class="v">'+esc(src.name)+'</div>'+
+    '<div class="m">'+esc(src.url)+'</div>'+
+    '<div class="m">'+esc(src.channel)+ann('D1')+'</div>'+
+    '<div class="m">'+esc(src.kind)+'</div>'+
+    '<div class="m" style="margin-top:4px">'+esc(checked)+ann('D15')+'</div>'+
+    '<div class="m'+(err?' err':'')+'">'+esc(last)+'</div>'+
+    (err?'<div class="m">'+esc(T.notChanged)+ann('D14')+'</div>':'')+
+    '<div class="m" style="margin-top:4px">'+esc(T.dailyHintAnd)+'</div>'+
+  '</div>'+
+  '<button class="arowbtn" data-act="and-open-source"><span class="txt"><span class="t">'+
+    esc(T.andChangeRow)+'</span><span class="d">'+esc(T.andChangeDetail)+'</span></span><span class="chev">›</span></button>'+
+  (src.official?'':'<button class="arowbtn" data-act="and-ask-reset"><span class="txt"><span class="t">Вернуть официальный</span>'+
+    '<span class="d">'+esc(T.andResetRowDetail)+'</span></span><span class="chev">›</span></button>')+
+  '<div class="acard" style="margin-top:10px">'+
+    (sc==='no-update'? '<div class="v" style="font-size:14px">'+esc(T.andNoUpdate)+'</div>'
+      : '<div class="v">'+esc(T.andAvailable(D.andNext))+'</div>'+
+        '<div class="m">'+esc(T.andAvailableMeta)+'</div>'+
+        '<div class="m" style="margin-top:4px;white-space:pre-line">'+esc(D.notes)+'</div>'+
+        '<div style="margin-top:10px"><button class="abtn filled" data-act="and-ask-install">'+
+          esc(T.andUpdateTo(D.andNext))+'</button></div>')+
+  '</div>'+
+  '<div class="andnote" style="margin-top:8px">Обновления вне изменений MIGA-2: карточка показана для контекста.</div>';
+  return html;
+}
+/* ============================================================================ Android: «Изменить источник» */
+function andSourceContent(){
+  var v=validateOrigin(state.andInput,{emptyQuiet:true});
+  var steps=state.andSteps||baseSteps();
+  var res=state.andResult;
+  return '<div class="asection" style="padding-bottom:0"><h2 style="font-size:13px;color:var(--a-muted)">'+esc(T.andIntro)+'</h2></div>'+
+  '<div class="afield'+(v.error?' bad':'')+'" style="margin-top:10px">'+
+    '<label for="andAddr">Адрес сайта</label>'+
+    '<input id="andAddr" value="'+esc(state.andInput)+'" placeholder="https://example.com" inputmode="url" '+
+      'data-a11y="Адрес сайта обновлений" aria-label="Адрес сайта обновлений">'+
+    '<div class="sup" aria-live="polite">'+esc(v.error||T.addressHint)+'</div>'+
+  '</div>'+
+  (v.ip&&!v.error?'<div class="andnote" style="margin-top:6px">'+esc(T.ipWarn)+'</div>':'')+
+  '<div class="democtl"><label>Демонстрационный ответ сервера (имитация, сеть не используется)</label>'+
+    '<select id="andOutcome">'+
+    ['success|успешная проверка','notfound|404 — данных об обновлениях нет','tls|отказ TLS','signature|подпись не подтверждена']
+      .map(function(o){var p=o.split('|');return '<option value="'+p[0]+'"'+(state.andOutcome===p[0]?' selected':'')+'>'+p[1]+'</option>';}).join('')+
+    '</select></div>'+
+  (state.andRunning?'<div class="asection" style="display:flex;align-items:center;gap:10px;padding-top:6px">'+
+      '<span class="abtn text" style="color:var(--a-primary);font-weight:600">'+esc(T.andRunning)+'</span>'+
+      '<button class="achip" data-act="and-cancel-check">Отменить проверку</button></div>'
+    :'<div class="asection" style="padding-top:6px"><button class="abtn" data-act="and-check">Проверить</button></div>')+
+  '<div class="asection" style="padding-top:4px"><h2 style="font-size:14px">'+esc(T.andStepsTitle)+'</h2>'+
+    '<div aria-live="polite">'+andSteps(steps)+'</div>'+ann('D9')+
+    (res?'<div class="amsg" style="padding:8px 0 0;color:'+(state.andSave?'var(--a-primary)':'var(--a-error)')+'" aria-live="assertive">'+esc(res)+'</div>':'')+
+  '</div>'+
+  '<div class="asection" style="display:flex;gap:8px;padding-top:10px">'+
+    '<button class="abtn filled" data-act="and-save"'+(state.andSave&&!state.andRunning?'':' disabled')+'>Сохранить</button>'+
+    '<button class="abtn text" data-act="and-back">Отмена</button></div>'+
+  '<div class="andnote" style="margin-top:6px">'+esc(T.addressHint)+'</div>';
+}
+/* ============================================================================ Android: админка «Сайт загрузок» */
+function andAdminContent(){
+  var sc=state.scenes['and-admin'];
+  var enabled=sc!=='disabled'&&sc!=='sync';
+  var text=enabled?T.stEnabled:T.stDisabled;
+  var html='<div class="asection"><h2>'+esc(T.andStateTitle)+'</h2>'+
+    '<div class="amsg" style="padding:0">'+esc(text)+'</div></div>'+
+    '<div class="acard" style="margin-top:8px">'+
+      '<div class="m">'+esc(T.stServiceOn)+'</div>'+
+      '<div class="m">'+esc(sc==='cert-expiring'?T.httpsExpiring(7):T.httpsWorking)+'</div>'+
+      '<div class="k" style="margin-top:8px">Адрес сайта</div>'+
+      '<div class="m" style="color:var(--a-primary)" data-act="and-copy" data-arg="site">'+esc(D.origin+'/miga/')+'</div>'+
+      '<div class="k" style="margin-top:6px">Адрес обновлений</div>'+
+      '<div class="m" style="color:var(--a-primary)" data-act="and-copy" data-arg="update">'+esc(D.origin+D.manifest)+'</div>'+
+    '</div>'+
+    '<div class="acard">'+
+      '<div class="k">'+esc(T.andReleaseTitle)+ann('D18')+'</div>'+
+      '<div class="v" style="font-size:14px">'+esc(T.andReleaseLine)+'</div>'+
+      '<div class="m">'+esc(T.andReleaseSizes)+'</div>'+
+      '<div class="m">'+esc(T.andReleasePrev)+'</div>'+
+    '</div>'+
+    '<div class="andnote" style="margin:4px 0 0">'+esc(T.andHint)+'</div>'+
+    '<div class="asection" style="display:flex;flex-wrap:wrap;gap:8px">'+
+      '<button class="achip" data-act="and-admin-refresh">Проверить сайт</button>'+
+      '<button class="achip" data-act="and-admin-https">Проверить HTTPS</button>'+
+      '<button class="achip" data-act="and-admin-sync">Обновить сайт</button>'+
+      '<button class="achip" data-act="and-confirm" data-arg="disable">Отключить сайт…</button>'+
+      '<button class="achip" data-act="and-journal">Показать журнал</button>'+
+    '</div>';
+  if(state.sync.running||state.sync.done){
+    html+='<div class="acard"><div class="m">'+(state.sync.done?esc(T.syncDone):esc(T.andSyncRun))+'</div>'+
+      '<div class="aindicator"><i style="width:'+state.sync.pct+'%"></i></div>'+
+      (state.sync.running?'<div style="margin-top:8px"><button class="abtn text" data-act="and-sync-cancel">'+esc(T.andCancel)+'</button></div>':'')+
+      '</div>';
+  }
+  if(state.msg) html+='<div class="asection"><div class="amsg" style="padding:0">'+esc(state.msg)+'</div></div>';
+  return html;
+}
+/* ============================================================================ сторінка VPS */
+function siteDoc(){
+  var sc=state.scenes.site, mode=state.siteMode;
+  var h='<div class="site-doc">'+
+    '<header><h1>MIGA — скачать</h1><p class="muted">Обновления MIGA проверяются по подписи издателя.</p></header>';
+  if(sc==='disabled'){
+    h+='<section class="release"><h2>Сайт отключён</h2>'+
+      '<p>Сайт отключён владельцем. Обновления с этого сайта не проверяются. VPN продолжает работать.</p>'+
+      '<p>Если MIGA уже установлена, верните официальный источник в «Настройках → Обновления».</p>'+
+      '<p>Скачать MIGA можно на официальном сайте.</p>'+
+      '<p><a class="button" href="#" data-act="noop">Официальный сайт MIGA</a></p></section>';
+  } else if(sc==='no-release'){
+    h+='<section class="release"><h2>Сайт включён, но выпуск ещё не опубликован.</h2>'+
+      '<p>Скачать MIGA можно на официальном сайте.</p>'+
+      '<p><a class="button" href="#" data-act="noop">Официальный сайт MIGA</a></p></section>';
+  } else {
+    h+='<p><strong>Версия 1.3.36</strong> · канал QA · '+D.date+'</p>'+
+      '<h2>Что нового</h2>'+D.notes.split('\n').map(function(p){return '<p>'+esc(p)+'</p>';}).join('')+
+      '<h2>Windows</h2><div class="release"><div><strong>MIGA 1.3.36</strong> · MSI · '+D.msi+'</div>'+
+      '<p><a class="button" href="#" data-act="noop">Скачать для Windows</a></p></div>'+
+      '<h2>Android</h2><div class="release"><div><strong>MIGA 1.3.19</strong> · APK · '+D.apk+'</div>'+
+      '<p><a class="button" href="#" data-act="noop">Скачать для Android</a></p></div>'+
+      '<h2>Как установить</h2><ol>'+
+      '<li>Скачайте установщик для своей системы.</li><li>Установите MIGA.</li>'+
+      '<li>'+(mode==='push'
+        ? 'Откройте MIGA. Источник обновлений уже настроен на этот сайт — вводить адрес вручную не нужно.'
+        : 'Откройте MIGA → «Настройки» → «Обновления» → «Изменить источник…» и укажите адрес '+esc(D.origin)+'. Вводить адрес нужно один раз.')+'</li>'+
+      '<li>Нажмите «Проверить сейчас» в разделе «Обновления».</li></ol>'+
+      (mode==='pull'?'<p class="muted">Установщики на этой странице не настраивают источник обновлений автоматически.</p>':'')+
+      '<div class="warning">Windows может показать предупреждение SmartScreen: файл не подписан сертификатом издателя. Это ожидаемо; сверьте SHA-256 с указанным на странице.</div>'+
+      '<div class="warning">Android может предупредить об установке из неизвестного источника. Разрешите установку для браузера и подтвердите.</div>'+
+      '<details><summary>SHA-256 файлов (раскрывается)'+ann('D19')+'</summary>'+
+      '<div class="sha">MIGA-1.3.36-x64.msi  4f1c9a77e0b3c2d58a6f41d0e9b7c3a21f5d8e6b4c0a9f2d7e3b1c8a5d4f6e2b</div>'+
+      '<div class="sha">MIGA-1.3.36-arm64.apk  9b2e4d7c1a8f3b6e0d5c2a9f4b7e1d3c8a6f0b2e5d9c4a7f1b3e6d0c8a2f5b9e</div>'+
+      '</details>'+
+      '<p class="muted">Обновления проверяются по подписи MIGA. Сайт не может подменить файл: MIGA проверяет подпись издателя, SHA-256, канал и номер выпуска.</p>'+
+      '<p class="muted">Предыдущая версия 1.3.35 сохранена только для ручной установки. Старые сборки без механизма обновлений не обновляются автоматически — их нужно устанавливать вручную.</p>';
+  }
+  h+='<footer><p class="muted">Официальный сайт MIGA: <a href="#" data-act="noop">'+D.officialOrigin+'</a></p>'+
+     '<p class="muted">Эта страница не запрашивает пароли, ключи и данные VPN.</p></footer>'+
+     '</div>';
+  return '<div class="sitewrap"><div class="browser"><div class="bar"><div class="dots"><i></i><i></i><i></i></div>'+
+    '<div class="addr">'+esc(D.origin+'/')+'</div></div><div class="view">'+h+'</div></div>'+
+    (state.ann?'<div class="dbg" style="left:auto;right:10px;top:52px;max-width:300px"><b>D19 · состояние страницы</b><br>'+esc(sc)+(sc==='published'?' · режим '+esc(mode):'')+'<br>блок прошлого релиза: '+(sc==='published'?'печатается':'не печатается')+'</div>':'')+'</div>';
+}
+/* ============================================================================ экраны: сборка */
+var SCREENS={
+  windows:[
+    {id:'win-settings',t:'«Настройки» → строка «Версия и обновления»',s:'D5 · точка 8×8 · приоритет состояния'},
+    {id:'win-update',t:'Окно «Версия и обновления»',s:'D1 · D2 · D4 · состояния проверки и установки'},
+    {id:'win-source',t:'Диалог «Изменить источник обновлений»',s:'D9 · пять шагов · ошибки · валидация §4.6'},
+    {id:'win-admin',t:'Админка «Сайт загрузок…»',s:'D17 · режим публикации · чек-лист · журнал'}
+  ],
+  android:[
+    {id:'and-settings',t:'«Настройки» → строка «Обновления»',s:'D11 · точка 8 dp · текст состояния'},
+    {id:'and-updates',t:'Страница «Обновления»',s:'D14 · D15 · блок источника'},
+    {id:'and-source',t:'Экран «Изменить источник»',s:'D12 · D13 · D14 · D16'},
+    {id:'and-admin',t:'Админка «Сайт загрузок»',s:'D18 · D20 · выпуск · журнал'}
+  ],
+  site:[
+    {id:'site',t:'Страница загрузок на VPS',s:'D19 · summary SHA-256 · блок прошлого релиза'}
+  ]
+};
+var SCENE={
+  'win-settings':[['available','доступна версия + точка'],['reboot','требуется перезагрузка'],['failed','проверка не удалась'],['uptodate','обновлений нет'],['never','проверка не выполнялась']],
+  'win-update':[['never','исходное'],['checking','проверяем…'],['uptodate','обновлений нет'],['available','доступна версия'],['available-important','важное обновление'],['downloading','загрузка'],['verifying','проверка файла'],['installing','устанавливаем'],['error-unreachable','ошибка: сайт недоступен'],['error-nomanifest','ошибка: нет данных (404)'],['error-signature','ошибка: подпись'],['error-tls','ошибка: TLS'],['retained-failed','возврат после 1603'],['retained-reboot','возврат: нужна перезагрузка']],
+  'win-source':[['initial','пустое поле'],['typing','адрес введён'],['running','проверка идёт'],['done','успех'],['notfound','404'],['tls','TLS'],['signature','подпись']],
+  'win-admin':[['enabled','включён'],['disabled','отключён'],['not-configured','не настроен'],['cert-expiring','сертификат истекает']],
+  'and-settings':[['available','доступна версия + точка'],['uptodate','обновлений нет'],['failed','проверка не удалась'],['never','не проверялось'],['checking','проверяем…']],
+  'and-updates':[['official','официальный источник'],['site','сайт владельца'],['checked-other','проверено 5 декабря'],['failed-signature','ошибка: подпись'],['failed-unreachable','ошибка: сайт недоступен'],['available','доступна версия'],['no-update','обновлений нет']],
+  'and-source':[['initial','пустое поле'],['typing','введён адрес'],['invalid','ошибка ввода'],['running','проверка идёт'],['done','успех'],['notfound','404'],['tls','TLS'],['signature','подпись']],
+  'and-admin':[['enabled','включён'],['disabled','отключён'],['cert-expiring','сертификат истекает'],['sync','синхронизация'],['journal','журнал']],
+  site:[['published','выпуск опубликован'],['disabled','сайт отключён'],['no-release','выпуска нет']]
+};
+function dbgFor(){ var sc=state.screen.windows; return (state.ann&&(sc==='win-update'||sc==='win-source'))?'<div class="dbg" id="dbg"></div>':''; }
+function clampWin(html,floor,extra){
+  return html.replace('<div class="win" data-win','<div class="win" data-win data-clamp="1" data-floor="'+floor+'"'+(extra?' data-extra="1"':''));
+}
+function dialogWin(title,width,body,foot){
+  return '<div class="win dialog" style="width:'+width+'px">'+
+    '<div class="win-titlebar"><span class="t">'+esc(title)+'</span><span class="tb x" data-act="dialog-close">✕</span></div>'+
+    '<div class="win-scroll">'+body+'</div>'+(foot||'')+'</div>';
+}
+function deskOverlay(inner,cls){
+  return '<div class="win-overlay'+(cls?' '+cls:'')+'">'+inner+'</div>';
+}
+
+function winDialogs(){
+  var d=state.dialog, h='';
+  if(d==='reset'){
+    h=deskOverlay(dialogWin(T.resetTitle,470,
+      '<div class="dialogline">'+esc(T.resetText)+'</div>',
+      '<div class="win-foot"><button class="btn primary pad" data-act="reset-yes">'+T.resetAccept+'</button>'+
+      '<button class="btn pad" data-act="dialog-close" data-autofocus="1">'+T.cancel+'</button></div>'));
+  }
+  if(d==='install'){
+    h=deskOverlay(dialogWin(T.confirmTitle(D.next),500,
+      '<div class="dialogline">'+esc(T.confirmText)+'</div>',
+      '<div class="win-foot"><button class="btn primary pad-lg" data-act="install-yes">'+T.confirmAccept+'</button>'+
+      '<button class="btn pad" data-act="dialog-close">'+T.cancel+'</button></div>'));
+  }
+  if(d==='details'){
+    h=deskOverlay(dialogWin('Что нового в '+D.next,460,
+      '<div style="max-height:320px;overflow:auto">'+
+      '<div style="font-size:13px;line-height:1.6">'+
+      esc(T.available(D.next))+'\nРазмер '+D.msi+'\nДата '+D.date+'\nТип: полный установщик\n'+esc(T.installedVersion(D.ver))+
+      '\n\n'+esc(D.notes)+'</div></div>',
+      '<div class="win-foot"><button class="btn primary pad-lg" data-act="ask-install">'+esc(T.updateTo(D.next))+'</button>'+
+      '<button class="btn pad" data-act="dialog-close">'+T.close+'</button></div>'));
+  }
+  if(d==='journal'){
+    h=deskOverlay(dialogWin(T.journalTitle,720,
+      '<div class="mono" style="white-space:pre;overflow:auto;max-height:340px">'+esc(T.journalLines.join('\n'))+'</div>',
+      '<div class="win-foot"><button class="btn pad" data-act="dialog-close" data-autofocus="1">'+T.close+'</button></div>'));
+  }
+  if(d==='confirm-disable'||d==='confirm-enable'){
+    var dis=d==='confirm-disable';
+    h=deskOverlay(dialogWin(dis?T.confirmDisableTitle:T.confirmEnableTitle,470,
+      '<div class="dialogline">'+esc(dis?T.confirmDisableText:T.confirmEnableText)+'</div>',
+      '<div class="win-foot"><button class="btn '+(dis?'danger':'primary')+' pad" data-act="confirm-yes" data-arg="'+(dis?'disable':'enable')+'">'+
+      (dis?T.disableAccept:T.enableAccept)+'</button>'+
+      '<button class="btn pad" data-act="dialog-close" data-autofocus="1">'+T.cancel+'</button></div>'));
+  }
+  return h;
+}
+function desktopHtml(){
+  var s=state.screen.windows, winBody, winTitle, width, owner, extra='';
+  if(s==='win-settings'){
+    owner=winFrame({title:'Настройки',width:760,body:winSettingsBody()});
+    return '<div class="desktop"><div class="desk-area" data-desk>'+owner+'</div>'+
+      '<div class="taskbar"><i></i><i class="on"></i><i></i><i></i></div>'+
+      dbgFor()+'</div>';
+  }
+  if(s==='win-admin'){
+    owner=clampWin(winFrame({title:'Сайт загрузок — VPS Москва · 45.90.16.221',width:720,body:winAdminBody()}),520).replace('class="win-scroll"','class="win-scroll" style="padding:12px 22px"');
+    return '<div class="desktop"><div class="desk-area" data-desk>'+owner+winDialogs()+'</div>'+
+      '<div class="taskbar"><i></i><i class="on"></i><i></i><i></i></div>'+
+      dbgFor()+'</div>';
+  }
+  var body=winUpdateBody();
+  var foot='';
+  if(state.fix){ foot='<div class="win-foot"><button class="btn pad">'+T.close+'</button></div>'; }
+  else { body+='<div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pad">'+T.close+'</button></div>'; }
+  owner=clampWin(winFrame({title:T.winTitle,width:560,body:body,foot:foot}),480);
+  if(s==='win-source'){
+    var dlg=dialogWin(T.sourceTitle,520,winSourceBody(),winSourceFoot());
+    extra=deskOverlay(dlg);
+  }
+  return '<div class="desktop"><div class="desk-area" data-desk>'+owner+extra+winDialogs()+'</div>'+
+    '<div class="taskbar"><i></i><i class="on"></i><i></i><i></i></div>'+
+    dbgFor()+'</div>';
+}
+function andDialogs(){
+  var d=state.dialog, h='';
+  if(d==='and-reset') h='<div class="mdlg"><div class="box"><h3>'+esc(T.resetTitle)+'</h3><p>'+esc(T.resetText)+'</p>'+
+    '<div class="acts"><button class="abtn text" data-act="dialog-close">'+T.cancel+'</button>'+
+    '<button class="abtn text" data-act="and-reset-yes" style="color:var(--a-primary);font-weight:700">'+T.resetAccept+'</button></div></div></div>';
+  if(d==='and-install') h='<div class="mdlg"><div class="box"><h3>'+esc(T.andConfirmTitle)+'</h3><p>'+esc(T.andConfirmText)+'</p>'+
+    '<div class="acts"><button class="abtn text" data-act="dialog-close">'+T.cancel+'</button>'+
+    '<button class="abtn text" data-act="and-install-yes" style="color:var(--a-primary);font-weight:700">'+T.confirmAccept+'</button></div></div></div>';
+  if(d==='and-journal') h='<div class="mdlg"><div class="box"><h3>'+esc(T.journalTitle)+'</h3>'+
+    '<div class="mono" style="white-space:pre-wrap;max-height:320px;overflow:auto;font-size:11px;line-height:1.5">'+esc(T.journalLines.join('\n'))+'</div>'+
+    '<div class="acts"><button class="abtn text" data-act="dialog-close" style="color:var(--a-primary);font-weight:700">'+T.close+'</button></div></div></div>';
+  if(d==='and-confirm') h='<div class="mdlg"><div class="box"><h3>'+esc(T.confirmDisableTitle)+'</h3><p>'+esc(T.confirmDisableText)+'</p>'+
+    '<div class="acts"><button class="abtn text" data-act="dialog-close" data-autofocus="1">'+T.cancel+'</button>'+
+    '<button class="abtn text" data-act="and-confirm-yes" style="color:var(--a-error);font-weight:700">'+esc(T.disableAccept)+'</button></div></div></div>';
+  return h;
+}
+function phoneHtml(){
+  var s=state.screen.android, title='Обновления', content='', back=false;
+  if(s==='and-settings'){title='Настройки';content=andSettingsContent();}
+  if(s==='and-updates'){title=T.andUpdatesTitle;content=andUpdatesContent();back=true;}
+  if(s==='and-source'){title=T.andSourceTitle;content=andSourceContent();back=true;}
+  if(s==='and-admin'){title=T.andAdminTitle;content=andAdminContent();back=true;}
+  return '<div class="phone"><div class="statusbar"><span>9:41</span><span>▮▮▮ ⌁ 100%</span></div>'+
+    '<div class="appbar">'+(back?'<button class="back" data-act="and-back" aria-label="Назад">←</button>':'')+
+    '<h1>'+esc(title)+'</h1></div>'+
+    '<div class="content" id="andContent">'+content+'</div>'+
+    (state.snack?'<div class="snack">'+esc(state.snack)+'<b data-act="snack-close">ОК</b></div>':'')+
+    andDialogs()+'</div>';
+}
+function renderStage(){
+  if(state.platform==='windows') return desktopHtml();
+  if(state.platform==='android') return phoneHtml();
+  return siteDoc();
+}
+
+/* ============================================================================ D2: измерение и клампинг */
+function d2calc(contentDip){
+  var rows=[100,150,200].map(function(pct){
+    var s=pct/100, workPx=768-48, workDip=workPx/s;
+    var maxH=Math.max(state.floor,Math.min(720,workDip-40));
+    var winH=Math.min(contentDip,maxH), winPx=winH*s;
+    var fits=winPx<=workPx+0.5, contentFits=contentDip<=maxH+0.5;
+    var ok=fits&&(state.fix?true:contentFits);
+    return {pct:pct,workDip:workDip,maxH:maxH,winH:winH,winPx:winPx,fits:fits,contentFits:contentFits,ok:ok};
+  });
+  return rows;
+}
+function layoutDesktop(){
+  if(state.platform!=='windows') return;
+  var desk=$('[data-desk]'); if(!desk) return;
+  var wins=$$('[data-clamp]');
+  var metrics=[];
+  wins.forEach(function(w){
+    var attrFloor=Number(w.getAttribute('data-floor')||480);
+    var floor=attrFloor===520?520:state.floor;
+    var content=w.offsetHeight;
+    var scale=state.scale/100, workDip=(768-48)/scale;
+    var maxH=floor===520?Math.max(520,workDip-40):Math.max(floor,Math.min(720,workDip-40));
+    var h=Math.min(content,maxH);
+    w.style.height=h+'px';
+    var deskDip=(768-48)/scale;
+    if(h>deskDip+0.5){ w.style.top='0'; w.style.transform='translateX(-50%)'; }
+    metrics.push({content:content,maxH:maxH,h:h,floor:floor});
+  });
+  var scale=state.scale/100;
+  desk.style.width=(1366/scale)+'px';
+  desk.style.height=((768-48)/scale)+'px';
+  desk.style.zoom=scale;
+  var top=metrics.length?metrics[metrics.length-1]:null;
+  state.d2=top?{content:top.content,maxH:top.maxH,h:top.h,floor:top.floor,rows:d2calc(top.content)}:null;
+  var dbg=$('#dbg');
+  if(dbg&&state.d2){
+    var d=state.d2, r=d.rows.filter(function(x){return x.pct===state.scale;})[0]||d.rows[0];
+    dbg.innerHTML='<b>D2 · 1366×768 @'+state.scale+'%</b><br>'+
+      'контент окна: '+Math.round(d.content)+' DIP<br>'+
+      'MaxHeight: '+Math.round(d.maxH)+' DIP (порог '+d.floor+')<br>'+
+      'окно: '+Math.round(d.h)+' DIP = '+Math.round(d.h*state.scale/100)+' px<br>'+
+      'рабочая область: '+Math.round(r.workDip)+' DIP = 720 px<br>'+
+      '«Закрыть» без прокрутки: <b>'+(r.ok?'PASS':'FAIL')+'</b>'+
+      (r.ok?'':'<br><span style="color:#ff9ea8">'+(r.fits?'нужна прокрутка контента':'окно выше экрана')+'</span>');
+  }
+}
+
+/* ============================================================================ боковая панель */
+function d2panel(){
+  if(!state.d2) return '<div class="panel note">Откройте окно «Версия и обновления», чтобы измерить высоту.</div>';
+  var rows=state.d2.rows;
+  return '<div class="panel"><b>Проверка D2 · 1366×768</b>'+
+    '<table><tr><th>масштаб</th><th>MaxH</th><th>окно</th><th>Закрыть</th></tr>'+
+    rows.map(function(r){
+      return '<tr><td>'+r.pct+'%</td><td>'+Math.round(r.maxH)+'</td><td>'+Math.round(r.winH)+' DIP / '+
+        Math.round(r.winPx)+' px</td><td class="'+(r.ok?'pass':'fail')+'">'+(r.ok?'PASS':'FAIL')+'</td></tr>';
+    }).join('')+'</table>'+
+    '<div class="note" style="margin-top:6px">Контент окна в DIP от масштаба не зависит: '+Math.round(state.d2.content)+
+    ' DIP. Вариант A — только формула D2, «Закрыть» внутри прокрутки; вариант B — «Закрыть» в фиксированном футере (переключатель сверху).</div>'+
+    '<div class="note" style="margin-top:4px">При пороге 480 и масштабе 200 % окно 480 DIP = 960 px выше рабочей области 360 DIP: кнопка вне экрана. Порог 320 даёт 640 px.</div></div>';
+}
+function d5panel(){
+  var e=entryStatus();
+  return '<div class="panel"><b>D5 · конструктор строки</b>'+
+    '<div class="d5box">'+
+    ['available|доступна версия '+D.next,'reboot|Windows ожидает перезагрузку','failed|последняя проверка не удалась','checked|проверка выполнялась сегодня']
+      .map(function(o){var p=o.split('|');return '<label><input type="checkbox" data-fact="'+p[0]+'"'+
+        (state.facts[p[0]]?' checked':'')+'>'+p[1]+'</label>';}).join('')+
+    '</div>'+
+    '<div class="d5out">'+(e.dot?'<span class="dot"></span>':'')+'<span>'+esc(e.text)+'</span></div>'+
+    '<div class="note" style="margin-top:4px">Приоритет: Доступна версия &gt; Требуется перезагрузка &gt; Проверка не удалась &gt; Обновлений нет / Проверка ещё не выполнялась. Точка 8×8 — только для «Доступна версия».</div></div>';
+}
+function renderSide(){
+  var p=state.platform, list=SCREENS[p], cur=state.screen[p], sc=state.scenes[cur];
+  var h='<h2>Экраны</h2><div class="screenlist">'+list.map(function(x){
+    return '<button data-act="go" data-arg="'+x.id+'"'+(x.id===cur?' aria-current="true"':'')+'>'+
+      '<span>'+esc(x.t)+'</span><small>'+esc(x.s)+'</small></button>';
+  }).join('')+'</div>';
+  h+='<h2>Состояние экрана</h2><div class="chips">'+(SCENE[cur]||[]).map(function(x){
+    return '<button data-act="scene" data-arg="'+x[0]+'" aria-pressed="'+(x[0]===sc)+'">'+esc(x[1])+'</button>';
+  }).join('')+'</div>';
+  if(cur==='win-update'||cur==='win-source'||cur==='and-updates'||cur==='and-source'){
+    h+='<h2>Источник</h2><div class="chips">'+
+      '<button data-act="src" data-arg="official" aria-pressed="'+(state.srcKind==='official')+'">Официальный сайт MIGA</button>'+
+      '<button data-act="src" data-arg="site" aria-pressed="'+(state.srcKind==='site')+'">Сайт владельца: '+esc(D.host)+'</button></div>';
+  }
+  if(cur==='site'){
+    h+='<h2>Режим страницы</h2><div class="chips">'+
+      '<button data-act="smode" data-arg="push" aria-pressed="'+(state.siteMode==='push')+'">push: источник уже настроен</button>'+
+      '<button data-act="smode" data-arg="pull" aria-pressed="'+(state.siteMode==='pull')+'">pull: указать адрес один раз</button></div>';
+  }
+  if(cur==='win-settings') h+=d5panel();
+  if(cur==='win-update'||cur==='win-source') h+=d2panel();
+  if(state.a11y) h+='<h2>Доступные имена (AutomationProperties.Name / contentDescription)</h2><div class="panel a11y-list" id="a11yBox"></div>';
+  h+='<h2>План проверки</h2><div class="panel"><ol style="margin:0;padding-left:18px;line-height:1.55">'+
+    '<li>Windows: «Настройки» → переключайте факты в конструкторе D5 и смотрите строку и точку.</li>'+
+    '<li>Откройте строку → окно «Версия и обновления»: шапка без канала (D1), канал в блоке источника.</li>'+
+    '<li>Переключите масштаб 100/150/200 % (панель D2) и «Закрыть» внутри/вне прокрутки (D2).</li>'+
+    '<li>Блок источника: «Изменить…» слева, primary «Проверить сейчас» справа (D4).</li>'+
+    '<li>«Изменить…» → шаги показывают только маркер и название (D9); включите «доступные имена».</li>'+
+    '<li>В диалоге выберите ответ сервера 404/TLS/подпись и нажмите «Проверить».</li>'+
+    '<li>Android: «Настройки» → строка «Обновления»: точка 8 dp слева (D11).</li>'+
+    '<li>Android «Обновления»: дата проверки сегодня / 5 декабря (D15), ошибка подписи (D14).</li>'+
+    '<li>Android «Изменить источник»: будущие шаги «ожидание» (D12), 404/TLS (D13), подпись (D14), ввод адреса (D16).</li>'+
+    '<li>Android-админка: «Выпуск», прогресс синхронизации и отмена, журнал в диалоге, подтверждения (D18, D20).</li>'+
+    '<li>Страница на VPS: summary «SHA-256 файлов (раскрывается)»; в отключённом состоянии и без выпуска блока прошлого релиза нет (D19).</li>'+
+    '<li>«Пометки D-пунктов» показывает, что именно изменилось.</li></ol></div>';
+  return h;
+}
+
+/* ============================================================================ сцены: производное состояние */
+function stepsRun(n){ return baseSteps().map(function(s,i){return {title:s.title,status:i<n?'done':i===n?'running':'waiting'};}); }
+function stepsFail(at,tail){
+  return baseSteps().map(function(s,i){return {title:s.title,status:i<at?'done':i===at?'failed':tail};});
+}
+var WIN_SRC={initial:{inp:'',steps:null,res:T.sourceNotRun,save:false,run:false},
+  typing:{inp:'https://mirror.example.org',steps:null,res:'',save:false,run:false},
+  running:{inp:'https://mirror.example.org',steps:stepsRun(2),res:'',save:false,run:true},
+  done:{inp:'https://mirror.example.org',steps:baseSteps().map(function(s){return {title:s.title,status:'done'};}),res:T.sourceChecked,save:true,run:false},
+  notfound:{inp:'https://mirror.example.org',steps:stepsFail(1,'skipped'),res:T.pfNoManifest,save:false,run:false},
+  tls:{inp:'https://mirror.example.org',steps:stepsFail(0,'skipped'),res:T.pfTls,save:false,run:false},
+  signature:{inp:'https://mirror.example.org',steps:stepsFail(2,'skipped'),res:T.pfSignature,save:false,run:false}};
+var AND_SRC={initial:{inp:'',steps:null,res:'',save:false,run:false},
+  typing:{inp:'https://mirror.example.org',steps:null,res:'',save:false,run:false},
+  invalid:{inp:'http://mirror.example.org',steps:null,res:'',save:false,run:false},
+  running:{inp:'https://mirror.example.org',steps:stepsRun(2),res:T.andRunning,save:false,run:true},
+  done:{inp:'https://mirror.example.org',steps:baseSteps().map(function(s){return {title:s.title,status:'done'};}),res:T.andChecked,save:true,run:false},
+  notfound:{inp:'https://mirror.example.org',steps:stepsFail(1,'waiting'),res:T.pfNoManifest,save:false,run:false},
+  tls:{inp:'https://mirror.example.org',steps:stepsFail(0,'waiting'),res:T.pfTls,save:false,run:false},
+  signature:{inp:'https://mirror.example.org',steps:stepsFail(2,'waiting'),res:T.andSignature+'\n'+T.notChanged,save:false,run:false}};
+function applyScene(screen,key){
+  state.dialog=null;
+  if(screen==='win-source') state.winOutcome={done:'success',notfound:'notfound',tls:'tls',signature:'signature'}[key]||state.winOutcome;
+  if(screen==='and-source') state.andOutcome={done:'success',notfound:'notfound',tls:'tls',signature:'signature'}[key]||state.andOutcome;
+  if(screen==='win-source'){ var a=WIN_SRC[key]||WIN_SRC.initial;
+    state.winInput=a.inp;state.winSteps=a.steps;state.winResult=a.res;state.winSave=a.save;state.winChecking=a.run;
+    state.dialog='source'; }
+  if(screen==='and-source'){ var b=AND_SRC[key]||AND_SRC.initial;
+    state.andInput=b.inp;state.andSteps=b.steps;state.andResult=b.res;state.andSave=b.save;state.andRunning=b.run; }
+  if(screen==='and-updates'){
+    if(key==='site') state.srcKind='site';
+    if(key==='official') state.srcKind='official';
+    state.snack='';
+  }
+  if(screen==='win-settings'){ state.facts={available:key==='available',reboot:key==='reboot',failed:key==='failed',checked:key!=='never'}; }
+  if(screen==='win-update'&&key==='available'){ state.msg=''; }
+  if(screen==='and-admin'&&key==='journal'){ state.dialog='and-journal'; }
+}
+
+/* ============================================================================ рендер */
+function render(){
+  var stage=$('#stage');
+  document.body.classList.toggle('embed',EMBED);
+  document.body.classList.toggle('ann',!!state.ann);
+  stage.innerHTML='<div class="fit" id="fit">'+renderStage()+'</div>';
+  layoutDesktop();
+  fitStage();
+  if(!EMBED){
+    var side=$('#side'), top=side.scrollTop;
+    side.innerHTML=renderSide();
+    side.scrollTop=top;
+    if(state.a11y){
+      var box=$('#a11yBox'); if(box){ box.innerHTML=$$('[data-a11y]').map(function(el){
+        return '<code>'+esc(el.getAttribute('data-a11y'))+'</code>';}).join(''); }
+    }
+  }
+  try{ history.replaceState(null,'','#'+state.platform+'/'+state.screen[state.platform]+'/'+state.scenes[state.screen[state.platform]]); }catch(e){}
+}
+function fitStage(){
+  if(EMBED) return;
+  var f=document.getElementById('fit'); if(!f||!f.firstElementChild) return;
+  var stage=document.getElementById('stage');
+  var target=state.platform==='android'?360:1366;
+  var avail=stage.clientWidth-36;
+  var s=Math.min(1,avail/target);
+  f.style.transform='scale('+s+')';
+  f.style.height=Math.round(f.firstElementChild.offsetHeight*s)+'px';
+}
+function syncTabs(){
+  $$('#platformTabs button').forEach(function(b){ b.setAttribute('aria-selected',b.getAttribute('data-platform')===state.platform); });
+}
+
+/* ============================================================================ имитация проверки */
+var PLAN={success:{failAt:null},notfound:{failAt:1,error:'noManifest'},tls:{failAt:0,error:'tls'},
+  signature:{failAt:2,error:'signature'},unreachable:{failAt:0,error:'unreachable'}};
+function runSteps(which){
+  var outcome=which==='win'?(state.winOutcome||'success'):(state.andOutcome||'success');
+  var plan=PLAN[outcome]||PLAN.success;
+  var tail=which==='win'?'skipped':'waiting';
+  var i=0;
+  if(which==='win'){state.winChecking=true;state.winSave=false;state.winResult='';state.winSteps=stepsRun(0);}
+  else {state.andRunning=true;state.andSave=false;state.andResult=T.andRunning;state.andSteps=stepsRun(0);}
+  render();
+  stopTimers();
+  state.iv=setInterval(function(){
+    i++;
+    var st, finish=false;
+    if(plan.failAt==null){
+      if(i>=6){ st=stepsRun(5); finish=true; } else { st=stepsRun(i); }
+    } else if(i<=plan.failAt){ st=stepsRun(i); }
+    else { st=stepsFail(plan.failAt,tail); finish=true; }
+    if(which==='win') state.winSteps=st; else state.andSteps=st;
+    if(finish){
+      stopTimers();
+      var err={noManifest:T.pfNoManifest,tls:T.pfTls,signature:T.pfSignature,unreachable:T.pfUnreachable}[plan.error]||'';
+      if(which==='win'){
+        state.winChecking=false; state.winSave=plan.failAt==null;
+        state.winResult=plan.failAt==null?T.sourceChecked:err;
+      } else {
+        state.andRunning=false; state.andSave=plan.failAt==null;
+        state.andResult=plan.failAt==null?T.andChecked:(plan.error==='signature'?T.andSignature+'\n'+T.notChanged:err);
+      }
+    }
+    render();
+  },380);
+}function cancelCheck(which){
+  stopTimers();
+  if(which==='win'){ state.winChecking=false; state.winSave=false; state.winSteps=baseSteps(); state.winResult=T.sourceCancelled; }
+  else { state.andRunning=false; state.andSave=false; state.andSteps=baseSteps(); state.andResult=T.sourceCancelled; }
+  render();
+}
+function runPublish(){
+  state.pub={pct:0,step:0,running:true,done:false}; state.msg='';
+  render();
+  stopTimers();
+  state.iv=setInterval(function(){
+    state.pub.pct=Math.min(100,state.pub.pct+17);
+    if(state.pub.pct>=100){ state.pub.running=false; state.pub.done=true; state.msg=T.pubDone; stopTimers(); }
+    render();
+  },420);
+}
+function runSync(){
+  state.sync={pct:0,running:true,done:false}; state.msg='';
+  render();
+  stopTimers();
+  state.iv=setInterval(function(){
+    state.sync.pct=Math.min(100,state.sync.pct+22);
+    if(state.sync.pct>=100){ state.sync.running=false; state.sync.done=true; state.msg=T.syncDone; stopTimers(); }
+    render();
+  },420);
+}
+
+/* ============================================================================ события */
+document.addEventListener('click',function(e){
+  var el=e.target.closest?e.target.closest('[data-act]'):null; if(!el) return;
+  var act=el.getAttribute('data-act'), arg=el.getAttribute('data-arg');
+  switch(act){
+    case 'go': stopTimers(); state.screen[state.platform]=arg; applyScene(arg,state.scenes[arg]||(SCENE[arg]||[['']])[0][0]); syncTabs(); render(); break;
+    case 'scene': stopTimers(); state.scenes[state.screen[state.platform]]=arg; applyScene(state.screen[state.platform],arg); render(); break;
+    case 'src': state.srcKind=arg; render(); break;
+    case 'smode': state.siteMode=arg; render(); break;
+    case 'open-update': state.screen.windows='win-update'; applyScene('win-update','available'); syncTabs(); render(); break;
+    case 'open-source': state.screen.windows='win-source'; applyScene('win-source','initial'); render(); break;
+    case 'ask-reset': state.dialog='reset'; render(); break;
+    case 'reset-yes': state.dialog=null; state.srcKind='official'; state.msg=T.andRestored; render(); break;
+    case 'details': state.dialog='details'; render(); break;
+    case 'ask-install': state.dialog='install'; render(); break;
+    case 'install-yes': state.dialog=null; state.scenes['win-update']='downloading'; render(); break;
+    case 'run-check': state.scenes['win-update']='checking'; render();
+      setTimeout(function(){ state.scenes['win-update']=(state.winNext||'available'); render(); },900); break;
+    case 'check-source': if(state.winChecking) cancelCheck('win'); else runSteps('win'); break;
+    case 'save-source': if(state.winSave){ state.dialog=null; state.srcKind='site'; state.screen.windows='win-update'; state.scenes['win-update']='available'; state.msg='Источник обновлений сохранён.'; render(); } break;
+    case 'dialog-close':
+      if(state.dialog==='source'){ state.dialog=null; state.screen.windows='win-update'; }
+      else state.dialog=null;
+      render(); break;
+    case 'win-close':
+      if(state.screen.windows==='win-source'){ state.screen.windows='win-update'; state.dialog=null; }
+      else { state.screen.windows='win-settings'; state.dialog=null; }
+      render(); break;
+    case 'admin-mode': state.adminMode=arg; render(); break;
+    case 'admin-refresh': state.msg=T.stReady; render(); break;
+    case 'admin-https': state.msg=adminState().https; render(); break;
+    case 'admin-publish': if(!state.pub.running) runPublish(); break;
+    case 'publish-cancel': stopTimers(); state.pub.running=false; state.pub.done=false; state.msg=T.pubCancelled; render(); break;
+    case 'admin-sync': if(!state.sync.running) runSync(); break;
+    case 'sync-cancel': stopTimers(); state.sync.running=false; state.sync.done=false; state.msg='Синхронизация отменена. Прежний выпуск остался на сайте.'; render(); break;
+    case 'admin-cancel': state.msg='Операция отменена.'; render(); break;
+    case 'journal': state.dialog='journal'; render(); break;
+    case 'confirm': state.dialog='confirm-'+arg; render(); break;
+    case 'confirm-yes':
+      state.dialog=null;
+      if(arg==='disable'){ state.scenes['win-admin']='disabled'; state.msg=T.stDisabled; }
+      else { state.scenes['win-admin']='enabled'; state.msg='Сайт включён.'; }
+      render(); break;
+    case 'copy': state.msg=T.copied; copyText(arg==='site'?D.origin+'/miga/':D.origin+D.manifest); render(); break;
+    case 'open-page':
+      state.platform='site'; state.screen.site='site'; state.snack='Открыта страница '+D.origin+'/ (вкладка «Страница на VPS»)';
+      syncTabs(); render(); break;
+    case 'and-open-updates': state.screen.android='and-updates'; state.scenes['and-updates']='official'; state.snack=''; syncTabs(); render(); break;
+    case 'and-open-source': state.screen.android='and-source'; applyScene('and-source','initial'); syncTabs(); render(); break;
+    case 'and-back':
+      if(state.screen.android==='and-source'){ state.screen.android='and-updates'; }
+      else if(state.screen.android==='and-admin'||state.screen.android==='and-updates'){ state.screen.android='and-settings'; }
+      state.dialog=null; state.snack=''; render(); break;
+    case 'and-check': runSteps('and'); break;
+    case 'and-cancel-check': cancelCheck('and'); break;
+    case 'and-save': if(state.andSave){ state.snack=T.andSaved; state.srcKind='site'; state.screen.android='and-updates'; state.scenes['and-updates']='official'; render(); } break;
+    case 'and-ask-reset': state.dialog='and-reset'; render(); break;
+    case 'and-reset-yes': state.dialog=null; state.srcKind='official'; state.snack=T.andRestored; render(); break;
+    case 'and-ask-install': state.dialog='and-install'; render(); break;
+    case 'and-install-yes': state.dialog=null; state.snack='Установка начнётся после подтверждения в системном окне.'; render(); break;
+    case 'and-journal': state.dialog='and-journal'; render(); break;
+    case 'and-confirm': state.dialog='and-confirm'; render(); break;
+    case 'and-confirm-yes': state.dialog=null; state.scenes['and-admin']='disabled'; state.msg=T.stDisabled; render(); break;
+    case 'and-admin-refresh': state.msg=T.stEnabled; render(); break;
+    case 'and-admin-https': state.msg=T.httpsWorking; render(); break;
+    case 'and-admin-sync': if(!state.sync.running) runSync(); break;
+    case 'and-sync-cancel': stopTimers(); state.sync.running=false; state.sync.done=false; state.msg='Синхронизация отменена. Прежний выпуск остался на сайте.'; render(); break;
+    case 'and-copy': state.msg=T.copied; copyText(arg==='site'?D.origin+'/miga/':D.origin+D.manifest); render(); break;
+    case 'snack-close': state.snack=''; render(); break;
+    case 'noop': e.preventDefault(); break;
+  }
+});
+function copyText(text){ try{ navigator.clipboard.writeText(text); }catch(err){} }
+document.addEventListener('input',function(e){
+  if(e.target.id==='winAddr'){ state.winInput=e.target.value; state.winSteps=null; state.winSave=false; state.winResult=''; refreshSourceDialog(); }
+  if(e.target.id==='andAddr'){ state.andInput=e.target.value; state.andSteps=null; state.andSave=false; state.andResult=''; refreshAndSource(); }
+});
+document.addEventListener('change',function(e){
+  if(e.target.id==='winOutcome'){ state.winOutcome=e.target.value; }
+  if(e.target.id==='andOutcome'){ state.andOutcome=e.target.value; }
+  if(e.target.getAttribute&&e.target.getAttribute('data-fact')){
+    state.facts[e.target.getAttribute('data-fact')]=e.target.checked; render(); }
+});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&state.dialog){ state.dialog=null; render(); }
+});
+/* точечное обновление поля без потери фокуса */
+function refreshSourceDialog(){
+  var i=$('#winAddr'); if(!i) return;
+  var v=validateOrigin(state.winInput);
+  i.className='input'+(v.error?' bad':'');
+  var box=i.parentNode, err=box.querySelector('.inperr'), warn=box.querySelector('.ipwarn');
+  if(v.error){ if(!err){ err=document.createElement('div'); err.className='inperr'; err.setAttribute('role','alert'); box.insertBefore(err,i.nextSibling.nextSibling); } err.textContent=v.error; }
+  else if(err){ err.remove(); }
+  if(v.ip&&!v.error){ if(!warn){ warn=document.createElement('div'); warn.className='ipwarn'; box.appendChild(warn); } warn.textContent=T.ipWarn; }
+  else if(warn){ warn.remove(); }
+  var btn=$('#winCheckBtn'); if(btn) btn.textContent=T.checkBtn;
+}
+function refreshAndSource(){
+  var i=$('#andAddr'); if(!i) return;
+  var v=validateOrigin(state.andInput,{emptyQuiet:true});
+  var f=i.closest('.afield'); f.className='afield'+(v.error?' bad':'');
+  var sup=f.querySelector('.sup'); sup.textContent=v.error||T.addressHint;
+}
+
+/* ============================================================================ маршрутизация и запуск */
+function readHash(){
+  var parts=(location.hash||'').replace(/^#/,'').split('/');
+  if(parts[0]&&SCREENS[parts[0]]){
+    state.platform=parts[0];
+    var ok=SCREENS[parts[0]].some(function(x){return x.id===parts[1];});
+    if(ok) state.screen[parts[0]]=parts[1];
+    if(parts[2]) state.scenes[state.screen[parts[0]]]=parts[2];
+  }
+}
+function readQuery(){
+  var sc=Number(params.get('scale')); if(sc===100||sc===150||sc===200) state.scale=sc;
+  if(params.get('fix')==='1') state.fix=true;
+  if(params.get('ann')==='1') state.ann=true;
+  if(params.get('a11y')==='1') state.a11y=true;
+  var f=Number(params.get('floor')); if(f===480||f===320) state.floor=f;
+  if(params.get('src')==='site') state.srcKind='site';
+  var pv=Number(params.get('pub')); if(pv>0&&pv<100) state.pub={pct:pv,running:true,done:false};
+  var sv=Number(params.get('sync')); if(sv>0&&sv<100) state.sync={pct:sv,running:true,done:false};
+  if(params.get('mode')==='pull') state.siteMode='pull';
+
+}
+function applyDialogParam(){
+  var d=params.get('dialog'); if(!d) return;
+  if(d==='journal') state.dialog=state.platform==='android'?'and-journal':'journal';
+  if(d==='confirm') state.dialog=state.platform==='android'?'and-confirm':'confirm-disable';
+  if(d==='reset') state.dialog=state.platform==='android'?'and-reset':'reset';
+  if(d==='install') state.dialog=state.platform==='android'?'and-install':'install';
+  if(d==='details') state.dialog='details';
+}
+function boot(){
+  window.addEventListener('resize',function(){ fitStage(); });
+  readQuery(); readHash();
+  var p=state.platform, s=state.screen[p];
+  applyScene(s,state.scenes[s]);
+  if(s==='win-source') state.dialog='source'; else applyDialogParam();
+  if(document.getElementById('tAnn')) document.getElementById('tAnn').checked=state.ann;
+  if(document.getElementById('tA11y')) document.getElementById('tA11y').checked=state.a11y;
+  if(document.getElementById('tFix')) document.getElementById('tFix').checked=state.fix;
+  if(document.getElementById('tFloor')) document.getElementById('tFloor').value=String(state.floor);
+  syncTabs(); render();
+  var pos=params.get('pos');
+  if(pos){ setTimeout(function(){ var v=document.querySelector('.view')||document.querySelector('.content'); if(!v) return; var d=document.querySelector('details'); if(pos==='sha'&&d){ v.scrollTop=Math.max(0,d.offsetTop-260); } else { v.scrollTop=v.scrollHeight; } },30); }
+  var tAnn=document.getElementById('tAnn'), tA11y=document.getElementById('tA11y'), tFix=document.getElementById('tFix'),
+      tFloor=document.getElementById('tFloor');
+  if(tAnn) tAnn.addEventListener('change',function(){ state.ann=tAnn.checked; render(); });
+  if(tA11y) tA11y.addEventListener('change',function(){ state.a11y=tA11y.checked; render(); });
+  if(tFix) tFix.addEventListener('change',function(){ state.fix=tFix.checked; render(); });
+  if(tFloor) tFloor.addEventListener('change',function(){ state.floor=Number(tFloor.value); render(); });
+  $$('#platformTabs button').forEach(function(b){ b.addEventListener('click',function(){
+    stopTimers(); state.platform=b.getAttribute('data-platform'); state.dialog=null; state.snack='';
+    var s=state.screen[state.platform]; applyScene(s,state.scenes[s]);
+    syncTabs(); render(); }); });
+}
+boot();
+})();
+</script>
+
+</body>
+</html>
