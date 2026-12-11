@@ -40,11 +40,11 @@ w: file:///D:/miga-wt/miga-1-update-source/miga_android/app/src/main/kotlin/org/
 > Task :app:processDebugUnitTestJavaRes
 > Task :app:testDebugUnitTest
 
-BUILD SUCCESSFUL in 1m 22s
+BUILD SUCCESSFUL in 1m 42s
 28 actionable tasks: 28 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-1-update-source\Build\android
-Remove-Item : Cannot remove item D:\miga-wt\miga-1-update-source\Build\.work\38e1dbd363124602a66133699c526f97\app\inter
+Remove-Item : Cannot remove item D:\miga-wt\miga-1-update-source\Build\.work\11a9fa8ff90a495f921aa6b3cec04324\app\inter
 mediates\built_in_kotlinc\debug\compileDebugKotlin\classes\org\miga\android\ListsScreenKt$AppPickerDialog$lambda$420$la
 mbda$419$lambda$413$lambda$412$$inlined$items$default$1.class: Could not find a part of the path 'ListsScreenKt$AppPick
 erDialog$lambda$420$lambda$419$lambda$413$lambda$412$$inlined$items$default$1.class'.

@@ -1,3 +1,7 @@
+edf0e07 MIGA-1 review P2: source UI texts/state, single-flight, CA/verifier parity, admin confirmations
+fbfff42 MIGA-1 review B3-B6: runnable static site, publish --manage-service, site/ downloads, one sequence counter
+bafce1c MIGA-1 review B1/B2: seed Kind=site + real registry test; working VerifyPackage
+0c93c1f MIGA-1 report: clarify evidence snapshot vs candidate worktree state
 d5a11a8 MIGA-1 evidence: named-lists 1.3.35 ClientUi suite after merge
 eea6753 MIGA-1: developer report, evidence bundle and UI acceptance updates
 f6dc155 MIGA-1 admin UIs: Windows «Сайт загрузок…» window, Android admin SITE section
@@ -12,4 +16,3 @@ e48280f Merge master fccfdfe (named routing lists fixes 1.3.35) into MIGA-1 upda
 fccfdfe Prepare named routing lists fixes release 1.3.35
 5a08906 fix(named-lists): пустая библиотека и подпись полного режима по замечаниям второго ревью
 3cc1820 fix(named-lists): замечания ревью 1.3.34, деградация библиотеки, предупреждение v1-экспорта
-candidate tag: miga-1-developer-candidate

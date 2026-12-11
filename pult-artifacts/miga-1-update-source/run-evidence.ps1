@@ -53,9 +53,29 @@ Invoke-Captured 'vps-mirror' 'vps-mirror-tests.log' {
 }
 
 # 4. Windows client: full standalone suite (invitations, migration, updater core incl. the new
-#    v2/source/scheduler cases).
-Invoke-Captured 'windows-client-tests' 'windows-tests.log' {
-    dotnet run --project "MIGA Agent/tests/InvitationTests.csproj" -c Release
+#    v2/source/scheduler cases). The inherited ConfigMigrationTests flake is retried once and
+#    both runs are recorded; a second failure is a real FAIL.
+$windowsLog = Join-Path $evidence 'windows-tests.log'
+$windowsOk = $false
+for ($attempt = 1; $attempt -le 2; $attempt++) {
+    Push-Location $repo
+    try {
+        $output = & dotnet run --project "MIGA Agent/tests/InvitationTests.csproj" -c Release 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $output = "attempt=$attempt exit=$code`n" + $output
+        if ($attempt -gt 1) { Add-Content -LiteralPath $windowsLog -Value $output -Encoding utf8 }
+        else { $output | Set-Content -LiteralPath $windowsLog -Encoding utf8 }
+        $windowsOk = $code -eq 0
+    } finally {
+        Pop-Location
+    }
+    if ($windowsOk) { break }
+}
+Record 'windows-client-tests' $windowsOk 'evidence/windows-tests.log'
+
+# 4b. Named lists 1.3.35 after the merge (separate ClientUi suite).
+Invoke-Captured 'windows-named-lists-clientui' 'windows-clientui-tests.log' {
+    dotnet run --project "MIGA Agent/tests/ClientUi/ClientUiTests.csproj" -c Release
 }
 
 # 5. Android client: JVM unit tests (the native-staleness gate applies to packaging only).
@@ -154,38 +174,74 @@ if (Test-Path $msbuild) {
         }
         $sourceRows = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''MIGA_UPDATE_SOURCE''' 1)
         $seedRows = @(Query 'SELECT `Key`,`Name`,`Value`,`Component_` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed''' 4)
+        $cleanupRows = @(Query 'SELECT `Root`,`Key`,`Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSource'' AND `Name` = ''-''' 3)
         $action = @(Query 'SELECT `Type`,`Source`,`Target` FROM `CustomAction` WHERE `Action` = ''ValidateUpdateSource''' 3)
         $sequence = @(Query 'SELECT `Action`,`Sequence`,`Condition` FROM `InstallExecuteSequence`' 3)
         $sequenceMap = @{}
         foreach ($row in $sequence) { $sequenceMap[[string]$row[0]] = @([int]$row[1], [string]$row[2]) }
         $msiEvidence = [ordered]@{
+            package_type = 'SYNTHETIC CONTRACT PACKAGE (not a release MSI: synthetic payload)'
             msi = $msi.Name
             sha256 = (Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             size = $msi.Length
             shared_msi_baked_update_source_rows = $sourceRows.Count
             seed_rows = @($seedRows | ForEach-Object { $_ -join ' | ' })
+            seed_kind = (@($seedRows | Where-Object { $_[1] -eq 'Kind' } | ForEach-Object { $_[2] }) -join ',')
+            choice_cleanup_rows = @($cleanupRows | ForEach-Object { $_ -join ' | ' })
             validate_action = @($action | ForEach-Object { $_ -join ' | ' })
             validate_action_sequence = $sequenceMap['ValidateUpdateSource'][0]
             install_validate_sequence = $sequenceMap['InstallValidate'][0]
             validate_action_condition = $sequenceMap['ValidateUpdateSource'][1]
             updateca_sha256 = if (Test-Path (Join-Path $builds 'UpdateCA\bin\x64\Release\UpdateCA.dll')) { (Get-FileHash -LiteralPath (Join-Path $builds 'UpdateCA\bin\x64\Release\UpdateCA.dll') -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null }
         }
-        $msiEvidence | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidence 'msi-contract.json') -Encoding utf8
-        Record 'msi-build-and-contract' ($wixOk -and $updateCaOk -and $serviceStateOk -and $sourceRows.Count -eq 0 -and
-            $action.Count -eq 1 -and $sequenceMap['ValidateUpdateSource'][0] -lt $sequenceMap['InstallValidate'][0]) `
-            'evidence/msi-contract.json'
+        $msiEvidence | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidence 'msi-contract-synthetic.json') -Encoding utf8
+        Record 'msi-synthetic-contract' ($wixOk -and $updateCaOk -and $serviceStateOk -and $sourceRows.Count -eq 0 -and
+            $action.Count -eq 1 -and $sequenceMap['ValidateUpdateSource'][0] -lt $sequenceMap['InstallValidate'][0] -and
+            $msiEvidence.seed_kind -eq 'site' -and $cleanupRows.Count -eq 1) `
+            'evidence/msi-contract-synthetic.json'
+
+        # Official verifier: VerifyPackage.ps1 must actually run (review B2), contract mode.
+        $verifyReport = Join-Path $Scratch 'verify-report'
+        Remove-Item -LiteralPath $verifyReport -Recurse -Force -ErrorAction SilentlyContinue
+        & pwsh -NoProfile -File (Join-Path $repo 'MigaInstaller.Wix/tests/VerifyPackage.ps1') `
+            -MsiPath $msi.FullName -PayloadDir $payload -BuildOutputRoot $builds `
+            -ReportDirectory $verifyReport -ContractMode 2>&1 |
+            Set-Content -LiteralPath (Join-Path $evidence 'verifypackage-contract.log') -Encoding utf8
+        $verifyOk = ($LASTEXITCODE -eq 0) -and (Test-Path (Join-Path $verifyReport 'verification.json'))
+        if (Test-Path (Join-Path $verifyReport 'verification.json')) {
+            Copy-Item (Join-Path $verifyReport 'verification.json') (Join-Path $evidence 'verifypackage-contract.json') -Force
+        }
+        Record 'verifypackage-contract' $verifyOk 'evidence/verifypackage-contract.json'
+
+        # CA origin rules must match the client (review P2 #10) via the exported test seam.
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test-updateca-rules.ps1') `
+            -UpdateCaDll (Join-Path $builds 'UpdateCA/bin/x64/Release/UpdateCA.dll') 2>&1 |
+            Set-Content -LiteralPath (Join-Path $evidence 'updateca-rules.log') -Encoding utf8
+        Record 'updateca-origin-rules' ($LASTEXITCODE -eq 0) 'evidence/updateca-rules.log'
 
         # Reference personalizer on the synthetic package: identity unchanged, property injected.
         $personalized = Join-Path $msiRoot 'personalized.msi'
         & pwsh -NoProfile -File (Join-Path $repo 'tools/update-publish/personalize-msi.ps1') `
             -Msi $msi.FullName -UpdateSource 'https://vps.example.com' -OutFile $personalized 2>&1 |
             Set-Content -LiteralPath (Join-Path $evidence 'msi-personalizer.log') -Encoding utf8
-        Record 'msi-personalizer' ($LASTEXITCODE -eq 0) 'evidence/msi-personalizer.log'
+        $personalizerOk = $LASTEXITCODE -eq 0
+        Record 'msi-personalizer' $personalizerOk 'evidence/msi-personalizer.log'
+        $personalizedReport = Join-Path $Scratch 'verify-report-personalized'
+        Remove-Item -LiteralPath $personalizedReport -Recurse -Force -ErrorAction SilentlyContinue
+        & pwsh -NoProfile -File (Join-Path $repo 'MigaInstaller.Wix/tests/VerifyPackage.ps1') `
+            -MsiPath $personalized -PayloadDir $payload -BuildOutputRoot $builds `
+            -ReportDirectory $personalizedReport -ContractMode -ExpectedUpdateSource 'https://vps.example.com' 2>&1 |
+            Set-Content -LiteralPath (Join-Path $evidence 'verifypackage-personalized.log') -Encoding utf8
+        $personalizedVerifyOk = $LASTEXITCODE -eq 0
+        if (Test-Path (Join-Path $personalizedReport 'verification.json')) {
+            Copy-Item (Join-Path $personalizedReport 'verification.json') (Join-Path $evidence 'verifypackage-personalized.json') -Force
+        }
+        Record 'verifypackage-personalized' ($personalizerOk -and $personalizedVerifyOk) 'evidence/verifypackage-personalized.json'
     } else {
-        Record 'msi-build-and-contract' $false 'evidence/msi-wix-build.log'
+        Record 'msi-synthetic-contract' $false 'evidence/msi-wix-build.log'
     }
 } else {
-    Record 'msi-build-and-contract' $false 'MSVC/MSBuild not found'
+    Record 'msi-synthetic-contract' $false 'MSVC/MSBuild not found'
 }
 
 # 7. Local signed stand with TEST keys: v1+v2 manifests, site-bundle, page, HTTPS fetch.
@@ -195,6 +251,15 @@ $standOutput = & pwsh -NoProfile -File (Join-Path $repo 'tools/update-publish/st
 $standOutput | Set-Content -LiteralPath (Join-Path $evidence 'local-stand.log') -Encoding utf8
 $standOk = $LASTEXITCODE -eq 0
 Record 'local-stand' $standOk 'evidence/local-stand.log'
+
+# 7b. Reference publisher -> VPS mirror -> static HTTPS e2e (B5/B6).
+$e2eLog = Join-Path $evidence 'publisher-mirror-e2e.log'
+$e2eOutput = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test-publisher-mirror-e2e.ps1') -Scratch $Scratch 2>&1
+$e2eOutput | Set-Content -LiteralPath $e2eLog -Encoding utf8
+$e2eOk = $LASTEXITCODE -eq 0
+$e2eSummary = Join-Path $Scratch 'e2e-publisher-mirror\e2e-summary.json'
+if (Test-Path $e2eSummary) { Copy-Item $e2eSummary (Join-Path $evidence 'publisher-mirror-e2e.json') -Force }
+Record 'publisher-mirror-e2e' $e2eOk 'evidence/publisher-mirror-e2e.log'
 
 # 8. Verified admin bundle contains the mirror files and their SHA256SUMS entries.
 $serverElf = 'D:\miga-dev\Build\miga_server-portable'
@@ -239,10 +304,12 @@ $results.GetEnumerator() | ForEach-Object { Write-Host ("  {0}: {1}" -f $_.Key, 
 Push-Location $repo
 try {
     $sha = (git rev-parse HEAD).Trim()
-    $sha | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
+    "code-freeze commit: $sha" | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
     git log --oneline b7fbc9b..HEAD | Set-Content -LiteralPath (Join-Path $evidence 'commits.txt') -Encoding utf8
-    git status --porcelain | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8
-    Write-Host ("Candidate SHA: " + $sha)
+    $status = git status --porcelain
+    if ($status) { $status | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8 }
+    else { "# git status --porcelain produced no entries (clean worktree)" | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8 }
+    Write-Host ("Candidate code-freeze SHA: " + $sha)
 } finally {
     Pop-Location
 }

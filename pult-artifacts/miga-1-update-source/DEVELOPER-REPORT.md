@@ -1,4 +1,7 @@
-# MIGA-1 — отчёт разработчика (этап «Разработчик»)
+# MIGA-1 — отчёт разработчика (этап «Разработчик», попытка 2 после REJECT)
+
+> Попытка 1 (`0c93c1f2…`) была возвращена ревью с блокирующими дефектами B1–B6. Ниже —
+> исправления второй попытки и обновлённая доказательная база; журнал попытки 1 сохранён.
 
 **Задача:** MIGA-1 «Источник обновлений MIGA и установщики с адресом сайта VPS».
 **Проект/репозиторий:** MIGA, `Nspection/miga`.
@@ -61,9 +64,10 @@
 
 ### 3. MSI
 - `Package.wxs`: публичная property `MIGA_UPDATE_SOURCE` (в общем MSI пуста), tracked-компонент
-  `UpdateSourceSeed` (`HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed`, `Origin=[MIGA_UPDATE_SOURCE]`,
-  `Source=installer`; удаляется uninstall'ом), immediate CA `ValidateUpdateSource` **до InstallValidate** с
-  условием `MIGA_UPDATE_SOURCE`.
+  `UpdateSourceSeed` (`HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed`, `Kind=site`,
+  `Origin=[MIGA_UPDATE_SOURCE]`, `Source=installer`; удаляется uninstall'ом), компонент
+  `UpdateSourceChoiceCleanup` (`RemoveRegistryKey` для сохранённого выбора, только uninstall, не upgrade),
+  immediate CA `ValidateUpdateSource` **до InstallValidate** с условием `MIGA_UPDATE_SOURCE`.
 - `UpdateCA.cpp`: `ValidateUpdateSource` проверяет origin теми же правилами, что клиент, и при невалидном
   непустом значении останавливает установку с русским сообщением; `/utf-8` включён в vcxproj.
 - `tests/VerifyPackage.ps1`: проверяет отсутствие запёченного origin в общем MSI, seed-компонент/фичу, тип и
@@ -163,9 +167,12 @@
 | `f6dc155` | админки: Windows «Сайт загрузок…», Android admin SITE, фикс сборки MIGA Admin |
 | _(итоговый)_ | evidence + этот отчёт (`pult-artifacts/miga-1-update-source/`) |
 
-**SHA кандидата (HEAD ветки):** точный полный SHA указан в финальном отчёте оркестратору; на коммит
-кандидата поставлен тег `miga-1-developer-candidate` (`git rev-parse miga-1-developer-candidate`).
-Авторитетный список коммитов — `git log b7fbc9b..HEAD`; `evidence/commits.txt` — снимок на момент сбора evidence, а чистота дерева на кандидате проверяется `git status --porcelain` (пусто, см. `evidence/worktree-status.txt`).
+**Code-freeze SHA (все исправления кода/сборки/тестов):** `edf0e079bc8082e4d41d4a6dc16d6a6f5c7786ca`
+(записан в `evidence/candidate.txt`).
+**SHA кандидата (HEAD ветки):** на финальный коммит с evidence/report поставлен annotated-тег
+`miga-1-developer-candidate`; точный полный SHA получается `git rev-parse miga-1-developer-candidate`
+и указан в финальном отчёте оркестратору. Авторитетный список коммитов — `git log b7fbc9b..HEAD`;
+`evidence/worktree-status.txt` фиксирует чистое дерево (`git status --porcelain` пуст).
 
 ---
 
@@ -179,15 +186,19 @@
 | Проверка | Результат | Доказательство |
 |---|---|---|
 | tools .NET tests (v1+v2, 82 кейса) | PASS 82/82 | `evidence/tools-dotnet-tests.log` |
-| Python verifier (те же векторы) | PASS 19/19 | `evidence/tools-python-verifier-tests.log` |
-| VPS mirror + page + static HTTPS | PASS 16/16 | `evidence/vps-mirror-tests.log` |
-| Windows client full suite (incl. updater 71) | PASS | `evidence/windows-tests.log` |
+| Python verifier (те же векторы, +паритетные проверки) | PASS 22/22 | `evidence/tools-python-verifier-tests.log` |
+| VPS mirror + page + static HTTPS | PASS 21/21 | `evidence/vps-mirror-tests.log` |
+| Windows client full suite (updater 78) | PASS | `evidence/windows-tests.log` |
 | Named lists 1.3.35 после merge (ClientUi/списки, 29 наборов) | PASS | `evidence/windows-clientui-tests.log` |
-| Android unit tests | PASS 337/337 | `evidence/android-unit-tests.txt`, `evidence/android-unit-tests.log` |
+| Android unit tests | PASS 341/341 | `evidence/android-unit-tests.txt`, `evidence/android-unit-tests.log` |
 | `dotnet build "MIGA Agent"` / `MIGA Admin` / тестовый проект | PASS (0 ошибок) | `evidence/windows-agent-build.log`, `evidence/windows-admin-build.log`, `evidence/windows-tests-build.log` |
-| MSI: `UpdateCA`/`ServiceState` C++ + WiX-сборка | PASS (синтетический payload) | `evidence/msi-contract.json`, `evidence/msi-*-build.log` |
-| MSI-контракт: общий MSI без origin, seed-компонент, CA до InstallValidate | PASS | `evidence/msi-contract.json` |
+| MSI: `UpdateCA`/`ServiceState` C++ + WiX-сборка | PASS (синтетический payload) | `evidence/msi-contract-synthetic.json`, `evidence/msi-*-build.log` |
+| MSI-контракт: общий MSI без origin, seed `Kind=site`, удаление выбора при uninstall, CA до InstallValidate | PASS | `evidence/msi-contract-synthetic.json` |
 | Reference-персонализатор MSI (identity неизменна, property внедрена) | PASS | `evidence/msi-personalizer.log` |
+| Официальный `VerifyPackage.ps1` (contract + personalized) | PASS | `evidence/verifypackage-contract.json`, `evidence/verifypackage-personalized.json` |
+| CA `ValidateUpdateSource` правила = клиентские | PASS 28/28 | `evidence/updateca-rules.log` |
+| Publisher→mirror→HTTPS e2e (B5/B6) | PASS 15/15 | `evidence/publisher-mirror-e2e.json`, `evidence/publisher-mirror-e2e.log` |
+| Windows named-lists 1.3.35 (ClientUi) | PASS | `evidence/windows-clientui-tests.log` |
 | Локальный подписанный стенд (v1+v2+site-bundle+page, HTTPS fetch) | PASS | `evidence/local-stand.log` |
 | Проверяемый admin-bundle содержит mirror-файлы и SHA256SUMS | PASS (структура; QA ELF) | `evidence/admin-bundle.json` |
 | Секреты в репозитории/логах | PASS (не найдены; только тестовые ключи) | `evidence/` не содержит приватных ключей |
@@ -238,6 +249,50 @@
 (`evidence/windows-tests.log`), случай описан в `evidence/known-base-flake.md`; на приёмке Windows VM тест
 считать флейки и перепроверять при падении.
 
+
+---
+
+## 6. Доработка по ревью (попытка 2): блокирующие B1–B6
+
+Ревью: `code-review-report.md`, дефекты воспроизведены на `0c93c1f2`. Каждое исправление
+покрыто тестом, который падает до исправления.
+
+| ID | Дефект | Исправление | Тест/доказательство |
+|---|---|---|---|
+| **B1** | seed MSI писал только `Origin`/`Source`; клиент без `Kind` считал seed официальным и отбрасывал адрес — первая проверка после установки шла на официальный канал | `Package.wxs` пишет `Kind=site`; клиент читает **реальный реестр** (`RegistryUpdateSourceStore`, LocalMachine в prod, CurrentUser-ветка в тестах), legacy-seed без `Kind` трактуется как site при валидном origin | Тесты: seed `Kind=site` → resolver выбирает сайт; legacy seed без Kind → сайт; явный выбор важнее seed; `SeedSuperseded`. Контракт MSI: `verifypackage-contract.json` (`seed_kind=site`), `msi-contract-synthetic.json` |
+| **B2** | `VerifyPackage.ps1` обращался к несуществующей колонке `Registry.Data` → `OpenView,Sql`, скрипт падал до seed/CA-проверок; `build.ps1 -Verify` всегда throw | SQL переписан на реальные колонки (`Name`/`Value`/`Component_`; `RemoveRegistryKey` = строка `Registry` с `Name='-'`), добавлен `-ContractMode` для контрактной проверки синтетического пакета, проверка `Kind=site`, удаления выбора при uninstall, позиции CA до `InstallValidate` | `verifypackage-contract.log`/`.json` (PASS на синтетическом пакете), `verifypackage-personalized.log`/`.json` (PASS с `-ExpectedUpdateSource`); включено в `run-evidence.ps1` |
+| **B3** | `miga-site.service` не мог запуститься: `User=miga-site` против root-only admin-bundle (0700/0600); права TLS-ключа не выставлялись | `prepare_site_runtime`: отдельный world-readable `/usr/local/lib/miga-site` (0755/0644), TLS `0750/0644/0640` (key — group-read для сервиса), read-only дерево сайта, unit c `@SERVICE_SCRIPT@`/`@SERVICE_DIR@`/`@RUN_USER@`, без `Conflicts=nothing`, fail-closed проверка прав | `test_miga_mirror.py::test_publish_accepts_manage_service_and_prepares_runtime` (режимы файлов, unit, ExecStart), VPS mirror suite 21/21 |
+| **B4** | `publish --manage-service` → `AttributeError` (нет `--site-port` у `publish`) | `--site-port/--service-dir/--unit-dir/--run-user` — глобальные и дополнительно принимаются после `deploy`/`publish` (`argparse.SUPPRESS`); `_install_service` переиспользует проверенный runtime | Тот же тест: парсинг `publish ... --manage-service` даёт `site_port`, runtime готовится; `deploy ... --site-port 18443` после подкоманды тоже принимается |
+| **B5** | кнопки push-страницы вели на `/update/releases/<v>/site/<file>`, `miga-site.py` такие пути не отдавал (404) | `RELEASE_PATH` маршрутизирует необязательный `site/` (валидация, immutable); TRACE/CONNECT → 405 | `test_push_page_installer_links_are_served` (оба установщика 200, MIME/Cache-Control, traversal 404), e2e `publisher-mirror-e2e` (оба установщика 200 через HTTPS) |
+| **B6** | `publish-v2.ps1` ставил bundle `sequence=S+1`, mirror требовал равенства → `site_bundle_sequence_mismatch` | Один счётчик выпуска: `bundle.sequence == manifest.sequence`, mirror отвергает расхождение с указанием значений | `test_site_bundle_sequence_must_equal_manifest_sequence` (регрессия) + сквозной `test-publisher-mirror-e2e.ps1`: reference publisher → staging принимается mirror → страница/манифест/оба установщика отдаются по HTTPS; байты манифеста совпадают (PASS 15/15) |
+
+## 7. Доработка P2 (минимум §4 ревью)
+
+| Пункт | Исправление | Проверка |
+|---|---|---|
+| Android: общий APK не показывает «сайт владельца»; seed=official → «Источник по умолчанию», «Вернуть официальный» скрыт | Чистый `UpdateSourceResolver` (официальный seed не считается site-seed), `kindText` | `UpdateSourceStoreTest.sharedApkOfficialSeedIsNotAnOwnerSite`, `personalizedFreshInstallUsesTheSiteSeed`, `savedChoiceBeatsTheSeedAndExplainsIt` |
+| Android preflight шаг 4: sequence≥сохранённого, конфликт «тот же sequence, другой манифест», отзыв, регресс revocation | `UpdateSourcePreflightPolicy` + доступ к `StoredUpdateState` | `preflightStepFourRejectsStaleReusedAndRevokedData` |
+| Android: «Отменить проверку», автопроверка после сохранения, ImeAction.Done, тексты «Этот источник уже выбран.»/«Официальный… кнопкой», предупреждение для IP | `UpdateSourceScreen` (cancelable job, KeyboardActions, validate duplicate/official, ip warning) | compile + UI-приёмка (AVD — Q1) |
+| Состояние «Сохранён выбранный источник. Предложение установщика не применяется.» (Windows+Android) | `SeedSuperseded` в обоих резолверах, единый текст | Windows: реестр-тест `KindText == SourceKindSavedOverSeed`; Android: `savedChoiceBeatsTheSeedAndExplainsIt` |
+| Сброс индикатора available после установки (W-UI-11) | `UpdateLog.IsOfferNewer`; `EntryStatus`/`LastResultText` не показывают точку/оффер, если версия уже установлена | Windows updater-кейс «after install the available dot disappears» |
+| Windows single-flight ручной/авто проверки, отражение фоновой проверки, `NoteManualCheck` | `UpdateCheckGate` + событие `CheckFinished`; окно реагирует на фоновую проверку и не запускает вторую; завершённая проверка сбрасывает 24-часовой таймер | Windows updater-кейс `Busy` при занятом gate; сборка Agent |
+| Android-карточка: ошибки источника отдельно от ошибки установки | `UpdateTexts.error` для `UPD_NO_MANIFEST`/`UPD_SOURCE_UNREACHABLE`, действия «Повторить установку» не показываются для check-ошибок | compile; AVD — Q1 |
+| Админки: подтверждения §9.6 (default «Отмена»), Android-подтверждение disable/enable, чек-лист/прогресс/отмена publish, «Включить» только при рабочем HTTPS, понятные тексты ошибок | Windows: собственный диалог с точными кнопками и безопасным default, маппинг кодов mirror, чек-лист папки, прогресс и «Отменить»; Android: AlertDialog-подтверждения, gating по HTTPS, маппинг ошибок | сборки Agent/Admin, Android unit snapshot |
+| Текст UpToDate по §3.4 | «У вас последняя версия X.» | Windows updater-кейс |
+| CA `ValidateUpdateSource` к клиентским правилам (.local, host.localhost, `..`, ведущий дефис, регистр/точка, IPv6) | Переписан валидатор: нормализация регистра/точки, проверка меток, публичный IPv6 (`InetPton`), IPv4/private/loopback/link-local/multicast; тестовый экспорт `ValidateUpdateSourceValue` | `test-updateca-rules.ps1`: 5 accept + 23 reject PASS |
+| Python-верификатор: 172.16/12, форматы sha256/key_id, `revoked` только bool, generated_at, монотонность revocation, порядок parse→signature как в .NET | Переписан pipeline (envelope→preview→signatures→canonical→closed schema), проверки форматов, bool-тип, sequence conflict/rollback, revocation-регресс, origin-правила (case/точка, 172.16/12, публичный IPv6) | Python verifier 22/22 PASS |
+| MSI uninstall: удаление выбора `SOFTWARE\MIGA\Client\UpdateSource` | Компонент `UpdateSourceChoiceCleanup` (`RemoveRegistryKey`, `removeOnUninstall`, условие `NOT WIX_UPGRADE_DETECTED`, маркерный KeyPath) | `VerifyPackage` проверяет строку удаления; контракт PASS |
+| Evidence: `candidate.txt` с полным SHA, сырой `git status`, VerifyPackage, отделение синтетического MSI, команды/хэши | `run-evidence.ps1` пишет `candidate.txt`, сырой статус, VerifyPackage, синтетический пакет помечен `SYNTHETIC CONTRACT PACKAGE`, e2e/CA шаги | `results.json`, `candidate.txt`, `worktree-status.txt`, `commits.txt` |
+
+**Не входило в минимум P2 и осталось как есть:** предсуществующие QA-пароли в логах прошлых
+циклов (не MIGA-1; вычистка — отдельная гигиеническая задача), а также runtime-проверки на
+VM/AVD/VPS (Q1–Q3, BLOCKED).
+
+**Обновлённая матрица прогонов (попытка 2):** tools .NET **82/82**, Python verifier **22/22**,
+VPS mirror **21/21**, Windows full suite PASS (updater **78**), Android unit PASS, VerifyPackage
+contract + personalized PASS, CA rules **28/28**, publisher→mirror e2e **15/15**, admin bundle
+structure PASS, MSI C++/WiX builds PASS. Подробности и логи — `evidence/results.json`.
+
 ---
 
 ## 5. Handoff для ревью/приёмки
@@ -271,6 +326,13 @@ pwsh -File tools/update-publish/stand-v2.ps1 -OutRoot D:\miga-wt\_scratch\MIGA-1
    источника, перезапуске, ошибках 404/недоступности/подписи, дневном интервале.
 3. AVD: установить персонализированный APK (тот же signer/versionCode), проверить seed, смену источника,
    перезапуск процесса, ошибки, отсутствие fallback.
+
+**Перепроверка после исправлений B1–B6 (для ревью/приёмки):** 1) установить персонализированный
+MSI на Windows VM и убедиться, что `HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed` содержит
+`Kind=site`/`Origin` и первая проверка идёт на сайт; 2) `build.ps1 -Verify` на реальном MSI
+проходит и проверяет seed/CA/позицию CA; 3) на тестовом VPS `deploy/publish --manage-service`
+поднимает `miga-site.service` (`systemctl is-active`), страница push-режима отдаёт 200 на обе
+кнопки, staging из `publish-v2.ps1` принимается `miga-mirror.py`.
 
 **Границы цикла соблюдены:** основной checkout `D:\miga-dev` не менялся, master не тронут, боевой
 сайт/VPS/DNS/сертификаты и физический телефон не затрагивались, приватные ключи не использовались.

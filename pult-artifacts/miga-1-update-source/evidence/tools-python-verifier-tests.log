@@ -4,8 +4,11 @@ test_bad_signature (__main__.ManifestVerifierTests.test_bad_signature) ... ok
 test_channel_mismatch (__main__.ManifestVerifierTests.test_channel_mismatch) ... ok
 test_downgrade (__main__.ManifestVerifierTests.test_downgrade) ... ok
 test_expired (__main__.ManifestVerifierTests.test_expired) ... ok
+test_origin_rules_match_the_clients (__main__.ManifestVerifierTests.test_origin_rules_match_the_clients) ... ok
 test_origin_validation (__main__.ManifestVerifierTests.test_origin_validation) ... ok
 test_path_attacks (__main__.ManifestVerifierTests.test_path_attacks) ... ok
+test_payload_format_parity (__main__.ManifestVerifierTests.test_payload_format_parity) ... ok
+test_revocation_counter_regression_is_rejected (__main__.ManifestVerifierTests.test_revocation_counter_regression_is_rejected) ... ok
 test_revoked_key (__main__.ManifestVerifierTests.test_revoked_key) ... ok
 test_revoked_manifest (__main__.ManifestVerifierTests.test_revoked_manifest) ... ok
 test_schema1_payload_rejected_by_v2_only_client (__main__.ManifestVerifierTests.test_schema1_payload_rejected_by_v2_only_client) ... ok
@@ -19,7 +22,7 @@ test_windows_msi (__main__.ManifestVerifierTests.test_windows_msi) ... ok
 test_windows_msp (__main__.ManifestVerifierTests.test_windows_msp) ... ok
 
 ----------------------------------------------------------------------
-Ran 19 tests in 1.807s
+Ran 22 tests in 2.933s
 
 OK
 

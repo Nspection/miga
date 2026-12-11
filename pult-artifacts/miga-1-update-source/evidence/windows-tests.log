@@ -1,3 +1,4 @@
+attempt=1 exit=0
 D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
 D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
 D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
@@ -10,5 +11,5 @@ Admin migration: independent list, one-time import, no password/profile/rules, c
 QR image: full synthetic invitation encode/decode roundtrip passed
 Invitation handoff: bounded input rejection and real same-user/session named pipe between isolated process aliases passed
 MSI identity: SKIPPED (no built MIGA MSI in Build)
-Updater core: 71 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
+Updater core: 78 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
 
