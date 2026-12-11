@@ -39,6 +39,10 @@ internal object UpdateCodes {
     const val CANCELLED = "UPD_CANCELLED"
     const val NOT_ALLOWED = "UPD_NOT_ALLOWED"
     const val LOCAL_SOURCE = "UPD_LOCAL_SOURCE"
+    /** MIGA-1: DNS/TCP/TLS/timeout to the configured source site (404/410 is NO_MANIFEST). */
+    const val SOURCE_UNREACHABLE = "UPD_SOURCE_UNREACHABLE"
+    /** MIGA-1: HTTP 404/410 or an empty body at the fixed v2 manifest path. */
+    const val NO_MANIFEST = "UPD_NO_MANIFEST"
 }
 
 internal class UpdateException(val code: String, message: String) : Exception(message)

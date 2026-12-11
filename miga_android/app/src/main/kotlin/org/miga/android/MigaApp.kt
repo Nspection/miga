@@ -41,6 +41,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.miga.android.update.UpdateSection
+import org.miga.android.update.UpdateSourcePanel
+import org.miga.android.update.UpdateSourceScreen
+import org.miga.android.update.UpdateSourceTexts
+import org.miga.android.update.UpdatesSettingsRow
 import org.miga.android.update.TunnelControl
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +58,7 @@ internal fun editsLocked(phase: Phase) = phase in activePhases || phase in
     setOf(Phase.PREPARING, Phase.STARTING, Phase.STOPPING)
 internal fun tunnelOn(phase: Phase) = phase in activePhases
 
-private enum class Page { TUNNEL, SERVERS, VPS, TRANSFER, ROUTES, SETTINGS, DIAGNOSTICS, ABOUT }
+private enum class Page { TUNNEL, SERVERS, VPS, TRANSFER, ROUTES, SETTINGS, DIAGNOSTICS, ABOUT, UPDATES, UPDATE_SOURCE }
 internal enum class RouteTab { APPS, DOMAINS, IP }
 internal enum class Editor { NONE, ADD, ADMIN_ADD, ADMIN_JOIN, ADMIN_VPS, SERVER, IP, DOMAIN }
 
@@ -100,6 +104,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     var openedProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var pageName by rememberSaveable { mutableStateOf(Page.TUNNEL.name) }
     var settingsReturnPage by rememberSaveable { mutableStateOf(Page.SERVERS.name) }
+    var updatesReturnPage by rememberSaveable { mutableStateOf(Page.SETTINGS.name) }
     var editorName by rememberSaveable { mutableStateOf(Editor.NONE.name) }
     var sshVpsId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAdminId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -165,6 +170,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         if (page == Page.ROUTES && !directAvailable) routeTabName = RouteTab.APPS.name
     }
     LaunchedEffect(page) { onRoutesVisible(page == Page.ROUTES) }
+    BackHandler(enabled = editor == Editor.NONE && page == Page.UPDATE_SOURCE) {
+        pageName = Page.UPDATES.name
+    }
+    BackHandler(enabled = editor == Editor.NONE && page == Page.UPDATES) {
+        pageName = updatesReturnPage
+    }
     BackHandler(enabled = editor == Editor.NONE && page in setOf(Page.SETTINGS, Page.DIAGNOSTICS, Page.ABOUT)) {
         pageName = if (page == Page.SETTINGS) settingsReturnPage else Page.SETTINGS.name
     }
@@ -476,6 +487,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
                     VariantPanel { VariantRow(stringResource(R.string.diagnostics), onClick = { pageName = Page.DIAGNOSTICS.name }) }
                     VariantPanel {
+                        UpdatesSettingsRow(model.update) {
+                            updatesReturnPage = Page.SETTINGS.name
+                            pageName = Page.UPDATES.name
+                        }
+                    }
+                    VariantPanel {
                         VariantRow(stringResource(R.string.theme), themeLabel(theme), onClick = { themeChoice = theme })
                     }
                     VariantPanel { VariantRow("О приложении", onClick = { pageName = Page.ABOUT.name }) }
@@ -534,11 +551,40 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                 .onFailure { scope.launch { snack.showSnackbar(githubOpenFailed) } }
                         })
                     }
+                    VariantPanel {
+                        VariantRow("Обновления", "Источник и проверка обновлений", onClick = {
+                            updatesReturnPage = Page.ABOUT.name
+                            pageName = Page.UPDATES.name
+                        })
+                    }
+                }
+                Page.UPDATES -> PageColumn(base) {
+                    Header(pageTitle(page), onBack = { pageName = updatesReturnPage })
+                    VariantPanel {
+                        UpdateSourcePanel(
+                            coordinator = model.update,
+                            onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
+                            onOpenChange = { pageName = Page.UPDATE_SOURCE.name },
+                        )
+                    }
                     UpdateSection(
                         coordinator = model.update,
                         tunnelActive = tunnelOn(status.phase),
                         onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
                     )
+                }
+                Page.UPDATE_SOURCE -> PageColumn(base) {
+                    Header(pageTitle(page), onBack = { pageName = Page.UPDATES.name })
+                    VariantPanel {
+                        UpdateSourceScreen(
+                            coordinator = model.update,
+                            onBack = { pageName = Page.UPDATES.name },
+                            onSaved = {
+                                pageName = Page.UPDATES.name
+                                scope.launch { snack.showSnackbar(UpdateSourceTexts.SAVED) }
+                            },
+                        )
+                    }
                 }
                 Page.DIAGNOSTICS -> PageColumn(base) {
                     Header(pageTitle(page), onBack = { pageName = Page.SETTINGS.name })
@@ -571,6 +617,8 @@ private fun pageIcon(page: Page) = when (page) {
     Page.SETTINGS -> stringResource(R.string.settings)
     Page.DIAGNOSTICS -> stringResource(R.string.diagnostics)
     Page.ABOUT -> "О приложении"
+    Page.UPDATES -> "Обновления"
+    Page.UPDATE_SOURCE -> "Изменить источник"
 }
 
 @Composable private fun themeLabel(theme: ThemeChoice) = stringResource(when (theme) {

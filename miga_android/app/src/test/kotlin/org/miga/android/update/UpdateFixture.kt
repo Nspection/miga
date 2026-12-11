@@ -56,7 +56,7 @@ internal object UpdateFixture {
 internal class ManifestFixture(
     val versionCode: Long = 25,
     val versionName: String = "1.3.19-qa",
-    val url: String = "https://45.90.16.221/update/qa/MIGA-1.3.19-qa.apk",
+    val path: String = "/update/releases/1.3.19/MIGA-1.3.19-qa.apk",
     val size: Long = 23_525_421,
     val sha256: String = UpdateFixture.HASH,
     val minSdk: Int = 29,
@@ -66,7 +66,7 @@ internal class ManifestFixture(
     val sequence: Long = 2,
     val channel: String = "qa",
     val product: String = "miga",
-    val purpose: String = "miga-update-manifest-v1",
+    val purpose: String = "miga-update-manifest-v2",
     val revoked: Boolean = false,
     val revokedReleases: List<String> = emptyList(),
     val revokedKeys: List<String> = emptyList(),
@@ -84,7 +84,7 @@ internal class ManifestFixture(
         "sha256" to JString(sha256),
         "signer_sha256" to JString(signerSha256),
         "size" to JNumber(size),
-        "url" to JString(url),
+        "path" to JString(path),
         "version_code" to JNumber(versionCode),
         "version_name" to JString(versionName),
     ))
@@ -102,7 +102,7 @@ internal class ManifestFixture(
             "revoked" to JBool(revoked),
             "revoked_keys" to JArray(revokedKeys.map { JString(it) }),
             "revoked_releases" to JArray(revokedReleases.map { JString(it) }),
-            "schema" to JNumber(1),
+            "schema" to JNumber(2),
             "sequence" to JNumber(sequence),
         )
         if (includeAndroid) values["android"] = androidObject()

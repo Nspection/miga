@@ -30,6 +30,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     val status = VpnState.status
     /** Signed-manifest updater shown in the About card. */
     internal val update = UpdateCoordinator(application, viewModelScope)
+
+    init {
+        // MIGA-1 (D8): due at process start and every 24 h while the process is alive.
+        update.startAutomaticChecks()
+    }
     internal val startCoordinator = StartCoordinator()
     internal var queuedRequestId: Long? = null
     internal var preparedSettings: SessionSettings? = null

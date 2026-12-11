@@ -143,7 +143,7 @@ internal fun UpdateSection(
                 Text(pausedWarning, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             VariantRow(
-                label = "Проверить обновления",
+                label = "Проверить сейчас",
                 detail = when (state.stage) {
                     UpdateStage.CHECKING -> "Проверяем обновления…"
                     else -> if (state.installedVersionName.isEmpty()) null

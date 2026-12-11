@@ -17,6 +17,7 @@ import java.security.MessageDigest
  * validated by the platform default trust manager.
  */
 internal object UpdateNetwork {
+    /** Clean HTTPS URL rules; the artifact must additionally stay on the manifest origin (D1). */
     fun requireAllowedUrl(url: String) {
         val uri = try {
             URI(url)
@@ -24,24 +25,44 @@ internal object UpdateNetwork {
             updateFailure(UpdateCodes.URL, "URL is not a URI")
         }
         if (!uri.scheme.equals("https", ignoreCase = true)) updateFailure(UpdateCodes.TLS, "only HTTPS is allowed")
-        val host = uri.host?.lowercase() ?: updateFailure(UpdateCodes.URL, "URL has no host")
-        if (host !in UpdateDefaults.ALLOWED_HOSTS) updateFailure(UpdateCodes.URL, "host is not allowed")
-        val localPort = org.miga.android.BuildConfig.UPDATE_LOCAL_SOURCE && uri.port == 18443 && host in setOf("localhost", "10.0.2.2")
+        uri.host?.lowercase() ?: updateFailure(UpdateCodes.URL, "URL has no host")
+        val localPort = BuildConfigBinding.localSourceEnabled() && uri.port == 18443
         if (uri.port != -1 && uri.port != 443 && !localPort) updateFailure(UpdateCodes.URL, "port 443 is required")
         if (!uri.userInfo.isNullOrEmpty() || !uri.fragment.isNullOrEmpty()) {
             updateFailure(UpdateCodes.URL, "URL must not carry user info or a fragment")
         }
     }
 
-    fun fetchManifest(url: String): ByteArray {
+    /** Same-origin check: an artifact can only be downloaded from the origin of its manifest. */
+    fun requireSameOrigin(url: String, origin: String) {
+        requireAllowedUrl(url)
+        if (!UpdateOrigin.sameOrigin(url, origin)) updateFailure(UpdateCodes.URL, "artifact origin differs from the manifest origin")
+    }
+
+    /**
+     * Fetches the schema-2 manifest of the effective source from its fixed path.
+     * HTTP 404/410 means "no update data at this address" (UPD_NO_MANIFEST), a connection,
+     * DNS or timeout failure is UPD_SOURCE_UNREACHABLE, and only a real TLS failure is UPD_TLS.
+     */
+    fun fetchManifest(origin: String): ByteArray {
+        val url = UpdateOrigin.trim(origin) + UpdateDefaults.MANIFEST_PATH
         val connection = open(url)
         try {
+            val code = try {
+                connection.responseCode
+            } catch (exception: IOException) {
+                updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "connection failed")
+            }
+            if (code == HttpURLConnection.HTTP_NOT_FOUND || code == HttpURLConnection.HTTP_GONE) {
+                updateFailure(UpdateCodes.NO_MANIFEST, "the site has no update manifest")
+            }
+            if (code != HttpURLConnection.HTTP_OK) updateFailure(UpdateCodes.SOURCE_UNREACHABLE, "HTTP $code")
             val length = connection.contentLengthLong
             if (length > UpdateDefaults.MAX_RESPONSE_BYTES) {
                 updateFailure(UpdateCodes.ENVELOPE, "manifest response is too large")
             }
             val bytes = connection.inputStream.use { stream -> stream.readLimited(UpdateDefaults.MAX_RESPONSE_BYTES) }
-            if (bytes.isEmpty()) updateFailure(UpdateCodes.ENVELOPE, "manifest response is empty")
+            if (bytes.isEmpty()) updateFailure(UpdateCodes.NO_MANIFEST, "manifest response is empty")
             return bytes
         } finally {
             connection.disconnect()
@@ -98,7 +119,7 @@ internal object UpdateNetwork {
         } catch (exception: UpdateException) {
             throw exception
         } catch (exception: Exception) {
-            updateFailure(UpdateCodes.FETCH, exception.message ?: "artifact download failed")
+            updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "artifact download failed")
         } finally {
             temporary.delete()
         }
@@ -128,26 +149,29 @@ internal object UpdateNetwork {
         val connection = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (exception: IOException) {
-            updateFailure(UpdateCodes.FETCH, exception.message ?: "connection failed")
+            updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "connection failed")
         }
         connection.instanceFollowRedirects = false
         connection.connectTimeout = timeout
         connection.readTimeout = timeout
         connection.useCaches = false
         connection.setRequestProperty("Accept", "application/json")
-        val code = try {
-            connection.responseCode
+        // TLS and connection failures surface here; the response code is classified by the
+        // caller (404/410 is "no manifest", other codes are an unreachable/unusable source).
+        try {
+            val code = connection.responseCode
+            if (code in 300..399) {
+                connection.disconnect()
+                updateFailure(UpdateCodes.URL, "redirects are not followed")
+            }
+        } catch (exception: UpdateException) {
+            throw exception
         } catch (exception: IOException) {
             connection.disconnect()
-            updateFailure(UpdateCodes.FETCH, exception.message ?: "connection failed")
-        }
-        if (code in 300..399) {
-            connection.disconnect()
-            updateFailure(UpdateCodes.TLS, "redirects are not followed")
-        }
-        if (code != 200) {
-            connection.disconnect()
-            updateFailure(UpdateCodes.FETCH, "server answered $code")
+            if (exception is javax.net.ssl.SSLException) {
+                updateFailure(UpdateCodes.TLS, exception.message ?: "TLS failure")
+            }
+            updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "connection failed")
         }
         return connection
     }

@@ -53,6 +53,13 @@ internal class UpdateVerifier(
     private val keys: Map<String, ECPublicKey> = UpdateTrust.keys,
     private val channel: String = UpdateDefaults.CHANNEL,
     private val packageName: String = UpdateDefaults.PACKAGE_NAME,
+    /**
+     * D1: the origin the manifest was fetched from. Artifacts resolve as origin + signed
+     * `path`, so the same signed manifest works on the official host and on any owner VPS
+     * while the artifact can never move to a different host.
+     */
+    private val origin: String = UpdateDefaults.SOURCE_ORIGIN,
+    private val allowLocalSource: Boolean = BuildConfigBinding.localSourceEnabled(),
 ) {
     fun verifyAuthentic(envelopeBytes: ByteArray, nowSeconds: Long): AuthenticManifest {
         val envelope = UpdateManifestParser.parseEnvelope(envelopeBytes)
@@ -314,7 +321,12 @@ internal class UpdateVerifier(
             updateFailure(UpdateCodes.APK_SIGNER, "update signer differs from the installed signer")
         }
         if (release.versionName.isBlank()) updateFailure(UpdateCodes.SCHEMA, "version_name is empty")
-        return release
+        // D1: the artifact URL is the manifest origin plus the signed origin-relative path;
+        // the source site is transport only and cannot redirect the artifact elsewhere.
+        if (!allowLocalSource && !release.url.startsWith("/update/releases/")) {
+            updateFailure(UpdateCodes.URL, "artifact path is not origin-relative")
+        }
+        return release.copy(url = UpdateOrigin.trim(origin) + release.url)
     }
 
     companion object {

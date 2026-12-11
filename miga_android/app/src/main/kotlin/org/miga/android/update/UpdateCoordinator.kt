@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -15,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.miga.android.BuildConfig
 import java.io.File
+import java.time.Instant
 
 internal enum class UpdateStage {
     IDLE,
@@ -82,12 +85,12 @@ internal interface TunnelControl {
 internal class UpdateCoordinator(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val verifier: UpdateVerifier = UpdateVerifier(),
+    private var verifier: UpdateVerifier = UpdateVerifier(),
     private val installer: UpdateInstaller = UpdateInstaller(context),
     private val inspector: ApkInspector = ApkInspector(context),
     private val stateStore: UpdateStateStore = UpdateStateStore(context),
     private val marker: UpdateMarker = UpdateMarker(context),
-    private val manifestUrl: String = UpdateDefaults.MANIFEST_URL,
+    private val sourceStore: UpdateSourceStore = UpdateSourceStore(context),
 ) {
     private val mutable = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = mutable.asStateFlow()
@@ -106,6 +109,36 @@ internal class UpdateCoordinator(
     private var activeSessionId: Int? = null
     private val installFlight = SingleFlight()
     private val pending = UpdatePending(context)
+    private var autoJob: Job? = null
+
+    /** D8: due at process start and then every 24 h while the app process is alive. */
+    fun startAutomaticChecks() {
+        if (autoJob?.isActive == true) return
+        autoJob = scope.launch {
+            while (isActive) {
+                val last = withContext(Dispatchers.IO) { runCatching { sourceStore.lastCheck() }.getOrNull() }
+                if (UpdateCheckSchedule.isDue(last, Instant.now())) check()
+                delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
+            }
+        }
+    }
+
+    suspend fun resolveSource(): UpdateSource = withContext(Dispatchers.IO) { sourceStore.resolve() }
+
+    suspend fun lastCheckRecord(): UpdateLastCheckRecord? =
+        withContext(Dispatchers.IO) { runCatching { sourceStore.lastCheck() }.getOrNull() }
+
+    /** Explicit user choice; only a fully successful preflight may call this. */
+    suspend fun saveSiteSource(origin: String) = withContext(Dispatchers.IO) { sourceStore.saveSite(origin) }
+
+    /** «Вернуть официальный» writes an explicit official choice: the installer seed stops applying. */
+    suspend fun saveOfficialSource() = withContext(Dispatchers.IO) { sourceStore.saveOfficial() }
+
+    private fun recordCheck(outcome: String, code: String?, version: String?) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { sourceStore.recordLastCheck(Instant.now(), outcome, code, version) }
+        }
+    }
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -178,7 +211,7 @@ internal class UpdateCoordinator(
         scope.launch(Dispatchers.IO) { refreshInstalled() }
     }
 
-    /** Checks the channel manifest. A locally selected manifest wins for the stand flow. */
+    /** Checks the channel manifest of the effective source. A local stand manifest wins. */
     fun check() {
         if (job?.isActive == true) return
         job = scope.launch {
@@ -186,7 +219,10 @@ internal class UpdateCoordinator(
             try {
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
-                val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(manifestUrl) }
+                // D4: the source is resolved on every check; a changed choice never needs a restart.
+                val source = withContext(Dispatchers.IO) { sourceStore.resolve() }
+                verifier = UpdateVerifier(origin = source.origin)
+                val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
                 val authentic = verifier.verifyAuthentic(bytes, now)
                 // B1.2: a check is never blocked by a pending permission continuation. A
                 // different manifest annuls the cached install; only the same manifest may
@@ -231,6 +267,7 @@ internal class UpdateCoordinator(
                         } else it.revokedWarning,
                     )
                 }
+                recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName)
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
@@ -518,8 +555,10 @@ internal class UpdateCoordinator(
                 Log.w(TAG, "retry conflict: ${exception.message}")
                 fail(exception.code, exception.message)
             }
-            UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM ->
+            UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
                 publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
+                recordCheck(UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, null, mutable.value.installedVersionName)
+            }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
                 val revoked = revokedWarning()
                 val paused = pausedWarning()
@@ -716,7 +755,16 @@ internal class UpdateCoordinator(
 
     private fun fail(code: String, details: String?) {
         if (code == UpdateCodes.CANCELLED) restoreTunnel()
+        val wasChecking = mutable.value.stage == UpdateStage.CHECKING
         publish { it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details) }
+        if (wasChecking) {
+            // Display-only: the source is never changed by a failed check (D9/F-01).
+            recordCheck(
+                if (code == UpdateCodes.CANCELLED) UpdateLastCheckRecord.OUTCOME_CANCELLED
+                else UpdateLastCheckRecord.OUTCOME_FAILED,
+                code, null,
+            )
+        }
     }
 
     private suspend fun refreshInstalled() {

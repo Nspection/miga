@@ -1,0 +1,380 @@
+package org.miga.android.update
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.miga.android.VariantRow
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class PreflightStatus { WAITING, RUNNING, DONE, FAILED, SKIPPED }
+
+private data class PreflightStep(val title: String, val status: PreflightStatus)
+
+/**
+ * «Источник обновлений» block of the Android «Настройки → Обновления» page (DESIGNER §6).
+ * The block never changes the source by itself: «Изменить источник…» opens the preflight
+ * screen, «Вернуть официальный» asks for confirmation and writes an explicit official choice.
+ */
+@Composable
+internal fun UpdateSourcePanel(
+    coordinator: UpdateCoordinator,
+    onMessage: (String) -> Unit,
+    onOpenChange: () -> Unit,
+) {
+    var source by remember { mutableStateOf<UpdateSource?>(null) }
+    var lastCheck by remember { mutableStateOf<UpdateLastCheckRecord?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun reload() {
+        source = coordinator.resolveSource()
+        lastCheck = coordinator.lastCheckRecord()
+    }
+    LaunchedEffect(Unit) { reload() }
+    // Re-read the source and the last result after every completed check.
+    val state by coordinator.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.stage) { reload() }
+
+    val current = source
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Источник обновлений", style = MaterialTheme.typography.titleMedium)
+        if (current == null) {
+            Text(UpdateSourceTexts.NOT_RUN, style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text(
+                if (current.isOfficial) "Официальный сайт MIGA" else "Сайт владельца: ${current.host}",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(current.manifestUrl, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Канал ${current.channel.uppercase()} (из сборки приложения)",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                when (current.priority) {
+                    UpdateSourcePriority.SEED -> UpdateSourceTexts.KIND_SEED
+                    UpdateSourcePriority.SELECTED ->
+                        if (current.isOfficial) UpdateSourceTexts.KIND_SELECTED_OFFICIAL else UpdateSourceTexts.KIND_SELECTED
+                    UpdateSourcePriority.DEFAULT -> UpdateSourceTexts.KIND_DEFAULT
+                },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(lastCheckText(lastCheck), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(lastResultText(lastCheck), style = MaterialTheme.typography.bodyMedium,
+            color = if (lastCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurface)
+        if (lastCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED) {
+            Text(UpdateSourceTexts.NOT_CHANGED, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(UpdateSourceTexts.DAILY_HINT, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+        VariantRow("Изменить источник…", "Проверить адрес и сохранить", onClick = onOpenChange)
+        if (current != null && !current.isOfficial) {
+            VariantRow("Вернуть официальный", "Обновления с официального сайта MIGA",
+                onClick = { confirmReset = true })
+        }
+    }
+
+    if (confirmReset) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Вернуть официальный источник?") },
+            text = { Text("Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    scope.launch {
+                        coordinator.saveOfficialSource()
+                        onMessage("Официальный источник обновлений восстановлен.")
+                        source = coordinator.resolveSource()
+                        coordinator.check()
+                    }
+                }) { Text("Вернуть") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Отмена") } },
+        )
+    }
+}
+
+private fun lastCheckText(record: UpdateLastCheckRecord?): String {
+    if (record == null) return "Проверка ещё не выполнялась"
+    val local = record.checkedAt.atZone(java.time.ZoneId.systemDefault())
+    return "Проверено сегодня в %02d:%02d".format(local.hour, local.minute)
+}
+
+private fun lastResultText(record: UpdateLastCheckRecord?): String = when (record?.outcome) {
+    UpdateLastCheckRecord.OUTCOME_UP_TO_DATE -> "У вас последняя версия ${record.version ?: "MIGA"}."
+    UpdateLastCheckRecord.OUTCOME_AVAILABLE -> "Доступна версия ${record.version ?: ""}."
+    UpdateLastCheckRecord.OUTCOME_CANCELLED -> UpdateSourceTexts.CANCELLED
+    UpdateLastCheckRecord.OUTCOME_FAILED -> when (record.code) {
+        UpdateCodes.SOURCE_UNREACHABLE -> UpdateSourceTexts.UNREACHABLE
+        UpdateCodes.NO_MANIFEST -> UpdateSourceTexts.NO_MANIFEST
+        UpdateCodes.TLS -> UpdateSourceTexts.TLS
+        UpdateCodes.SEQUENCE, UpdateCodes.SEQUENCE_CONFLICT -> UpdateSourceTexts.STALE
+        UpdateCodes.CHANNEL -> UpdateSourceTexts.CHANNEL
+        UpdateCodes.NOT_YET, UpdateCodes.EXPIRED -> UpdateSourceTexts.WINDOW
+        UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED -> UpdateSourceTexts.REVOKED
+        else -> if (record.code?.startsWith("UPD_SIG") == true || record.code == UpdateCodes.SCHEMA ||
+            record.code == UpdateCodes.ENVELOPE || record.code == UpdateCodes.CANONICAL) UpdateSourceTexts.SIGNATURE
+        else UpdateSourceTexts.FAILED
+    }
+    else -> ""
+}
+
+/**
+ * «Изменить источник» screen (DESIGNER §7.1): local validation, five preflight steps and
+ * «Сохранить» enabled only after a fully successful check. Nothing is saved on failure or
+ * cancellation; the previous source stays in force.
+ */
+@Composable
+internal fun UpdateSourceScreen(
+    coordinator: UpdateCoordinator,
+    onBack: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    var address by remember { mutableStateOf("") }
+    var inputError by remember { mutableStateOf<String?>(null) }
+    var steps by remember { mutableStateOf(initialSteps()) }
+    var resultText by remember { mutableStateOf(UpdateSourceTexts.NOT_RUN) }
+    var running by remember { mutableStateOf(false) }
+    var canSave by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val state by coordinator.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.stage) {
+        if (state.stage == UpdateStage.CHECKING) resultText = "Проверяем обновления…"
+        else if (canSave) resultText = UpdateSourceTexts.CHECKED
+    }
+
+    fun validate(): String? {
+        val error = UpdateOrigin.validationError(address)
+        inputError = error
+        canSave = false
+        steps = initialSteps()
+        return error
+    }
+
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(UpdateSourceTexts.INTRO, style = MaterialTheme.typography.bodyMedium)
+        OutlinedTextField(
+            value = address,
+            onValueChange = { value ->
+                address = value
+                inputError = null
+                canSave = false
+                steps = initialSteps()
+            },
+            label = { Text("Адрес сайта") },
+            supportingText = { Text(inputError ?: UpdateSourceTexts.HINT) },
+            isError = inputError != null,
+            singleLine = true,
+            enabled = !running,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Адрес сайта обновлений" },
+        )
+        if (running) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.heightIn(min = 20.dp, max = 20.dp))
+                Text("Проверяем источник…", style = MaterialTheme.typography.bodySmall)
+            }
+        } else {
+            Button(onClick = {
+                if (validate() != null) return@Button
+                running = true
+                scope.launch {
+                    try {
+                        val outcome = preflight(coordinator, address.trim())
+                        steps = outcome.steps
+                        resultText = outcome.error ?: UpdateSourceTexts.CHECKED
+                        canSave = outcome.error == null
+                    } finally {
+                        running = false
+                    }
+                }
+            }) { Text("Проверить") }
+        }
+        Text("Проверка источника", style = MaterialTheme.typography.titleSmall)
+        steps.forEach { step ->
+            val marker = when (step.status) {
+                PreflightStatus.DONE -> "✓"
+                PreflightStatus.RUNNING -> "⟳"
+                PreflightStatus.FAILED -> "!"
+                PreflightStatus.SKIPPED -> "—"
+                PreflightStatus.WAITING -> "·"
+            }
+            val status = when (step.status) {
+                PreflightStatus.RUNNING -> "проверяем…"
+                PreflightStatus.DONE -> "готово"
+                PreflightStatus.FAILED -> "ошибка"
+                PreflightStatus.SKIPPED -> "пропущено"
+                PreflightStatus.WAITING -> "ожидание"
+            }
+            Text("$marker ${step.title}: $status",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (step.status == PreflightStatus.FAILED) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics {
+                    contentDescription = "${step.title}: $status"
+                    liveRegion = LiveRegionMode.Polite
+                })
+        }
+        Text(resultText, style = MaterialTheme.typography.bodyMedium,
+            color = if (canSave) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = canSave, onClick = {
+                scope.launch {
+                    coordinator.saveSiteSource(address.trim())
+                    onSaved()
+                }
+            }) { Text("Сохранить") }
+            TextButton(onClick = onBack) { Text("Отмена") }
+        }
+        Text(UpdateSourceTexts.HINT, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun initialSteps(): List<PreflightStep> = listOf(
+    PreflightStep("Защищённое соединение (HTTPS)", PreflightStatus.WAITING),
+    PreflightStep("Манифест обновлений", PreflightStatus.WAITING),
+    PreflightStep("Подпись обновления", PreflightStatus.WAITING),
+    PreflightStep("Канал и время публикации", PreflightStatus.WAITING),
+    PreflightStep("Файл обновления", PreflightStatus.WAITING),
+)
+
+private class PreflightOutcome(val steps: List<PreflightStep>, val error: String?)
+
+/** Five mandatory preflight steps; nothing is downloaded and nothing is saved here. */
+private suspend fun preflight(coordinator: UpdateCoordinator, originInput: String): PreflightOutcome {
+    val steps = initialSteps().toMutableList()
+    fun set(index: Int, status: PreflightStatus) {
+        for (position in index until steps.size) {
+            if (position > index) steps[position] = steps[position].copy(status = PreflightStatus.SKIPPED)
+        }
+        steps[index] = steps[index].copy(status = status)
+    }
+    val origin = UpdateOrigin.normalizeOrNull(originInput)
+        ?: return PreflightOutcome(steps, UpdateSourceTexts.ORIGIN_LOCAL)
+
+    // Step 1-2: TLS connection and the fixed v2 manifest path.
+    set(0, PreflightStatus.RUNNING)
+    val bytes = try {
+        withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(origin) }
+    } catch (failure: UpdateException) {
+        set(0, PreflightStatus.FAILED)
+        return PreflightOutcome(steps, when (failure.code) {
+            UpdateCodes.TLS -> UpdateSourceTexts.TLS
+            UpdateCodes.NO_MANIFEST -> UpdateSourceTexts.NO_MANIFEST
+            else -> UpdateSourceTexts.UNREACHABLE
+        })
+    }
+    set(0, PreflightStatus.DONE)
+    set(1, PreflightStatus.DONE)
+
+    // Step 3: envelope, signature, canonical form and the closed schema.
+    set(2, PreflightStatus.RUNNING)
+    val verifier = UpdateVerifier(origin = origin)
+    val authentic = try {
+        verifier.verifyAuthentic(bytes, Instant.now().epochSecond)
+    } catch (failure: UpdateException) {
+        val signatureFailure = failure.code in setOf(UpdateCodes.ENVELOPE, UpdateCodes.BASE64,
+            UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID, UpdateCodes.CANONICAL, UpdateCodes.SCHEMA)
+        set(2, if (signatureFailure) PreflightStatus.FAILED else PreflightStatus.DONE)
+        if (!signatureFailure) set(3, PreflightStatus.FAILED)
+        return PreflightOutcome(steps, if (signatureFailure) UpdateSourceTexts.SIGNATURE else when (failure.code) {
+            UpdateCodes.CHANNEL -> UpdateSourceTexts.CHANNEL
+            else -> UpdateSourceTexts.WINDOW
+        })
+    }
+    set(2, PreflightStatus.DONE)
+
+    // Step 4: channel and the validity window were enforced by verifyAuthentic above.
+    set(3, PreflightStatus.RUNNING)
+    set(3, PreflightStatus.DONE)
+
+    // Step 5: the platform block exists and the artifact answers with the manifest size.
+    set(4, PreflightStatus.RUNNING)
+    val release = authentic.payload.android
+        ?: return PreflightOutcome(steps.apply { set(4, PreflightStatus.FAILED) }, "На сайте нет обновлений для этой платформы.")
+    val artifactUrl = origin + release.url
+    val reachable = try {
+        withContext(Dispatchers.IO) {
+            val connection = URL(artifactUrl).openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = false
+            connection.requestMethod = "HEAD"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 15_000
+            try {
+                connection.responseCode == HttpURLConnection.HTTP_OK &&
+                    (connection.contentLengthLong == -1L || connection.contentLengthLong == release.size)
+            } finally {
+                connection.disconnect()
+            }
+        }
+    } catch (_: Exception) {
+        false
+    }
+    if (!reachable) {
+        set(4, PreflightStatus.FAILED)
+        return PreflightOutcome(steps, "Файл обновления на сайте недоступен или не совпадает с подписанным манифестом.")
+    }
+    set(4, PreflightStatus.DONE)
+    return PreflightOutcome(steps, null)
+}
+
+/**
+ * Entry row in «Настройки» (DESIGNER §6.1): the same status model as the Windows entry.
+ * The dot is not used on Android; the text always carries the state.
+ */
+@Composable
+internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Unit) {
+    var lastCheck by remember { mutableStateOf<UpdateLastCheckRecord?>(null) }
+    val state by coordinator.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.stage) {
+        lastCheck = runCatching { coordinator.lastCheckRecord() }.getOrNull()
+    }
+    val record = lastCheck
+    val detail = when {
+        state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
+        record == null -> "Проверка ещё не выполнялась"
+        record.outcome == UpdateLastCheckRecord.OUTCOME_AVAILABLE -> "Доступна версия ${record.version ?: ""}"
+        record.outcome == UpdateLastCheckRecord.OUTCOME_FAILED -> "Проверка не удалась · источник не изменён"
+        else -> lastCheckText(record).replace("Проверено", "Обновлений нет · проверено")
+    }
+    VariantRow("Обновления", detail, onClick = onOpen)
+}

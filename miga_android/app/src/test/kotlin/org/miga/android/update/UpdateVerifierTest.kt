@@ -82,7 +82,7 @@ class UpdateVerifierTest {
     fun rejectsDuplicateJsonKey() {
         val fixture = ManifestFixture()
         val canonical = String(fixture.payloadBytes(), Charsets.UTF_8)
-        val duplicated = canonical.replace("\"schema\":1", "\"schema\":1,\"schema\":1")
+        val duplicated = canonical.replace("\"schema\":2", "\"schema\":2,\"schema\":2")
         val signature = UpdateFixture.sign(duplicated.toByteArray())
         val envelope = fixture.envelopeOf(
             duplicated.toByteArray(),
@@ -364,19 +364,19 @@ class UpdateVerifierTest {
     }
 
     @Test
-    fun rejectsPlainHttpArtifactUrl() {
-        val payload = ManifestFixture(url = "http://45.90.16.221/update/qa/MIGA.apk").payloadBytes()
+    fun rejectsPlainHttpArtifactPath() {
+        val payload = ManifestFixture(path = "http://45.90.16.221/update/qa/MIGA.apk").payloadBytes()
         val signature = UpdateFixture.sign(payload)
         val envelope = ManifestFixture().envelopeOf(payload, listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)))
-        expect(UpdateCodes.URL) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
+        expect(UpdateCodes.SCHEMA) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
     }
 
     @Test
-    fun rejectsArtifactFromForeignHost() {
-        val payload = ManifestFixture(url = "https://evil.example/MIGA.apk").payloadBytes()
+    fun rejectsArtifactPathFromForeignHost() {
+        val payload = ManifestFixture(path = "https://evil.example/MIGA.apk").payloadBytes()
         val signature = UpdateFixture.sign(payload)
         val envelope = ManifestFixture().envelopeOf(payload, listOf(Triple("ES256-DER", UpdateFixture.KEY_ID, signature)))
-        expect(UpdateCodes.URL) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
+        expect(UpdateCodes.SCHEMA) { verifierForTests().verify(envelope, UpdateFixture.installed(), 0, now) }
     }
 
     @Test

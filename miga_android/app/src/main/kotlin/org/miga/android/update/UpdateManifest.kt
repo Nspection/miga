@@ -101,7 +101,7 @@ internal object UpdateManifestParser {
     fun peekKeyId(payload: JsonValue): String {
         val root = payload as? JObject ?: updateFailure(UpdateCodes.SCHEMA, "payload root is not an object")
         val schema = root.requireInteger("schema")
-        if (schema != 1L) updateFailure(UpdateCodes.SCHEMA, "unsupported payload schema")
+        if (schema != 2L) updateFailure(UpdateCodes.SCHEMA, "unsupported payload schema")
         return root.requireString("key_id")
     }
 
@@ -113,9 +113,9 @@ internal object UpdateManifestParser {
             "revocation_sequence", "windows", "android",
         ))
         val schema = root.requireInteger("schema")
-        if (schema != 1L) updateFailure(UpdateCodes.SCHEMA, "unsupported payload schema")
+        if (schema != 2L) updateFailure(UpdateCodes.SCHEMA, "unsupported payload schema")
         val purpose = root.requireString("purpose")
-        if (purpose != "miga-update-manifest-v1") updateFailure(UpdateCodes.SCHEMA, "unexpected purpose")
+        if (purpose != "miga-update-manifest-v2") updateFailure(UpdateCodes.SCHEMA, "unexpected purpose")
         val product = root.requireString("product")
         if (product != "miga") updateFailure(UpdateCodes.SCHEMA, "unexpected product")
         val channel = root.requireString("channel")
@@ -148,11 +148,11 @@ internal object UpdateManifestParser {
         if (revocationSequence < 0) updateFailure(UpdateCodes.SCHEMA, "revocation_sequence must not be negative")
         (root["windows"] as? JObject)?.let { windows ->
             requireNoExtra(windows, setOf(
-                "product_version", "url", "size", "sha256", "app_sha256", "service_sha256",
+                "product_version", "path", "size", "sha256", "app_sha256", "service_sha256",
                 "windivert_sha256", "min_os_build", "min_supported", "notes_ru", "msp",
             ))
             (windows["msp"] as? JObject)?.let { msp ->
-                requireNoExtra(msp, setOf("url", "size", "sha256", "base_product_version"))
+                requireNoExtra(msp, setOf("path", "size", "sha256", "base_product_version"))
             }
         }
         val android = (root["android"] as? JObject)?.let { block -> androidRelease(block) }
@@ -166,15 +166,15 @@ internal object UpdateManifestParser {
 
     internal fun androidRelease(block: JObject): AndroidRelease {
         requireNoExtra(block, setOf(
-            "version_code", "version_name", "url", "size", "sha256", "min_sdk",
+            "version_code", "version_name", "path", "size", "sha256", "min_sdk",
             "min_supported_code", "signer_sha256", "notes_ru",
         ))
         val versionCode = block.requireInteger("version_code")
         if (versionCode < 1) updateFailure(UpdateCodes.SCHEMA, "version_code must be positive")
         val versionName = block.requireString("version_name")
         if (versionName.isBlank() || versionName.length > 64) updateFailure(UpdateCodes.SCHEMA, "version_name is invalid")
-        val url = block.requireString("url")
-        requireUpdateUrl(url)
+        val path = block.requireString("path")
+        requireArtifactPath(path, ".apk")
         val size = block.requireInteger("size")
         if (size <= 0 || size > UpdateDefaults.MAX_ARTIFACT_BYTES) updateFailure(UpdateCodes.SCHEMA, "artifact size is out of range")
         val sha256 = block.requireString("sha256")
@@ -188,27 +188,36 @@ internal object UpdateManifestParser {
         val notesRu = (block["notes_ru"] as? JString)?.value
         if (notesRu != null && notesRu.length > 2000) updateFailure(UpdateCodes.SCHEMA, "notes_ru is too long")
         return AndroidRelease(
-            versionCode = versionCode, versionName = versionName, url = url, size = size,
+            versionCode = versionCode, versionName = versionName, url = path, size = size,
             sha256 = sha256, minSdk = minSdk.toInt(), minSupportedCode = minSupportedCode,
             signerSha256 = signerSha256, notesRu = notesRu.orEmpty(),
         )
     }
 
-    private fun requireUpdateUrl(url: String) {
-        val uri = try {
-            URI(url)
-        } catch (_: Exception) {
-            updateFailure(UpdateCodes.URL, "artifact URL is not a URI")
+    /**
+     * D1: the artifact is addressed by an origin-relative path with exactly one level of
+     * decoding. The path never carries a scheme, host, query, fragment, backslash, dot
+     * segment or percent-encoding, so it always resolves on the manifest origin.
+     */
+    private fun requireArtifactPath(path: String, extension: String) {
+        if (path.isEmpty() || path.length > 512) updateFailure(UpdateCodes.SCHEMA, "artifact path length is out of range")
+        for (character in path) {
+            val code = character.code
+            if (code < 0x20 || code > 0x7e) updateFailure(UpdateCodes.SCHEMA, "artifact path contains a control or non-ASCII character")
+            if (character in "%\\?#") updateFailure(UpdateCodes.SCHEMA, "artifact path contains a forbidden character")
         }
-        if (!uri.scheme.equals("https", ignoreCase = true)) updateFailure(UpdateCodes.URL, "artifact URL must use HTTPS")
-        val host = uri.host?.lowercase() ?: updateFailure(UpdateCodes.URL, "artifact URL has no host")
-        if (host !in UpdateDefaults.ALLOWED_HOSTS) updateFailure(UpdateCodes.URL, "artifact host is not allowed")
-        val localPort = org.miga.android.BuildConfig.UPDATE_LOCAL_SOURCE && uri.port == 18443 &&
-            host in setOf("localhost", "10.0.2.2")
-        if (uri.port != -1 && uri.port != 443 && !localPort) updateFailure(UpdateCodes.URL, "artifact URL must use port 443")
-        if (!uri.userInfo.isNullOrEmpty()) updateFailure(UpdateCodes.URL, "artifact URL must not carry user info")
-        if (!uri.fragment.isNullOrEmpty()) updateFailure(UpdateCodes.URL, "artifact URL must not carry a fragment")
-        if (uri.path.isNullOrEmpty()) updateFailure(UpdateCodes.URL, "artifact URL has no path")
+        if (!path.startsWith("/update/releases/")) updateFailure(UpdateCodes.SCHEMA, "artifact path must start with /update/releases/")
+        if (path.contains("//") || path.contains("://")) updateFailure(UpdateCodes.SCHEMA, "artifact path has an empty segment or scheme")
+        for (segment in path.substring(1).split("/")) {
+            if (segment.isEmpty() || segment == "." || segment == ".." || segment.length > 128) {
+                updateFailure(UpdateCodes.SCHEMA, "artifact path has an invalid segment")
+            }
+            val allowed = segment.all { it.isLetterOrDigit() || it in "._-" }
+            if (!allowed || !segment.first().isLetterOrDigit()) {
+                updateFailure(UpdateCodes.SCHEMA, "artifact path segment is invalid")
+            }
+        }
+        if (!path.endsWith(extension)) updateFailure(UpdateCodes.SCHEMA, "artifact path has an unexpected extension")
     }
 
     fun sha256Hex(bytes: ByteArray): String =
@@ -273,14 +282,17 @@ internal object UpdateManifestParser {
 }
 
 internal object UpdateDefaults {
-    /** Production update host from ARCH-A-SECURITY.md §6.1; nothing is published in Stage 1. */
-    val ALLOWED_HOSTS = if (org.miga.android.BuildConfig.UPDATE_LOCAL_SOURCE) {
-        setOf("45.90.16.221", "localhost", "10.0.2.2")
-    } else {
-        setOf("45.90.16.221")
-    }
-    val MANIFEST_URL = org.miga.android.BuildConfig.UPDATE_MANIFEST_URL
+    /**
+     * MIGA-1 (D4): the official origin from the build, overridden only by the trusted
+     * packaging system through the Gradle parameter `migaUpdateSourceOrigin` (seed).
+     * The manifest lives at the fixed path below on every source; artifacts are resolved by
+     * the signed origin-relative `path` of the manifest.
+     */
+    const val OFFICIAL_ORIGIN = "https://45.90.16.221"
+    @JvmField
+    val SOURCE_ORIGIN: String = org.miga.android.BuildConfig.UPDATE_SOURCE_ORIGIN.ifBlank { OFFICIAL_ORIGIN }
     const val CHANNEL = "qa"
+    const val MANIFEST_PATH = "/update/qa/v2/manifest.json"
     const val PACKAGE_NAME = "org.miga.android"
     const val MAX_ARTIFACT_BYTES = 250L * 1024 * 1024
     const val MANIFEST_TIMEOUT_MS = 20_000
