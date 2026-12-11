@@ -84,4 +84,107 @@ class UpdateSourceStoreTest {
         assertNotNull(UpdateOrigin.normalizeOrNull(UpdateDefaults.OFFICIAL_ORIGIN))
         assertEquals(UpdateDefaults.SOURCE_ORIGIN, UpdateOrigin.normalizeOrNull(UpdateDefaults.SOURCE_ORIGIN))
     }
+
+    @Test
+    fun sharedApkOfficialSeedIsNotAnOwnerSite() {
+        // P2 #1: the shared APK keeps the official origin as its seed; it must not be shown as
+        // «Сайт владельца» and «Вернуть официальный» must stay hidden.
+        val resolved = UpdateSourceResolver.resolve(
+            selection = null,
+            seedOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            officialOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            channel = UpdateDefaults.CHANNEL,
+        )
+        assertTrue(resolved.isOfficial)
+        assertEquals(UpdateSourcePriority.DEFAULT, resolved.priority)
+        assertTrue(!resolved.seedSuperseded)
+        assertEquals(UpdateSourceTexts.KIND_DEFAULT, resolved.kindText)
+    }
+
+    @Test
+    fun personalizedFreshInstallUsesTheSiteSeed() {
+        val resolved = UpdateSourceResolver.resolve(
+            selection = null,
+            seedOrigin = "https://vps.example.com",
+            officialOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            channel = UpdateDefaults.CHANNEL,
+        )
+        assertTrue(!resolved.isOfficial)
+        assertEquals(UpdateSourcePriority.SEED, resolved.priority)
+        assertEquals("https://vps.example.com", resolved.origin)
+        assertEquals(UpdateSourceTexts.KIND_SEED, resolved.kindText)
+    }
+
+    @Test
+    fun savedChoiceBeatsTheSeedAndExplainsIt() {
+        val official = UpdateSourceResolver.resolve(
+            selection = UpdateSourceChoice(UpdateSourceKind.OFFICIAL, null, "2026-12-11T00:00:00Z"),
+            seedOrigin = "https://vps.example.com",
+            officialOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            channel = UpdateDefaults.CHANNEL,
+        )
+        assertTrue(official.isOfficial)
+        assertEquals(UpdateSourcePriority.SELECTED, official.priority)
+        assertTrue(official.seedSuperseded)
+        assertEquals(UpdateSourceTexts.KIND_SAVED_OVER_SEED, official.kindText)
+
+        val otherSite = UpdateSourceResolver.resolve(
+            selection = UpdateSourceChoice(UpdateSourceKind.SITE, "https://site-b.example", "2026-12-11T00:00:00Z"),
+            seedOrigin = "https://vps.example.com",
+            officialOrigin = UpdateDefaults.OFFICIAL_ORIGIN,
+            channel = UpdateDefaults.CHANNEL,
+        )
+        assertEquals("https://site-b.example", otherSite.origin)
+        assertTrue(otherSite.seedSuperseded)
+        assertEquals(UpdateSourceTexts.KIND_SAVED_OVER_SEED, otherSite.kindText)
+    }
+
+    @Test
+    fun preflightStepFourRejectsStaleReusedAndRevokedData() {
+        // P2 #2: sequence roolback, "same sequence, different bytes", revocation and a
+        // regressing revocation counter are separate refusals.
+        val stored = StoredUpdateState(
+            sequence = 100,
+            manifestSha256 = "a".repeat(64),
+            keyId = "key-a",
+            revocationSequence = 5,
+            revokedKeys = emptySet(),
+            revokedReleases = emptySet(),
+        )
+        assertEquals(UpdateSourceTexts.STALE, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 99, manifestSha256 = "b".repeat(64), revoked = false,
+            signatureKeyIds = setOf("key-a"), revokedKeys = emptySet(),
+            revocationSequence = 5, stored = stored,
+        ))
+        assertEquals(UpdateSourceTexts.SEQUENCE_CONFLICT, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 100, manifestSha256 = "b".repeat(64), revoked = false,
+            signatureKeyIds = setOf("key-a"), revokedKeys = emptySet(),
+            revocationSequence = 5, stored = stored,
+        ))
+        assertEquals(null, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 100, manifestSha256 = "a".repeat(64), revoked = false,
+            signatureKeyIds = setOf("key-a"), revokedKeys = emptySet(),
+            revocationSequence = 5, stored = stored,
+        ))
+        assertEquals(null, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 101, manifestSha256 = "c".repeat(64), revoked = false,
+            signatureKeyIds = setOf("key-a"), revokedKeys = emptySet(),
+            revocationSequence = 6, stored = stored,
+        ))
+        assertEquals(UpdateSourceTexts.REVOKED, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 101, manifestSha256 = "c".repeat(64), revoked = true,
+            signatureKeyIds = setOf("key-a"), revokedKeys = emptySet(),
+            revocationSequence = 6, stored = stored,
+        ))
+        assertEquals(UpdateSourceTexts.REVOKED, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 101, manifestSha256 = "c".repeat(64), revoked = false,
+            signatureKeyIds = setOf("key-b"), revokedKeys = setOf("key-b"),
+            revocationSequence = 6, stored = stored,
+        ))
+        assertEquals(UpdateSourceTexts.REVOKED, UpdateSourcePreflightPolicy.evaluate(
+            manifestSequence = 101, manifestSha256 = "c".repeat(64), revoked = false,
+            signatureKeyIds = setOf("key-a"), revokedKeys = emptySet(),
+            revocationSequence = 4, stored = stored,
+        ))
+    }
 }

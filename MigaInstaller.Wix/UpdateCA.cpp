@@ -12,6 +12,7 @@
 #include <msiquery.h>
 #include <bcrypt.h>
 #include <wtsapi32.h>
+#include <ws2tcpip.h>
 #include <userenv.h>
 #include <cwchar>
 #include <cwctype>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "bcrypt.lib")
 
@@ -447,6 +449,36 @@ bool IsPrivateIpv4(const std::wstring& host) {
     return false;
 }
 
+bool IsValidLabel(const std::wstring& label) {
+    if (label.empty() || label.size() > 63) return false;
+    if (label.front() == L'-' || label.back() == L'-') return false;
+    for (const wchar_t character : label) {
+        const bool alpha = (character >= L'a' && character <= L'z') ||
+                           (character >= L'A' && character <= L'Z');
+        const bool digit = character >= L'0' && character <= L'9';
+        if (!alpha && !digit && character != L'-') return false;
+    }
+    return true;
+}
+
+bool IsPublicIpv6(const std::wstring& host) {
+    // The client (System.Uri + IPAddress.TryParse) accepts a public bracketed IPv6 literal and
+    // rejects loopback/link-local/site-local/multicast. Match that contract exactly.
+    if (host.size() < 3 || host.front() != L'[' || host.back() != L']') return false;
+    const std::wstring inner = host.substr(1, host.size() - 2);
+    IN6_ADDR address{};
+    if (InetPtonW(AF_INET6, inner.c_str(), &address) != 1) return false;
+    const bool loopback = IN6_IS_ADDR_LOOPBACK(&address);
+    const bool linkLocal = IN6_IS_ADDR_LINKLOCAL(&address);
+    const bool siteLocal = IN6_IS_ADDR_SITELOCAL(&address);
+    const bool multicast = IN6_IS_ADDR_MULTICAST(&address);
+    const bool unspecified = IN6_IS_ADDR_UNSPECIFIED(&address);
+    return !(loopback || linkLocal || siteLocal || multicast || unspecified);
+}
+
+// Same rules as the client's UpdateOrigin.TryNormalize: https only, port 443, no path,
+// query, fragment or userinfo, public host; case-insensitive and one trailing dot are
+// normalized (the client lowercases/trims), so they are accepted here as well.
 bool ValidUpdateSourceOrigin(const std::wstring& value, std::wstring& reason) {
     if (value.size() > 320) {
         reason = L"the value is longer than 320 characters";
@@ -474,12 +506,21 @@ bool ValidUpdateSourceOrigin(const std::wstring& value, std::wstring& reason) {
     // Optional :443 suffix; any other port is rejected here (clients require 443).
     std::wstring host = rest;
     const auto colon = rest.find(L':');
-    if (colon != std::wstring::npos) {
+    if (colon != std::wstring::npos && rest.front() != L'[') {
         if (rest.compare(colon + 1, std::wstring::npos, L"443") != 0 || colon == 0) {
             reason = L"only the default HTTPS port 443 is allowed";
             return false;
         }
         host = rest.substr(0, colon);
+    }
+    // IPv6 literal: validated by the same public-address rule as the client and returned
+    // before the DNS-name checks (which do not allow ':').
+    if (!host.empty() && host.front() == L'[') {
+        if (!IsPublicIpv6(host)) {
+            reason = L"the IPv6 address must be a public site address";
+            return false;
+        }
+        return true;
     }
     if (host.size() > 253) {
         reason = L"the host is longer than 253 characters";
@@ -491,29 +532,69 @@ bool ValidUpdateSourceOrigin(const std::wstring& value, std::wstring& reason) {
             return false;
         }
     }
-    if (host.back() == L'.') {
-        reason = L"the host must not end with a dot";
-        return false;
-    }
+    // The client normalizes one trailing dot and the case; accept those forms and verify the
+    // normalized host (so "VPS.Example.COM." and "vps.example.com" behave identically).
+    if (!host.empty() && host.back() == L'.') host.pop_back();
     std::wstring lowered = host;
     std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                    [](wchar_t character) { return static_cast<wchar_t>(towlower(character)); });
-    if (lowered == L"localhost" || lowered.size() > 8 && lowered.compare(lowered.size() - 6, 6, L".local") == 0) {
+    if (lowered.empty()) {
+        reason = L"the host is empty";
+        return false;
+    }
+    if (lowered == L"localhost" || lowered == L"localhost.localdomain" ||
+        (lowered.size() >= 6 && lowered.compare(lowered.size() - 6, 6, L".local") == 0) ||
+        (lowered.size() >= 10 && lowered.compare(lowered.size() - 10, 10, L".localhost") == 0)) {
         reason = L"the host must be a public site, not a local name";
         return false;
     }
-    if (IsPrivateIpv4(lowered) || lowered == L"[::1]" || lowered.find(L':') != std::wstring::npos) {
+    if (IsPrivateIpv4(lowered)) {
         reason = L"the host must be a public site address";
         return false;
     }
-    if (lowered.find(L'.') == std::wstring::npos) {
+    const auto labels = [](const std::wstring& name) {
+        std::vector<std::wstring> parts;
+        std::wstring current;
+        for (const wchar_t character : name) {
+            if (character == L'.') {
+                parts.push_back(current);
+                current.clear();
+            } else {
+                current.push_back(character);
+            }
+        }
+        parts.push_back(current);
+        return parts;
+    }(lowered);
+    if (labels.size() < 2) {
         reason = L"the host must be a fully qualified name or a public IP address";
         return false;
+    }
+    for (const auto& label : labels) {
+        if (!IsValidLabel(label)) {
+            reason = L"the host contains an invalid label (empty, too long or starting/ending with '-')";
+            return false;
+        }
     }
     return true;
 }
 }  // namespace
 
+// Test seam: validates a raw origin value with the exact rules used by the MSI action.
+// Returns 1 when accepted, 0 when rejected; `reason` receives a short ASCII explanation.
+extern "C" __declspec(dllexport) int WINAPI ValidateUpdateSourceValue(const wchar_t* value, wchar_t* reason,
+                                                                     unsigned long capacity) {
+    if (value == nullptr) return 0;
+    std::wstring why;
+    const bool accepted = ValidUpdateSourceOrigin(std::wstring(value), why);
+    if (reason != nullptr && capacity > 0) {
+        const std::wstring message = accepted ? std::wstring(L"ok") : why;
+        const unsigned long copied = static_cast<unsigned long>(std::min<size_t>(message.size(), capacity - 1));
+        std::wmemcpy(reason, message.c_str(), copied);
+        reason[copied] = L'\0';
+    }
+    return accepted ? 1 : 0;
+}
 extern "C" __declspec(dllexport) UINT WINAPI ValidateUpdateSource(MSIHANDLE install) {
     const std::wstring value = PropertyValue(install, L"MIGA_UPDATE_SOURCE");
     if (value.empty()) {

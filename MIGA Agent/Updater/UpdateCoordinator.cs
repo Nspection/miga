@@ -14,7 +14,9 @@ namespace MIGA_Agent.Updater
     {
         UpdateAvailable,
         UpToDate,
-        Failed
+        Failed,
+        /// <summary>MIGA-1: another check (manual or automatic) is already running.</summary>
+        Busy
     }
 
     public sealed record UpdateCheckResult(
@@ -24,6 +26,22 @@ namespace MIGA_Agent.Updater
         UpdateFailure? Failure);
 
     public sealed record BackupResult(string Directory, IReadOnlyList<string> Files);
+
+    /// <summary>
+    /// Single-flight gate for update checks: the 24 h scheduler and the manual «Проверить
+    /// сейчас» share it, so the two paths can never download/verify the same manifest twice
+    /// (review P2). A manual check resets the automatic interval through the same attempt.
+    /// </summary>
+    public sealed class UpdateCheckGate
+    {
+        private int busy;
+
+        public bool IsBusy => Volatile.Read(ref busy) == 1;
+
+        public bool TryBegin() => Interlocked.CompareExchange(ref busy, 1, 0) == 0;
+
+        public void End() => Interlocked.Exchange(ref busy, 0);
+    }
 
     /// <summary>Settings-entry status: text plus the "update available" dot state (DESIGNER §5.1).</summary>
     public sealed record UpdateTextsEntry(string Text, bool UpdateAvailable);
@@ -80,6 +98,12 @@ namespace MIGA_Agent.Updater
 
         public InstalledProduct Installed => InstalledRelease.Read(Options);
 
+        /// <summary>Shared single-flight gate (manual window + automatic scheduler).</summary>
+        public UpdateCheckGate CheckGate { get; } = new();
+
+        /// <summary>Raised after every completed check (including Busy-free results).</summary>
+        public event Action<UpdateCheckResult>? CheckFinished;
+
         /// <summary>Effective source after the D3 priority (saved choice &gt; seed &gt; official).</summary>
         public UpdateSource CurrentSource { get; private set; }
 
@@ -116,12 +140,31 @@ namespace MIGA_Agent.Updater
         public async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
         {
             var installed = Installed;
+            if (!CheckGate.TryBegin())
+            {
+                // Single-flight: the automatic timer and the manual button never overlap.
+                return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
+            }
+            try
+            {
+                return await CheckCoreAsync(installed, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                CheckGate.End();
+            }
+        }
+
+        private async Task<UpdateCheckResult> CheckCoreAsync(InstalledProduct installed,
+            CancellationToken cancellationToken)
+        {
             RefreshSource("check");
             var source = CurrentSource;
             if (StateFailure is { } stateFailure)
             {
                 var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, stateFailure);
                 lastCheck.RecordResult(failed, source);
+                CheckFinished?.Invoke(failed);
                 return failed;
             }
             try
@@ -134,6 +177,7 @@ namespace MIGA_Agent.Updater
                                $"installed_revoked={candidate.InstalledReleaseRevoked} source={source.Origin}");
                 var available = new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
                 lastCheck.RecordResult(available, source);
+                CheckFinished?.Invoke(available);
                 return available;
             }
             catch (UpdateFailure failure) when (failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
@@ -143,6 +187,7 @@ namespace MIGA_Agent.Updater
                 UpdateLog.Info($"no update {failure.WireCode}: {failure.Message}");
                 var upToDate = new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
                 lastCheck.RecordResult(upToDate, source);
+                CheckFinished?.Invoke(upToDate);
                 return upToDate;
             }
             catch (UpdateFailure failure)
@@ -150,6 +195,7 @@ namespace MIGA_Agent.Updater
                 UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
                 var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, failure);
                 lastCheck.RecordResult(failed, source);
+                CheckFinished?.Invoke(failed);
                 return failed;
             }
             catch (OperationCanceledException)
@@ -171,6 +217,11 @@ namespace MIGA_Agent.Updater
         {
             var last = LastCheck;
             if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
+            // W-UI-11: after a successful install the same last-check row must stop offering
+            // the update; compare the offered version with the installed one.
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal) &&
+                !UpdateLog.IsOfferNewer(last.Version, Installed.ReleaseVersion))
+                return new UpdateTextsEntry(UpdateTexts.EntryUpToDate(last.CheckedAt), false);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
                 return new UpdateTextsEntry(UpdateTexts.EntryAvailable(last.Version ?? ""), true);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeFailed, StringComparison.Ordinal))
@@ -184,8 +235,11 @@ namespace MIGA_Agent.Updater
         {
             var last = LastCheck;
             if (last == null) return UpdateTexts.SourceCheckNotRun;
-            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal) &&
+                UpdateLog.IsOfferNewer(last.Version, Installed.ReleaseVersion))
                 return UpdateTexts.Available(last.Version ?? "");
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
+                return UpdateTexts.UpToDate(Installed.ReleaseVersion);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeUpToDate, StringComparison.Ordinal))
                 return UpdateTexts.UpToDate(last.Version);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeCancelled, StringComparison.Ordinal))

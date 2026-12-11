@@ -8,6 +8,19 @@ namespace MIGA_Agent.Updater
     /// <summary>Best-effort updater journal (%ProgramData%\MIGA\updates\updater.log).</summary>
     public static class UpdateLog
     {
+        /// <summary>
+        /// True when the offered version is newer than the installed one (W-UI-11). A missing
+        /// or unparsable value is treated as "no newer offer" so a stale row cannot keep a dot.
+        /// </summary>
+        public static bool IsOfferNewer(string? offered, string? installed)
+        {
+            if (string.IsNullOrWhiteSpace(offered)) return false;
+            if (string.IsNullOrWhiteSpace(installed)) return true;
+            if (!Version.TryParse(offered, out var offeredVersion)) return false;
+            if (!Version.TryParse(installed, out var installedVersion)) return true;
+            return offeredVersion > installedVersion;
+        }
+
         private static readonly object Gate = new();
         private static string? path;
 

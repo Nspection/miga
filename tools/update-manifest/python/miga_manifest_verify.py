@@ -22,7 +22,9 @@ import argparse
 import base64
 import binascii
 import hashlib
+import ipaddress
 import json
+import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field
@@ -41,6 +43,8 @@ PURPOSE_V2 = "miga-update-manifest-v2"
 PRODUCT = "miga"
 REQUIRED_ALG = "ES256-DER"
 PATH_PREFIX = "/update/releases/"
+KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 WS = [
     "OK",
@@ -398,16 +402,22 @@ def parse_payload(canonical: bytes) -> Payload:
     channel = _require_str(document, "channel", 16)
     if channel not in ("qa", "stable"):
         _fail("UPD_SCHEMA", "channel must be qa or stable")
+    key_id = _require_str(document, "key_id", 64)
+    if not KEY_ID_PATTERN.fullmatch(key_id):
+        _fail("UPD_SCHEMA", "key_id is malformed")
+    revoked_value = document.get("revoked")
+    if not isinstance(revoked_value, bool):
+        _fail("UPD_SCHEMA", "revoked must be a boolean")
     payload = Payload(
         schema=schema,
         purpose=purpose,
         channel=channel,
-        key_id=_require_str(document, "key_id", 64),
+        key_id=key_id,
         sequence=_require_int(document, "sequence"),
         generated_at=parse_timestamp(_require_str(document, "generated_at", 40)),
         not_before=parse_timestamp(_require_str(document, "not_before", 40)),
         not_after=parse_timestamp(_require_str(document, "not_after", 40)),
-        revoked=document.get("revoked") is True,
+        revoked=revoked_value,
         revoked_releases=document.get("revoked_releases", []),
         revoked_keys=document.get("revoked_keys", []),
         revocation_sequence=_require_int(document, "revocation_sequence"),
@@ -430,14 +440,27 @@ def parse_payload(canonical: bytes) -> Payload:
         address = _require_str(payload.windows, address_field, MAX_PATH if schema == 2 else 2048)
         if schema == 2:
             validate_path(address, ".msi")
-        _require_int(payload.windows, "size")
+        windows_size = _require_int(payload.windows, "size")
+        if not 1 <= windows_size <= MAX_ARTIFACT_BYTES:
+            _fail("UPD_SCHEMA", "windows.size is out of range")
+        for field in ("sha256", "app_sha256", "service_sha256", "windivert_sha256"):
+            if not HASH_PATTERN.fullmatch(_require_str(payload.windows, field, 64)):
+                _fail("UPD_SCHEMA", "windows.%s must be 64 lowercase hex characters" % field)
+        if _require_int(payload.windows, "min_os_build") < 1:
+            _fail("UPD_SCHEMA", "windows.min_os_build must be positive")
         _require_str(payload.windows, "min_supported", 32)
         _require_str(payload.windows, "product_version", 32)
-        if payload.windows.get("msp") is not None:
-            _check_keys(payload.windows["msp"], {"path", "url", "size", "sha256", "base_product_version"})
-            msp_address = _require_str(payload.windows["msp"], address_field, MAX_PATH if schema == 2 else 2048)
+        msp = payload.windows.get("msp")
+        if msp is not None:
+            _check_keys(msp, {"path", "url", "size", "sha256", "base_product_version"})
+            msp_address = _require_str(msp, address_field, MAX_PATH if schema == 2 else 2048)
             if schema == 2:
                 validate_path(msp_address, ".msp")
+            if not HASH_PATTERN.fullmatch(_require_str(msp, "sha256", 64)):
+                _fail("UPD_SCHEMA", "windows.msp.sha256 must be 64 lowercase hex characters")
+            if not 1 <= _require_int(msp, "size") <= MAX_ARTIFACT_BYTES:
+                _fail("UPD_SCHEMA", "windows.msp.size is out of range")
+            _require_str(msp, "base_product_version", 32)
     if payload.android is not None:
         _check_keys(payload.android, {"version_code", "version_name", "path", "url", "size", "sha256", "min_sdk",
                                       "min_supported_code", "signer_sha256", "notes_ru"})
@@ -445,7 +468,14 @@ def parse_payload(canonical: bytes) -> Payload:
         address = _require_str(payload.android, address_field, MAX_PATH if schema == 2 else 2048)
         if schema == 2:
             validate_path(address, ".apk")
-        _require_int(payload.android, "version_code")
+        if _require_int(payload.android, "version_code") < 1:
+            _fail("UPD_SCHEMA", "android.version_code must be positive")
+        if not HASH_PATTERN.fullmatch(_require_str(payload.android, "sha256", 64)):
+            _fail("UPD_SCHEMA", "android.sha256 must be 64 lowercase hex characters")
+        if not HASH_PATTERN.fullmatch(_require_str(payload.android, "signer_sha256", 64)):
+            _fail("UPD_SCHEMA", "android.signer_sha256 must be 64 lowercase hex characters")
+        if not 1 <= _require_int(payload.android, "size") <= MAX_ARTIFACT_BYTES:
+            _fail("UPD_SCHEMA", "android.size is out of range")
         _require_str(payload.android, "version_name", 64)
     return payload
 
@@ -477,26 +507,49 @@ class Result:
 
 
 def verify_manifest(raw: bytes, keyring: dict[str, Any], context: dict[str, Any], now: datetime,
-                    origin: str | None = None, saved_sequence: int | None = None) -> Result:
+                    origin: str | None = None, saved_sequence: int | None = None,
+                    saved_manifest_sha256: str | None = None,
+                    saved_revocation_sequence: int | None = None) -> Result:
     try:
         envelope = parse_envelope(raw)
-        payload = parse_payload(envelope.payload)
-        canonical = canonicalize(json.loads(envelope.payload)).encode("utf-8")
-        if canonical != envelope.payload:
-            _fail("UPD_CANONICAL", "payload is not canonical; re-canonicalization differs")
-        if not any(signature[0] == payload.key_id for signature in envelope.signatures):
+        # Same order as the .NET pipeline: bounded preview of the signed bytes first, then the
+        # signatures, then the canonical check, and only then the full closed-schema parse.
+        try:
+            preview = json.loads(envelope.payload)
+        except ValueError as error:
+            _fail("UPD_ENVELOPE", "payload is not valid JSON: %s" % error)
+        if not isinstance(preview, dict):
+            _fail("UPD_SCHEMA", "payload root must be an object")
+        preview_schema = preview.get("schema")
+        if preview_schema not in (1, 2):
+            _fail("UPD_SCHEMA", "payload schema is not supported")
+        preview_key_id = preview.get("key_id")
+        if not isinstance(preview_key_id, str):
+            _fail("UPD_SCHEMA", "payload key_id is missing")
+        if not any(signature[0] == preview_key_id for signature in envelope.signatures):
             _fail("UPD_ENVELOPE", "no envelope signature matches payload.key_id")
         trust = TrustStore.load(keyring)
         verify_signatures(envelope, trust, now)
+        canonical = canonicalize(preview).encode("utf-8")
+        if canonical != envelope.payload:
+            _fail("UPD_CANONICAL", "payload is not canonical; re-canonicalization differs")
+        payload = parse_payload(envelope.payload)
         if payload.channel != context["channel"]:
             _fail("UPD_CHANNEL", "manifest channel differs from the build channel")
-        if saved_sequence is not None and payload.sequence <= saved_sequence:
-            _fail("UPD_SEQUENCE", "sequence is not newer than the saved sequence")
+        if saved_sequence is not None and payload.sequence < saved_sequence:
+            _fail("UPD_SEQUENCE", "sequence is lower than the saved sequence")
+        manifest_sha256_preview = hashlib.sha256(raw).hexdigest()
+        if saved_sequence is not None and payload.sequence == saved_sequence and                 saved_manifest_sha256 is not None and saved_manifest_sha256 != manifest_sha256_preview:
+            _fail("UPD_SEQUENCE_CONFLICT", "the same sequence carries a different manifest")
+        if saved_revocation_sequence is not None and payload.revocation_sequence > 0 and                 payload.revocation_sequence < saved_revocation_sequence:
+            _fail("UPD_REVOKED", "revocation_sequence is lower than the saved one")
         skew = timedelta(minutes=10)
         if now < payload.not_before - skew:
             _fail("UPD_NOT_YET", "manifest is not valid yet")
         if now > payload.not_after + skew:
             _fail("UPD_EXPIRED", "manifest has expired")
+        if payload.generated_at > now + timedelta(hours=1):
+            _fail("UPD_NOT_YET", "generated_at is in the future")
         if payload.revoked:
             _fail("UPD_REVOKED", "manifest is revoked")
         installed_identity = context.get("installed_version")
@@ -565,6 +618,11 @@ def version_tuple(value: str) -> tuple[int, ...]:
 
 
 def normalize_origin(origin: str) -> str:
+    """Canonical https origin, same rules as the .NET and Kotlin clients.
+
+    Case and one trailing dot are normalized (accepted); the host must be a public DNS name
+    or a public IP address (IPv4/IPv6), not loopback/link-local/site-local/private.
+    """
     if not isinstance(origin, str) or not origin.startswith("https://"):
         _fail("UPD_URL", "origin must use https")
     host = origin[len("https://"):]
@@ -572,15 +630,55 @@ def normalize_origin(origin: str) -> str:
         host = host[:-1]
     if "/" in host or "?" in host or "#" in host or "@" in host:
         _fail("UPD_URL", "origin must not contain a path, userinfo or query")
-    if ":" in host and not host.endswith(":443"):
-        _fail("UPD_URL", "origin port must be 443")
+    if host.startswith("["):
+        closing = host.find("]")
+        if closing < 0:
+            _fail("UPD_URL", "origin IPv6 literal is malformed")
+        inner = host[1:closing]
+        rest = host[closing + 1:]
+        if rest not in ("", ":443"):
+            _fail("UPD_URL", "origin port must be 443")
+        try:
+            address = ipaddress.IPv6Address(inner)
+        except ValueError as error:
+            _fail("UPD_URL", "origin IPv6 literal is malformed: %s" % error)
+        if (address.is_loopback or address.is_link_local or address.is_site_local
+                or address.is_multicast or address.is_unspecified):
+            _fail("UPD_URL", "origin address is local or non-public")
+        return "https://[%s]" % str(address)
     if host.endswith(":443"):
         host = host[:-4]
-    if not host or host != host.lower() or host.endswith("."):
-        _fail("UPD_URL", "origin host must be a lower-case DNS name or public IP")
-    if host == "localhost" or host.startswith("127.") or host.startswith("10.") or host.startswith("192.168.") \
-            or host.startswith("169.254.") or host.startswith("0."):
+    if ":" in host:
+        _fail("UPD_URL", "origin port must be 443")
+    host = host.lower()
+    while host.endswith("."):
+        host = host[:-1]
+    if not host or len(host) > 253:
+        _fail("UPD_URL", "origin host length is out of range")
+    if host == "localhost" or host.endswith(".local") or host.endswith(".localhost"):
         _fail("UPD_URL", "origin host is local or non-public")
+    labels = host.split(".")
+    if len(labels) < 2:
+        _fail("UPD_URL", "origin host must be fully qualified")
+    for label in labels:
+        if not 1 <= len(label) <= 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label):
+            _fail("UPD_URL", "origin host contains an invalid label")
+    numeric = all(part.isdigit() for part in labels)
+    if numeric:
+        try:
+            address = ipaddress.IPv4Address(host)
+        except ValueError:
+            _fail("UPD_URL", "origin address is malformed")
+        # Exactly the client's IsPublicAddress rules (not ipaddress.is_private, which also
+        # rejects TEST-NET ranges that the .NET client accepts).
+        octets = [int(part) for part in host.split(".")]
+        first, second = octets[0], octets[1]
+        private = (first == 0 or first == 10 or first == 127 or first >= 224
+                   or (first == 172 and 16 <= second <= 31)
+                   or (first == 192 and second == 168)
+                   or (first == 169 and second == 254))
+        if private:
+            _fail("UPD_URL", "origin address is local or non-public")
     return "https://" + host
 
 
@@ -598,6 +696,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--origin")
     parser.add_argument("--now")
     parser.add_argument("--saved-sequence", type=int)
+    parser.add_argument("--saved-manifest-sha256")
+    parser.add_argument("--saved-revocation-sequence", type=int)
     parser.add_argument("--json", action="store_true")
     arguments = parser.parse_args(argv)
     now = parse_timestamp(arguments.now) if arguments.now else datetime.now(timezone.utc)
@@ -607,7 +707,8 @@ def main(argv: list[str]) -> int:
         keyring = json.load(stream)
     with open(arguments.context, "r", encoding="utf-8") as stream:
         context = json.load(stream)
-    result = verify_manifest(manifest, keyring, context, now, arguments.origin, arguments.saved_sequence)
+    result = verify_manifest(manifest, keyring, context, now, arguments.origin, arguments.saved_sequence,
+                             arguments.saved_manifest_sha256, arguments.saved_revocation_sequence)
     if arguments.json:
         print(json.dumps(result.as_dict(), indent=2))
     else:

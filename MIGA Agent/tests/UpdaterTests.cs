@@ -1238,6 +1238,48 @@ internal static class UpdaterTests
             catch (Exception) { }
         }
 
+        // ---- P2: text/indicator/single-flight rules -------------------------------------
+        Check(UpdateTexts.UpToDate("1.3.40").StartsWith("У вас последняя версия", StringComparison.Ordinal),
+            "the up-to-date text follows DESIGNER §3.4");
+        Check(UpdateLog.IsOfferNewer("1.3.39", "1.3.38"), "a newer offer is reported as available");
+        Check(!UpdateLog.IsOfferNewer("1.3.38", "1.3.38"), "an equal offer is not available after install");
+        Check(!UpdateLog.IsOfferNewer("1.3.37", "1.3.38"), "an older offer is never available");
+        Check(!UpdateLog.IsOfferNewer(null, "1.3.38"), "a missing offer version cannot produce a dot");
+        cases++;
+
+        // W-UI-11: last-check "available 1.3.36" is presented as up-to-date once installed.
+        var indicatorRoot = fixture.NewRoot();
+        var indicatorOptions = fixture.Options(indicatorRoot, installedVersion: "1.3.36");
+        var indicatorLastCheck = new UpdateLastCheckStore(Path.Combine(indicatorRoot, "last-check.json"));
+        indicatorLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeAvailable, null, "1.3.36",
+            "https://vps.example.com", "qa"));
+        var indicator = new UpdateCoordinator(indicatorOptions, fixture.Store(indicatorOptions),
+            sourceStore: new InMemoryUpdateSourceStore(), lastCheck: indicatorLastCheck);
+        {
+            var entry = indicator.EntryStatus();
+            Check(!entry.UpdateAvailable, "after install the available dot disappears (W-UI-11)");
+            Check(entry.Text.Contains("Обновлений нет", StringComparison.Ordinal),
+                "the entry falls back to the up-to-date text");
+            Check(indicator.LastResultText().StartsWith("У вас последняя версия", StringComparison.Ordinal),
+                "the window last-result text becomes up-to-date after install");
+        }
+        cases++;
+
+        // Single-flight: a held gate makes a second check return Busy without any network call.
+        var gateRoot = fixture.NewRoot();
+        var gateOptions = fixture.Options(gateRoot);
+        var gated = new UpdateCoordinator(gateOptions, fixture.Store(gateOptions),
+            new ThrowingHandler(), new InMemoryUpdateSourceStore(),
+            new UpdateLastCheckStore(Path.Combine(gateRoot, "last-check.json")));
+        {
+            Check(gated.CheckGate.TryBegin(), "first check takes the single-flight gate");
+            var busy = gated.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Check(busy.Status == UpdateCheckStatus.Busy, "the second concurrent check is refused as Busy");
+            gated.CheckGate.End();
+            Check(!gated.CheckGate.IsBusy, "the gate is released");
+        }
+        cases++;
+
         return cases;
     }
 

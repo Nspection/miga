@@ -73,6 +73,11 @@ internal object UpdateTexts {
         "Обновления приостановлены подписанным манифестом. Установка возобновится после нового доверенного манифеста."
 
     fun error(code: String, release: AndroidRelease?): String = when (code) {
+        // P2: a failed source check is not an installation error — it has its own texts.
+        UpdateCodes.SOURCE_UNREACHABLE ->
+            "Сайт источника недоступен. Проверьте подключение к интернету или верните официальный источник."
+        UpdateCodes.NO_MANIFEST ->
+            "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник."
         UpdateCodes.TLS, UpdateCodes.FETCH -> "Нет подключения к интернету. Проверьте сеть и повторите."
         UpdateCodes.STORAGE -> "Недостаточно места. Нужно ${megabytes(release?.size ?: 0L)} на диске."
         UpdateCodes.CANCELLED -> "Установка отменена. MIGA работает в прежней версии."
@@ -119,6 +124,8 @@ internal fun UpdateSection(
         when (code) {
             UpdateCodes.APK_SIGNER -> showSigner = true
             UpdateCodes.PLATFORM -> Unit
+            // P2: source-check failures are reported by the source block, not as failed installs.
+            UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.NO_MANIFEST -> Unit
             else -> onMessage(UpdateTexts.error(code, state.release))
         }
     }

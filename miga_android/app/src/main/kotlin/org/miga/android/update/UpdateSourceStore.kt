@@ -23,10 +23,51 @@ internal data class UpdateSource(
     val origin: String,
     val priority: UpdateSourcePriority,
     val channel: String = UpdateDefaults.CHANNEL,
+    /** An explicit saved choice exists while the package seed points somewhere else. */
+    val seedSuperseded: Boolean = false,
 ) {
     val isOfficial: Boolean get() = kind == UpdateSourceKind.OFFICIAL
     val manifestUrl: String get() = UpdateOrigin.trim(origin) + UpdateDefaults.MANIFEST_PATH
     val host: String get() = runCatching { URI(origin).host }.getOrDefault(origin)
+
+    /** DESIGNER §6.3/§7.2 text for the origin priority. */
+    val kindText: String
+        get() = when {
+            priority == UpdateSourcePriority.SEED -> UpdateSourceTexts.KIND_SEED
+            priority == UpdateSourcePriority.SELECTED && seedSuperseded -> UpdateSourceTexts.KIND_SAVED_OVER_SEED
+            priority == UpdateSourcePriority.SELECTED && isOfficial -> UpdateSourceTexts.KIND_SELECTED_OFFICIAL
+            priority == UpdateSourcePriority.SELECTED -> UpdateSourceTexts.KIND_SELECTED
+            else -> UpdateSourceTexts.KIND_DEFAULT
+        }
+}
+
+/**
+ * Pure source priority (D4): saved choice > installer seed > official origin. A seed that
+ * equals the official origin is NOT a site seed — the shared APK must show «Источник по
+ * умолчанию» and no «Вернуть официальный» button (review P2 #1).
+ */
+internal object UpdateSourceResolver {
+    fun resolve(
+        selection: UpdateSourceChoice?,
+        seedOrigin: String?,
+        officialOrigin: String,
+        channel: String,
+    ): UpdateSource {
+        val siteSeed = seedOrigin?.let { UpdateOrigin.normalizeOrNull(it) }
+            ?.takeIf { !it.equals(UpdateOrigin.normalizeOrNull(officialOrigin), ignoreCase = true) }
+        if (selection?.kind == UpdateSourceKind.SITE && selection.origin != null) {
+            return UpdateSource(UpdateSourceKind.SITE, selection.origin, UpdateSourcePriority.SELECTED, channel,
+                seedSuperseded = siteSeed != null && !siteSeed.equals(selection.origin, ignoreCase = true))
+        }
+        if (selection?.kind == UpdateSourceKind.OFFICIAL) {
+            return UpdateSource(UpdateSourceKind.OFFICIAL, officialOrigin, UpdateSourcePriority.SELECTED, channel,
+                seedSuperseded = siteSeed != null)
+        }
+        if (siteSeed != null) {
+            return UpdateSource(UpdateSourceKind.SITE, siteSeed, UpdateSourcePriority.SEED, channel)
+        }
+        return UpdateSource(UpdateSourceKind.OFFICIAL, officialOrigin, UpdateSourcePriority.DEFAULT, channel)
+    }
 }
 
 /** A saved source value; `origin` is null for the explicit "official" choice. */
@@ -127,6 +168,8 @@ internal object UpdateSourceTexts {
     const val TLS = "Не удалось установить защищённое соединение с сайтом источника. Повторите позже."
     const val SIGNATURE = "Подпись обновления не подтверждена. Установка не начнётся."
     const val STALE = "Данные на сайте устарели: на нём выпуск старше уже проверенного."
+    const val SEQUENCE_CONFLICT =
+        "Манифест на сайте изменён без увеличения номера выпуска. Источник не сохранён."
     const val CHANNEL = "Сайт отдаёт обновления другого канала."
     const val WINDOW = "Данные на сайте недействительны по сроку. Повторите позже."
     const val REVOKED = "Обновление отозвано издателем. Установка не начнётся."
@@ -140,6 +183,7 @@ internal object UpdateSourceTexts {
     const val KIND_SELECTED = "Источник выбран вручную."
     const val KIND_SELECTED_OFFICIAL = "Выбран вручную. Источник из установщика больше не используется."
     const val KIND_DEFAULT = "Источник по умолчанию."
+    const val KIND_SAVED_OVER_SEED = "Сохранён выбранный источник. Предложение установщика не применяется."
 }
 
 private val Context.updateSourceDataStore by preferencesDataStore(name = "miga_update_source")
@@ -173,26 +217,14 @@ internal class UpdateSourceStore(private val context: Context) {
         return UpdateSourceChoice(kind, origin, preferences[Keys.SET_AT].orEmpty())
     }
 
-    /** The installer seed, accepted only when it is a valid public origin. */
-    fun seedOrigin(): String? {
-        val seed = UpdateDefaults.SOURCE_ORIGIN
-        return UpdateOrigin.normalizeOrNull(seed)
-    }
+    /**
+     * The installer seed, accepted only when it is a valid public origin. The shared build
+     * keeps the official origin, which is not a site seed: see UpdateSourceResolver.
+     */
+    fun seedOrigin(): String? = UpdateOrigin.normalizeOrNull(UpdateDefaults.SOURCE_ORIGIN)
 
-    suspend fun resolve(): UpdateSource {
-        selection()?.let { choice ->
-            return when (choice.kind) {
-                UpdateSourceKind.OFFICIAL -> UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN,
-                    UpdateSourcePriority.SELECTED)
-                UpdateSourceKind.SITE -> UpdateSource(UpdateSourceKind.SITE, choice.origin!!,
-                    UpdateSourcePriority.SELECTED)
-            }
-        }
-        seedOrigin()?.let { seed ->
-            return UpdateSource(UpdateSourceKind.SITE, seed, UpdateSourcePriority.SEED)
-        }
-        return UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN, UpdateSourcePriority.DEFAULT)
-    }
+    suspend fun resolve(): UpdateSource =
+        UpdateSourceResolver.resolve(selection(), seedOrigin(), UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
 
     suspend fun saveSite(origin: String) {
         val normalized = UpdateOrigin.normalizeOrNull(origin)
@@ -255,5 +287,34 @@ internal object UpdateCheckSchedule {
     fun isDue(lastCheck: UpdateLastCheckRecord?, now: Instant): Boolean {
         val last = lastCheck?.checkedAt ?: return true
         return now.epochSecond - last.epochSecond >= INTERVAL_SECONDS
+    }
+}
+
+/**
+ * Step 4 of the source preflight (DESIGNER §4.4): the offered signed data must be newer than
+ * the saved state, must not reuse a sequence with different bytes, must not be revoked and
+ * must not roll the revocation counter back. Pure function so it is unit-tested.
+ */
+internal object UpdateSourcePreflightPolicy {
+    fun evaluate(
+        manifestSequence: Long,
+        manifestSha256: String,
+        revoked: Boolean,
+        signatureKeyIds: Set<String>,
+        revokedKeys: Set<String>,
+        revocationSequence: Long,
+        stored: StoredUpdateState?,
+    ): String? {
+        if (revoked) return UpdateSourceTexts.REVOKED
+        if (signatureKeyIds.any { it in revokedKeys }) return UpdateSourceTexts.REVOKED
+        if (stored == null) return null
+        if (manifestSequence < stored.sequence) return UpdateSourceTexts.STALE
+        if (manifestSequence == stored.sequence && manifestSha256 != stored.manifestSha256) {
+            return UpdateSourceTexts.SEQUENCE_CONFLICT
+        }
+        if (revocationSequence > 0 && revocationSequence < stored.revocationSequence) {
+            return UpdateSourceTexts.REVOKED
+        }
+        return null
     }
 }

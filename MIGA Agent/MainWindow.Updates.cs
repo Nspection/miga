@@ -16,16 +16,27 @@ namespace MIGA_Agent.Views
         /// D8: the daily check runs at startup and every 24 h while MIGA is open. It never
         /// downloads, never opens a window and never changes the source on failure.
         /// </summary>
+        private UpdateCheckSchedule? _updateSchedule;
+
         private void StartUpdateScheduler()
         {
             if (_updateCoordinator == null || _updateScheduler != null) return;
-            var schedule = new UpdateCheckSchedule(UpdateLastCheckStore.Create(_updateCoordinator.Options));
-            _updateScheduler = new UpdateCheckScheduler(_updateCoordinator, schedule, _ =>
+            _updateSchedule = new UpdateCheckSchedule(UpdateLastCheckStore.Create(_updateCoordinator.Options));
+            _updateScheduler = new UpdateCheckScheduler(_updateCoordinator, _updateSchedule, _ =>
             {
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshUpdateEntry));
                 return Task.CompletedTask;
             });
+            // Any completed check (manual or automatic) restarts the 24 h interval.
+            _updateCoordinator.CheckFinished += OnCoordinatorCheckFinished;
             _updateScheduler.Start();
+        }
+
+        private void OnCoordinatorCheckFinished(UpdateCheckResult result)
+        {
+            if (result.Status == UpdateCheckStatus.Busy) return;
+            _updateSchedule?.NoteManualCheck();
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshUpdateEntry));
         }
 
         private void OpenUpdates_Click(object sender, RoutedEventArgs e)
@@ -64,8 +75,11 @@ namespace MIGA_Agent.Views
 
         private void StopUpdateScheduler()
         {
+            if (_updateCoordinator != null)
+                _updateCoordinator.CheckFinished -= OnCoordinatorCheckFinished;
             _updateScheduler?.Dispose();
             _updateScheduler = null;
+            _updateSchedule = null;
         }
     }
 }

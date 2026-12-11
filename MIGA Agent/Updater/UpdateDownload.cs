@@ -47,6 +47,18 @@ namespace MIGA_Agent.Updater
             return client;
         }
 
+        /// <summary>Transport-shape validation only (origin equality is a verifier responsibility).</summary>
+        public static void ValidateShape(Uri uri, UpdateOptions options, bool artifact)
+        {
+            var failureText = artifact ? UpdateTexts.Authenticity : UpdateTexts.Network;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls, "only https is allowed");
+            if (uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
+                throw new UpdateFailure("UPD_URL", failureText, "userinfo/fragment are not allowed");
+            if (!options.AllowNonStandardHttpsPort && uri.Port != 443)
+                throw new UpdateFailure("UPD_URL", failureText, $"port {uri.Port} is not 443");
+        }
+
         public static void Validate(Uri uri, UpdateOptions options, string sourceOrigin, bool artifact)
         {
             var failureText = artifact ? UpdateTexts.Authenticity : UpdateTexts.Network;
@@ -168,10 +180,9 @@ namespace MIGA_Agent.Updater
             CancellationToken cancellationToken)
         {
             var uri = new Uri(candidate.Artifact.Url);
-            // The artifact URL was produced by the verified manifest on the manifest origin;
-            // only clean https/443 URLs are accepted and the origin is re-checked against it.
-            UpdateHttp.Validate(uri, options, new Uri(candidate.Artifact.Url).GetLeftPart(UriPartial.Authority) + "/",
-                artifact: true);
+            // The same-origin rule was already enforced by the verifier against the manifest
+            // origin; here only the transport shape (https/443/no userinfo/fragment) is checked.
+            UpdateHttp.ValidateShape(uri, options, artifact: true);
             var staging = Path.Combine(options.UpdatesRoot, SafeSegment(candidate.Windows.ProductVersion));
             try
             {

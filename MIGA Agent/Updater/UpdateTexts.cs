@@ -74,8 +74,9 @@ namespace MIGA_Agent.Updater
         public const string RebootNowButton = "Перезагрузить сейчас";
         public const string ConnectTunnelButton = "Подключить туннель";
 
+        // DESIGNER §3.4 / UI_ACCEPTANCE: the up-to-date line starts with «У вас последняя версия».
         public static string UpToDate(string? releaseVersion) =>
-            $"Обновлений нет. Установлена последняя версия {releaseVersion ?? "MIGA"}.";
+            $"У вас последняя версия {releaseVersion ?? "MIGA"}.";
 
         public static string Available(string version) => $"Доступна версия {version}";
 

@@ -27,7 +27,53 @@ namespace MIGA_Agent.Views
             this.model = model;
             RefreshHeader();
             RestoreRetainedAttempt();
-            this.Closed += (_, _) => downloadCancellation?.Cancel();
+            // The 24 h scheduler runs in the background; the window must show its result and
+            // never start a second check (single-flight gate, review P2).
+            coordinator.CheckFinished += OnBackgroundCheckFinished;
+            if (coordinator.CheckGate.IsBusy) ShowChecking();
+            this.Closed += (_, _) =>
+            {
+                coordinator.CheckFinished -= OnBackgroundCheckFinished;
+                downloadCancellation?.Cancel();
+            };
+        }
+
+        private void OnBackgroundCheckFinished(UpdateCheckResult result)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (installing) return;
+                RefreshHeader();
+                switch (result.Status)
+                {
+                    case UpdateCheckStatus.UpdateAvailable when result.Candidate is { } value:
+                        ShowAvailable(value);
+                        break;
+                    case UpdateCheckStatus.UpToDate:
+                        candidate = null;
+                        AvailableCard.Visibility = Visibility.Collapsed;
+                        StatusText.Text = "";
+                        break;
+                    case UpdateCheckStatus.Failed:
+                        candidate = null;
+                        AvailableCard.Visibility = Visibility.Collapsed;
+                        StatusText.Text = "";
+                        break;
+                }
+                if (!coordinator.CheckGate.IsBusy) SetCheckEnabled(true);
+            }));
+        }
+
+        private void ShowChecking()
+        {
+            LastResultText.Text = UpdateTexts.Checking;
+            SetCheckEnabled(false);
+        }
+
+        private void SetCheckEnabled(bool enabled)
+        {
+            CheckButton.IsEnabled = enabled && !installing;
+            ChangeSourceButton.IsEnabled = enabled;
         }
 
         /// <summary>
@@ -124,8 +170,13 @@ namespace MIGA_Agent.Views
         private async Task RunCheckAsync(bool manual)
         {
             if (installing) return;
-            CheckButton.IsEnabled = false;
-            ChangeSourceButton.IsEnabled = false;
+            if (coordinator.CheckGate.IsBusy)
+            {
+                // A background/manual check is already running: stay single-flight and show it.
+                ShowChecking();
+                return;
+            }
+            SetCheckEnabled(false);
             AvailableCard.Visibility = Visibility.Collapsed;
             Progress.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
@@ -136,6 +187,11 @@ namespace MIGA_Agent.Views
             {
                 var result = await coordinator.CheckAsync(CancellationToken.None);
                 RefreshHeader();
+                if (result.Status == UpdateCheckStatus.Busy)
+                {
+                    ShowChecking();
+                    return;
+                }
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable:
@@ -160,8 +216,7 @@ namespace MIGA_Agent.Views
             }
             finally
             {
-                CheckButton.IsEnabled = true;
-                ChangeSourceButton.IsEnabled = true;
+                if (!coordinator.CheckGate.IsBusy) SetCheckEnabled(true);
             }
         }
 

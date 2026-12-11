@@ -110,6 +110,8 @@ internal class UpdateCoordinator(
     private val installFlight = SingleFlight()
     private val pending = UpdatePending(context)
     private var autoJob: Job? = null
+    @Volatile private var currentSource: UpdateSource =
+        UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN, UpdateSourcePriority.DEFAULT)
 
     /** D8: due at process start and then every 24 h while the app process is alive. */
     fun startAutomaticChecks() {
@@ -124,6 +126,13 @@ internal class UpdateCoordinator(
     }
 
     suspend fun resolveSource(): UpdateSource = withContext(Dispatchers.IO) { sourceStore.resolve() }
+
+    /** Last resolved source, for synchronous UI checks (duplicate address etc.). */
+    val CurrentSourceSnapshot: UpdateSource
+        get() = currentSource
+
+    suspend fun readStoredState(): StoredUpdateState =
+        withContext(Dispatchers.IO) { stateStore.readState(UpdateDefaults.CHANNEL) }
 
     suspend fun lastCheckRecord(): UpdateLastCheckRecord? =
         withContext(Dispatchers.IO) { runCatching { sourceStore.lastCheck() }.getOrNull() }
@@ -221,6 +230,7 @@ internal class UpdateCoordinator(
                 val now = System.currentTimeMillis() / 1000
                 // D4: the source is resolved on every check; a changed choice never needs a restart.
                 val source = withContext(Dispatchers.IO) { sourceStore.resolve() }
+                currentSource = source
                 verifier = UpdateVerifier(origin = source.origin)
                 val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
                 val authentic = verifier.verifyAuthentic(bytes, now)

@@ -47,7 +47,10 @@ internal sealed class DownloadSiteWindow : Window
     private readonly Button _disable = new() { Content = "Отключить сайт…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
     private readonly Button _enable = new() { Content = "Включить сайт…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
     private readonly Button _journal = new() { Content = "Открыть журнал", Padding = new Thickness(12, 5, 12, 5) };
+    private readonly Button _cancel = new() { Content = "Отменить", Padding = new Thickness(12, 5, 12, 5), IsEnabled = false, Margin = new Thickness(8, 0, 0, 0) };
     private bool _busy;
+    private bool _httpsReady;
+    private bool _cancelRequested;
 
     public DownloadSiteWindow(ISshManager sshManager, string displayName, string host, string? origin)
     {
@@ -106,7 +109,15 @@ internal sealed class DownloadSiteWindow : Window
         _disable.Click += async (_, _) => await RunAsync("Отключаем сайт…", DisableAsync, ActionTimeout);
         _enable.Click += async (_, _) => await RunAsync("Включаем сайт…", EnableAsync, ActionTimeout);
         _journal.Click += async (_, _) => await RunAsync("Читаем журнал…", JournalAsync, ActionTimeout);
-        foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
+        _cancel.Click += (_, _) =>
+        {
+            if (_busy)
+            {
+                _cancelRequested = true;
+                _operation.Text = "Отменяем публикацию…";
+            }
+        };
+        foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal, _cancel })
             actions.Children.Add(button);
         panel.Children.Add(actions);
         panel.Children.Add(new TextBlock
@@ -160,6 +171,7 @@ internal sealed class DownloadSiteWindow : Window
         _busy = busy;
         foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
             button.IsEnabled = !busy;
+        _cancel.IsEnabled = busy;
     }
 
     private async Task RunAsync(string caption, Func<Task> action, TimeSpan timeout)
@@ -184,12 +196,48 @@ internal sealed class DownloadSiteWindow : Window
         }
     }
 
+    private static readonly Dictionary<string, string> MirrorErrors = new(StringComparer.Ordinal)
+    {
+        ["not_configured"] = "Сайт загрузок не настроен на этом VPS.",
+        ["staging_missing"] = "Папка публикации не найдена на VPS. Повторите выбор папки.",
+        ["site_bundle_missing"] = "В папке нет подписанного набора сайта (site-bundle.json). Выберите папку, подготовленную системой подписи MIGA.",
+        ["manifest_missing"] = "В папке нет подписанного манифеста обновлений. Выберите папку, подготовленную системой подписи MIGA.",
+        ["site_bundle_signature_mismatch"] = "Подпись набора сайта не подтверждена. Публикация не начата.",
+        ["site_bundle_origin_mismatch"] = "Набор сайта подписан для другого адреса. Публикация не начата.",
+        ["site_bundle_channel_mismatch"] = "Набор сайта выпущен для другого канала. Публикация не начата.",
+        ["site_bundle_manifest_hash_mismatch"] = "Манифест в папке не совпадает с подписанным набором сайта.",
+        ["site_bundle_sequence_mismatch"] = "Номер выпуска набора сайта не совпадает с манифестом. Публикация не начата.",
+        ["sequence_rolled_back"] = "На сайте уже опубликован более новый выпуск. Публикация не начата.",
+        ["artifact_hash_mismatch"] = "Файл в папке не совпадает с подписанным манифестом. Публикация не начата.",
+        ["artifact_size_mismatch"] = "Размер файла в папке не совпадает с подписанным манифестом. Публикация не начата.",
+        ["manifest_expired"] = "Срок действия подписанного манифеста истёк. Подготовьте новый выпуск.",
+        ["manifest_not_yet"] = "Подписанный манифест ещё не вступил в силу.",
+        ["manifest_channel_mismatch"] = "Манифест выпущен для другого канала.",
+        ["mirror_busy"] = "Другая операция с сайтом уже выполняется. Дождитесь её завершения.",
+        ["tls_identity_missing"] = "Для сайта нет сертификата и ключа. Загрузите сертификат на VPS и повторите.",
+        ["site_service_failed"] = "Не удалось запустить службу сайта. Проверьте журнал VPS.",
+        ["site_permissions_invalid"] = "Не удалось подготовить права для службы сайта. Проверьте журнал VPS.",
+        ["upstream_unreachable"] = "Официальный сайт обновлений недоступен. Повторите позже.",
+        ["upstream_http_error"] = "Официальный сайт вернул ошибку. Повторите позже.",
+        ["nothing_to_enable"] = "Включать нечего: на VPS нет опубликованного выпуска.",
+    };
+
     private async Task<JsonDocument?> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
     {
         var output = await _ssh.ExecuteCheckedAsync($"{Module} {arguments}", timeout);
         var line = output.Split('\n').LastOrDefault(part => part.TrimStart().StartsWith('{'));
         if (line == null) throw new InvalidOperationException("Сайт загрузок не ответил. Проверьте установку админ-комплекта MIGA на VPS.");
-        return JsonDocument.Parse(line);
+        var document = JsonDocument.Parse(line);
+        if (document.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False)
+        {
+            var code = document.RootElement.TryGetProperty("error", out var error) ? error.GetString() : null;
+            document.Dispose();
+            throw new InvalidOperationException(
+                code != null && MirrorErrors.TryGetValue(code, out var mapped)
+                    ? mapped
+                    : "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS.");
+        }
+        return document;
     }
 
     private async Task RefreshAsync()
@@ -228,8 +276,14 @@ internal sealed class DownloadSiteWindow : Window
                 lines.Add($"{(Text(installer, "platform") == "android" ? "Android APK" : "Windows MSI")} {FormatSize(installer.GetProperty("size").GetInt64())}");
         }
         _state.Text = string.Join("\n", lines);
-        _enable.IsEnabled = !_busy && configured && !enabled;
+        _httpsReady = root.TryGetProperty("https", out var httpsElement) &&
+                      httpsElement.ValueKind == JsonValueKind.Object &&
+                      (Text(httpsElement, "state") is "working" or "expiring");
+        // «Включить сайт» is available only when the TLS identity is already usable; without
+        // a valid certificate the site cannot serve clients (DESIGNER §9.6).
+        _enable.IsEnabled = !_busy && configured && !enabled && _httpsReady;
         _disable.IsEnabled = !_busy && configured && enabled;
+        if (!_httpsReady && configured && !enabled) _operation.Text = _https.Text;
         ShowHttpsFromStatus(root);
         _operation.Foreground = new SolidColorBrush(Color.FromRgb(0x53, 0x61, 0x7B));
         _operation.Text = "Сайт загрузок: " + (enabled ? "включён" : configured ? "отключён" : "не настроен") + ".";
@@ -291,11 +345,24 @@ internal sealed class DownloadSiteWindow : Window
             Multiselect = false,
         };
         if (dialog.ShowDialog(this) != true) return;
+        // Checklist before uploading: the folder must be the signed publisher output.
+        var folder = dialog.FolderName;
+        if (!File.Exists(Path.Combine(folder, "site-bundle.json")))
+            throw new InvalidOperationException("В папке нет подписанного набора сайта (site-bundle.json). Выберите папку, подготовленную системой подписи MIGA.");
+        if (!File.Exists(Path.Combine(folder, "update", "qa", "v2", "manifest.json")))
+            throw new InvalidOperationException("В папке нет подписанного манифеста обновлений. Выберите папку, подготовленную системой подписи MIGA.");
+        _cancelRequested = false;
+        _operation.Text = "Проверяем папку: набор сайта и манифест найдены. Загружаем файлы…";
         var staging = "/var/lib/miga-mirror/staging/" + Guid.NewGuid().ToString("N");
         await _ssh.ExecuteCheckedAsync($"sudo -n mkdir -m 700 -p -- {staging}", ActionTimeout);
-        foreach (var file in Directory.EnumerateFiles(dialog.FolderName, "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
         {
-            var relative = Path.GetRelativePath(dialog.FolderName, file).Replace('\\', '/');            var remote = staging + "/" + relative;
+            if (_cancelRequested)
+            {
+                throw new InvalidOperationException("Публикация отменена. Прежний выпуск остался на сайте.");
+            }
+            _operation.Text = "Загружаем файлы: " + Path.GetFileName(file);
+            var relative = Path.GetRelativePath(folder, file).Replace('\\', '/');            var remote = staging + "/" + relative;
             var directory = remote[..remote.LastIndexOf('/')];
             await _ssh.ExecuteCheckedAsync($"sudo -n mkdir -m 700 -p -- {Quote(directory)}", ActionTimeout);
             await _ssh.UploadFileAsync(file, remote);
@@ -313,7 +380,7 @@ internal sealed class DownloadSiteWindow : Window
     {
         if (!Confirm("Отключить сайт загрузок?",
                 "Клиенты, которые берут обновления с этого сайта, получат ответ «данных нет» и смогут вернуться на официальный источник. VPN и служба MIGA продолжат работать. Файлы предыдущих выпусков останутся на сервере.",
-                "Отключить")) return;
+                "Отключить", defaultAccept: false)) return;
         using var document = await ExecuteMirrorAsync("disable", ActionTimeout);
         await RefreshAsync();
         _operation.Text = "Сайт отключён. Клиенты не получают обновления с этого адреса.";
@@ -321,9 +388,13 @@ internal sealed class DownloadSiteWindow : Window
 
     private async Task EnableAsync()
     {
+        if (!_httpsReady)
+        {
+            throw new InvalidOperationException("Сначала настройте действующий HTTPS-сертификат: без него сайт нельзя включить.");
+        }
         if (!Confirm("Включить сайт загрузок?",
                 "MIGA снова начнёт отдавать текущий подписанный выпуск на этом VPS. VPN и сервер MIGA продолжат работать.",
-                "Включить")) return;
+                "Включить", defaultAccept: true)) return;
         using var document = await ExecuteMirrorAsync("enable", ActionTimeout);
         await RefreshAsync();
         _operation.Text = "Сайт включён.";
@@ -359,8 +430,50 @@ internal sealed class DownloadSiteWindow : Window
         _operation.Text = "Журнал открыт.";
     }
 
-    private bool Confirm(string title, string message, string accept) =>
-        MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    /// <summary>
+    /// DESIGNER §9.6: destructive actions default to «Отмена» (Esc/Enter safe), labels are exact
+    /// and never rely on localised MessageBox Yes/No.
+    /// </summary>
+    private bool Confirm(string title, string message, string accept, bool defaultAccept = false)
+    {
+        var window = new Window
+        {
+            Title = title,
+            Owner = this,
+            Width = 470,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 16, 0, 0),
+        };
+        var accepted = false;
+        var acceptButton = new Button
+        {
+            Content = accept, MinWidth = 120, Padding = new Thickness(12, 5, 12, 5),
+            IsDefault = defaultAccept, Margin = new Thickness(0, 0, 8, 0),
+        };
+        acceptButton.Click += (_, _) => { accepted = true; window.Close(); };
+        var cancelButton = new Button
+        {
+            Content = "Отмена", MinWidth = 100, Padding = new Thickness(12, 5, 12, 5),
+            IsCancel = !defaultAccept, IsDefault = !defaultAccept,
+        };
+        cancelButton.Click += (_, _) => window.Close();
+        buttons.Children.Add(acceptButton);
+        buttons.Children.Add(cancelButton);
+        panel.Children.Add(buttons);
+        window.Content = panel;
+        window.ShowDialog();
+        return accepted;
+    }
 
     private static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
 

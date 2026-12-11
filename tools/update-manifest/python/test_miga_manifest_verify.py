@@ -63,9 +63,11 @@ class ManifestVerifierTests(unittest.TestCase):
         cls.vectors = load_json("vectors.json")
 
     def verify(self, name: str, context: dict, origin: str | None = ORIGIN,
-               saved_sequence: int | None = None):
+               saved_sequence: int | None = None, saved_manifest_sha256: str | None = None,
+               saved_revocation_sequence: int | None = None):
         return verifier.verify_manifest(read("manifests/" + name), self.keyring, context, NOW,
-                                       origin, saved_sequence)
+                                       origin, saved_sequence, saved_manifest_sha256,
+                                       saved_revocation_sequence)
 
     def assert_ok(self, result) -> None:
         self.assertEqual("ok", result.outcome, f"{result.code} {result.detail}")
@@ -145,10 +147,16 @@ class ManifestVerifierTests(unittest.TestCase):
         self.assert_failed(self.verify("windows-v2-valid.json", context), "UPD_CHANNEL")
 
     def test_sequence_replay(self):
-        self.assert_failed(self.verify("windows-v2-valid.json", WINDOWS_CONTEXT, saved_sequence=100),
-                           "UPD_SEQUENCE")
+        # Lower sequence is stale.
         self.assert_failed(self.verify("windows-v2-sequence-99.json", WINDOWS_CONTEXT, saved_sequence=100),
                            "UPD_SEQUENCE")
+        # The same sequence with different bytes is a conflict; the retry of the exact same
+        # signed manifest (same sha256) is allowed, matching the .NET retry rules.
+        self.assert_failed(self.verify("windows-v2-valid.json", WINDOWS_CONTEXT, saved_sequence=100,
+                                       saved_manifest_sha256="f" * 64), "UPD_SEQUENCE_CONFLICT")
+        retry = self.verify("windows-v2-valid.json", WINDOWS_CONTEXT, saved_sequence=100,
+                            saved_manifest_sha256=self.vectors["manifest_sha256"])
+        self.assertEqual("ok", retry.outcome, retry.detail)
 
     def test_android_only_is_no_update(self):
         result = self.verify("windows-v2-android-only.json", WINDOWS_CONTEXT)
@@ -170,6 +178,61 @@ class ManifestVerifierTests(unittest.TestCase):
             with self.subTest(origin=origin):
                 self.assert_failed(self.verify("windows-v2-valid.json", WINDOWS_CONTEXT, origin=origin),
                                    "UPD_URL")
+
+    def test_origin_rules_match_the_clients(self):
+        # Accepted: case and one trailing dot are normalized; public IPv4/IPv6 are allowed.
+        self.assertEqual("https://vps.example.com", verifier.normalize_origin("https://VPS.Example.COM./"))
+        self.assertEqual("https://203.0.113.10", verifier.normalize_origin("https://203.0.113.10"))
+        self.assertEqual("https://[2606:4700:4700::1111]",
+                         verifier.normalize_origin("https://[2606:4700:4700::1111]"))
+        # Rejected: local names, empty/dashed labels, private addresses and local IPv6.
+        for origin in (
+            "http://vps.example.com", "https://vps.example.com/path", "https://user@vps.example.com",
+            "https://vps.example.com:8443", "https://localhost", "https://printer.local",
+            "https://host.localhost", "https://vps..example.com", "https://-abc.example.com",
+            "https://abc-.example.com", "https://127.0.0.1", "https://10.0.0.5",
+            "https://172.16.5.5", "https://172.31.255.255", "https://192.168.1.5",
+            "https://169.254.1.1", "https://0.0.0.0", "https://[::1]", "https://[fe80::1]",
+        ):
+            with self.subTest(origin=origin):
+                with self.assertRaises(verifier.VerifyError) as raised:
+                    verifier.normalize_origin(origin)
+                self.assertEqual("UPD_URL", raised.exception.code)
+        # 172.32/12 outside the private range stays valid.
+        self.assertEqual("https://172.32.0.1", verifier.normalize_origin("https://172.32.0.1"))
+
+    def test_payload_format_parity(self):
+        # The frozen vector payload is the base; schema-format mutations are rejected before
+        # any network/trust decision, exactly like the .NET and Kotlin closed-schema parsers.
+        envelope = verifier.parse_envelope(read("manifests/windows-v2-valid.json"))
+        canonical = envelope.payload.decode("utf-8")
+
+        def parse(mutated: str):
+            return verifier.parse_payload(mutated.encode("utf-8"))
+
+        parse(canonical)  # baseline is valid
+        with self.assertRaises(verifier.VerifyError) as raised:
+            parse(canonical.replace('"revoked":false', '"revoked":"false"'))
+        self.assertEqual("UPD_SCHEMA", raised.exception.code)
+        with self.assertRaises(verifier.VerifyError) as raised:
+            parse(canonical.replace('"key_id":"stage1-v2-fixture-2026a"', '"key_id":"bad key!"'))
+        self.assertEqual("UPD_SCHEMA", raised.exception.code)
+        with self.assertRaises(verifier.VerifyError) as raised:
+            parse(canonical.replace('"sha256":"', '"sha256":"XYZ'))
+        self.assertEqual("UPD_SCHEMA", raised.exception.code)
+        with self.assertRaises(verifier.VerifyError) as raised:
+            parse(canonical.replace('"version_code":29', '"version_code":0'))
+        self.assertEqual("UPD_SCHEMA", raised.exception.code)
+
+    def test_revocation_counter_regression_is_rejected(self):
+        # The revoked fixture has revocation_sequence=1; a saved counter of 2 must not be
+        # rolled back by the site manifest.
+        revoked = self.verify("windows-v2-revoked.json", WINDOWS_CONTEXT,
+                              saved_revocation_sequence=2)
+        self.assertEqual("failed", revoked.outcome)
+        self.assertEqual("UPD_REVOKED", revoked.code)
+        current = self.verify("windows-v2-valid.json", WINDOWS_CONTEXT, saved_revocation_sequence=1)
+        self.assertEqual("ok", current.outcome, current.detail)
 
     def test_schema1_payload_rejected_by_v2_only_client(self):
         # A MIGA-1 client reads schema 2 only; the frozen v1 vector is parsed by the same

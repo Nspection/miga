@@ -82,12 +82,7 @@ internal fun UpdateSourcePanel(
             Text("Канал ${current.channel.uppercase()} (из сборки приложения)",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                when (current.priority) {
-                    UpdateSourcePriority.SEED -> UpdateSourceTexts.KIND_SEED
-                    UpdateSourcePriority.SELECTED ->
-                        if (current.isOfficial) UpdateSourceTexts.KIND_SELECTED_OFFICIAL else UpdateSourceTexts.KIND_SELECTED
-                    UpdateSourcePriority.DEFAULT -> UpdateSourceTexts.KIND_DEFAULT
-                },
+                current.kindText,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -172,6 +167,8 @@ internal fun UpdateSourceScreen(
     var resultText by remember { mutableStateOf(UpdateSourceTexts.NOT_RUN) }
     var running by remember { mutableStateOf(false) }
     var canSave by remember { mutableStateOf(false) }
+    var ipWarning by remember { mutableStateOf(false) }
+    var checkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
 
     val state by coordinator.state.collectAsStateWithLifecycle()
@@ -181,11 +178,42 @@ internal fun UpdateSourceScreen(
     }
 
     fun validate(): String? {
-        val error = UpdateOrigin.validationError(address)
+        var error = UpdateOrigin.validationError(address)
+        val normalized = UpdateOrigin.normalizeOrNull(address)
+        if (error == null && normalized != null) {
+            val current = coordinator.CurrentSourceSnapshot
+            if (current.kind == UpdateSourceKind.SITE && current.origin == normalized) {
+                error = UpdateSourceTexts.ALREADY_SELECTED
+            } else if (normalized == UpdateOrigin.normalizeOrNull(UpdateDefaults.OFFICIAL_ORIGIN)) {
+                error = UpdateSourceTexts.OFFICIAL_VIA_BUTTON
+            }
+        }
         inputError = error
         canSave = false
         steps = initialSteps()
+        val host = normalized?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+        ipWarning = host != null && host.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))
         return error
+    }
+
+    fun startCheck() {
+        if (running || validate() != null) return
+        running = true
+        checkJob = scope.launch {
+            try {
+                val outcome = preflight(coordinator, address.trim())
+                steps = outcome.steps
+                resultText = outcome.error ?: UpdateSourceTexts.CHECKED
+                canSave = outcome.error == null
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                steps = initialSteps()
+                canSave = false
+                resultText = UpdateSourceTexts.CANCELLED
+            } finally {
+                running = false
+                checkJob = null
+            }
+        }
     }
 
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -204,28 +232,25 @@ internal fun UpdateSourceScreen(
             singleLine = true,
             enabled = !running,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { startCheck() }),
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Адрес сайта обновлений" },
         )
+        if (ipWarning) {
+            Text("Для IP-адреса сертификат обычно действует недолго. Попросите владельца настроить домен.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (running) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.heightIn(min = 20.dp, max = 20.dp))
                 Text("Проверяем источник…", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    // P2: cancel the preflight; nothing is saved and the previous source stays.
+                    checkJob?.cancel()
+                }) { Text("Отменить проверку") }
             }
         } else {
-            Button(onClick = {
-                if (validate() != null) return@Button
-                running = true
-                scope.launch {
-                    try {
-                        val outcome = preflight(coordinator, address.trim())
-                        steps = outcome.steps
-                        resultText = outcome.error ?: UpdateSourceTexts.CHECKED
-                        canSave = outcome.error == null
-                    } finally {
-                        running = false
-                    }
-                }
-            }) { Text("Проверить") }
+            Button(onClick = { startCheck() }) { Text("Проверить") }
         }
         Text("Проверка источника", style = MaterialTheme.typography.titleSmall)
         steps.forEach { step ->
@@ -259,7 +284,9 @@ internal fun UpdateSourceScreen(
             Button(enabled = canSave, onClick = {
                 scope.launch {
                     coordinator.saveSiteSource(address.trim())
+                    // One check runs after the source is saved (no download).
                     onSaved()
+                    coordinator.check()
                 }
             }) { Text("Сохранить") }
             TextButton(onClick = onBack) { Text("Отмена") }
@@ -323,8 +350,23 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
     }
     set(2, PreflightStatus.DONE)
 
-    // Step 4: channel and the validity window were enforced by verifyAuthentic above.
+    // Step 4: sequence must not roll back, must not reuse a sequence with different bytes,
+    // and the revocation state must not regress (DESIGNER §4.4).
     set(3, PreflightStatus.RUNNING)
+    val stored = runCatching { coordinator.readStoredState() }.getOrNull()
+    val policyError = UpdateSourcePreflightPolicy.evaluate(
+        manifestSequence = authentic.payload.sequence,
+        manifestSha256 = authentic.manifestSha256,
+        revoked = authentic.payload.revoked,
+        signatureKeyIds = authentic.signerKeyIds,
+        revokedKeys = stored?.revokedKeys ?: emptySet(),
+        revocationSequence = authentic.payload.revocationSequence,
+        stored = stored,
+    )
+    if (policyError != null) {
+        set(3, PreflightStatus.FAILED)
+        return PreflightOutcome(steps, policyError)
+    }
     set(3, PreflightStatus.DONE)
 
     // Step 5: the platform block exists and the artifact answers with the manifest size.

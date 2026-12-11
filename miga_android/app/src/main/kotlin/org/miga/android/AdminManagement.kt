@@ -856,6 +856,21 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                 var siteReply by remember { mutableStateOf<JSONObject?>(null) }
                 var siteMessage by remember { mutableStateOf("Проверяем состояние сайта…") }
                 var siteBusy by remember { mutableStateOf(false) }
+                var siteConfirm by remember { mutableStateOf<String?>(null) }
+                val siteHttpsReady = siteReply?.optJSONObject("https")?.optString("state") in
+                    setOf("working", "expiring")
+                fun siteFailure(reason: String?) {
+                    siteMessage = when (reason) {
+                        "not_configured" -> "Сайт загрузок не настроен на этом VPS."
+                        "tls_identity_missing" -> "Для сайта нет сертификата и ключа. Загрузите сертификат на VPS и повторите."
+                        "site_service_failed" -> "Не удалось запустить службу сайта. Проверьте журнал VPS."
+                        "mirror_busy" -> "Другая операция с сайтом уже выполняется. Дождитесь её завершения."
+                        "sequence_rolled_back" -> "На сайте уже опубликован более новый выпуск. Публикация не начата."
+                        "nothing_to_enable" -> "Включать нечего: на VPS нет опубликованного выпуска."
+                        else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
+                    }
+                    siteBusy = false
+                }
                 fun siteRefresh() {
                     siteBusy = true
                     run("mirror_status") { value ->
@@ -947,7 +962,8 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             run("mirror_sync", JSONObject()
                                 .put("origin", siteReply?.optString("origin").orEmpty())
                                 .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
-                                .put("upstream", "https://45.90.16.221")) { value ->
+                                .put("upstream", "https://45.90.16.221"),
+                                onFailure = { failure -> siteFailure(failure.reason); false }) { value ->
                                 try {
                                     val answer = value as JSONObject
                                     val reply = answer.optJSONObject("reply")
@@ -961,23 +977,50 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             }
                         }) { Text("Обновить сайт") }
                         OutlinedButton(enabled = !siteBusy && !busy, onClick = {
-                            siteBusy = true
-                            run("mirror_disable") { value ->
-                                try {
-                                    siteMessage = "Сайт отключён. Клиенты не получают обновления с этого адреса. VPN продолжает работать."
-                                    siteRefresh()
-                                } finally { siteBusy = false }
-                            }
+                            siteConfirm = "disable"
                         }) { Text("Отключить сайт…") }
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
-                            siteBusy = true
-                            run("mirror_enable") { value ->
-                                try {
-                                    siteMessage = "Сайт включён."
-                                    siteRefresh()
-                                } finally { siteBusy = false }
-                            }
+                        OutlinedButton(enabled = !siteBusy && !busy && siteHttpsReady, onClick = {
+                            siteConfirm = "enable"
                         }) { Text("Включить сайт…") }
+                    // DESIGNER §9.6: destructive admin actions ask for confirmation and default
+                    // to «Отмена»; enabling is only offered with a working HTTPS certificate.
+                    siteConfirm?.let { action ->
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { siteConfirm = null },
+                            title = {
+                                Text(if (action == "disable") "Отключить сайт загрузок?" else "Включить сайт загрузок?")
+                            },
+                            text = {
+                                Text(
+                                    if (action == "disable")
+                                        "Клиенты, которые берут обновления с этого сайта, получат ответ «данных нет» и смогут вернуться на официальный источник. VPN и служба MIGA продолжат работать."
+                                    else
+                                        "MIGA снова начнёт отдавать текущий подписанный выпуск на этом VPS. VPN и сервер MIGA продолжат работать."
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    val operation = if (action == "disable") "mirror_disable" else "mirror_enable"
+                                    siteConfirm = null
+                                    siteBusy = true
+                                    run(operation, onFailure = { failure ->
+                                        siteFailure(failure.reason)
+                                        false
+                                    }) { _ ->
+                                        try {
+                                            siteMessage = if (action == "disable")
+                                                "Сайт отключён. Клиенты не получают обновления с этого адреса."
+                                            else "Сайт включён."
+                                            siteRefresh()
+                                        } finally { siteBusy = false }
+                                    }
+                                }) { Text(if (action == "disable") "Отключить" else "Включить") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { siteConfirm = null }) { Text("Отмена") }
+                            },
+                        )
+                    }
                         OutlinedButton(enabled = !siteBusy && !busy, onClick = {
                             siteBusy = true
                             run("mirror_journal") { value ->
