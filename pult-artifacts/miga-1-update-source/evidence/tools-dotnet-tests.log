@@ -1,0 +1,84 @@
+[PASS] valid windows 1.3.35 selects MSP
+[PASS] valid windows 1.3.34 selects MSI
+[PASS] valid windows artifact hash
+[PASS] valid android
+[PASS] valid android artifact
+[PASS] sequence equal is stale
+[PASS] sequence 41 is stale
+[PASS] expired
+[PASS] not yet valid
+[PASS] generated_at in future
+[PASS] bad signature
+[PASS] tampered payload
+[PASS] unknown key
+[PASS] revoked key
+[PASS] revoked manifest
+[PASS] stale revocation sequence
+[PASS] android-only on windows is no update
+[PASS] windows-only on android is no update
+[PASS] manifest without platform blocks is no update
+[PASS] installed below min_supported
+[PASS] channel mismatch
+[PASS] downgrade
+[PASS] product other
+[PASS] non-canonical rejected
+[PASS] non-canonical allowed explicitly
+[PASS] duplicate payload key
+[PASS] duplicate signatures
+[PASS] P1363 signature rejected
+[PASS] schema mismatch
+[PASS] malformed envelope
+[PASS] oversize envelope
+[PASS] artifact hash mismatch
+[PASS] artifact size mismatch
+[PASS] artifact missing
+[PASS] android sdk below min
+[PASS] canonical golden bytes
+[PASS] canonical sorts keys
+[PASS] canonical rejects null
+[PASS] canonical rejects float
+[PASS] canonical rejects duplicate keys
+[PASS] canonical escapes controls
+[PASS] canonical normalizes NFC
+[PASS] keyring pin mismatch
+[PASS] sequence store persists
+[PASS] record enables replay detection
+[PASS] testdata checksums
+[PASS] v2 testdata checksums
+[PASS] v2 valid windows msi
+[PASS] v2 valid windows msp
+[PASS] v2 valid android
+[PASS] v2 artifact bytes accepted
+[PASS] v2 artifact hash rejected
+[PASS] v2 sequence equal is stale
+[PASS] v2 sequence 99 is stale
+[PASS] v2 sequence 101 passes saved 100
+[PASS] v2 downgrade
+[PASS] v2 expired
+[PASS] v2 tampered payload
+[PASS] v2 bad signature
+[PASS] v2 unknown key
+[PASS] v2 revoked manifest
+[PASS] v2 revoked key
+[PASS] v2 android-only on windows is no update
+[PASS] v2 no platform blocks is no update
+[PASS] v2 channel mismatch
+[PASS] v2 path traversal rejected
+[PASS] v2 path percent-encoding rejected
+[PASS] v2 path absolute url rejected
+[PASS] v2 path backslash rejected
+[PASS] v2 path query rejected
+[PASS] v2 path double slash rejected
+[PASS] v2 path wrong extension rejected
+[PASS] v2 path outside prefix rejected
+[PASS] v2 artifact resolves on manifest origin
+[PASS] v2 non-https origin rejected
+[PASS] v2 origin with path rejected
+[PASS] v2 origin with userinfo rejected
+[PASS] v2 loopback origin rejected
+[PASS] v2 private origin rejected
+[PASS] v2 schema 1 manifest rejected by v2 verifier
+[PASS] v2 record enables replay detection
+[PASS] v2 test vectors file present for KOTLIN/PYTHON parity
+all 82 tests passed
+

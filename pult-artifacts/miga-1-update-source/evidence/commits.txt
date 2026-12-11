@@ -1,0 +1,12 @@
+f6dc155 MIGA-1 admin UIs: Windows «Сайт загрузок…» window, Android admin SITE section
+c61ee69 MIGA-1 Android client: schema-2 manifest, stored source, daily check, updates pages
+bd934f7 MIGA-1 publisher/reference: v2 release tooling, site-bundle, personalizers, local stand
+fe14ce6 MIGA-1 VPS: miga-mirror + static HTTPS site, admin ops, verified bundle lists
+3cb49c6 MIGA-1 MSI: public MIGA_UPDATE_SOURCE, tracked seed component, fail-closed validation CA
+38f5928 MIGA-1 Windows client: stored update source, v2 manifest, daily check, source UI
+159190e tools: freeze schema-2 test vector bytes (no EOL conversion)
+91ae76e MIGA-1: v2 update manifest (payload schema 2, origin-relative path) + Python verifier
+e48280f Merge master fccfdfe (named routing lists fixes 1.3.35) into MIGA-1 update-source branch
+fccfdfe Prepare named routing lists fixes release 1.3.35
+5a08906 fix(named-lists): пустая библиотека и подпись полного режима по замечаниям второго ревью
+3cc1820 fix(named-lists): замечания ревью 1.3.34, деградация библиотеки, предупреждение v1-экспорта

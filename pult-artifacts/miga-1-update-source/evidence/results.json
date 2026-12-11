@@ -1,0 +1,38 @@
+{
+  "tools-dotnet": {
+    "result": "PASS",
+    "log": "evidence/tools-dotnet-tests.log"
+  },
+  "tools-python-verifier": {
+    "result": "PASS",
+    "log": "evidence/tools-python-verifier-tests.log"
+  },
+  "vps-mirror": {
+    "result": "PASS",
+    "log": "evidence/vps-mirror-tests.log"
+  },
+  "windows-client-tests": {
+    "result": "PASS",
+    "log": "evidence/windows-tests.log"
+  },
+  "android-unit-tests": {
+    "result": "PASS",
+    "log": "evidence/android-unit-tests.txt"
+  },
+  "msi-build-and-contract": {
+    "result": "PASS",
+    "log": "evidence/msi-contract.json"
+  },
+  "msi-personalizer": {
+    "result": "PASS",
+    "log": "evidence/msi-personalizer.log"
+  },
+  "local-stand": {
+    "result": "PASS",
+    "log": "evidence/local-stand.log"
+  },
+  "admin-bundle": {
+    "result": "PASS",
+    "log": "evidence/admin-bundle.json"
+  }
+}

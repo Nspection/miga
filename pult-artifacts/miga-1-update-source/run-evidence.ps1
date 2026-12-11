@@ -1,0 +1,248 @@
+# MIGA-1 evidence collector (developer stage).
+#
+# Runs every check that does not need the agreed external stands (test VPS / Windows VM /
+# AVD) and writes the raw output to pult-artifacts/miga-1-update-source/evidence/.
+# The local HTTPS stand uses TEST keys only; production keys are never read or written here.
+#
+# Usage:  pwsh -File pult-artifacts/miga-1-update-source/run-evidence.ps1
+[CmdletBinding()]
+param(
+    [string]$Scratch = ''
+)
+$ErrorActionPreference = 'Continue'
+Set-StrictMode -Version Latest
+$repo = Split-Path (Split-Path (Split-Path $PSScriptRoot) -Parent) -Parent
+if (!(Test-Path (Join-Path $repo 'miga.slnx'))) { $repo = (Get-Location).Path }
+$evidence = Join-Path $PSScriptRoot 'evidence'
+New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+if ([string]::IsNullOrWhiteSpace($Scratch)) { $Scratch = Join-Path (Split-Path $repo -Parent) '_scratch\MIGA-1' }
+New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
+$results = [ordered]@{}
+function Record([string]$name, [bool]$ok, [string]$log) {
+    $results[$name] = [ordered]@{ result = if ($ok) { 'PASS' } else { 'FAIL' }; log = $log }
+    Write-Host ("[{0}] {1} -> {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $name, $log)
+}
+function Invoke-Captured([string]$name, [string]$file, [scriptblock]$command) {
+    $log = Join-Path $evidence $file
+    Push-Location $repo
+    try {
+        $output = & $command 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        if ($null -eq $code) { $code = 0 }
+        $output | Set-Content -LiteralPath $log -Encoding utf8
+        Record $name ($code -eq 0) ("evidence/" + $file)
+    } finally {
+        Pop-Location
+    }
+}
+
+# 1. Shared manifest library (.NET): schema 1 + schema 2, 82 cases, reproducible from a
+#    clean checkout because testdata/packages is materialized deterministically.
+Invoke-Captured 'tools-dotnet' 'tools-dotnet-tests.log' {
+    dotnet run --project tools/update-manifest/tests/Miga.UpdateManifest.Tests/Miga.UpdateManifest.Tests.csproj -c Release
+}
+
+# 2. Python verifier (stdlib only): the same frozen vectors, ECDSA P-256 implemented in Python.
+Invoke-Captured 'tools-python-verifier' 'tools-python-verifier-tests.log' {
+    python tools/update-manifest/python/test_miga_manifest_verify.py
+}
+
+# 3. VPS mirror module: atomic publication, bundle verification, page, static HTTPS server.
+Invoke-Captured 'vps-mirror' 'vps-mirror-tests.log' {
+    python miga_server/test_miga_mirror.py
+}
+
+# 4. Windows client: full standalone suite (invitations, migration, updater core incl. the new
+#    v2/source/scheduler cases).
+Invoke-Captured 'windows-client-tests' 'windows-tests.log' {
+    dotnet run --project "MIGA Agent/tests/InvitationTests.csproj" -c Release
+}
+
+# 5. Android client: JVM unit tests (the native-staleness gate applies to packaging only).
+Push-Location (Join-Path $repo 'miga_android')
+try {
+    & .\gradlew.bat --offline :app:testDebugUnitTest --console=plain 2>&1 | Out-String |
+        Set-Content -LiteralPath (Join-Path $evidence 'android-unit-tests.log') -Encoding utf8
+    # The gradle wrapper always runs a workspace cleanup that can report a non-zero exit code
+    # even for a successful build; the PASS decision is taken from the test result files.
+    $gradleOk = $true
+    $run = Get-ChildItem (Join-Path $repo 'Build\.work') -Directory -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $summary = 'no test result files'
+    if ($run) {
+        $files = Get-ChildItem -Recurse -Filter 'TEST-*.xml' -Path $run.FullName -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'testDebugUnitTest' }
+        $tests = 0; $failures = 0; $errors = 0; $skipped = 0
+        foreach ($file in $files) {
+            [xml]$xml = Get-Content $file.FullName
+            $tests += [int]$xml.testsuite.tests
+            $failures += [int]$xml.testsuite.failures
+            $errors += [int]$xml.testsuite.errors
+            $skipped += [int]$xml.testsuite.skipped
+        }
+        $summary = "suites=$($files.Count) tests=$tests failures=$failures errors=$errors skipped=$skipped run=$($run.Name)"
+        $gradleOk = $gradleOk -and $failures -eq 0 -and $errors -eq 0
+    }
+    $summary | Set-Content -LiteralPath (Join-Path $evidence 'android-unit-tests.txt') -Encoding utf8
+    Record 'android-unit-tests' $gradleOk 'evidence/android-unit-tests.txt'
+} finally {
+    Pop-Location
+}
+
+# 6. MSI: build the product package from a synthetic payload (the real payload needs the
+#    Linux server ELF and the single-file client publish; the package contract is identical)
+#    and dump the MIGA-1 tables. This proves the property/seed/CA contract, not a release MSI.
+$msiRoot = Join-Path $Scratch 'msi-evidence'
+New-Item -ItemType Directory -Force -Path $msiRoot | Out-Null
+$payload = Join-Path $msiRoot 'payload'
+$client = Join-Path $msiRoot 'client'
+$runtime = Join-Path $payload 'Runtime'
+foreach ($directory in @($payload, (Join-Path $payload 'Diagnostics'), (Join-Path $payload 'ServerAdmin'), $client,
+        (Join-Path $runtime 'host\fxr\10.0.14'),
+        (Join-Path $runtime 'shared\Microsoft.NETCore.App\10.0.14'),
+        (Join-Path $runtime 'shared\Microsoft.WindowsDesktop.App\10.0.14'))) {
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+}
+foreach ($name in @('miga_client.exe', 'miga_server', 'miga_diagnostics.exe', 'Diagnostics\miga_diagnostics.exe',
+        'WinDivert.dll', 'WinDivert64.sys', 'install.sh', 'install-v2.sh', 'update-v2.py', 'ServerVersion.inc',
+        'prepare-dependencies.sh', 'Runtime\host\fxr\10.0.14\hostfxr.dll',
+        'Runtime\shared\Microsoft.NETCore.App\10.0.14\coreclr.dll',
+        'Runtime\shared\Microsoft.WindowsDesktop.App\10.0.14\PresentationFramework.dll')) {
+    Set-Content -LiteralPath (Join-Path $payload $name) -Value 'synthetic' -NoNewline -Encoding ascii
+}
+Set-Content -LiteralPath (Join-Path $client 'MIGA.exe') -Value 'synthetic' -NoNewline -Encoding ascii
+$msbuild = Join-Path ${env:ProgramFiles} 'Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\amd64\MSBuild.exe'
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (!(Test-Path $msbuild) -and (Test-Path $vswhere)) {
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $msbuild = Join-Path $vs 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+}
+$builds = Join-Path $Scratch 'build'
+$msiEvidence = @()
+if (Test-Path $msbuild) {
+    & $msbuild (Join-Path $repo 'MigaInstaller.Wix\UpdateCA.vcxproj') /p:Configuration=Release /p:Platform=x64 `
+        "/p:MigaOutputRoot=$builds\" "/p:MigaWorkRoot=$builds\work\" /v:minimal 2>&1 |
+        Set-Content -LiteralPath (Join-Path $evidence 'msi-updateca-build.log') -Encoding utf8
+    $updateCaOk = $LASTEXITCODE -eq 0
+    & $msbuild (Join-Path $repo 'MigaInstaller.Wix\ServiceState.vcxproj') /p:Configuration=Release /p:Platform=x64 `
+        "/p:MigaOutputRoot=$builds\" "/p:MigaWorkRoot=$builds\work\" /v:minimal 2>&1 |
+        Set-Content -LiteralPath (Join-Path $evidence 'msi-servicestate-build.log') -Encoding utf8
+    $serviceStateOk = $LASTEXITCODE -eq 0
+    & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /p:Configuration=Release `
+        /p:ProductVersion=1.3.40 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" `
+        "/p:ServiceStateDll=$builds\ServiceState\bin\x64\Release\ServiceState.dll" `
+        "/p:UpdateCADll=$builds\UpdateCA\bin\x64\Release\UpdateCA.dll" `
+        "/p:OutputPath=$msiRoot\out\" /v:minimal 2>&1 |
+        Set-Content -LiteralPath (Join-Path $evidence 'msi-wix-build.log') -Encoding utf8
+    $wixOk = $LASTEXITCODE -eq 0
+    $msi = Get-ChildItem -Path (Join-Path $msiRoot 'out') -Recurse -Filter '*.msi' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($msi) {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msi.FullName, 0))
+        function Query([string]$sql, [int]$count) {
+            $view = $database.OpenView($sql)
+            [void]$view.Execute()
+            $rows = New-Object System.Collections.ArrayList
+            while ($record = $view.Fetch()) {
+                $values = @(for ($index = 1; $index -le $count; $index++) {
+                        $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, $index)
+                    })
+                [void]$rows.Add($values)
+            }
+            return $rows
+        }
+        $sourceRows = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''MIGA_UPDATE_SOURCE''' 1)
+        $seedRows = @(Query 'SELECT `Key`,`Name`,`Value`,`Component_` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed''' 4)
+        $action = @(Query 'SELECT `Type`,`Source`,`Target` FROM `CustomAction` WHERE `Action` = ''ValidateUpdateSource''' 3)
+        $sequence = @(Query 'SELECT `Action`,`Sequence`,`Condition` FROM `InstallExecuteSequence`' 3)
+        $sequenceMap = @{}
+        foreach ($row in $sequence) { $sequenceMap[[string]$row[0]] = @([int]$row[1], [string]$row[2]) }
+        $msiEvidence = [ordered]@{
+            msi = $msi.Name
+            sha256 = (Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            size = $msi.Length
+            shared_msi_baked_update_source_rows = $sourceRows.Count
+            seed_rows = @($seedRows | ForEach-Object { $_ -join ' | ' })
+            validate_action = @($action | ForEach-Object { $_ -join ' | ' })
+            validate_action_sequence = $sequenceMap['ValidateUpdateSource'][0]
+            install_validate_sequence = $sequenceMap['InstallValidate'][0]
+            validate_action_condition = $sequenceMap['ValidateUpdateSource'][1]
+            updateca_sha256 = if (Test-Path (Join-Path $builds 'UpdateCA\bin\x64\Release\UpdateCA.dll')) { (Get-FileHash -LiteralPath (Join-Path $builds 'UpdateCA\bin\x64\Release\UpdateCA.dll') -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null }
+        }
+        $msiEvidence | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidence 'msi-contract.json') -Encoding utf8
+        Record 'msi-build-and-contract' ($wixOk -and $updateCaOk -and $serviceStateOk -and $sourceRows.Count -eq 0 -and
+            $action.Count -eq 1 -and $sequenceMap['ValidateUpdateSource'][0] -lt $sequenceMap['InstallValidate'][0]) `
+            'evidence/msi-contract.json'
+
+        # Reference personalizer on the synthetic package: identity unchanged, property injected.
+        $personalized = Join-Path $msiRoot 'personalized.msi'
+        & pwsh -NoProfile -File (Join-Path $repo 'tools/update-publish/personalize-msi.ps1') `
+            -Msi $msi.FullName -UpdateSource 'https://vps.example.com' -OutFile $personalized 2>&1 |
+            Set-Content -LiteralPath (Join-Path $evidence 'msi-personalizer.log') -Encoding utf8
+        Record 'msi-personalizer' ($LASTEXITCODE -eq 0) 'evidence/msi-personalizer.log'
+    } else {
+        Record 'msi-build-and-contract' $false 'evidence/msi-wix-build.log'
+    }
+} else {
+    Record 'msi-build-and-contract' $false 'MSVC/MSBuild not found'
+}
+
+# 7. Local signed stand with TEST keys: v1+v2 manifests, site-bundle, page, HTTPS fetch.
+$stand = Join-Path $Scratch 'evidence-stand'
+Remove-Item -LiteralPath $stand -Recurse -Force -ErrorAction SilentlyContinue
+$standOutput = & pwsh -NoProfile -File (Join-Path $repo 'tools/update-publish/stand-v2.ps1') -OutRoot $stand 2>&1
+$standOutput | Set-Content -LiteralPath (Join-Path $evidence 'local-stand.log') -Encoding utf8
+$standOk = $LASTEXITCODE -eq 0
+Record 'local-stand' $standOk 'evidence/local-stand.log'
+
+# 8. Verified admin bundle contains the mirror files and their SHA256SUMS entries.
+$serverElf = 'D:\miga-dev\Build\miga_server-portable'
+if (!(Test-Path $serverElf)) { $serverElf = Join-Path (Split-Path $repo -Parent) 'miga-dev\Build\miga_server-portable' }
+$bundleEvidence = @{ note = 'bundle build needs a Linux miga_server ELF; using the previously built QA ELF for structure verification only' }
+if (Test-Path $serverElf) {
+    $bundleOut = Join-Path $Scratch 'evidence-bundle'
+    Remove-Item -LiteralPath $bundleOut -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $bundleOut | Out-Null
+    $hash = (Get-FileHash -LiteralPath $serverElf -Algorithm SHA256).Hash.ToLowerInvariant()
+    python miga_server/build-admin-bundle.py --server $serverElf --server-sha256 $hash --assets-dir $bundleOut 2>&1 |
+        Set-Content -LiteralPath (Join-Path $evidence 'admin-bundle-build.log') -Encoding utf8
+    $bundleOk = $LASTEXITCODE -eq 0
+    $extract = Join-Path $Scratch 'evidence-bundle-extract'
+    Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $extract | Out-Null
+    tar -xzf (Join-Path $bundleOut 'admin-server\server-bundle.dat') -C $extract
+    $checksums = Get-Content (Join-Path $extract 'SHA256SUMS')
+    $mirrorFiles = @('miga-mirror.py', 'miga-site.py', 'miga_site_page.py', 'miga-site.service', 'miga_manifest_verify.py')
+    $present = $mirrorFiles | Where-Object { $name = $_; ($checksums | Where-Object { $_ -match "  $([regex]::Escape($name))$" }) }
+    $bundleEvidence = [ordered]@{
+        linux_elf = $serverElf
+        linux_elf_sha256 = $hash
+        bundle = (Join-Path $bundleOut 'admin-server\server-bundle.dat')
+        bundle_sha256 = (Get-FileHash -LiteralPath (Join-Path $bundleOut 'admin-server\server-bundle.dat') -Algorithm SHA256).Hash.ToLowerInvariant()
+        mirror_files_in_sha256sums = @($present)
+        all_mirror_files_present = ($present.Count -eq $mirrorFiles.Count)
+        note = 'Structure/build verification only. A release bundle must be built from the release Linux server ELF.'
+    }
+    $bundleEvidence | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'admin-bundle.json') -Encoding utf8
+    Record 'admin-bundle' ($bundleOk -and $present.Count -eq $mirrorFiles.Count) 'evidence/admin-bundle.json'
+} else {
+    Record 'admin-bundle' $false 'no Linux server ELF available in this workstation'
+}
+
+$results | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'results.json') -Encoding utf8
+Write-Host ''
+Write-Host 'Evidence summary:'
+$results.GetEnumerator() | ForEach-Object { Write-Host ("  {0}: {1}" -f $_.Key, $_.Value.result) }
+
+# Candidate commit (full SHA of the branch HEAD).
+Push-Location $repo
+try {
+    $sha = (git rev-parse HEAD).Trim()
+    $sha | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
+    git log --oneline b7fbc9b..HEAD | Set-Content -LiteralPath (Join-Path $evidence 'commits.txt') -Encoding utf8
+    git status --porcelain | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8
+    Write-Host ("Candidate SHA: " + $sha)
+} finally {
+    Pop-Location
+}

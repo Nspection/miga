@@ -1,0 +1,15 @@
+{
+  "linux_elf": "D:\\miga-dev\\Build\\miga_server-portable",
+  "linux_elf_sha256": "091232e15bce2d226c64f554f5bea394621a116f5a688d87c25f77781b353a92",
+  "bundle": "D:\\miga-wt\\_scratch\\MIGA-1\\evidence-bundle\\admin-server\\server-bundle.dat",
+  "bundle_sha256": "a86144c561e7d0f20a3c0f5e5a5a212c21366e38c9c5bebf2ddce4b32b65ce5b",
+  "mirror_files_in_sha256sums": [
+    "miga-mirror.py",
+    "miga-site.py",
+    "miga_site_page.py",
+    "miga-site.service",
+    "miga_manifest_verify.py"
+  ],
+  "all_mirror_files_present": true,
+  "note": "Structure/build verification only. A release bundle must be built from the release Linux server ELF."
+}

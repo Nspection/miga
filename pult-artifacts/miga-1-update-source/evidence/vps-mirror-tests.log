@@ -1,0 +1,22 @@
+test_deploy_publishes_artifacts_manifest_page (__main__.MirrorTestCase.test_deploy_publishes_artifacts_manifest_page) ... ok
+test_disable_and_enable (__main__.MirrorTestCase.test_disable_and_enable) ... ok
+test_gc_keeps_current_and_previous (__main__.MirrorTestCase.test_gc_keeps_current_and_previous) ... ok
+test_signed_manifest_sequence_and_channel (__main__.MirrorTestCase.test_signed_manifest_sequence_and_channel) ... ok
+test_site_bundle_origin_mismatch_is_rejected (__main__.MirrorTestCase.test_site_bundle_origin_mismatch_is_rejected) ... ok
+test_stale_sequence_is_rejected_and_previous_release_survives (__main__.MirrorTestCase.test_stale_sequence_is_rejected_and_previous_release_survives) ... ok
+test_status_reports_paths_and_journal (__main__.MirrorTestCase.test_status_reports_paths_and_journal) ... ok
+test_tampered_installer_is_rejected (__main__.MirrorTestCase.test_tampered_installer_is_rejected) ... ok
+test_disabled_and_empty_pages (__main__.PageTests.test_disabled_and_empty_pages) ... ok
+test_pull_page_is_honest (__main__.PageTests.test_pull_page_is_honest) ... ok
+test_push_page (__main__.PageTests.test_push_page) ... ok
+test_head_and_methods (__main__.StaticSiteTests.test_head_and_methods) ... ok
+test_not_found_and_no_listing (__main__.StaticSiteTests.test_not_found_and_no_listing) ... ok
+test_page_and_manifest (__main__.StaticSiteTests.test_page_and_manifest) ... ok
+test_release_cache_and_mime (__main__.StaticSiteTests.test_release_cache_and_mime) ... ok
+test_tls_minimum_version (__main__.StaticSiteTests.test_tls_minimum_version) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 3.966s
+
+OK
+

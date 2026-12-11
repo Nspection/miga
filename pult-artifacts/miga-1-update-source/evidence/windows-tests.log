@@ -1,0 +1,14 @@
+D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(63,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
+D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(66,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
+D:\miga-wt\miga-1-update-source\MIGA Agent\Updater\UpdateLastCheckStore.cs(67,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel)". [D:\miga-wt\miga-1-update-source\MIGA Agent\tests\InvitationTests.csproj]
+Agent invitation: valid hostname + 9 rejection cases passed
+Windows migration: rules, invitation states, atomic persistence and 16 rejection cases passed
+Diagnostic certificate pin: matching, substitution, malformed and short fingerprint cases passed
+Invitation QR: synthetic miga2 payload generates PNG successfully
+Admin autosave: debounce, immutable snapshot, serialized revisions, flush and error retry passed
+Admin migration: independent list, one-time import, no password/profile/rules, corrupt preservation passed
+QR image: full synthetic invitation encode/decode roundtrip passed
+Invitation handoff: bounded input rejection and real same-user/session named pipe between isolated process aliases passed
+MSI identity: SKIPPED (no built MIGA MSI in Build)
+Updater core: 71 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
+
