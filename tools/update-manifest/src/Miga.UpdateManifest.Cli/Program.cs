@@ -24,6 +24,7 @@ internal static class Program
                 "hash" => Hash(args[1..]),
                 "canonicalize" => Canonicalize(args[1..]),
                 "sign" => Sign(args[1..]),
+                "sign-generic" => SignGeneric(args[1..]),
                 "verify" => Verify(args[1..]),
                 "inspect" => Inspect(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'")
@@ -172,6 +173,47 @@ internal static class Program
                 manifest_sha256 = Convert.ToHexString(SHA256.HashData(envelope)).ToLowerInvariant(),
                 payload_sha256 = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant(),
                 payload_schema = payloadSchema,
+                key_id = keyId,
+                alg = KeyMaterial.Algorithm,
+                signature = Base64.Encode(signature.Signature)
+            }, JsonOptions));
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Signs any canonical JSON payload (used for the signed `miga-site-bundle-v1` release
+    /// artifact). The payload must carry `schema` and `key_id`; the signature uses the same
+    /// envelope and ECDSA key as the update manifest.
+    /// </summary>
+    private static int SignGeneric(string[] args)
+    {
+        var options = Options.Parse(args, valueOptions: ["key", "in", "out"], flagOptions: []);
+        var (keyId, key) = KeyMaterial.ReadPrivateKeyFile(File.ReadAllBytes(options.Required("key")));
+        using (key)
+        {
+            var canonical = CanonicalJson.Canonicalize(File.ReadAllBytes(options.Required("in")));
+            using var document = JsonDocument.Parse(canonical.ToArray());
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("key_id", out var keyIdElement) ||
+                keyIdElement.ValueKind != JsonValueKind.String ||
+                !root.TryGetProperty("schema", out _) ||
+                !root.TryGetProperty("purpose", out _))
+                throw new UsageException("a generic signed payload must be an object with schema, purpose and key_id");
+            var payloadKeyId = keyIdElement.GetString()!;
+            if (!string.Equals(payloadKeyId, keyId, StringComparison.Ordinal))
+                throw new UpdateManifestException(UpdateErrorCode.UpdKeyInvalid,
+                    $"payload.key_id '{payloadKeyId}' differs from key '{keyId}'");
+            var signature = ManifestSigner.Sign(canonical, keyId, key);
+            var envelope = EnvelopeCodec.Create(canonical, [signature]);
+            var output = options.Required("out");
+            File.WriteAllBytes(output, envelope);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                manifest = Path.GetFullPath(output),
+                payload_sha256 = Convert.ToHexString(SHA256.HashData(canonical)).ToLowerInvariant(),
+                envelope_sha256 = Convert.ToHexString(SHA256.HashData(envelope)).ToLowerInvariant(),
                 key_id = keyId,
                 alg = KeyMaterial.Algorithm,
                 signature = Base64.Encode(signature.Signature)
@@ -341,7 +383,7 @@ internal static class Program
                        [--valid-days 1826] [--force]
           hash         --file <path> [--json]
           canonicalize --in <payload.json> --out <canonical.json> | --check
-          sign         --key <key.json> --in <payload.json> --out <manifest.json> [--schema 1|2]
+          sign         --key <key.json> --in <payload.json> --out <manifest.json> [--schema 1|2]`r`n          sign-generic --key <key.json> --in <payload.json> --out <envelope.json>
           verify       --manifest <manifest.json> --keyring <json> --context <json>
                        [--now <yyyy-MM-ddTHH:mm:ssZ>] [--store <state.json>] [--record]
                        [--artifact <file>] [--allowed-host <host>]... [--allow-noncanonical] [--json]

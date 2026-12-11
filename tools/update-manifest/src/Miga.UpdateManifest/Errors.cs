@@ -27,7 +27,11 @@ public enum UpdateErrorCode
     UpdHash,
     UpdInstallBusy,
     UpdState,
-    IoError
+    IoError,
+    /// <summary>MIGA-1: DNS/TCP/TLS/timeout to the configured source site (404/410 is UpdNoManifest).</summary>
+    UpdSourceUnreachable,
+    /// <summary>MIGA-1: HTTP 404/410/empty body at the fixed v2 manifest path.</summary>
+    UpdNoManifest
 }
 
 public static class UpdateErrorCodeExtensions
@@ -59,6 +63,8 @@ public static class UpdateErrorCodeExtensions
         UpdateErrorCode.UpdInstallBusy => "UPD_INSTALL_BUSY",
         UpdateErrorCode.UpdState => "UPD_STATE",
         UpdateErrorCode.IoError => "UPD_IO",
+        UpdateErrorCode.UpdSourceUnreachable => "UPD_SOURCE_UNREACHABLE",
+        UpdateErrorCode.UpdNoManifest => "UPD_NO_MANIFEST",
         _ => "UPD_INTERNAL"
     };
 }

@@ -589,10 +589,13 @@ public static class ManifestV2Verifier
             throw new UpdateManifestException(UpdateErrorCode.UpdUrl, "origin host must be lower case");
         if (uri.Host.EndsWith('.')) throw new UpdateManifestException(UpdateErrorCode.UpdUrl, "origin host has a trailing dot");
         var host = uri.Host;
-        if (host is "localhost" || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
-            host == "::1" || host == "[::1]" || host.StartsWith("127.", StringComparison.Ordinal) ||
-            host.StartsWith("10.", StringComparison.Ordinal) || host.StartsWith("192.168.", StringComparison.Ordinal) ||
-            host.StartsWith("169.254.", StringComparison.Ordinal) || host.StartsWith("0.", StringComparison.Ordinal))
+        // allowNonStandardPort is the developer-stand switch: it permits a local test origin
+        // with an explicit port. Production verification never sets it.
+        if (!allowNonStandardPort &&
+            (host is "localhost" || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+             host == "::1" || host == "[::1]" || host.StartsWith("127.", StringComparison.Ordinal) ||
+             host.StartsWith("10.", StringComparison.Ordinal) || host.StartsWith("192.168.", StringComparison.Ordinal) ||
+             host.StartsWith("169.254.", StringComparison.Ordinal) || host.StartsWith("0.", StringComparison.Ordinal)))
             throw new UpdateManifestException(UpdateErrorCode.UpdUrl, "origin host is local or non-public");
         if (System.Net.IPAddress.TryParse(host, out var address) && IsPrivate(address) && !allowNonStandardPort)
             throw new UpdateManifestException(UpdateErrorCode.UpdUrl, "origin address is private");
