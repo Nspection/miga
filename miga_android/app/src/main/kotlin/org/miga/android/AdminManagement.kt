@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -197,6 +198,7 @@ internal fun AdminPortsImport(model: MigaViewModel) {
 internal enum class AdminSection(val title: String, val symbol: String) {
     ACCESS("VPN-доступы", "▤"),
     PORTS("Порты MIGA", "↔"),
+    SITE("Сайт загрузок", "⇩"),
     ADMINS("Администраторы", "◎"),
     SERVICE("Действия службы", "↻"),
 }
@@ -559,7 +561,7 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
     }
     if (section == null) {
         VariantPanel {
-            listOf(AdminSection.ACCESS, AdminSection.PORTS, AdminSection.ADMINS).forEachIndexed { index, item ->
+            listOf(AdminSection.ACCESS, AdminSection.PORTS, AdminSection.SITE, AdminSection.ADMINS).forEachIndexed { index, item ->
                 if (index != 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 VariantRow(item.title, symbol = item.symbol, enabled = !busy) { section = item; onNavigate() }
             }
@@ -846,6 +848,149 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                 }
                 if (portUpdate != null) TextButton(onClick = { savePorts.launch("miga-control-ports.miga-ports") }) {
                     Text("Сохранить обновление портов")
+                }
+                }
+                if (section == AdminSection.SITE) {
+                // MIGA-1: download-site mirror over the grant RPC. Files are never uploaded
+                // from the phone; only the signed release is pulled from the official channel.
+                var siteReply by remember { mutableStateOf<JSONObject?>(null) }
+                var siteMessage by remember { mutableStateOf("Проверяем состояние сайта…") }
+                var siteBusy by remember { mutableStateOf(false) }
+                fun siteRefresh() {
+                    siteBusy = true
+                    run("mirror_status") { value ->
+                        try {
+                            val answer = value as JSONObject
+                            val reply = answer.optJSONObject("reply")
+                            siteReply = reply
+                            siteMessage = if (reply == null || !reply.optBoolean("ok")) {
+                                "Не удалось прочитать состояние сайта. Проверьте установку админ-комплекта MIGA на VPS."
+                            } else if (!reply.optBoolean("configured")) {
+                                "Сайт загрузок не настроен на этом VPS."
+                            } else if (reply.optBoolean("enabled")) {
+                                val release = reply.optString("release")
+                                if (release.isEmpty()) "Сайт включён, но выпуск ещё не опубликован."
+                                else "Сайт включён. Опубликована версия $release, канал " +
+                                    reply.optString("channel", "qa").uppercase() + "."
+                            } else "Сайт отключён. Клиенты не получают обновления с этого адреса."
+                        } finally { siteBusy = false }
+                    }
+                }
+                LaunchedEffect(section) { if (section == AdminSection.SITE) siteRefresh() }
+                VariantPanel {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Состояние сайта", style = MaterialTheme.typography.titleMedium)
+                        Text(siteMessage, style = MaterialTheme.typography.bodyMedium)
+                        val reply = siteReply
+                        if (reply != null && reply.optBoolean("ok")) {
+                            val https = reply.optJSONObject("https")
+                            Text(
+                                when (https?.optString("state")) {
+                                    "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
+                                    "expiring" -> "Сертификат истекает в ближайшие дни. Обновите сертификат, иначе сайт перестанет работать."
+                                    "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
+                                    "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
+                                    "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
+                                    "mismatch" -> "Сайт отдаёт не те файлы, что опубликованы. Проверьте HTTPS и повторите."
+                                    else -> "Не удалось проверить HTTPS. Проверьте сервер и сертификат."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val siteUrl = reply.optString("site_url")
+                            val updateUrl = reply.optString("update_url")
+                            if (siteUrl.isNotEmpty()) {
+                                Text("Адрес сайта", style = MaterialTheme.typography.bodySmall)
+                                Text(siteUrl, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable {
+                                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MIGA", siteUrl))
+                                        siteMessage = "Адрес скопирован."
+                                    })
+                            }
+                            if (updateUrl.isNotEmpty()) {
+                                Text("Адрес обновлений", style = MaterialTheme.typography.bodySmall)
+                                Text(updateUrl, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable {
+                                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MIGA", updateUrl))
+                                        siteMessage = "Адрес скопирован."
+                                    })
+                            }
+                        }
+                        Text("С этого телефона доступна только синхронизация с официального сайта. " +
+                            "Для публикации своей папки используйте Windows-админку.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(enabled = !siteBusy && !busy, onClick = { siteRefresh() }) { Text("Проверить сайт") }
+                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                            siteBusy = true
+                            run("mirror_check_https") { value ->
+                                try {
+                                    val answer = value as JSONObject
+                                    val reply = answer.optJSONObject("reply")
+                                    val https = reply?.optJSONObject("https")
+                                    siteMessage = when (https?.optString("state")) {
+                                        "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
+                                        "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
+                                        "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
+                                        "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
+                                        else -> "Не удалось проверить HTTPS. Проверьте сервер и сертификат."
+                                    }
+                                } finally { siteBusy = false }
+                            }
+                        }) { Text("Проверить HTTPS") }
+                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                            siteBusy = true
+                            run("mirror_sync", JSONObject()
+                                .put("origin", siteReply?.optString("origin").orEmpty())
+                                .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
+                                .put("upstream", "https://45.90.16.221")) { value ->
+                                try {
+                                    val answer = value as JSONObject
+                                    val reply = answer.optJSONObject("reply")
+                                    siteMessage = if (reply?.optBoolean("up_to_date") == true) {
+                                        "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                    } else {
+                                        "Сайт обновлён: версия " + (reply?.optString("release").orEmpty()) + ", канал QA."
+                                    }
+                                    siteRefresh()
+                                } finally { siteBusy = false }
+                            }
+                        }) { Text("Обновить сайт") }
+                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                            siteBusy = true
+                            run("mirror_disable") { value ->
+                                try {
+                                    siteMessage = "Сайт отключён. Клиенты не получают обновления с этого адреса. VPN продолжает работать."
+                                    siteRefresh()
+                                } finally { siteBusy = false }
+                            }
+                        }) { Text("Отключить сайт…") }
+                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                            siteBusy = true
+                            run("mirror_enable") { value ->
+                                try {
+                                    siteMessage = "Сайт включён."
+                                    siteRefresh()
+                                } finally { siteBusy = false }
+                            }
+                        }) { Text("Включить сайт…") }
+                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                            siteBusy = true
+                            run("mirror_journal") { value ->
+                                try {
+                                    val answer = value as JSONObject
+                                    val reply = answer.optJSONObject("reply")
+                                    val lines = reply?.optJSONArray("lines")
+                                    siteMessage = if (lines == null || lines.length() == 0) "Журнал пуст."
+                                    else "Журнал: " + (0 until lines.length()).joinToString(" | ") { lines.optString(it) }
+                                } finally { siteBusy = false }
+                            }
+                        }) { Text("Показать журнал") }
+                    }
                 }
                 }
                 if (section == AdminSection.ADMINS) {

@@ -73,6 +73,17 @@ namespace MIGA_Agent.ViewModels
         }
 
         [RelayCommand]
+        private Task OpenDownloadSite() => RunCardActionAsync("download-site", "Сайт загрузок", async () =>
+        {
+            var window = new DownloadSiteWindow(_sshManager, DisplayName, ConnectedHost(), null)
+            {
+                Owner = Application.Current.MainWindow
+            };
+            window.ShowDialog();
+            await Task.CompletedTask;
+        });
+
+        [RelayCommand]
         private Task OpenControlPorts() => RunCardActionAsync("ports", "Порты MIGA", async () =>
         {
             var window = new ServerControlPortsWindow(_sshManager, $"{DisplayName} · {ConnectedHost()}")

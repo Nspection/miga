@@ -152,6 +152,7 @@
                 <Button Content="{Binding QuickDeviceActionText}" Command="{Binding ConnectThisDeviceCommand}" Visibility="{Binding ShowConnectThisDevice, Converter={StaticResource ShowWhenAuthorized}}" Padding="12,6" Margin="0,0,8,0"/>
                 <Button Content="Приглашения MIGA" Command="{Binding ManageClientsCommand}" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}" Padding="12,6" Margin="0,0,8,0"/>
                 <Button Content="Диагностика VPS" Command="{Binding OpenDiagnosticsCommand}" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}" Padding="12,6"/>
+                <Button Content="Сайт загрузок…" Command="{Binding OpenDownloadSiteCommand}" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}" Padding="12,6" Margin="8,0,0,0"/>
               </WrapPanel>
               <WrapPanel Margin="0,0,0,8" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}">
                 <Button Content="Поделиться админкой" Command="{Binding ShareAdminAccessCommand}" Padding="12,6" Margin="0,0,8,0"/>
