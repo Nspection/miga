@@ -103,7 +103,14 @@ namespace MIGA_Agent.Views
             if (_updatingLists || DataContext is not MainViewModel model || ListsModeToggle == null) return;
             bool desired = ListsModeToggle.IsChecked == true;
             if (desired == model.Lists.IsEnabled) return;
-            if (!ListsDialogs.ConfirmMode(Window.GetWindow(this), desired, desired && model.HasUnsavedChanges))
+            // Both directions can throw away work that has not been applied: enabling ignores pending
+            // ordinary rules, disabling means the pending list edits will not reach the configuration.
+            bool warn = desired ? model.HasUnsavedChanges : model.Lists.HasChanges || model.HasUnsavedChanges;
+            string? warning = !warn ? null : desired
+                ? "Неприменённые изменения обычных правил будут отброшены: они не попадут в списки."
+                : "Неприменённые изменения списков не попадут в конфигурацию: вернутся обычные правила " +
+                  "по серверам. Сами списки сохранятся в библиотеке.";
+            if (!ListsDialogs.ConfirmMode(Window.GetWindow(this), desired, warning))
             {
                 UpdateListsModeUi();
                 return;
@@ -158,21 +165,32 @@ namespace MIGA_Agent.Views
             // indicator; it must never change the mode or the active counter. A configuration that
             // the service has not reloaded yet (exchange) is not confirmed: hide the lists row.
             var confirmed = model.ExchangeNeedsReload ? null : model.Lists.Applied;
-            bool showListsRow = confirmed?.Enabled == true && model.HomeSplitEnabled;
-            ListsTunnelPanel.Visibility = showListsRow ? Visibility.Visible : Visibility.Collapsed;
+            bool listsActive = confirmed?.Enabled == true;
+            bool showListsRow = listsActive && model.HomeSplitEnabled;
+            // The panel itself stays visible in full mode: it carries the label explaining that lists
+            // are suspended while the whole traffic goes through one server (see UI_ACCEPTANCE).
+            ListsTunnelPanel.Visibility = listsActive ? Visibility.Visible : Visibility.Collapsed;
             HomeProfileBox.Visibility = showListsRow ? Visibility.Collapsed
                 : model.HomeHasProfiles ? Visibility.Visible : Visibility.Collapsed;
             ListsTunnelPending.Visibility = model.HomeShowApply || model.Lists.HasChanges
                 ? Visibility.Visible : Visibility.Collapsed;
             ListsTunnelPending.Text = "Есть изменения";
-            if (!showListsRow) return;
+            if (!listsActive) return;
+            if (!model.HomeSplitEnabled)
+            {
+                ListsTunnelSummary.Visibility = Visibility.Collapsed;
+                ListsTunnelStatus.Visibility = Visibility.Collapsed;
+                ListsTunnelFull.Visibility = Visibility.Visible;
+                return;
+            }
+            ListsTunnelSummary.Visibility = Visibility.Visible;
+            ListsTunnelFull.Visibility = Visibility.Collapsed;
             int count = confirmed!.Lists.Count;
             var rows = model.ConfirmedServerEntries;
             int active = confirmed.Lists.Count(list => list.Enabled && list.Server != null &&
                 rows.Any(row => ListServerKey.Of(row) == list.Server));
             ListsTunnelSummary.Text = $"{count} {Plural(count, "список", "списка", "списков")} · {active} действует";
             ListsTunnelStatus.Visibility = model.HomeSessionConfirmed ? Visibility.Visible : Visibility.Collapsed;
-            ListsTunnelFull.Visibility = model.HomeSplitEnabled ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private static string Plural(int count, string one, string few, string many)

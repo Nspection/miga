@@ -262,6 +262,13 @@ internal static class UserPackageExchange
             RoutingListsCompiler.RemapServer(config.RoutingLists, "vpn:" + previous, "vpn:" + next);
     }
 
+    /// <summary>
+    /// v1 settings export carries ordinary rules only. A disabled but non-empty list library would be
+    /// dropped silently, so the UI asks before writing the file.
+    /// </summary>
+    internal static bool V1ExportHidesNamedLists(ClientConfig config) =>
+        config.RoutingLists is { Enabled: false } library && library.Lists.Count > 0;
+
     internal static async Task<byte[]> ExportAsync(ClientConfig config, IReadOnlyList<ServerEntry> selected,
         IReadOnlyCollection<ServerEntry> withAccess, bool includeRouting, Func<string, Task<string>> readAccess)
     {

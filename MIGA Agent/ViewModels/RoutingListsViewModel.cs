@@ -93,6 +93,62 @@ public sealed partial class RoutingListsViewModel : ObservableObject
         Raise();
     }
 
+    /// <summary>
+    /// Пока режим выключается, обычный редактор — источник истины: его строки записываются в
+    /// неактивный набор, чтобы Apply не подменил правки пользователя снимком до включения списков.
+    /// Keys and order of the applied <c>ordinary</c> stay stable: existing records are replaced in
+    /// place, records of servers that are no longer present are kept, new servers are appended.
+    /// </summary>
+    internal void SyncOrdinary(IReadOnlyList<ServerEntry> rows)
+    {
+        if (_draft is not { Enabled: false } draft) return;
+        var fresh = new List<(string Key, OrdinaryRules Rules)>();
+        var byKey = new Dictionary<string, OrdinaryRules>(StringComparer.Ordinal);
+        var rowKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            string key = RoutingListsCompiler.RuleKey(row);
+            rowKeys.Add(key);
+            if (row.RedirectProcesses.Count == 0 && row.RedirectIps.Count == 0 && row.RedirectDomains.Count == 0)
+                continue;
+            var rules = new OrdinaryRules
+            {
+                Server = key,
+                Apps = row.RedirectProcesses.ToList(),
+                Ipv4 = row.RedirectIps.ToList(),
+                Domains = row.RedirectDomains.ToList()
+            };
+            fresh.Add((rules.Server, rules));
+            byKey[rules.Server] = rules;
+        }
+        var result = new List<OrdinaryRules>();
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rules in draft.Ordinary)
+        {
+            if (byKey.TryGetValue(rules.Server, out var current))
+            {
+                result.Add(current);
+                used.Add(rules.Server);
+            }
+            else if (!rowKeys.Contains(rules.Server))
+            {
+                // Сохранённая запись сервера, которого сейчас нет среди строк: не теряем её.
+                result.Add(rules);
+            }
+        }
+        foreach (var (key, rules) in fresh)
+            if (!used.Contains(key)) result.Add(rules);
+        if (result.Count == draft.Ordinary.Count && result.Zip(draft.Ordinary).All(pair => SameOrdinary(pair.First, pair.Second)))
+            return;
+        draft.Ordinary = result;
+    }
+
+    private static bool SameOrdinary(OrdinaryRules left, OrdinaryRules right) =>
+        left.Server == right.Server &&
+        left.Apps.Count == right.Apps.Count && new HashSet<string>(left.Apps, StringComparer.OrdinalIgnoreCase).SetEquals(right.Apps) &&
+        left.Ipv4.Count == right.Ipv4.Count && new HashSet<string>(left.Ipv4, StringComparer.Ordinal).SetEquals(right.Ipv4) &&
+        left.Domains.Count == right.Domains.Count && new HashSet<string>(left.Domains, StringComparer.Ordinal).SetEquals(right.Domains);
+
     /// <summary>Шлюз 1: включение проверяет пересечения. Возвращает конфликты, блокирующие операцию.</summary>
     public IReadOnlyList<ListConflict> SetListEnabled(string id, bool enabled, IReadOnlyList<ServerEntry> rows)
     {

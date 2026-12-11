@@ -51,6 +51,14 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--review-fixes"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-review-fixes-test-");
+                    await ReviewFixesTests.RunAsync(directory.FullName);
+                    Console.WriteLine("Review fixes: isolated check passed");
+                    app.Shutdown();
+                    return;
+                }
                 AdminGrantClientTests.CheckInvitationEnvelope();
                 await BoundVpsSshTests.RunAsync();
                 if (args is ["--bound-vps-ssh"])
@@ -74,6 +82,7 @@ internal static class Program
                 await DraftRoutingTests.RunAsync(directory.FullName);
                 await RoutingListsTests.RunAsync(directory.FullName);
                 await ListsUiTests.RunAsync(directory.FullName);
+                await ReviewFixesTests.RunAsync(directory.FullName);
                 await OptionDraftTests.RunAsync(directory.FullName);
                 await ProfileRemovalTests.RunAsync(directory.FullName);
                 await UnifiedServersTests.RunAsync(directory.FullName);

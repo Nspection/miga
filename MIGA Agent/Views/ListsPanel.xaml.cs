@@ -65,19 +65,21 @@ public partial class ListsPanel : UserControl
             options.Add(new ServerChoice("", "+ Добавить сервер…", IsAdd: true));
             if (draft != null)
             {
-                var applied = _model.Lists.Applied;
                 foreach (var list in draft.Lists)
                 {
-                    _rows.Add(new ListRow(list, options, applied?.Lists.FirstOrDefault(candidate => candidate.Id == list.Id),
-                        rows));
+                    _rows.Add(new ListRow(list, options, _model.Lists.IsPending(list.Id), rows));
                 }
             }
             EmptyPanel.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            PendingStrip.Visibility = _rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            // The whole-document state is reported even for an empty library: deleting the last list
+            // is a pending change and must stay applicable from this panel (see CheckApplyStateAsync).
+            bool pending = _model.Lists.HasChanges;
+            PendingStrip.Visibility = _rows.Count == 0 && !pending ? Visibility.Collapsed : Visibility.Visible;
             int active = _rows.Count(row => row.Status == "Действует");
             CountText.Text = _rows.Count == 0 ? "" :
                 $"{_rows.Count} {Plural(_rows.Count, "список", "списка", "списков")} · {active} действует";
-            bool pending = HasRoutingChanges(draft, _model.Lists.Applied, rows.Select(tab => tab.ToServerEntry()).ToArray());
+            // The panel reports the whole library document: the mode flag, names and the composition of
+            // disabled/unbound lists are pending changes too, not only the compiled contributions.
             PendingText.Text = pending ? "Есть неприменённые изменения" : "Применено";
             PendingStrip.Background = pending
                 ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0xF7, 0xE8))
@@ -276,44 +278,6 @@ public partial class ListsPanel : UserControl
     private IReadOnlyList<ServerEntry> Rows() =>
         _model?.SavedClientProfiles.Select(tab => tab.ToServerEntry()).ToArray() ?? Array.Empty<ServerEntry>();
 
-    private static bool HasRoutingChanges(RoutingListsDocument? draft, RoutingListsDocument? applied,
-        IReadOnlyList<ServerEntry> rows)
-    {
-        if (applied == null) return false;
-        if (draft == null) return true;
-        var left = Contributions(draft, rows);
-        var right = Contributions(applied, rows);
-        if (left.Count != right.Count || left.Keys.Any(key => !right.ContainsKey(key))) return true;
-        return left.Any(pair => !SameContribution(pair.Value, right[pair.Key]));
-    }
-
-    private static Dictionary<string, RouteList> Contributions(RoutingListsDocument? document,
-        IReadOnlyList<ServerEntry> rows) =>
-        document == null
-            ? new Dictionary<string, RouteList>()
-            : document.Lists.Where(list => list.Enabled && list.Server != null &&
-                    rows.Any(row => ListServerKey.Matches(row, list.Server)))
-                .ToDictionary(list => list.Id, RoutingListsCompiler.Contribution);
-
-    private static bool SameContribution(RouteList? left, RouteList? right)
-    {
-        if (left == null || right == null) return left == right;
-        var a = RoutingListsCompiler.Contribution(left);
-        var b = RoutingListsCompiler.Contribution(right);
-        if (!a.Enabled && !b.Enabled) return true;
-        return a.Enabled == b.Enabled && a.Server == b.Server &&
-            a.Apps.SequenceEqual(b.Apps, StringComparer.OrdinalIgnoreCase) &&
-            a.Ipv4.SequenceEqual(b.Ipv4, StringComparer.Ordinal) &&
-            a.Domains.SequenceEqual(b.Domains, StringComparer.Ordinal);
-    }
-
-    private static bool Pending(RouteList list, RouteList? applied, IReadOnlyList<ServerEntry> rows) =>
-        applied != null && !SameContribution(Effective(list, rows), Effective(applied, rows));
-
-    private static RouteList? Effective(RouteList? list, IReadOnlyList<ServerEntry> rows) =>
-        list is not { Enabled: true, Server: { } server } || !rows.Any(row => ListServerKey.Matches(row, server))
-            ? null : RoutingListsCompiler.Contribution(list);
-
     private static string Plural(int count, string one, string few, string many)
     {
         int mod100 = count % 100, mod10 = count % 10;
@@ -329,12 +293,12 @@ public partial class ListsPanel : UserControl
 
     public sealed class ListRow
     {
-        public ListRow(RouteList list, IReadOnlyList<ServerChoice> options, RouteList? applied,
+        public ListRow(RouteList list, IReadOnlyList<ServerChoice> options, bool pending,
             IReadOnlyList<ServerTabViewModel> profiles)
         {
             List = list;
             ServerOptions = options;
-            Pending = ListsPanel.Pending(list, applied, profiles.Select(tab => tab.ToServerEntry()).ToArray());
+            Pending = pending;
             var profile = list.Server == null ? null : profiles.FirstOrDefault(tab =>
                 !tab.RequiresInvitation && ListServerKey.Of(tab.ToServerEntry()) == list.Server);
             ServerDisplay = list.Server == null ? "Сервер не выбран" : profile?.DisplayName ?? "Сервер недоступен";

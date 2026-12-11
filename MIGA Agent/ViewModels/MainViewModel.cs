@@ -296,6 +296,9 @@ namespace MIGA_Agent.ViewModels
         private void OnTabItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
             if (_editingRoutingBatch || _restoringDraft) return;
+            // A pending "lists off" switch shows the ordinary rules; keep the inactive set in sync so
+            // Apply writes the user's version instead of the snapshot taken before lists were enabled.
+            SyncOrdinaryEditor();
             RecalculateConflicts();
             PersistPreparedDraft();
         }
@@ -383,6 +386,7 @@ namespace MIGA_Agent.ViewModels
 
         private ClientConfig CaptureClientConfig(bool validateMss = true, bool useDraftLists = true)
         {
+            if (useDraftLists) SyncOrdinaryEditor();
             var library = useDraftLists ? Lists.Draft : _effectiveConfig?.RoutingLists;
             var config = new ClientConfig
             {

@@ -216,7 +216,8 @@ internal sealed class PackageExchangeWindow : Window
         return dialog.ShowDialog() == true ? preview : null;
     }
 
-    internal static PackageExchangeWindow CreateExport(Window owner, MainViewModel model, ClientConfig config, bool withAccess, Action saved)
+    internal static PackageExchangeWindow CreateExport(Window owner, MainViewModel model, ClientConfig config, bool withAccess, Action saved,
+        Func<string, string?>? choosePath = null)
     {
         var dialog = new PackageExchangeWindow(owner,
             withAccess ? "Поделиться текущим доступом" : "Поделиться настройками", "Сохранить файл…");
@@ -348,12 +349,24 @@ internal sealed class PackageExchangeWindow : Window
         {
             string? profileId = withAccess && Selected() is [{ } profile] ? profile.ProfileId : null;
             if (withAccess && string.IsNullOrEmpty(profileId)) return;
-            var picker = new SaveFileDialog
+            // The warning comes before the save dialog: cancelling it must not create a file or open
+            // the export at all. Only the settings export can contain the compiled ordinary rules;
+            // an access invitation never carries lists.
+            if (!withAccess && UserPackageExchange.V1ExportHidesNamedLists(config) &&
+                !ListsDialogs.ConfirmV1ExportWithoutLists(dialog)) return;
+            string defaultName = withAccess ? "miga-invitation.miga" : "miga-profiles.miga";
+            string? fileName;
+            if (choosePath != null) fileName = choosePath(defaultName);
+            else
             {
-                FileName = withAccess ? "miga-invitation.miga" : "miga-profiles.miga", DefaultExt = ".miga", AddExtension = true,
-                Filter = withAccess ? "Приглашение MIGA (*.miga)|*.miga" : "Пользовательский пакет MIGA (*.miga)|*.miga"
-            };
-            if (picker.ShowDialog(dialog) != true) return;
+                var picker = new SaveFileDialog
+                {
+                    FileName = defaultName, DefaultExt = ".miga", AddExtension = true,
+                    Filter = withAccess ? "Приглашение MIGA (*.miga)|*.miga" : "Пользовательский пакет MIGA (*.miga)|*.miga"
+                };
+                fileName = picker.ShowDialog(dialog) == true ? picker.FileName : null;
+            }
+            if (string.IsNullOrEmpty(fileName)) return;
             dialog.SetWorking(true);
             bool success = false;
             try
@@ -370,11 +383,11 @@ internal sealed class PackageExchangeWindow : Window
                     bytes = await UserPackageExchange.ExportAsync(config, selected, [],
                         routing.IsChecked == true, model.ReadExchangeAccessAsync);
                 }
-                string temporary = picker.FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                string temporary = fileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
                     await File.WriteAllBytesAsync(temporary, bytes);
-                    File.Move(temporary, picker.FileName, overwrite: true);
+                    File.Move(temporary, fileName, overwrite: true);
                 }
                 finally { if (File.Exists(temporary)) File.Delete(temporary); }
                 success = true;

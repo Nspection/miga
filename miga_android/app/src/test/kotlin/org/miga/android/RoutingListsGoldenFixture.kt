@@ -2,8 +2,8 @@ package org.miga.android
 
 /**
  * The canonical model behind the committed golden fixtures (named-lists-v1.json,
- * lists-android-document.b64, lists-android-store.b64, lists-windows-config.json,
- * user-package-v2-lists.json). Keep it ASCII-only so the generated documents stay byte-stable.
+ * lists-android-document.b64, lists-android-store.b64, lists-windows-config.json).
+ * Keep it ASCII-only so the generated documents stay byte-stable.
  */
 internal object RoutingListsGoldenFixture {
     const val FIRST = "11111111-1111-4111-8111-111111111111"

@@ -172,13 +172,17 @@ public partial class MainViewModel
             return;
         }
         if (draft?.Rules is null) return;
-        RestoreDesiredRules(draft);
         if (draft.Lists != null)
         {
             _restoringDraft = true;
             try { Lists.RestoreDraft(draft.Lists); }
             finally { _restoringDraft = false; }
         }
+        // A restart with a pending "lists off" switch has the same rule: show Ordinary, not the
+        // compiled union stored in config.json, and let the restored rule edits land on top of it.
+        ShowOrdinaryRulesFromLibrary();
+        RestoreDesiredRules(draft);
+        SyncOrdinaryEditor();
         var pending = BuildPreparedDraft();
         _optionDraft = pending with { Rules = [] };
         if (draft.Mss != pending.Mss || draft.Log != pending.Log || draft.Dns != pending.Dns || draft.Lists != null)
@@ -364,6 +368,7 @@ public partial class MainViewModel
         _optionDraft = null;
         ApplyPreparedError = "";
         BindSavedProfileRows(desired);
+        _ordinaryEditorActive = false;
         AcceptActiveConfig(desired);
         SyncTabsFromConfig(desired);
         foreach (var tab in Servers) tab.MarkClean();

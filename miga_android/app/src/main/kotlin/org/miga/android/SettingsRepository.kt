@@ -107,6 +107,15 @@ interface SecretStore {
 class SettingsCorrupt(message: String) : Exception(message)
 class SecretUnavailable : Exception("Saved keys are unavailable; enter them again")
 
+/** Result of a v1 settings export: bytes ready to save, or the F-47 warning about named lists. */
+internal sealed interface PackageExport {
+    class Ready(val bytes: ByteArray) : PackageExport
+    data object ListsConfirmation : PackageExport
+}
+
+/** Raised by [SettingsRepository.exportPackage] when named lists would stay behind. */
+class ListsExportConfirmationRequired : IllegalStateException(LISTS_EXPORT_CONFIRM)
+
 /** A single versioned binary document in DataStore. Secret bytes never enter this codec. */
 object SettingsCodec {
     fun encode(settings: SavedSettings): String {
@@ -260,11 +269,29 @@ class SettingsRepository(
     internal var lastNotice: String? = null
         private set
 
+    /**
+     * True when the stored `routing_lists` document cannot be decoded. The bytes stay untouched;
+     * the VPN uses the routes of the main document until a valid library is written.
+     */
+    internal var libraryUnavailable: Boolean = false
+        private set
+
     suspend fun load(): SavedSettings = mutex.withLock {
         lastNotice = null
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing).also { lists = it; listsLoaded = true }
+        val current = libraryOrNull(stored.routing)
+        if (current == null) {
+            // A damaged library must not brick the app: the main document still opens and the VPN
+            // runs on its routes. The stored routing_lists bytes are never rewritten here.
+            lists = RoutingLists()
+            listsLoaded = true
+            lastNotice = LISTS_UNAVAILABLE_NOTICE
+            return@withLock saved
+        }
+        libraryUnavailable = false
+        lists = current
+        listsLoaded = true
         var result = saved
         if (current.mode == RoutesMode.LISTS) {
             val compiled = runCatching { RoutingListsCompiler.compile(saved, current) }
@@ -294,6 +321,33 @@ class SettingsRepository(
 
     private fun requireDisconnected() {
         check(!isSessionActive()) { "Disconnect the tunnel before changing settings" }
+    }
+
+    /**
+     * Decodes the stored library for an operation that needs it. A damaged document is refused
+     * explicitly instead of being replaced by an empty library.
+     */
+    private fun requireLibrary(raw: String?): RoutingLists {
+        if (raw == null) return RoutingLists()
+        if (libraryUnavailable) throw ListsUnavailableException()
+        return try {
+            RoutingListsCodec.decode(raw)
+        } catch (ex: SettingsCorrupt) {
+            libraryUnavailable = true
+            throw ListsUnavailableException()
+        }
+    }
+
+    /** Decodes the library if possible; null means "damaged", with [libraryUnavailable] remembered. */
+    private fun libraryOrNull(raw: String?): RoutingLists? {
+        if (raw == null) return RoutingLists()
+        if (libraryUnavailable) return null
+        return try {
+            RoutingListsCodec.decode(raw)
+        } catch (ex: SettingsCorrupt) {
+            libraryUnavailable = true
+            null
+        }
     }
 
     suspend fun saveProfile(id: String?, name: String, address: String, first: String, last: String,
@@ -403,38 +457,52 @@ class SettingsRepository(
         val old = stored.decode()
         if (!cascade || !unusedBySession()) requireDisconnected()
         val profile = old.profiles.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Профиль уже удалён")
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = libraryOrNull(stored.routing)
         if (!cascade) {
             require(id !in old.assignments.values && old.ipv4Rules.none { it.profileId == id } &&
                 old.domainRules.none { it.profileId == id }) { "Remove rules before deleting this profile" }
-            if (current.mode == RoutesMode.LISTS) require(current.lists.none { it.serverId == id }) {
+            // A damaged library cannot be checked for bindings; its bytes are kept as they are.
+            if (current != null && current.mode == RoutesMode.LISTS) require(current.lists.none { it.serverId == id }) {
                 "Remove rules before deleting this profile"
             }
         }
-        // A deleted profile must not stay bound to a list nor keep rules in the inactive set.
-        val updatedLibrary = current.copy(
-            lists = current.lists.map { if (it.serverId == id) it.copy(serverId = null) else it },
-            ordinary = OrdinaryRoutes(
-                assignments = current.ordinary.assignments.filterValues { it != id },
-                ipv4 = current.ordinary.ipv4.filterNot { it.profileId == id },
-                domains = current.ordinary.domains.filterNot { it.profileId == id },
-            ),
-        )
-        var updated = old.withoutProfile(id)
-        if (updatedLibrary.mode == RoutesMode.LISTS) {
-            updated = updated.withCompiledRoutes(RoutingListsCompiler.compile(updated, updatedLibrary))
-        }
-        val encoded = SettingsCodec.encode(updated)
-        currentCoroutineContext().ensureActive()
-        withContext(NonCancellable) {
-            settingsStore.writeBoth(encoded, updated.full, RoutingListsCodec.encode(updatedLibrary))
-            lists = updatedLibrary
-            listsLoaded = true
-            // If write throws, its commit status is unknown. Retain the old key.
-            try { secretStore.delete(profile.secretRef) }
-            catch (ex: CancellationException) { throw ex }
-            catch (_: Exception) { /* An unused key is safe to retain. */ }
-            updated
+        if (current == null) {
+            val updated = old.withoutProfile(id)
+            val encoded = SettingsCodec.encode(updated)
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                settingsStore.writeBoth(encoded, updated.full, stored.routing)
+                try { secretStore.delete(profile.secretRef) }
+                catch (ex: CancellationException) { throw ex }
+                catch (_: Exception) { /* An unused key is safe to retain. */ }
+                updated
+            }
+        } else {
+            // A deleted profile must not stay bound to a list nor keep rules in the inactive set.
+            val updatedLibrary = current.copy(
+                lists = current.lists.map { if (it.serverId == id) it.copy(serverId = null) else it },
+                ordinary = OrdinaryRoutes(
+                    assignments = current.ordinary.assignments.filterValues { it != id },
+                    ipv4 = current.ordinary.ipv4.filterNot { it.profileId == id },
+                    domains = current.ordinary.domains.filterNot { it.profileId == id },
+                ),
+            )
+            var updated = old.withoutProfile(id)
+            if (updatedLibrary.mode == RoutesMode.LISTS) {
+                updated = updated.withCompiledRoutes(RoutingListsCompiler.compile(updated, updatedLibrary))
+            }
+            val encoded = SettingsCodec.encode(updated)
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                settingsStore.writeBoth(encoded, updated.full, RoutingListsCodec.encode(updatedLibrary))
+                lists = updatedLibrary
+                listsLoaded = true
+                // If write throws, its commit status is unknown. Retain the old key.
+                try { secretStore.delete(profile.secretRef) }
+                catch (ex: CancellationException) { throw ex }
+                catch (_: Exception) { /* An unused key is safe to retain. */ }
+                updated
+            }
         }
     }
 
@@ -629,7 +697,7 @@ class SettingsRepository(
     suspend fun switchRoutesMode(mode: RoutesMode): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         if (current.mode == mode) return@withLock ListUpdate(saved, current)
         val updated = when (mode) {
             RoutesMode.LISTS -> {
@@ -648,7 +716,7 @@ class SettingsRepository(
     suspend fun createList(name: String): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         require(RoutingListsCodec.validName(name.trim()) != null) { "Введите название списка (до 80 символов)" }
         require(current.lists.size < RoutingListsCodec.MAX_LISTS) { "Списков может быть не больше 100." }
         val list = NamedList(UUID.randomUUID().toString(), name.trim())
@@ -659,7 +727,7 @@ class SettingsRepository(
     suspend fun renameList(id: String, name: String): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         require(current.lists.any { it.id == id }) { "Список не найден" }
         require(RoutingListsCodec.validName(name.trim()) != null) { "Введите название списка (до 80 символов)" }
         val updated = current.copy(lists = current.lists.map { if (it.id == id) it.copy(name = name.trim()) else it })
@@ -669,7 +737,7 @@ class SettingsRepository(
     suspend fun deleteList(id: String): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         require(current.lists.any { it.id == id }) { "Список не найден" }
         val updated = current.copy(lists = current.lists.filterNot { it.id == id })
         saveLists(rewritten(saved, updated), updated)
@@ -678,7 +746,7 @@ class SettingsRepository(
     suspend fun clearList(id: String): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         require(current.lists.any { it.id == id }) { "Список не найден" }
         val updated = current.copy(lists = current.lists.map { if (it.id == id) it.copy(entries = ListEntries()) else it })
         saveLists(rewritten(saved, updated), updated)
@@ -688,7 +756,7 @@ class SettingsRepository(
     suspend fun setListEnabled(id: String, enabled: Boolean, fix: ListConflictFix? = null): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         if (!enabled) {
             val updated = current.copy(lists = current.lists.map { if (it.id == id) it.copy(enabled = false) else it })
@@ -714,7 +782,7 @@ class SettingsRepository(
     suspend fun setListServer(id: String, serverId: String?, fixes: List<ListConflictFix>): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         val moved = current.copy(lists = current.lists.map { if (it.id == id) it.copy(serverId = serverId) else it })
         if (!subject.enabled && fixes.isEmpty()) return@withLock saveLists(rewritten(saved, moved), moved)
@@ -732,7 +800,7 @@ class SettingsRepository(
         mutex.withLock {
             val stored = settingsStore.read()
             val saved = stored.decode()
-            val current = RoutingListsCodec.decode(stored.routing)
+            val current = requireLibrary(stored.routing)
             val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
             val normalized = values.map { normalizeEntry(tab, it) }
             if (normalized.isEmpty()) return@withLock ListUpdate(saved, current)
@@ -766,7 +834,7 @@ class SettingsRepository(
     internal suspend fun removeListEntries(id: String, tab: RouteTab, values: Set<String>): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         val keys = values.mapNotNull { ListInput.key(tab, it) }.toSet()
         val entries = when (tab) {
@@ -787,7 +855,7 @@ class SettingsRepository(
     internal suspend fun replaceListEntry(id: String, tab: RouteTab, old: String, new: String): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         val oldKey = ListInput.key(tab, old) ?: throw IllegalArgumentException("Недопустимое старое значение")
         val (newKind, newValue) = normalizeEntry(tab, new)
@@ -845,7 +913,7 @@ class SettingsRepository(
     suspend fun replaceListHosts(id: String, hosts: List<String>, skipConflicting: Boolean = false): ListUpdate = mutex.withLock {
         val stored = settingsStore.read()
         val saved = stored.decode()
-        val current = RoutingListsCodec.decode(stored.routing)
+        val current = requireLibrary(stored.routing)
         val subject = current.lists.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Список не найден")
         val ipv4 = mutableListOf<String>()
         val ipv6 = mutableListOf<String>()
@@ -990,10 +1058,17 @@ class SettingsRepository(
         return SessionValidator.server(profile, secretStore.get(profile.secretRef)).invitation
     }
 
-    internal suspend fun exportPackage(ids: Set<String>, withAccess: Set<String>): ByteArray = mutex.withLock {
+    /**
+     * Prepares a v1 export. When the ordinary-mode library still holds named lists, the caller has
+     * to show the F-47 warning and repeat the call with [listsConfirmed] = true.
+     */
+    internal suspend fun requestExport(ids: Set<String>, withAccess: Set<String>,
+        listsConfirmed: Boolean = false): PackageExport = mutex.withLock {
         val stored = settingsStore.read()
+        val library = requireLibrary(stored.routing)
         // v2 with `lists` is not implemented yet; exporting compiled rules as v1 would lie about the mode.
-        require(RoutingListsCodec.decode(stored.routing).mode == RoutesMode.ORDINARY) { LISTS_EXPORT_UNAVAILABLE }
+        require(library.mode == RoutesMode.ORDINARY) { LISTS_EXPORT_UNAVAILABLE }
+        if (!listsConfirmed && library.lists.isNotEmpty()) return@withLock PackageExport.ListsConfirmation
         val saved = stored.decode()
         val profiles = saved.profiles.filter { it.id in ids }
         require(withAccess.size <= 1) { "Разрешена копия доступа только для одного профиля" }
@@ -1009,8 +1084,14 @@ class SettingsRepository(
         val routing = primary?.takeIf { it in ids }?.let { SharedRouting(it, !saved.full.enabled) }
         val bytes = UserPackageCodec.encode(UserPackage(rows, "android", routing))
         UserPackageCodec.read(bytes.inputStream()) // Ensure legacy local values satisfy the portable contract.
-        bytes
+        PackageExport.Ready(bytes)
     }
+
+    internal suspend fun exportPackage(ids: Set<String>, withAccess: Set<String>): ByteArray =
+        when (val result = requestExport(ids, withAccess)) {
+            is PackageExport.Ready -> result.bytes
+            PackageExport.ListsConfirmation -> throw ListsExportConfirmationRequired()
+        }
 
     internal suspend fun suggestPackageTargets(pack: UserPackage): Map<String, ImportTarget?> = mutex.withLock {
         suggestImportTargets(settingsStore.read().decode(), pack) { secretStore.get(it) }
@@ -1021,7 +1102,7 @@ class SettingsRepository(
         requireDisconnected()
         val stored = settingsStore.read()
         // The portable v1 format carries ordinary rules only; the v2 exchange is not wired up yet.
-        require(RoutingListsCodec.decode(stored.routing).mode == RoutesMode.ORDINARY) { ORDINARY_IMPORT_MODE }
+        require(requireLibrary(stored.routing).mode == RoutesMode.ORDINARY) { ORDINARY_IMPORT_MODE }
         val preview = planImport(stored.decode(), pack, replace, routing, stored.document == null, targets) { secretStore.get(it) }
         PackagePreview(preview.before, preview.after, preview.changes, preview.secrets, preview.replacedRefs, stored.routing)
     }
@@ -1030,7 +1111,7 @@ class SettingsRepository(
         requireDisconnected()
         val stored = settingsStore.read()
         // Re-check the mode: lists can be enabled between preview and apply.
-        require(RoutingListsCodec.decode(stored.routing).mode == RoutesMode.ORDINARY) { ORDINARY_IMPORT_MODE }
+        require(requireLibrary(stored.routing).mode == RoutesMode.ORDINARY) { ORDINARY_IMPORT_MODE }
         check(stored.routing == preview.beforeRouting) { "Настройки изменились. Повторите предпросмотр." }
         check(stored.decode() == preview.before) { "Настройки изменились. Повторите предпросмотр." }
         val updated = preview.after
@@ -1069,7 +1150,7 @@ class SettingsRepository(
         change: (SavedSettings) -> SavedSettings): SavedSettings = mutex.withLock {
         if (!allowDuringSession) requireDisconnected()
         val stored = settingsStore.read()
-        if (requireOrdinaryMode) require(RoutingListsCodec.decode(stored.routing).mode == RoutesMode.ORDINARY) {
+        if (requireOrdinaryMode) require(requireLibrary(stored.routing).mode == RoutesMode.ORDINARY) {
             LISTS_MODE_GUARD
         }
         val updated = change(stored.decode())
@@ -1085,8 +1166,9 @@ class SettingsRepository(
         if (source != null && listsLoaded) return@withLock snapshotOf(source, availablePackages, directAvailable)
         val stored = settingsStore.read()
         if (!listsLoaded) {
-            lists = RoutingListsCodec.decode(stored.routing)
+            lists = libraryOrNull(stored.routing) ?: RoutingLists()
             listsLoaded = true
+            if (libraryUnavailable) lastNotice = LISTS_UNAVAILABLE_NOTICE
         }
         snapshotOf(source ?: stored.decode(), availablePackages, directAvailable)
     }
@@ -1099,7 +1181,8 @@ class SettingsRepository(
 
     private suspend fun snapshotOf(input: SavedSettings, availablePackages: Set<String>, directAvailable: Boolean,
                                    confirmedLists: RoutingLists? = null, useConfirmed: Boolean = false): SessionSettings {
-        val routing = if (useConfirmed) confirmedLists else lists
+        // An unreadable library stays out of the way: compile nothing and use the main document routes.
+        val routing = if (useConfirmed) confirmedLists else if (libraryUnavailable) null else lists
         val saved = if (routing?.mode == RoutesMode.LISTS)
             input.withCompiledRoutes(RoutingListsCompiler.compile(input, routing)) else input
         if (saved.full.enabled) {
