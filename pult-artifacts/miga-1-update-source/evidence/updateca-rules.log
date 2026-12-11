@@ -1,0 +1,35 @@
+[PASS] accept 'https://vps.example.com'
+[PASS] accept 'HTTPS://VPS.Example.COM./'
+[PASS] accept 'https://vps.example.com/'
+[PASS] accept 'https://203.0.113.10'
+[PASS] accept 'https://[2606:4700:4700::1111]'
+[PASS] reject ''
+[PASS] reject 'vps.example.com'
+[PASS] reject 'http://vps.example.com'
+[PASS] reject 'ftp://vps.example.com'
+[PASS] reject 'https://user:pass@vps.example.com'
+[PASS] reject 'https://vps.example.com/update'
+[PASS] reject 'https://vps.example.com?x=1'
+[PASS] reject 'https://vps.example.com#frag'
+[PASS] reject 'https://vps.example.com:8443'
+[PASS] reject 'https://localhost'
+[PASS] reject 'https://127.0.0.1'
+[PASS] reject 'https://10.0.0.5'
+[PASS] reject 'https://192.168.1.5'
+[PASS] reject 'https://169.254.1.1'
+[PASS] reject 'https://printer.local'
+[PASS] reject 'https://host.localhost'
+[PASS] reject 'https://vps..example.com'
+[PASS] reject 'https://-abc.example.com'
+[PASS] reject 'https://abc-.example.com'
+[PASS] reject 'https://[::1]'
+[PASS] reject 'https://[fe80::1]'
+[PASS] reject 'https://[ff02::1]'
+[PASS] reject 'https://0.0.0.0'
+{
+  "updateca_dll": "D:\\miga-wt\\_scratch\\MIGA-2\\build\\UpdateCA\\bin\\x64\\Release\\UpdateCA.dll",
+  "accepted_cases": 5,
+  "rejected_cases": 23,
+  "failures": [],
+  "checks": "PASS"
+}

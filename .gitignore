@@ -366,3 +366,6 @@ FodyWeavers.xsd
 /miga_client/config.json
 /miga_server/config.json
 /AGENTS.md
+
+# MIGA evidence bundles: logs are deliverables (MIGA-2 P2-3 additive exception).
+!pult-artifacts/**/evidence/*.log

@@ -1,6 +1,5 @@
-code-freeze commit (all code/build/test fixes): d9ae8fa3548cd38f89a42564cc741bab7120340b
-candidate (final commit with evidence/report): annotated tag miga-1-developer-candidate;
-the exact commit SHA is stored in the tag message (git tag -n99 miga-1-developer-candidate)
-and reported to the orchestrator. A commit cannot contain its own SHA; therefore the
-code-freeze SHA above is the exact source state and the tag resolves the candidate commit.
-base: b7fbc9b7ba21f5db84e871b6b7c9b8b660463ab4; merge of master fccfdfe = e48280f
+code-freeze commit (all code/build/test fixes): bd66ad0d4471dbb6ac0e108f655e0926bd499093
+evidence and report are committed after this SHA in the same branch;
+the exact candidate SHA is the branch HEAD reported in
+pult-artifacts/miga-2/DEVELOPER-REPORT.md and to the orchestrator.
+base: c0dd4ae908486b1c7dcf22e40849a2dbd2198743 (= master = origin/master)

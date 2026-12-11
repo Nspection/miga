@@ -1,12 +1,12 @@
 {
-  "msi": "D:\\miga-wt\\_scratch\\MIGA-1\\msi-evidence\\out\\ru-RU\\MIGA-1.3.40-x64.msi",
+  "msi": "D:\\miga-wt\\_scratch\\MIGA-2\\msi-evidence\\out\\ru-RU\\MIGA-1.3.40-x64.msi",
   "product_version": "1.3.40",
-  "product_code": "{2CA6C666-C291-4B20-90CB-7C77761BD65C}",
-  "sha256": "58E66E5626BEDECBEB478B92CE5E3BDD72949BF2853B6FF29C5F79265A6474AE",
+  "product_code": "{EF2D53BE-59DA-4D94-BB13-F73FC50B6C87}",
+  "sha256": "F0766378035554092E915FCEB23828B9A1601713B5F1E8F6E99501986B3568D5",
   "size": 2310144,
   "features": {
-    "Client": 1,
-    "Common": 1
+    "Common": 1,
+    "Client": 1
   },
   "verified_file_count": 0,
   "files": [],
@@ -20,7 +20,7 @@
   "application_bundles_use_private_runtime_only": true,
   "same_version_upgrade_inclusive": true,
   "upgrade_service_transaction_sequence_verified": true,
-  "service_state_helper_sha256": "069C91C1CB3A4E04C913B5D46A20AA04632E2D09068189480869B30D6EC9615A",
+  "service_state_helper_sha256": "672C436DF3AD8D3B9CAD608429023CC6D4A4695FE28570C871D1F057B9A6959F",
   "contract_mode": true,
   "update_source_validation": true,
   "update_source_seed_kind": "site",
@@ -36,7 +36,7 @@
   },
   "update_source_property_baked": false,
   "update_source_seed_component": "[MIGA_UPDATE_SOURCE]",
-  "update_source_custom_action_sha256": "85E6481AD914200E211B64B0B6B3C4633540B505C00A05257DFAB1DA72A99572",
+  "update_source_custom_action_sha256": "D72B40266DFBF656DDA3646C7A01C4728B70A376A2C00DDF98DBA72B408728CD",
   "personalized_update_source": "",
   "remove_existing_products_sequence": 6501,
   "client_service_component_guid": "{E4C5364D-39C7-591B-8569-B3624AA4F584}",

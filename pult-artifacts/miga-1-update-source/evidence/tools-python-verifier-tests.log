@@ -22,7 +22,7 @@ test_windows_msi (__main__.ManifestVerifierTests.test_windows_msi) ... ok
 test_windows_msp (__main__.ManifestVerifierTests.test_windows_msp) ... ok
 
 ----------------------------------------------------------------------
-Ran 22 tests in 2.775s
+Ran 22 tests in 2.845s
 
 OK
 

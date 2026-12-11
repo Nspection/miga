@@ -118,18 +118,29 @@ for path in ('/miga/', '/update/qa/v2/manifest.json',
             results[path] = {'status': response.status, 'size': len(body),
                              'sha256': hashlib.sha256(body).hexdigest(),
                              'content_type': response.headers.get('Content-Type')}
+            # P3-1: keep the exact bytes the test stand served, so evidence holds a
+            # byte-identical manifest instead of a re-serialized copy.
+            if path.endswith('/manifest.json'):
+                open(sys.argv[2], 'wb').write(body)
     except Exception as error:
         results[path] = {'error': str(error)}
 json.dump(results, open(sys.argv[1], 'w', encoding='utf-8'), indent=2)
 "@
     Set-Content -LiteralPath $probePath -Value $fetchScript -Encoding utf8
     $resultsFile = Join-Path $root 'fetch-results.json'
-    & python $probePath $resultsFile
+    $servedManifest = Join-Path $root 'served-manifest.json'
+    & python $probePath $resultsFile $servedManifest
     $fetch = Get-Content -LiteralPath $resultsFile -Raw | ConvertFrom-Json
     Check ($fetch.'/miga/'.status -eq 200) 'B5: page answers 200'
     Check ($fetch.'/update/qa/v2/manifest.json'.status -eq 200) 'manifest answers 200'
     Check ($fetch.'/update/qa/v2/manifest.json'.sha256 -eq $publishSummary.v2_manifest_sha256) `
         'served manifest bytes match the published signed manifest'
+    Check (Test-Path -LiteralPath $servedManifest) 'P3-1: served manifest bytes were captured'
+    if (Test-Path -LiteralPath $servedManifest) {
+        $servedHash = (Get-FileHash -LiteralPath $servedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+        Check ($servedHash -eq $publishSummary.v2_manifest_sha256) `
+            'P3-1: captured manifest is byte-identical to the published signed manifest'
+    }
     Check ($fetch.'/update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi'.status -eq 200) `
         'B5: primary Windows installer answers 200'
     Check ($fetch.'/update/releases/1.3.40/site/MIGA-1.3.40-site.apk'.status -eq 200) `
@@ -144,6 +155,10 @@ $summary = [ordered]@{
     sequence = $publishSummary.sequence_v2
     bundle_sequence = $bundlePayload.sequence
     manifest_sha256 = $publishSummary.v2_manifest_sha256
+    served_manifest_file = 'served-manifest.json'
+    served_manifest_sha256 = if (Test-Path -LiteralPath (Join-Path $root 'served-manifest.json')) {
+        (Get-FileHash -LiteralPath (Join-Path $root 'served-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    } else { $null }
     installers = @($state.installers | ForEach-Object { $_.path })
     checks = if ($failures.Count -eq 0) { 'PASS' } else { 'FAIL' }
     failures = $failures

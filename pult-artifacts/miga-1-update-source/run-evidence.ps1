@@ -170,13 +170,18 @@ if (Test-Path $msbuild) {
         "/p:MigaOutputRoot=$builds\" "/p:MigaWorkRoot=$builds\work\" /v:minimal 2>&1 |
         Set-Content -LiteralPath (Join-Path $evidence 'msi-servicestate-build.log') -Encoding utf8
     $serviceStateOk = $LASTEXITCODE -eq 0
+    # MIGA-2: a fresh Build\.work has no project.assets.json for the WiX SDK, so the package
+    # must be restored before the property-based build (the later upgrade build relies on this).
+    & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /t:Restore /v:quiet 2>&1 |
+        Set-Content -LiteralPath (Join-Path $evidence 'msi-wix-restore.log') -Encoding utf8
+    $wixRestoreOk = $LASTEXITCODE -eq 0
     & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /p:Configuration=Release `
         /p:ProductVersion=1.3.40 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" `
         "/p:ServiceStateDll=$builds\ServiceState\bin\x64\Release\ServiceState.dll" `
         "/p:UpdateCADll=$builds\UpdateCA\bin\x64\Release\UpdateCA.dll" `
         "/p:OutputPath=$msiRoot\out\" /v:minimal 2>&1 |
         Set-Content -LiteralPath (Join-Path $evidence 'msi-wix-build.log') -Encoding utf8
-    $wixOk = $LASTEXITCODE -eq 0
+    $wixOk = $LASTEXITCODE -eq 0 -and $wixRestoreOk
     $msi = Get-ChildItem -Path (Join-Path $msiRoot 'out') -Recurse -Filter '*.msi' -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($msi) {
@@ -318,6 +323,9 @@ $e2eOutput | Set-Content -LiteralPath $e2eLog -Encoding utf8
 $e2eOk = $LASTEXITCODE -eq 0
 $e2eSummary = Join-Path $Scratch 'e2e-publisher-mirror\e2e-summary.json'
 if (Test-Path $e2eSummary) { Copy-Item $e2eSummary (Join-Path $evidence 'publisher-mirror-e2e.json') -Force }
+# P3-1: the exact bytes the local test stand served (byte-identical to the signed manifest).
+$servedManifest = Join-Path $Scratch 'e2e-publisher-mirror\served-manifest.json'
+if (Test-Path $servedManifest) { Copy-Item $servedManifest (Join-Path $evidence 'served-manifest.json') -Force }
 Record 'publisher-mirror-e2e' $e2eOk 'evidence/publisher-mirror-e2e.log'
 
 # 8. Verified admin bundle contains the mirror files and their SHA256SUMS entries.
@@ -365,11 +373,10 @@ try {
     $sha = (git rev-parse HEAD).Trim()
     @(
         "code-freeze commit (all code/build/test fixes): $sha",
-        "candidate (final commit with evidence/report): annotated tag miga-1-developer-candidate;",
-        "the exact commit SHA is stored in the tag message (git tag -n99 miga-1-developer-candidate)",
-        "and reported to the orchestrator. A commit cannot contain its own SHA; therefore the",
-        "code-freeze SHA above is the exact source state and the tag resolves the candidate commit.",
-        "base: b7fbc9b7ba21f5db84e871b6b7c9b8b660463ab4; merge of master fccfdfe = e48280f"
+        "evidence and report are committed after this SHA in the same branch;",
+        "the exact candidate SHA is the branch HEAD reported in",
+        "pult-artifacts/miga-2/DEVELOPER-REPORT.md and to the orchestrator.",
+        "base: c0dd4ae908486b1c7dcf22e40849a2dbd2198743 (= master = origin/master)"
     ) | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
     git log --oneline b7fbc9b..HEAD | Set-Content -LiteralPath (Join-Path $evidence 'commits.txt') -Encoding utf8
     $status = git status --porcelain

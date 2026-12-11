@@ -1,0 +1,10 @@
+
+msi                               : D:\miga-wt\_scratch\MIGA-2\msi-evidence\personalized.msi
+sha256                            : 7DAFE9B47CE263091ED1E2F70CAD0E6AFA3F8523EBDD4D797306ADF4ADB14B25
+size                              : 2310144
+verified_file_count               : 0
+shortcut_count                    : 1
+same_version_upgrade_inclusive    : True
+remove_existing_products_sequence : 6501
+client_service_component_guid     : {E4C5364D-39C7-591B-8569-B3624AA4F584}
+

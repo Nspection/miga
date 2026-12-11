@@ -1,3 +1,11 @@
+bd66ad0 MIGA-2 design artifacts: approved mockup, design note and decisions
+9d77ddd MIGA-2 docs: DESIGNER-UX 6.1/6.3/7.3/9.6/11; MIGA-1 report SHA and worktree claim
+d0f1917 MIGA-2 installer/tools: refresh stale v2 checksums, fail-closed VerifyPackage, publish clamp note
+1d990f8 MIGA-2 VPS: D19 page disclosure and previous release; site server and mirror hardening
+86d8212 MIGA-2 admin UIs: D17 Windows site window, D18/D20 Android site admin
+13bd257 MIGA-2 Android client: D11 dot, D12/D13 steps, D14 texts, D15 date, D16 inline, п.18 adoption
+169338f MIGA-2 Windows client: D1 build line, D2 fixed footer, D4 action row, D5 reboot entry, D9 steps
+c0dd4ae MIGA-1 review round 3 evidence: B7 upgrade contract and P2 §5 verified
 d9ae8fa MIGA-1 review B7: major upgrade keeps saved update source and installer seed
 22c3aa3 MIGA-1 evidence: candidate tag wording
 135c6e3 MIGA-1 review round 2 evidence: B1-B6 and P2 fixes verified end to end

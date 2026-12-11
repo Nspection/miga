@@ -1,0 +1,82 @@
+dotnet build MIGA Agent -> dotnet build ClientUi --no-dependencies -> ClientUiTests.exe
+  Определение проектов для восстановления...
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+  Все проекты обновлены для восстановления.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+  Miga.UpdateManifest -> D:\miga-wt\miga-2\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
+  miga_diagnostics -> D:\miga-wt\miga-2\Build\miga_diagnostics\bin\Release\net10.0-windows\miga_diagnostics.dll
+  MIGA Agent -> D:\miga-wt\miga-2\Build\MIGA Agent\bin\Release\net10.0-windows\MIGA.dll
+
+Сборка успешно завершена.
+
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+    Предупреждений: 6
+    Ошибок: 0
+
+Прошло времени 00:00:01.65
+  Определение проектов для восстановления...
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference. [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий) [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий) [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+  Все проекты обновлены для восстановления.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+  ClientUiTests -> D:\miga-wt\miga-2\Build\ClientUiTests\bin\Release\net10.0-windows\ClientUiTests.dll
+
+Сборка успешно завершена.
+
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference. [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий) [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий) [D:\miga-wt\miga-2\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1510: PackageReference System.Text.Json не будет урезано. Этот пакет доступен автоматически, и на него не нужно явно ссылаться. Удалите элемент PackageReference.
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-jhxf-6qff-p2jg (уровень серьезности: высокий)
+D:\miga-wt\miga-2\MIGA Agent\MIGA Agent.csproj : warning NU1903: У пакета "System.Text.Json" 10.0.11 есть известная уязвимость https://github.com/advisories/GHSA-mr7c-36pq-2g89 (уровень серьезности: высокий)
+    Предупреждений: 6
+    Ошибок: 0
+
+Прошло времени 00:00:01.52
+Bound VPS build: mismatch, matched build, failed checksum and stale result checked
+Bound VPS SSH: one login, duplicate coalescing, fresh rights and both fingerprints checked
+Port update: the selected profile was written without saving the unrelated draft
+Clockless VPN: tunnel actions target the active profile, preserve config and follow service decisions
+Package mapping: ID, access, IP and conflicting keys; 2-to-1 merge/replace, distinct-target conflict, cancel and repeat passed
+Package WPF: QR selection, disabled and unavailable access, long-host QR decode/import, file preview scope and confirmation passed
+First invitation: full route, real ID remap, explicit split, later imports and removal history passed
+Running import passed (empty receipt=True, reload rejected=False, existing profile=False)
+Running import passed (empty receipt=True, reload rejected=True, existing profile=False)
+Running import passed (empty receipt=False, reload rejected=False, existing profile=False)
+Running import passed (empty receipt=False, reload rejected=False, existing profile=True)
+User package: Android fixture, selective access, scoped replacement, dedup, deferred routing, strict schema passed
+MIGA inputs: settings/VPN/admin .miga, VPN/admin PNG QR, correct WPF previews, Add Server file/text, non-QR and cancellation passed
+Draft routing: embedded editor, mode isolation, rollback, reopen conflict, staged start and toggle screenshots passed
+Routing lists: compile, validation, seed, draft and apply passed
+Lists UI: toggle, conflict, per-tab delete-all, SharedId, full mode, exchange, add/replace/edit fixes passed
+Lists UI: confirmed tunnel, pending draft and confirmed clear dialog passed
+Review fixes: lists apply state, ordinary-mode switch and v1 export warning passed
+Common settings draft: Apply and start, MSS/log conflicts, independent fields, DNS convergence, cancellation and 1.3.4 migration passed
+Config replacement: transient and persistent reader locks, revision check and ACL preservation passed
+Profile removal: renamed legacy row, disabled shared credential and unsaved import passed
+Damaged VPS settings: null, null row, malformed JSON and missing host preserved the open WPF window, access, rules and files
+Profile removal: stable row routing, exact VPS identity, mixed roles, cancellation and split/full scope passed
+VPS SSH: five outcome rows, one login, read-only automatic check, and no extra privileges passed
+VPS row menu: long caption wraps, fixed hit zone, keyboard focus and invocation at 1000 and minimum width passed
+R11 revoked administrator: WPF button returned to the VPS list
+Saved SSH password: explicit opt-in, DPAPI, reopen, per-row host/user/port/key, replacement, cancellation and deletion passed
+Unified Servers: one WPF window, preserved VPN and Admin data, no SSH for VPN-only profiles, and per-server rights passed
+Legacy VPS binding: old JSON, match and explicit read-only confirmation, automatic reopen, fresh and re-added rows, SSH/MIGA rotation, clean and rights denial passed
+Quick VPS removal: one resumed issuance, NewYork label, reopened list and pending-row removal preserved neighbor and live VPN
+VPS r8: both persisted issue resumes, legacy refusal, identity, and WPF navigation preserving the live profile passed
+Home routing: 0/1/2 VPN profiles, circular hit area and focus, full/split receipt, rollback and routing lists passed
+Home: .miga, duplicate handling, multiserver split, and automatic session transition passed
+Routing assignments: transfer confirmation, CIDR/IP/IDN, deduplication, narrowing, clearing and save/reopen passed
+Client UI: draft validation, server activation, save/reopen, responsive service start and timeout passed

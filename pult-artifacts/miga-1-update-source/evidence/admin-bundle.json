@@ -1,8 +1,8 @@
 {
   "linux_elf": "D:\\miga-dev\\Build\\miga_server-portable",
   "linux_elf_sha256": "091232e15bce2d226c64f554f5bea394621a116f5a688d87c25f77781b353a92",
-  "bundle": "D:\\miga-wt\\_scratch\\MIGA-1\\evidence-bundle\\admin-server\\server-bundle.dat",
-  "bundle_sha256": "e79e2575bb8a4f69bf51f70f16f623e9e4b8fe6935fe44975570f7ef3f4c73e2",
+  "bundle": "D:\\miga-wt\\_scratch\\MIGA-2\\evidence-bundle\\admin-server\\server-bundle.dat",
+  "bundle_sha256": "dc29990f147201d19ae21e16b8e30278c3be82cb06d7bfdfd4c6ee3b40953165",
   "mirror_files_in_sha256sums": [
     "miga-mirror.py",
     "miga-site.py",
