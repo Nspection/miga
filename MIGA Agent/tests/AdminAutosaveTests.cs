@@ -35,7 +35,17 @@ internal static class AdminAutosaveTests
         fail = false;
         await autosave.FlushAsync();
         if (autosave.HasPending) throw new Exception("autosave retry");
-        Console.WriteLine("Admin autosave: debounce, immutable snapshot, serialized revisions, flush and error retry passed");
+        // P3: the client (TrimEnd('.') in UpdateOrigin), the signing CA and this comparison all
+        // accept a DNS name with trailing dots; a saved proof therefore still matches the same
+        // host typed without the dot, and never matches a different host.
+        var management = new VerifiedVpsManagement("vps.example.com.", new string('a', 64),
+            "vps.example.com.", 22, "root", new string('b', 64));
+        var entry = new ManagedServerEntry("VPS", "vps.example.com.", "root", management);
+        if (!entry.HasManagementContext("vps.example.com", (_, _, _) => true))
+            throw new Exception("trailing-dot host proof did not match the same host");
+        if (entry.HasManagementContext("other.example.com", (_, _, _) => true))
+            throw new Exception("trailing-dot host proof matched a different host");
+        Console.WriteLine("Admin autosave: debounce, immutable snapshot, serialized revisions, flush, error retry and trailing-dot host match passed");
     }
 
     private static async Task CheckEditorLockAsync()

@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.miga.android.update.UpdateTexts
 
 internal data class AdminProfile(val endpoint: AdminEndpoint, val grant: String, val name: String? = null) {
     val displayName: String get() = name ?: endpoint.host
@@ -857,6 +858,12 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                 var siteMessage by remember { mutableStateOf("Проверяем состояние сайта…") }
                 var siteBusy by remember { mutableStateOf(false) }
                 var siteConfirm by remember { mutableStateOf<String?>(null) }
+                // D18: the journal opens in its own dialog and the sync reports progress/cancel.
+                var siteJournal by remember { mutableStateOf<List<String>?>(null) }
+                var syncRunning by remember { mutableStateOf(false) }
+                var syncCancelRequested by remember { mutableStateOf(false) }
+                var syncPercent by remember { mutableStateOf<Int?>(null) }
+                var syncPhase by remember { mutableStateOf("") }
                 val siteHttpsReady = siteReply?.optJSONObject("https")?.optString("state") in
                     setOf("working", "expiring")
                 fun siteFailure(reason: String?) {
@@ -892,6 +899,28 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                     }
                 }
                 LaunchedEffect(section) { if (section == AdminSection.SITE) siteRefresh() }
+                // D18: `mirror_sync` is a blocking RPC, so the percentage can only come from
+                // polling `mirror_status`; the server currently reports no `progress` object, so
+                // the UI stays indeterminate instead of inventing a number. Cancellation is a
+                // flag: the already running VPS operation is never interrupted (no RPC change).
+                fun syncPoll() {
+                    scope.launch {
+                        while (syncRunning) {
+                            try {
+                                val answer = client.call("mirror_status",
+                                    JSONObject().put("actor", profile.grant), adminOperationId()) as JSONObject
+                                val progress = answer.optJSONObject("reply")?.optJSONObject("progress")
+                                syncPercent = progress?.optInt("percent")?.takeIf { it in 0..100 }
+                                syncPhase = progress?.optString("phase").orEmpty()
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Exception) {
+                                // Advisory polling: a busy/failed status never fails the sync.
+                            }
+                            delay(2000)
+                        }
+                    }
+                }
                 VariantPanel {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Состояние сайта", style = MaterialTheme.typography.titleMedium)
@@ -946,6 +975,23 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                     })
                             }
                         }
+                        // D18: the published release with its artifacts and sizes.
+                        Text("Выпуск", style = MaterialTheme.typography.titleMedium)
+                        val published = reply?.optString("release").orEmpty()
+                        if (reply != null && reply.optBoolean("enabled") && published.isNotEmpty()) {
+                            Text("Версия $published · канал " +
+                                reply.optString("channel", "qa").uppercase())
+                            val installers = reply.optJSONArray("installers")
+                            if (installers != null && installers.length() > 0) {
+                                Text((0 until installers.length()).joinToString(" · ") { index ->
+                                    val item = installers.optJSONObject(index)
+                                    val label = if (item?.optString("platform") == "android") "APK" else "MSI"
+                                    label + " " + UpdateTexts.megabytes(item?.optLong("size") ?: 0L)
+                                }, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        } else {
+                            Text("Пока ничего не опубликовано.", style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text("С этого телефона доступна только синхронизация с официального сайта. " +
                             "Для публикации своей папки используйте Windows-админку.",
                             style = MaterialTheme.typography.bodySmall,
@@ -968,33 +1014,72 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                 } finally { siteBusy = false }
                             }
                         }) { Text("Проверить HTTPS") }
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                            syncRunning = true
+                            syncCancelRequested = false
+                            syncPercent = null
+                            syncPhase = "Синхронизируем подписанный выпуск с официального сайта…"
+                            siteMessage = syncPhase
+                            syncPoll()
                             siteBusy = true
                             run("mirror_sync", JSONObject()
                                 .put("origin", siteReply?.optString("origin").orEmpty())
                                 .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
                                 .put("upstream", "https://45.90.16.221"),
-                                onFailure = { failure -> siteFailure(failure.reason); false }) { value ->
+                                onFailure = { failure ->
+                                    syncRunning = false
+                                    siteBusy = false
+                                    siteFailure(failure.reason)
+                                    false
+                                }) { value ->
                                 try {
                                     val answer = value as JSONObject
                                     val reply = answer.optJSONObject("reply")
-                                    siteMessage = if (reply?.optBoolean("up_to_date") == true) {
-                                        "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
-                                    } else {
-                                        "Сайт обновлён: версия " + (reply?.optString("release").orEmpty()) + ", канал QA."
+                                    siteMessage = when {
+                                        syncCancelRequested ->
+                                            "Отмена запрошена, но VPS уже завершил операцию: состояние сайта обновлено."
+                                        reply?.optBoolean("up_to_date") == true ->
+                                            "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                        else -> "Сайт обновлён: версия " +
+                                            (reply?.optString("release").orEmpty()) + ", канал QA."
                                     }
+                                    syncRunning = false
                                     siteRefresh()
-                                } finally { siteBusy = false }
+                                } finally {
+                                    syncRunning = false
+                                    siteBusy = false
+                                }
                             }
                         }) { Text("Обновить сайт") }
+                        if (syncRunning) {
+                            // D18: percent only when the server really reports it (there is no
+                            // progress field today), otherwise an honest indeterminate bar.
+                            Text(syncPhase.ifEmpty { "Синхронизируем подписанный выпуск с официального сайта…" },
+                                style = MaterialTheme.typography.bodySmall)
+                            val percent = syncPercent
+                            if (percent != null) {
+                                LinearProgressIndicator(progress = { percent / 100f },
+                                    modifier = Modifier.fillMaxWidth())
+                                Text("$percent %", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                Text("Точный процент недоступен: VPS не отдаёт прогресс синхронизации. Операция выполняется.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = {
+                                syncCancelRequested = true
+                                siteMessage = "Отмена запрошена. Текущая операция на VPS не прерывается и завершится."
+                            }) { Text("Отменить синхронизацию") }
+                        }
                         OutlinedButton(enabled = !siteBusy && !busy, onClick = {
                             siteConfirm = "disable"
                         }) { Text("Отключить сайт…") }
                         OutlinedButton(enabled = !siteBusy && !busy && siteHttpsReady, onClick = {
                             siteConfirm = "enable"
                         }) { Text("Включить сайт…") }
-                    // DESIGNER §9.6: destructive admin actions ask for confirmation and default
-                    // to «Отмена»; enabling is only offered with a working HTTPS certificate.
+                    // DESIGNER §9.6: destructive admin actions ask for confirmation, give the
+                    // full 04-UX §2.5 consequence text and keep «Отмена» as the safe action.
                     siteConfirm?.let { action ->
                         androidx.compose.material3.AlertDialog(
                             onDismissRequest = { siteConfirm = null },
@@ -1004,9 +1089,9 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             text = {
                                 Text(
                                     if (action == "disable")
-                                        "Клиенты, которые берут обновления с этого сайта, получат ответ «данных нет» и смогут вернуться на официальный источник. VPN и служба MIGA продолжат работать."
+                                        "Клиенты, которые берут обновления с этого сайта, увидят, что он недоступен. Они смогут проверить официальный сайт. VPN и сервер MIGA продолжат работать."
                                     else
-                                        "MIGA снова начнёт отдавать текущий подписанный выпуск на этом VPS. VPN и сервер MIGA продолжат работать."
+                                        "Сайт опубликует текущий выпуск и станет доступен по HTTPS. Понадобится root-доступ по SSH."
                                 )
                             },
                             confirmButton = {
@@ -1037,13 +1122,30 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             run("mirror_journal") { value ->
                                 try {
                                     val answer = value as JSONObject
-                                    val reply = answer.optJSONObject("reply")
-                                    val lines = reply?.optJSONArray("lines")
-                                    siteMessage = if (lines == null || lines.length() == 0) "Журнал пуст."
-                                    else "Журнал: " + (0 until lines.length()).joinToString(" | ") { lines.optString(it) }
+                                    val lines = answer.optJSONObject("reply")?.optJSONArray("lines")
+                                    siteJournal = if (lines == null || lines.length() == 0) emptyList()
+                                    else List(lines.length()) { lines.optString(it) }
                                 } finally { siteBusy = false }
                             }
                         }) { Text("Показать журнал") }
+                        // D18: the journal is a dialog with a scrollable monospace list.
+                        siteJournal?.let { lines ->
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { siteJournal = null },
+                                title = { Text("Журнал сайта загрузок") },
+                                text = {
+                                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                                        if (lines.isEmpty()) Text("Журнал пуст.")
+                                        else lines.forEach { line ->
+                                            Text(line, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { siteJournal = null }) { Text("Закрыть") }
+                                },
+                            )
+                        }
                     }
                 }
                 }

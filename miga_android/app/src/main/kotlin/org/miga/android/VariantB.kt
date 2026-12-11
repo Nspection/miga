@@ -1,10 +1,12 @@
 package org.miga.android
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -70,12 +72,18 @@ internal fun VariantRow(
     enabled: Boolean = true,
     destructive: Boolean = false,
     labelStyle: TextStyle? = null,
+    showDot: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val click = if (onClick == null) Modifier else Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
     Row(Modifier.fillMaxWidth().then(click).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // DESIGNER A-T23 / D11: an 8 dp dot marks an available update; the text still carries
+        // the state, so the dot is never the only signal.
+        if (showDot) {
+            Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
+        }
         if (symbol != null && LocalDensity.current.fontScale < 1.75f) Text(symbol, color = colors.primary, style = MaterialTheme.typography.titleLarge)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             val tint = when {

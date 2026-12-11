@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using MIGA_Agent.Services;
@@ -12,7 +14,7 @@ using MIGA_Agent.Services;
 namespace MIGA_Agent.Views.Dialogs;
 
 /// <summary>
-/// MIGA-1 «Сайт загрузок…» (DESIGNER §9): publishes the owner download page from a signed
+/// MIGA-1 «Сайт загрузок…» (04-UX §2): publishes the owner download page from a signed
 /// site-bundle folder, syncs the signed release from the official channel, checks HTTPS and
 /// can disable/enable the site. Publication and disabling never restart the VPN service: the
 /// mirror module only manages a static site tree and miga-site.service.
@@ -34,10 +36,21 @@ internal sealed class DownloadSiteWindow : Window
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         Padding = new Thickness(10, 6, 10, 6),
     };
+    private readonly TextBlock _mode = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _https = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _operation = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold };
     private readonly TextBlock _address = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _updateAddress = new() { TextWrapping = TextWrapping.Wrap };
+    // D17: a four-step publication checklist with a percentage, updated while the folder is
+    // uploaded and published. «Отменить» stops between files (the previous release stays).
+    private readonly TextBlock _checklist = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        FontSize = 12,
+        Visibility = Visibility.Collapsed,
+        Margin = new Thickness(0, 4, 0, 0),
+    };
+    private readonly List<(string Title, string Status, string Detail)> _checklistSteps = new();
     private readonly TextBox _addressText = new() { IsReadOnly = true, Height = 26, Padding = new Thickness(6, 3, 6, 3) };
     private readonly TextBox _updateAddressText = new() { IsReadOnly = true, Height = 26, Padding = new Thickness(6, 3, 6, 3) };
     private readonly Button _refresh = new() { Content = "Проверить состояние", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
@@ -88,16 +101,29 @@ internal sealed class DownloadSiteWindow : Window
         });
         panel.Children.Add(new TextBlock { Text = "Состояние сайта", FontWeight = FontWeights.SemiBold });
         panel.Children.Add(_state);
+        // D17: the publication mode explains how clients learned about this site.
+        panel.Children.Add(new TextBlock { Text = "Режим публикации", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
+        panel.Children.Add(_mode);
         panel.Children.Add(new TextBlock { Text = "HTTPS", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
         panel.Children.Add(_https);
-        panel.Children.Add(new TextBlock { Text = "Адрес сайта", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
+        // 04-UX §2.3: «Страница для скачивания» / «Копировать ссылку»,
+        // «Адрес обновлений» / «Копировать адрес».
+        panel.Children.Add(new TextBlock { Text = "Страница для скачивания", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
         panel.Children.Add(_addressText);
-        var copySite = new Button { Content = "Копировать адрес", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 0, 0) };
+        var copySite = new Button { Content = "Копировать ссылку", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 8, 0) };
+        AutomationProperties.SetName(copySite, "Копировать ссылку на страницу");
         copySite.Click += (_, _) => CopyToClipboard(_addressText.Text, copySite);
-        panel.Children.Add(copySite);
+        var openPage = new Button { Content = "Открыть страницу", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 8, 0) };
+        AutomationProperties.SetName(openPage, "Открыть страницу сайта");
+        openPage.Click += (_, _) => OpenPage();
+        var siteButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        siteButtons.Children.Add(copySite);
+        siteButtons.Children.Add(openPage);
+        panel.Children.Add(siteButtons);
         panel.Children.Add(new TextBlock { Text = "Адрес обновлений", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 2) });
         panel.Children.Add(_updateAddressText);
-        var copyManifest = new Button { Content = "Копировать ссылку", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 0, 0) };
+        var copyManifest = new Button { Content = "Копировать адрес", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 8, 0) };
+        AutomationProperties.SetName(copyManifest, "Копировать адрес обновлений");
         copyManifest.Click += (_, _) => CopyToClipboard(_updateAddressText.Text, copyManifest);
         panel.Children.Add(copyManifest);
 
@@ -120,6 +146,7 @@ internal sealed class DownloadSiteWindow : Window
         foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal, _cancel })
             actions.Children.Add(button);
         panel.Children.Add(actions);
+        panel.Children.Add(_checklist);
         panel.Children.Add(new TextBlock
         {
             Text = "«Обновить сайт» синхронизирует общий подписанный выпуск с официального канала. " +
@@ -164,6 +191,66 @@ internal sealed class DownloadSiteWindow : Window
         {
             _operation.Text = "Не удалось скопировать адрес: " + error.Message;
         }
+    }
+
+    /// <summary>D17 «Открыть страницу»: opens the published page in the default browser.</summary>
+    private void OpenPage()
+    {
+        var url = string.IsNullOrWhiteSpace(_addressText.Text)
+            ? (_origin.Length > 0 ? _origin + "/" : null)
+            : _addressText.Text;
+        if (string.IsNullOrEmpty(url))
+        {
+            _operation.Text = "Адрес страницы ещё не известен: сначала проверьте состояние сайта.";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            _operation.Text = "Страница открыта в браузере.";
+        }
+        catch (Exception error)
+        {
+            _operation.Text = "Не удалось открыть страницу: " + error.Message;
+        }
+    }
+
+    private void ResetChecklist(params string[] titles)
+    {
+        _checklistSteps.Clear();
+        foreach (var title in titles) _checklistSteps.Add((title, "·", ""));
+        RenderChecklist();
+    }
+
+    private void SetChecklist(int index, string status, string detail = "")
+    {
+        if (index < 0 || index >= _checklistSteps.Count) return;
+        _checklistSteps[index] = (_checklistSteps[index].Title, status, detail);
+        RenderChecklist();
+    }
+
+    private void RenderChecklist()
+    {
+        _checklist.Visibility = _checklistSteps.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _checklist.Text = string.Join("\n", _checklistSteps.Select(step =>
+            step.Detail.Length == 0 ? $"{step.Status} {step.Title}" : $"{step.Status} {step.Title} — {step.Detail}"));
+        AutomationProperties.SetName(_checklist,
+            "Чек-лист публикации: " + string.Join(". ", _checklistSteps.Select(step => $"{step.Title} {step.Status}")));
+    }
+
+    /// <summary>04-UX §2.3: «Сертификат истекает через 7 дней» with the real days_left value.</summary>
+    private static string? ExpiryDays(JsonElement https)
+    {
+        if (!https.TryGetProperty("days_left", out var value) || value.ValueKind != JsonValueKind.Number) return null;
+        var days = value.GetInt32();
+        if (days < 0) return null;
+        return days switch
+        {
+            0 => "сегодня",
+            1 => "через 1 день",
+            >= 2 and <= 4 => $"через {days} дня",
+            _ => $"через {days} дней"
+        };
     }
 
     private void SetBusy(bool busy)
@@ -284,6 +371,15 @@ internal sealed class DownloadSiteWindow : Window
                 lines.Add($"{(Text(installer, "platform") == "android" ? "Android APK" : "Windows MSI")} {FormatSize(installer.GetProperty("size").GetInt64())}");
         }
         _state.Text = string.Join("\n", lines);
+        // D17: publication mode (push = the installer seeds the source, pull = the client enters
+        // the address manually); the page and the admin UI tell the same story (04-UX §2.3/§4.1).
+        var mode = Text(root, "mode");
+        _mode.Text = mode switch
+        {
+            "push" => "Push: источник обновлений задаёт установщик с этого сайта.",
+            "pull" => "Pull: адрес сайта вводится в клиенте вручную.",
+            _ => "Режим публикации не определён: проверьте состояние сайта."
+        };
         _httpsReady = root.TryGetProperty("https", out var httpsElement) &&
                       httpsElement.ValueKind == JsonValueKind.Object &&
                       (Text(httpsElement, "state") is "working" or "expiring");
@@ -309,7 +405,9 @@ internal sealed class DownloadSiteWindow : Window
         _https.Text = state switch
         {
             "working" => $"HTTPS работает. Сертификат действителен до {FormatDate(notAfter)}.",
-            "expiring" => $"Сертификат истекает в ближайшие дни. Обновите сертификат, иначе сайт перестанет работать.",
+            "expiring" => ExpiryDays(https) is { } expires
+                ? $"Сертификат истекает {expires}. Обновите его, иначе сайт перестанет работать."
+                : "Сертификат истекает в ближайшие дни. Обновите его, иначе сайт перестанет работать.",
             "missing" => "HTTPS не настроен. Без действующего сертификата сайт нельзя включить.",
             "untrusted" => "Сертификат не является доверенным. Клиенты не примут этот сайт.",
             "expired" => "Срок действия сертификата истёк. Сайт недоступен клиентам до обновления сертификата.",
@@ -360,43 +458,72 @@ internal sealed class DownloadSiteWindow : Window
         if (!File.Exists(Path.Combine(folder, "update", "qa", "v2", "manifest.json")))
             throw new InvalidOperationException("В папке нет подписанного манифеста обновлений. Выберите папку, подготовленную системой подписи MIGA.");
         _cancelRequested = false;
-        _operation.Text = "Проверяем папку: набор сайта и манифест найдены. Загружаем файлы…";
+        ResetChecklist("Набор сайта найден", "Манифест обновлений найден",
+            "Файлы загружены на VPS", "Публикация проверена на VPS");
+        SetChecklist(0, "✓");
+        SetChecklist(1, "✓");
         var staging = "/var/lib/miga-mirror/staging/" + Guid.NewGuid().ToString("N");
-        await _ssh.ExecuteCheckedAsync($"sudo -n mkdir -m 700 -p -- {staging}", ActionTimeout);
-        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+        try
         {
-            if (_cancelRequested)
+            SetChecklist(2, "⟳", "0 %");
+            _operation.Text = "Загружаем файлы на VPS… 0 %";
+            await _ssh.ExecuteCheckedAsync($"sudo -n mkdir -m 700 -p -- {staging}", ActionTimeout);
+            var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToList();
+            var uploaded = 0;
+            foreach (var file in files)
             {
-                throw new InvalidOperationException("Публикация отменена. Прежний выпуск остался на сайте.");
+                if (_cancelRequested)
+                {
+                    SetChecklist(2, "!", "отменено");
+                    throw new InvalidOperationException("Публикация отменена. Прежний выпуск остался на сайте.");
+                }
+                _operation.Text = "Загружаем файлы: " + Path.GetFileName(file);
+                var relative = Path.GetRelativePath(folder, file).Replace('\\', '/');
+                var remote = staging + "/" + relative;
+                var directory = remote[..remote.LastIndexOf('/')];
+                await _ssh.ExecuteCheckedAsync($"sudo -n mkdir -m 700 -p -- {Quote(directory)}", ActionTimeout);
+                await _ssh.UploadFileAsync(file, remote);
+                uploaded++;
+                var percent = files.Count == 0 ? 100 : uploaded * 100 / files.Count;
+                SetChecklist(2, "⟳", $"{percent} %");
+                _operation.Text = $"Загружаем файлы на VPS… {percent} %";
             }
-            _operation.Text = "Загружаем файлы: " + Path.GetFileName(file);
-            var relative = Path.GetRelativePath(folder, file).Replace('\\', '/');            var remote = staging + "/" + relative;
-            var directory = remote[..remote.LastIndexOf('/')];
-            await _ssh.ExecuteCheckedAsync($"sudo -n mkdir -m 700 -p -- {Quote(directory)}", ActionTimeout);
-            await _ssh.UploadFileAsync(file, remote);
+            SetChecklist(2, "✓", $"{files.Count} из {files.Count}");
+            _operation.Text = "Проверяем подпись на VPS…";
+            SetChecklist(3, "⟳");
+            using var document = await ExecuteMirrorAsync(
+                $"publish --origin {Quote(_origin)} --channel qa --staging {Quote(staging)} --manage-service", MergeTimeout);
+            var root = document.RootElement;
+            var release = Text(root, "release");
+            // P2 §5.4: publication and service start are reported separately; a service failure
+            // never hides that the release was published.
+            var serviceStarted = root.TryGetProperty("service_started", out var started) &&
+                                 started.ValueKind == JsonValueKind.True;
+            var serviceError = root.TryGetProperty("service", out var service) && service.ValueKind == JsonValueKind.Object
+                ? Text(service, "service_error")
+                : null;
+            SetChecklist(3, "✓", release);
+            _operation.Text = serviceStarted
+                ? $"Опубликовано: {release}. Сайт доступен по адресу {_origin}/miga/."
+                : $"Опубликовано: {release}, но служба сайта не запущена: {serviceError ?? "проверьте журнал VPS"}. Прежний сайт заменён новым выпуском.";
+            await RefreshAsync();
         }
-        _operation.Text = "Проверяем подпись на VPS…";
-        using var document = await ExecuteMirrorAsync(
-            $"publish --origin {Quote(_origin)} --channel qa --staging {Quote(staging)} --manage-service", MergeTimeout);
-        var root = document.RootElement;
-        var release = Text(root, "release");
-        // P2 §5.4: publication and service start are reported separately; a service failure
-        // never hides that the release was published.
-        var serviceStarted = root.TryGetProperty("service_started", out var started) &&
-                             started.ValueKind == JsonValueKind.True;
-        var serviceError = root.TryGetProperty("service", out var service) && service.ValueKind == JsonValueKind.Object
-            ? Text(service, "service_error")
-            : null;
-        _operation.Text = serviceStarted
-            ? $"Опубликовано: {release}. Сайт доступен по адресу {_origin}/miga/."
-            : $"Опубликовано: {release}, но служба сайта не запущена: {serviceError ?? "проверьте журнал VPS"}. Прежний сайт заменён новым выпуском.";
-        await RefreshAsync();
+        catch (Exception)
+        {
+            for (var index = 0; index < _checklistSteps.Count; index++)
+            {
+                if (_checklistSteps[index].Status == "⟳") SetChecklist(index, "!");
+            }
+            throw;
+        }
     }
 
     private async Task DisableAsync()
     {
+        // 04-UX §2.5: the client-visible consequence first, then the promise that VPN and the
+        // MIGA server keep working; «Отмена» is the safe default.
         if (!Confirm("Отключить сайт загрузок?",
-                "Клиенты, которые берут обновления с этого сайта, получат ответ «данных нет» и смогут вернуться на официальный источник. VPN и служба MIGA продолжат работать. Файлы предыдущих выпусков останутся на сервере.",
+                "Клиенты, которые берут обновления с этого сайта, увидят, что он недоступен. Они смогут проверить официальный сайт. VPN и сервер MIGA продолжат работать.",
                 "Отключить", defaultAccept: false)) return;
         using var document = await ExecuteMirrorAsync("disable", ActionTimeout);
         await RefreshAsync();
@@ -410,7 +537,7 @@ internal sealed class DownloadSiteWindow : Window
             throw new InvalidOperationException("Сначала настройте действующий HTTPS-сертификат: без него сайт нельзя включить.");
         }
         if (!Confirm("Включить сайт загрузок?",
-                "MIGA снова начнёт отдавать текущий подписанный выпуск на этом VPS. VPN и сервер MIGA продолжат работать.",
+                "Сайт опубликует текущий выпуск и станет доступен по HTTPS. Понадобится root-доступ по SSH.",
                 "Включить", defaultAccept: true)) return;
         using var document = await ExecuteMirrorAsync("enable", ActionTimeout);
         await RefreshAsync();

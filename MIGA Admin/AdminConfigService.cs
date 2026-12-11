@@ -23,6 +23,9 @@ public sealed record ManagedServerEntry(string Name, string Host, string User,
     private static bool Matches(string? left, string right)
     {
         if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right)) return false;
+        // P3: the client origin normalizer (UpdateOrigin.TryNormalize) and the signing CA trim
+        // *all* trailing dots, because a trailing dot is DNS-equivalent; the saved proof is
+        // compared in the same canonical form so a dot in a typed endpoint cannot split it.
         left = left.Trim().TrimEnd('.');
         right = right.Trim().TrimEnd('.');
         if (System.Net.IPAddress.TryParse(left, out var first) && System.Net.IPAddress.TryParse(right, out var second)) return first.Equals(second);
