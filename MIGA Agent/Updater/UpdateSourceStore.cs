@@ -178,6 +178,13 @@ namespace MIGA_Agent.Updater
         void SaveSite(string origin);
 
         void SaveOfficial();
+
+        /// <summary>
+        /// MIGA-1 B7: persists the currently effective installer seed as an explicit choice so
+        /// a later MSI major upgrade (which removes the seed component) cannot silently reset
+        /// the owner site to the official channel. Called once, when a seed is first used.
+        /// </summary>
+        void SaveAdoptedSeed(string origin);
     }
 
     /// <summary>A stored source value. `Kind` is official or site; `Origin` is empty for official.</summary>
@@ -221,6 +228,13 @@ namespace MIGA_Agent.Updater
         }
 
         public void SaveOfficial() => Write(selectionKeyPath, UpdateSourceKind.Official, null, "user");
+
+        public void SaveAdoptedSeed(string origin)
+        {
+            if (!UpdateOrigin.TryNormalize(origin, out var normalized, out var error))
+                throw new ArgumentException(error, nameof(origin));
+            Write(selectionKeyPath, UpdateSourceKind.Site, normalized, "installer-adopted");
+        }
 
         private UpdateSourceChoice? Read(string path, bool isSeed)
         {
@@ -319,6 +333,14 @@ namespace MIGA_Agent.Updater
 
         public void SaveOfficial() =>
             selection = new UpdateSourceChoice(UpdateSourceKind.Official, null, DateTimeOffset.UtcNow, "user");
+
+        public void SaveAdoptedSeed(string origin)
+        {
+            if (!UpdateOrigin.TryNormalize(origin, out var normalized, out var error))
+                throw new ArgumentException(error, nameof(origin));
+            selection = new UpdateSourceChoice(UpdateSourceKind.Site, normalized, DateTimeOffset.UtcNow,
+                "installer-adopted");
+        }
     }
 
     /// <summary>Priority: saved choice &gt; installer seed &gt; official build origin (D3).</summary>
@@ -330,8 +352,16 @@ namespace MIGA_Agent.Updater
             var seed = store.ReadSeed();
             var seedSite = seed is { Kind: UpdateSourceKind.Site, Origin: { } seedOriginValue } ? seedOriginValue : null;
             if (selection is { Kind: UpdateSourceKind.Site, Origin: { } origin })
-                return new UpdateSource(UpdateSourceKind.Site, origin, UpdateSourcePriority.Selected, options.Channel,
-                    SeedSuperseded: seedSite != null && !string.Equals(seedSite, origin, StringComparison.Ordinal));
+            {
+                // B7: a seed adopted before an MSI upgrade is stored as a choice but keeps the
+                // seed semantics (text «задан установщиком») and never counts as superseding
+                // itself.
+                var adopted = string.Equals(selection.Source, "installer-adopted", StringComparison.Ordinal);
+                return new UpdateSource(UpdateSourceKind.Site, origin,
+                    adopted ? UpdateSourcePriority.Seed : UpdateSourcePriority.Selected, options.Channel,
+                    SeedSuperseded: !adopted && seedSite != null &&
+                                    !string.Equals(seedSite, origin, StringComparison.Ordinal));
+            }
             if (selection is { Kind: UpdateSourceKind.Official })
                 return new UpdateSource(UpdateSourceKind.Official, options.OfficialOrigin, UpdateSourcePriority.Selected,
                     options.Channel, SeedSuperseded: seedSite != null);

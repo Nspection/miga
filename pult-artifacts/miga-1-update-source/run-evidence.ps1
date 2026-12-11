@@ -73,10 +73,32 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
 }
 Record 'windows-client-tests' $windowsOk 'evidence/windows-tests.log'
 
-# 4b. Named lists 1.3.35 after the merge (separate ClientUi suite).
-Invoke-Captured 'windows-named-lists-clientui' 'windows-clientui-tests.log' {
-    dotnet run --project "MIGA Agent/tests/ClientUi/ClientUiTests.csproj" -c Release
+# 4b. Named lists 1.3.35 after the merge (separate ClientUi suite). WPF cannot be run through
+#     a temporary assembly here (icon/assembly identity), so the review's command sequence is
+#     used: build the Agent once, build ClientUi against that output, then run the exe.
+Push-Location $repo
+$agentOk = $false
+$clientUiBuildOk = $false
+$clientUiOk = $false
+try {
+    $clientUiLog = Join-Path $evidence 'windows-clientui-tests.log'
+    "dotnet build MIGA Agent -> dotnet build ClientUi --no-dependencies -> ClientUiTests.exe" |
+        Set-Content -LiteralPath $clientUiLog -Encoding utf8
+    & dotnet build "MIGA Agent/MIGA Agent.csproj" -c Release 2>&1 | Add-Content -LiteralPath $clientUiLog -Encoding utf8
+    $agentOk = $LASTEXITCODE -eq 0
+    & dotnet build "MIGA Agent/tests/ClientUi/ClientUiTests.csproj" -c Release --no-dependencies 2>&1 |
+        Add-Content -LiteralPath $clientUiLog -Encoding utf8
+    $clientUiBuildOk = $LASTEXITCODE -eq 0
+    $clientUiExe = Join-Path $repo 'Build\ClientUiTests\bin\Release\net10.0-windows\ClientUiTests.exe'
+    $clientUiOk = $false
+    if ($clientUiBuildOk -and (Test-Path -LiteralPath $clientUiExe)) {
+        & $clientUiExe 2>&1 | Add-Content -LiteralPath $clientUiLog -Encoding utf8
+        $clientUiOk = $LASTEXITCODE -eq 0
+    }
+} finally {
+    Pop-Location
 }
+Record 'windows-named-lists-clientui' ($agentOk -and $clientUiBuildOk -and $clientUiOk) 'evidence/windows-clientui-tests.log'
 
 # 5. Android client: JVM unit tests (the native-staleness gate applies to packaging only).
 Push-Location (Join-Path $repo 'miga_android')
@@ -213,6 +235,43 @@ if (Test-Path $msbuild) {
         }
         Record 'verifypackage-contract' $verifyOk 'evidence/verifypackage-contract.json'
 
+        # B7 upgrade contract: build the NEXT version of the same synthetic package and check
+        # that RemoveExistingProducts would migrate the update-source components (stable
+        # identities, unconditioned cleanup, uninstall-only removal row) instead of deleting
+        # the saved choice. A real install/upgrade on a VM stays BLOCKED (Q1).
+        $wixObj = Join-Path $repo 'Build\.work\msbuild\MigaInstaller.Wix\obj'
+        Remove-Item -LiteralPath $wixObj -Recurse -Force -ErrorAction SilentlyContinue
+        & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /t:Restore `
+            /p:Configuration=Release /p:Platform=x64 /v:quiet 2>&1 | Out-Null
+        & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /p:Configuration=Release `
+            /p:ProductVersion=1.3.41 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" `
+            "/p:ServiceStateDll=$builds\ServiceState\bin\x64\Release\ServiceState.dll" `
+            "/p:UpdateCADll=$builds\UpdateCA\bin\x64\Release\UpdateCA.dll" `
+            "/p:OutputPath=$msiRoot\out-upgrade\" /v:minimal 2>&1 |
+            Set-Content -LiteralPath (Join-Path $evidence 'msi-upgrade-wix-build.log') -Encoding utf8
+        $upgradeMsi = Get-ChildItem -Path (Join-Path $msiRoot 'out-upgrade') -Recurse -Filter '*.msi' `
+            -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $upgradeOk = $false
+        $upgradeContract = $null
+        if ($upgradeMsi) {
+            $upgradeReport = Join-Path $Scratch 'verify-report-upgrade'
+            Remove-Item -LiteralPath $upgradeReport -Recurse -Force -ErrorAction SilentlyContinue
+            & pwsh -NoProfile -File (Join-Path $repo 'MigaInstaller.Wix/tests/VerifyPackage.ps1') `
+                -MsiPath $upgradeMsi.FullName -PayloadDir $payload -BuildOutputRoot $builds `
+                -ReportDirectory $upgradeReport -ContractMode -BaselineMsiPath $msi.FullName 2>&1 |
+                Set-Content -LiteralPath (Join-Path $evidence 'verifypackage-upgrade.log') -Encoding utf8
+            $upgradeOk = $LASTEXITCODE -eq 0
+            if (Test-Path (Join-Path $upgradeReport 'verification.json')) {
+                Copy-Item (Join-Path $upgradeReport 'verification.json') `
+                    (Join-Path $evidence 'verifypackage-upgrade.json') -Force
+                $upgradeContract = (Get-Content -LiteralPath (Join-Path $upgradeReport 'verification.json') -Raw |
+                    ConvertFrom-Json).update_source_upgrade_contract
+            }
+        }
+        Record 'msi-upgrade-contract' ($upgradeOk -and
+            $upgradeContract -and $upgradeContract.component_identities_stable -and
+            $upgradeContract.cleanup_component_unconditioned) 'evidence/verifypackage-upgrade.json'
+
         # CA origin rules must match the client (review P2 #10) via the exported test seam.
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test-updateca-rules.ps1') `
             -UpdateCaDll (Join-Path $builds 'UpdateCA/bin/x64/Release/UpdateCA.dll') 2>&1 |
@@ -304,7 +363,14 @@ $results.GetEnumerator() | ForEach-Object { Write-Host ("  {0}: {1}" -f $_.Key, 
 Push-Location $repo
 try {
     $sha = (git rev-parse HEAD).Trim()
-    "code-freeze commit: $sha" | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
+    @(
+        "code-freeze commit (all code/build/test fixes): $sha",
+        "candidate (final commit with evidence/report): annotated tag miga-1-developer-candidate;",
+        "the exact commit SHA is stored in the tag message (git tag -n99 miga-1-developer-candidate)",
+        "and reported to the orchestrator. A commit cannot contain its own SHA; therefore the",
+        "code-freeze SHA above is the exact source state and the tag resolves the candidate commit.",
+        "base: b7fbc9b7ba21f5db84e871b6b7c9b8b660463ab4; merge of master fccfdfe = e48280f"
+    ) | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
     git log --oneline b7fbc9b..HEAD | Set-Content -LiteralPath (Join-Path $evidence 'commits.txt') -Encoding utf8
     $status = git status --porcelain
     if ($status) { $status | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8 }

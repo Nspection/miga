@@ -64,6 +64,7 @@ namespace MIGA_Agent.Updater
             this.sourceStore = sourceStore ?? new RegistryUpdateSourceStore();
             this.lastCheck = lastCheck ?? UpdateLastCheckStore.Create(options);
             CurrentSource = UpdateSourceResolver.Resolve(this.sourceStore, options);
+            AdoptSeed();
             try
             {
                 Store = store ?? new FileUpdateStateStore(options);
@@ -123,6 +124,30 @@ namespace MIGA_Agent.Updater
             RefreshSource("user");
         }
 
+        /// <summary>
+        /// B7: a personalized first-install package seeds the owner site, but a later shared
+        /// MSI update does not carry the seed component. Persisting the seed as an explicit
+        /// choice on first use keeps the owner site after the MSI upgrade; it is never done
+        /// when the user already made a choice.
+        /// </summary>
+        private void AdoptSeed()
+        {
+            if (CurrentSource.Kind != UpdateSourceKind.Site ||
+                CurrentSource.Priority != UpdateSourcePriority.Seed) return;
+            try
+            {
+                sourceStore.SaveAdoptedSeed(CurrentSource.Origin);
+                UpdateLog.Info($"installer seed adopted as saved update source: {CurrentSource.Origin}");
+                CurrentSource = UpdateSourceResolver.Resolve(sourceStore, Options);
+            }
+            catch (Exception error) when (error is ArgumentException or UnauthorizedAccessException
+                                          or IOException or System.Security.SecurityException)
+            {
+                // Adoption is a durability improvement; a failed write must not block checks.
+                UpdateLog.Warn("installer seed adoption failed: " + error.Message);
+            }
+        }
+
         private void RefreshSource(string why)
         {
             CurrentSource = UpdateSourceResolver.Resolve(sourceStore, Options);
@@ -134,6 +159,7 @@ namespace MIGA_Agent.Updater
         public UpdateSource ReloadSource()
         {
             RefreshSource("reload");
+            AdoptSeed();
             return CurrentSource;
         }
 

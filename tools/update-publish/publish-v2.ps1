@@ -125,8 +125,12 @@ if (!$NoV1) {
     $v1 = $payload | ConvertTo-Json -Depth 8 | ConvertFrom-Json
     $v1.schema = 1
     $v1.purpose = 'miga-update-manifest-v1'
-    $v1.sequence = $Sequence - 1
-    if ($v1.sequence -lt 1) { $v1.sequence = $Sequence }
+    # The invariant requires v2 sequence > the last v1 sequence. For the first release
+    # (Sequence = 1) a v1 sequence of 0 is invalid, so v1 keeps 1; this is recorded in the
+    # summary below instead of silently reporting S-1.
+    $v1Sequence = $Sequence - 1
+    if ($v1Sequence -lt 1) { $v1Sequence = 1 }
+    $v1.sequence = $v1Sequence
     $official = 'https://45.90.16.221'
     $v1.windows | Add-Member -NotePropertyName url -NotePropertyValue "$official$($windowsShared.path)" -Force
     $v1.windows.PSObject.Properties.Remove('path')
@@ -220,7 +224,8 @@ $siteState | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 
     release = $Release
     channel = $Channel
     sequence_v2 = $Sequence
-    sequence_v1 = if ($v1Manifest) { $Sequence - 1 } else { $null }
+    sequence_v1 = if ($v1Manifest) { [long]$v1Sequence } else { $null }
+    sequence_v1_clamped = if ($v1Manifest) { $v1Sequence -eq $Sequence } else { $false }
     origin = $SiteOrigin
     v2_manifest = $v2Manifest
     v2_manifest_sha256 = Get-Sha256 $v2Manifest

@@ -61,9 +61,6 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._method_not_allowed()
 
-    def do_POST(self) -> None:
-        self._method_not_allowed()
-
     def do_PUT(self) -> None:
         self._method_not_allowed()
 

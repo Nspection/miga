@@ -8,6 +8,9 @@ param(
     # MIGA-1 evidence: verify the MSI contract tables (property/seed/CA/upgrades) on a
     # package built with a synthetic payload, without payload hash/version assertions.
     [switch]$ContractMode,
+    # B7 upgrade contract: a second package of another version; component identities for
+    # the update-source components must be stable so RemoveExistingProducts migrates them.
+    [string]$BaselineMsiPath,
     # MIGA-1: set for a personalized first-install package (the site origin injected into
     # the Property table before the Authenticode signing step, if any).
     [string]$ExpectedUpdateSource
@@ -200,6 +203,79 @@ if ($validateAction.Count -ne 1 -or $validateAction[0][0] -ne '1' -or $validateA
     $validateAction[0][2] -ne 'ValidateUpdateSource') {
     throw 'Missing ValidateUpdateSource immediate custom action.'
 }
+# B7: the cleanup must be active during an upgrade (no component condition), otherwise the
+# old product's RemoveRegistryKey row would delete the saved choice during RemoveExistingProducts.
+$cleanupComponent = @(Query 'SELECT `Condition` FROM `Component` WHERE `Component` = ''UpdateSourceChoiceCleanup''' 1)
+if ($cleanupComponent.Count -ne 1 -or -not [string]::IsNullOrEmpty($cleanupComponent[0][0])) {
+    throw 'UpdateSourceChoiceCleanup must not be conditioned: a major upgrade must migrate the component, not delete the saved choice (B7).'
+}
+$seedComponent = @(Query 'SELECT `Condition` FROM `Component` WHERE `Component` = ''UpdateSourceSeed''' 1)
+if ($seedComponent.Count -ne 1 -or $seedComponent[0][0] -ne 'MIGA_UPDATE_SOURCE') {
+    throw 'UpdateSourceSeed must stay conditional on MIGA_UPDATE_SOURCE.'
+}
+$seedForce = @(Query 'SELECT `Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed'' AND `Name` = ''*''' 1)
+if ($seedForce.Count -ne 1) {
+    throw 'Update-source seed must keep ForceCreateOnInstall/ForceDeleteOnUninstall semantics.'
+}
+$sequenceActions = @{}
+foreach ($row in @(Query 'SELECT `Action`,`Sequence` FROM `InstallExecuteSequence`' 2)) {
+    $sequenceActions[[string]$row[0]] = [int]$row[1]
+}
+if (!$sequenceActions.ContainsKey('RemoveExistingProducts') -or
+    !$sequenceActions.ContainsKey('InstallExecute') -or
+    $sequenceActions['RemoveExistingProducts'] -lt $sequenceActions['InstallExecute']) {
+    throw 'RemoveExistingProducts must run after InstallExecute for the upgrade contract.'
+}
+$upgradeContract = [ordered]@{
+    cleanup_component_unconditioned = $true
+    cleanup_component_guid = $null
+    seed_component_guid = $null
+    remove_existing_products_after_install_execute = $true
+    baseline_msi = $BaselineMsiPath
+    component_identities_stable = $null
+}
+if ($BaselineMsiPath) {
+    if (!(Test-Path -LiteralPath $BaselineMsiPath)) { throw "Baseline MSI not found: $BaselineMsiPath" }
+    $installerBaseline = New-Object -ComObject WindowsInstaller.Installer
+    $baseline = $installerBaseline.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installerBaseline,
+        @([IO.Path]::GetFullPath($BaselineMsiPath), 0))
+    function BaselineQuery([string]$sql, [int]$count) {
+        $view = $baseline.OpenView($sql)
+        [void]$view.Execute()
+        $rows = @()
+        while ($record = $view.Fetch()) {
+            $rows += ,@(for ($index = 1; $index -le $count; $index++) {
+                    $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, $index)
+                })
+        }
+        return $rows
+    }
+    $currentIdentities = @{}
+    foreach ($row in @(Query 'SELECT `Component`,`ComponentId` FROM `Component`' 2)) {
+        $currentIdentities[[string]$row[0]] = [string]$row[1]
+    }
+    $baselineIdentities = @{}
+    foreach ($row in @(BaselineQuery 'SELECT `Component`,`ComponentId` FROM `Component`' 2)) {
+        $baselineIdentities[[string]$row[0]] = [string]$row[1]
+    }
+    foreach ($name in @('UpdateSourceChoiceCleanup', 'UpdateSourceSeed')) {
+        if (!$currentIdentities.ContainsKey($name) -or !$baselineIdentities.ContainsKey($name)) {
+            throw "Update-source component missing in the current or baseline package: $name"
+        }
+        if ($currentIdentities[$name] -ne $baselineIdentities[$name]) {
+            throw "Update-source component identity changed across versions ($name): REP would remove it instead of migrating."
+        }
+    }
+    $baselineCleanup = @(BaselineQuery 'SELECT `Condition` FROM `Component` WHERE `Component` = ''UpdateSourceChoiceCleanup''' 1)
+    if ($baselineCleanup.Count -ne 1 -or -not [string]::IsNullOrEmpty($baselineCleanup[0][0])) {
+        throw 'Baseline package already conditions the cleanup component (B7 regression in the baseline).'
+    }
+    $baselineCleanupRow = @(BaselineQuery 'SELECT `Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSource'' AND `Name` = ''-''' 1)
+    if ($baselineCleanupRow.Count -ne 1) { throw 'Baseline package lacks the uninstall removal row.' }
+    $upgradeContract.cleanup_component_guid = $currentIdentities['UpdateSourceChoiceCleanup']
+    $upgradeContract.seed_component_guid = $currentIdentities['UpdateSourceSeed']
+    $upgradeContract.component_identities_stable = $true
+}
 if ($PSBoundParameters.ContainsKey('ExpectedUpdateSource')) {
     $expected = $ExpectedUpdateSource.Trim()
     if (!$expected.StartsWith('https://', [StringComparison]::Ordinal)) {
@@ -330,6 +406,8 @@ $result = [pscustomobject]@{
     update_source_validation=$true
     update_source_seed_kind=[string]$seedKind[0][1]
     update_source_choice_removed_on_uninstall=$true
+    update_source_cleanup_unconditioned=$true
+    update_source_upgrade_contract=$upgradeContract
     update_source_property_baked=[bool]$updateSourceRows.Count
     update_source_seed_component=[string]$seedOrigin[0][1]
     update_source_custom_action_sha256=$updateCaHash

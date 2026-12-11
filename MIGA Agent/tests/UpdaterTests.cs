@@ -1158,6 +1158,72 @@ internal static class UpdaterTests
         cases++;
 
 
+        // ---- B7: auto-adoption keeps the owner site across an MSI upgrade ----------------
+        // A personalized first-install MSI writes the seed; a later shared MSI removes that
+        // seed component during the major upgrade. Adopting the seed as an explicit choice on
+        // first use keeps the owner site (no silent fallback to the official channel).
+        var adoptRoot = @"SOFTWARE\\MIGA\\Tests\\" + Guid.NewGuid().ToString("N");
+        var adoptSelection = adoptRoot + @"\\UpdateSource";
+        var adoptSeed = adoptRoot + @"\\UpdateSourceSeed";
+        try
+        {
+            var adoptOptions = fixture.Options(fixture.NewRoot());
+            void WriteSeed()
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
+                using var seedKey = baseKey.CreateSubKey(adoptSeed, writable: true);
+                seedKey.SetValue("Kind", "site", RegistryValueKind.String);
+                seedKey.SetValue("Origin", "https://vps.example.com", RegistryValueKind.String);
+                seedKey.SetValue("Source", "installer", RegistryValueKind.String);
+            }
+            WriteSeed();
+            var adoptStore = new RegistryUpdateSourceStore(adoptSelection, adoptSeed, RegistryHive.CurrentUser);
+            var adoptCoordinator = new UpdateCoordinator(adoptOptions, fixture.Store(adoptOptions),
+                sourceStore: adoptStore, lastCheck: new UpdateLastCheckStore(Path.Combine(adoptOptions.UpdatesRoot, "last-check.json")));
+            Check(adoptCoordinator.CurrentSource.Kind == UpdateSourceKind.Site &&
+                  adoptCoordinator.CurrentSource.Priority == UpdateSourcePriority.Seed,
+                "before adoption the source is the installer seed");
+            var adoptedChoice = adoptStore.ReadSelection();
+            Check(adoptedChoice is { Kind: UpdateSourceKind.Site, Origin: "https://vps.example.com" } &&
+                  adoptedChoice.Source == "installer-adopted",
+                "B7: the seed is persisted as an adopted choice on first use");
+            // Simulate the major MSI upgrade: the seed component is removed by REP.
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))
+                baseKey.DeleteSubKeyTree(adoptSeed, throwOnMissingSubKey: false);
+            var afterUpgrade = UpdateSourceResolver.Resolve(
+                new RegistryUpdateSourceStore(adoptSelection, adoptSeed, RegistryHive.CurrentUser), adoptOptions);
+            Check(afterUpgrade.Kind == UpdateSourceKind.Site && afterUpgrade.Origin == "https://vps.example.com" &&
+                  afterUpgrade.Priority == UpdateSourcePriority.Seed,
+                "B7: after the seed is removed by an upgrade the saved source is still the owner site");
+            Check(afterUpgrade.KindText == UpdateTexts.SourceKindSeed,
+                "an adopted source keeps the installer-seed user text");
+            cases++;
+
+            // An explicit user choice is never overwritten by adoption.
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))
+            using (var choiceKey = baseKey.CreateSubKey(adoptSelection, writable: true))
+            {
+                choiceKey.SetValue("Kind", "official", RegistryValueKind.String);
+                choiceKey.SetValue("Source", "user", RegistryValueKind.String);
+            }
+            WriteSeed();
+            var explicitStore = new RegistryUpdateSourceStore(adoptSelection, adoptSeed, RegistryHive.CurrentUser);
+            _ = new UpdateCoordinator(adoptOptions, fixture.Store(adoptOptions), sourceStore: explicitStore,
+                lastCheck: new UpdateLastCheckStore(Path.Combine(adoptOptions.UpdatesRoot, "last-check.json")));
+            Check(explicitStore.ReadSelection() is { Kind: UpdateSourceKind.Official },
+                "B7: adoption never overrides an explicit official choice");
+            cases++;
+        }
+        finally
+        {
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
+                baseKey.DeleteSubKeyTree(adoptRoot, throwOnMissingSubKey: false);
+            }
+            catch (Exception) { }
+        }
+
         // ---- B1: the real registry reading path (CurrentUser test hive) -----------------
         // A personalized first-install MSI writes HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed
         // with Kind=site, Origin=[MIGA_UPDATE_SOURCE], Source=installer. The client must

@@ -16,7 +16,8 @@ Set-StrictMode -Version Latest
 $publish = Join-Path $PSScriptRoot '..\update-manifest\src\Miga.UpdateManifest.Cli\bin\Release\net10.0\miga-update.exe'
 if (!(Test-Path -LiteralPath $publish)) { throw 'Build the manifest CLI first: dotnet build tools/update-manifest/src/Miga.UpdateManifest.Cli -c Release' }
 if ([string]::IsNullOrWhiteSpace($OutRoot)) {
-    $OutRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'Build\miga1-stand'
+    # Test keys and packages must never land inside the repository.
+    $OutRoot = Join-Path ([IO.Path]::GetTempPath()) 'miga1-stand'
 }
 if ([string]::IsNullOrWhiteSpace($Origin)) { $Origin = "https://localhost:$Port" }
 $root = [IO.Path]::GetFullPath($OutRoot)

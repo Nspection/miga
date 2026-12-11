@@ -139,8 +139,14 @@
       <!-- Designer §3.3 п.3: uninstall removes both the seed and the explicit saved choice.
            The seed above is tracked; the choice is owned by the client, so an MSI
            RemoveRegistryKey component deletes it on uninstall only (never on upgrade). -->
-      <Component Id="UpdateSourceChoiceCleanup" Guid="*" Bitness="always64"
-                 Condition="NOT WIX_UPGRADE_DETECTED">
+      <!-- B7: NO component condition here. During a major upgrade the old product is removed
+           by RemoveExistingProducts AFTER InstallExecute; component conditions are not
+           evaluated when the old product's components are removed, so a package that does not
+           install this component would let the old RemoveRegistryKey row delete the user's
+           saved choice. Installing the same component (stable Guid/KeyPath) in the new product
+           makes REP migrate it instead of removing it; only a real uninstall then executes the
+           RemoveRegistryKey rows. -->
+      <Component Id="UpdateSourceChoiceCleanup" Guid="*" Bitness="always64">
         <!-- A marker registry value provides the required component KeyPath; the
              RemoveRegistryKey rows delete the client's saved choice on uninstall only. -->
         <RegistryValue Root="HKLM" Key="SOFTWARE\MIGA\Client" Name="UpdateSourceCleanupMarker"

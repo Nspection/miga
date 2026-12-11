@@ -270,6 +270,14 @@ internal sealed class DownloadSiteWindow : Window
         };
         if (release != null && root.TryGetProperty("previous_release", out var previous) && previous.ValueKind == JsonValueKind.String)
             lines.Add($"Предыдущая версия {previous.GetString()} сохранена для ручной установки.");
+        if (root.TryGetProperty("service_active", out var serviceActive))
+        {
+            lines.Add(serviceActive.ValueKind == JsonValueKind.True
+                ? "Служба сайта: работает."
+                : serviceActive.ValueKind == JsonValueKind.False
+                    ? "Служба сайта не запущена. Сайт не отвечает клиентам до её запуска."
+                    : "Состояние службы сайта проверяется на VPS.");
+        }
         if (root.TryGetProperty("installers", out var installers) && installers.ValueKind == JsonValueKind.Array)
         {
             foreach (var installer in installers.EnumerateArray())
@@ -372,7 +380,16 @@ internal sealed class DownloadSiteWindow : Window
             $"publish --origin {Quote(_origin)} --channel qa --staging {Quote(staging)} --manage-service", MergeTimeout);
         var root = document.RootElement;
         var release = Text(root, "release");
-        _operation.Text = $"Опубликовано: {release}. Сайт доступен по адресу {_origin}/miga/.";
+        // P2 §5.4: publication and service start are reported separately; a service failure
+        // never hides that the release was published.
+        var serviceStarted = root.TryGetProperty("service_started", out var started) &&
+                             started.ValueKind == JsonValueKind.True;
+        var serviceError = root.TryGetProperty("service", out var service) && service.ValueKind == JsonValueKind.Object
+            ? Text(service, "service_error")
+            : null;
+        _operation.Text = serviceStarted
+            ? $"Опубликовано: {release}. Сайт доступен по адресу {_origin}/miga/."
+            : $"Опубликовано: {release}, но служба сайта не запущена: {serviceError ?? "проверьте журнал VPS"}. Прежний сайт заменён новым выпуском.";
         await RefreshAsync();
     }
 

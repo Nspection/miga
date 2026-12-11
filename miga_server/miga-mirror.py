@@ -407,6 +407,17 @@ def page_entries(origin: str, release: str, mode: str, installers: list[dict],
 # ---------------------------------------------------------------------------------------
 # Operations
 # ---------------------------------------------------------------------------------------
+def _service_active():
+    """True/False when systemd can answer, None on a host without systemd (P2 §5.4 UI)."""
+    import subprocess
+
+    if not Path("/run/systemd/system").is_dir():
+        return None
+    result = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE_NAME], check=False,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
+
+
 def op_status(arguments) -> dict:
     state = load_state(arguments.state_dir)
     result = {
@@ -429,6 +440,8 @@ def op_status(arguments) -> dict:
         "https": op_check_https(arguments)["https"],
         "service_script": str(Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "miga-site.py"),
         "run_user": getattr(arguments, "run_user", DEFAULT_RUN_USER),
+        # P2 §5.4: publishing and service state are separate facts for the admin UI.
+        "service_active": _service_active(),
     }
     return result
 
@@ -585,22 +598,96 @@ def op_deploy(arguments) -> dict:
         raise MirrorError("staging_missing", str(staging))
     with MirrorLock(arguments.lock):
         result = _publish_from_staging(arguments, staging, origin, "push")
+        result["published"] = True
         if getattr(arguments, "manage_service", False):
             # B4: both `deploy` and `publish` support --manage-service and --site-port.
-            result["service"] = _install_service(arguments)
+            # The release is already published at this point; a service failure must be
+            # reported separately (P2 §5.4), never as "nothing happened".
+            service = _install_service(arguments)
+            result["service"] = service
+            result["service_started"] = service.get("service_started", False)
+            if service.get("service_error"):
+                journal(arguments.state_dir, "service_failed", str(service["service_error"]))
         return result
 
 
-def _ensure_mode(path: Path, mode: int, owner_group: str | None = None) -> None:
-    """Applies a mode and (best effort) a root:group ownership to a path."""
-    os.chmod(path, mode)
-    if owner_group:
-        try:
-            import grp
+def _ensure_mode(path: Path, mode: int, owner_group: str | None = None, strict: bool = False) -> None:
+    """Applies a mode and (when running as root) a root:group ownership to a path.
 
-            os.chown(path, 0, grp.getgrnam(owner_group).gr_gid)
-        except (ImportError, KeyError, PermissionError, OSError):
-            pass
+    `strict` is used for the paths the static service must read: a failed chown is then a
+    deployment error instead of a silently ignored one (review P2 §5.3).
+    """
+    os.chmod(path, mode)
+    if not owner_group or os.name != "posix" or not _is_root():
+        return
+    try:
+        import grp
+
+        os.chown(path, 0, grp.getgrnam(owner_group).gr_gid)
+    except (ImportError, KeyError) as error:
+        if strict:
+            raise MirrorError("site_user_missing", "group %s is unavailable: %s" % (owner_group, error)) from error
+    except (PermissionError, OSError) as error:
+        if strict:
+            raise MirrorError("site_permissions_invalid",
+                              "cannot change the owner of %s: %s" % (path, error)) from error
+
+
+def _ensure_run_user(run_user: str) -> None:
+    """Creates the service account and fails closed if it is still missing (POSIX root only)."""
+    if os.name != "posix" or not _is_root():
+        return
+    import subprocess
+
+    result = subprocess.run(["/usr/sbin/useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin",
+                             run_user], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        import pwd
+
+        pwd.getpwnam(run_user)
+    except (ImportError, KeyError) as error:
+        raise MirrorError("site_user_missing",
+                          "service user %s could not be created (useradd exit %d): %s"
+                          % (run_user, result.returncode, (result.stderr or b"").decode("utf-8", "replace")[:200])) from error
+
+
+def _default_access_probe(run_user: str):
+    """Returns probe(path) -> bool for "the run user can read this path and traverse parents".
+
+    On a POSIX host running as root the real service account is asked (`sudo -n -u ... test -r`),
+    which also covers parent-directory traversal; elsewhere (developer Windows stand, tests) the
+    available mode bits are checked, with an injectable probe for negative tests.
+    """
+    if os.name == "posix" and _is_root():
+        def probe(path: Path) -> bool:
+            import subprocess
+
+            result = subprocess.run(["sudo", "-n", "-u", run_user, "test", "-r", str(path)],
+                                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return result.returncode == 0
+        return probe
+
+    def probe(path: Path) -> bool:
+        try:
+            for parent in [path, *path.parents]:
+                mode = os.stat(parent).st_mode
+                if parent == path:
+                    if not (mode & 0o044):
+                        return False
+                elif not (mode & 0o011):
+                    return False
+            return True
+        except OSError:
+            return False
+    return probe
+
+
+def _verify_run_user_access(paths, run_user: str, probe=None) -> None:
+    check = probe or _default_access_probe(run_user)
+    for path in paths:
+        if not check(path):
+            raise MirrorError("site_permissions_invalid",
+                              "%s is not readable/traversable by the service user %s" % (path, run_user))
 
 
 def prepare_site_runtime(arguments) -> dict:
@@ -620,11 +707,9 @@ def prepare_site_runtime(arguments) -> dict:
     tls_dir = Path(arguments.tls_dir)
     port = int(getattr(arguments, "site_port", DEFAULT_SITE_PORT) or DEFAULT_SITE_PORT)
 
-    # Dedicated unprivileged account (idempotent; POSIX/root only — the developer stand
-    # runs on Windows and only exercises the file layout/permissions below).
-    if os.name == "posix" and _is_root():
-        subprocess.run(["/usr/sbin/useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin",
-                        run_user], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Dedicated unprivileged account (fail-closed on POSIX root; the Windows developer stand
+    # only exercises the file layout/permissions below).
+    _ensure_run_user(run_user)
 
     # 1. Service script in a readable directory: root:root 0755 dir, 0644 file.
     service_dir.mkdir(parents=True, exist_ok=True)
@@ -643,15 +728,34 @@ def prepare_site_runtime(arguments) -> dict:
             os.chmod(service_dir / page_dependency, 0o644)
 
     # 2. TLS material: certificate public, private key readable by the service group only.
+    # Parent traversal is part of the contract: /etc/miga-site must be traversable by the
+    # service user, otherwise the private key is unreadable even with correct file bits.
     tls_dir.mkdir(parents=True, exist_ok=True)
-    _ensure_mode(tls_dir, 0o750, run_user)
+    parent = tls_dir.parent
+    try:
+        mode = os.stat(parent).st_mode
+    except OSError as error:
+        raise MirrorError("site_permissions_invalid", "cannot inspect %s: %s" % (parent, error)) from error
+    if not (mode & 0o011):
+        # Only the site-owned TLS parent is adjusted; ancestors above it are checked but never
+        # chmod-ed (that would weaken unrelated system directories).
+        _ensure_mode(parent, mode | 0o011, strict=True)
+    for ancestor in parent.parents:
+        try:
+            ancestor_mode = os.stat(ancestor).st_mode
+        except OSError as error:
+            raise MirrorError("site_permissions_invalid", "cannot inspect %s: %s" % (ancestor, error)) from error
+        if not (ancestor_mode & 0o011):
+            raise MirrorError("site_permissions_invalid",
+                              "%s is not traversable for the service user (fix its permissions manually)" % ancestor)
+    _ensure_mode(tls_dir, 0o750, run_user, strict=True)
     certificate = tls_dir / "cert.pem"
     private_key = tls_dir / "key.pem"
     if not certificate.is_file() or not private_key.is_file():
         raise MirrorError("tls_identity_missing",
                           "%s and %s must exist before the site can be enabled" % (certificate, private_key))
     _ensure_mode(certificate, 0o644)
-    _ensure_mode(private_key, 0o640, run_user)
+    _ensure_mode(private_key, 0o640, run_user, strict=True)
 
     # 3. Published tree readable/traversable by the service user.
     site_root.mkdir(parents=True, exist_ok=True)
@@ -682,22 +786,41 @@ def prepare_site_runtime(arguments) -> dict:
         raise MirrorError("site_permissions_invalid", "%s is not group-readable" % private_key)
     if not (os.stat(script).st_mode & 0o004):
         raise MirrorError("site_permissions_invalid", "%s is not world-readable" % script)
+    # Ask the actual service account (POSIX root) or check mode bits/ancestors elsewhere.
+    _verify_run_user_access([script, tls_dir, certificate, private_key,
+                             site_root / "miga" / "index.html"], run_user,
+                            probe=getattr(arguments, "access_probe", None))
     return {"service_script": str(script), "unit": str(target), "run_user": run_user,
             "site_port": port, "site_root": str(site_root), "tls_dir": str(tls_dir)}
 
 
 def _install_service(arguments) -> dict:
+    """Prepares and (when systemd is present) starts the site service.
+
+    Returns the runtime facts; `service_started` is true only after `systemctl is-active`
+    confirms the unit. Failures are reported in `service_error` instead of hiding the fact
+    that the release itself was published (review P2 §5.4).
+    """
+    import subprocess
+
     prepared = prepare_site_runtime(arguments)
-    if _is_root() and Path("/run/systemd/system").is_dir():
-        os.system("systemctl daemon-reload >/dev/null 2>&1")
-        code = os.system("systemctl enable --now %s >/dev/null 2>&1" % SERVICE_NAME)
-        if code != 0:
-            raise MirrorError("site_service_failed", "systemctl enable --now failed")
-        prepared["service_started"] = True
-    else:
-        # Deployment (not `--manage-service`) can prepare the runtime without systemd; the
-        # caller enables the unit later.
-        prepared["service_started"] = False
+    prepared["service_started"] = False
+    prepared["service_error"] = None
+    if not (_is_root() and Path("/run/systemd/system").is_dir()):
+        prepared["service_error"] = "systemd is unavailable on this host" if _is_root() else "not running as root"
+        return prepared
+    subprocess.run(["systemctl", "daemon-reload"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    enable = subprocess.run(["systemctl", "enable", "--now", SERVICE_NAME], check=False,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    active = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE_NAME], check=False,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if enable.returncode != 0 or active.returncode != 0:
+        prepared["service_error"] = "systemctl enable --now failed (exit %d; is-active exit %d): %s" % (
+            enable.returncode, active.returncode,
+            (enable.stderr or b"").decode("utf-8", "replace")[:200])
+        return prepared
+    prepared["service_started"] = True
     return prepared
 
 

@@ -532,9 +532,9 @@ bool ValidUpdateSourceOrigin(const std::wstring& value, std::wstring& reason) {
             return false;
         }
     }
-    // The client normalizes one trailing dot and the case; accept those forms and verify the
-    // normalized host (so "VPS.Example.COM." and "vps.example.com" behave identically).
-    if (!host.empty() && host.back() == L'.') host.pop_back();
+    // The client normalizes all trailing dots and the case (TrimEnd('.')/ToLowerInvariant());
+    // accept those forms and verify the normalized host.
+    while (!host.empty() && host.back() == L'.') host.pop_back();
     std::wstring lowered = host;
     std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                    [](wchar_t character) { return static_cast<wchar_t>(towlower(character)); });

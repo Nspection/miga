@@ -423,6 +423,85 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(str(script), prepared["service_script"])
         self.assertEqual("miga-site", prepared["run_user"])
 
+    def test_run_user_access_is_fail_closed(self):
+        """P2 §5.3: the service account must be able to traverse/read the script and TLS key."""
+        key = self.root / "tls-access" / "key.pem"
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_bytes(b"key")
+        mirror._verify_run_user_access([key], "miga-site", probe=lambda path: True)
+        with self.assertRaises(mirror.MirrorError) as raised:
+            mirror._verify_run_user_access([key], "miga-site", probe=lambda path: False)
+        self.assertEqual("site_permissions_invalid", raised.exception.code)
+
+    def test_prepare_runtime_checks_tls_paths_as_run_user(self):
+        """The runtime preparation asks the run-user probe about the TLS dir/cert/key."""
+        seen = []
+
+        def probe(path):
+            seen.append(str(path))
+            return True
+
+        parser = mirror.build_parser()
+        arguments = parser.parse_args([
+            "--service-dir", str(self.root / "service-probe"),
+            "--unit-dir", str(self.root / "units-probe"),
+            "--site-root", str(self.site_root),
+            "--tls-dir", str(self.root / "tls-probe"),
+            "--run-user", "miga-site",
+            "publish", "--origin", ORIGIN, "--staging", str(self.staging),
+        ])
+        tls = self.root / "tls-probe"
+        tls.mkdir(parents=True, exist_ok=True)
+        (tls / "cert.pem").write_bytes(b"cert")
+        (tls / "key.pem").write_bytes(b"key")
+        (self.site_root / "miga").mkdir(parents=True, exist_ok=True)
+        (self.site_root / "miga" / "index.html").write_bytes(b"<html></html>")
+        setattr(arguments, "access_probe", probe)
+        prepared = mirror.prepare_site_runtime(arguments)
+        self.assertTrue(prepared["service_script"].endswith("miga-site.py"))
+        joined = "\n".join(seen)
+        self.assertIn(str(tls), joined, "TLS directory must be checked for traversal")
+        self.assertIn(str(tls / "key.pem"), joined, "TLS private key must be checked for read")
+
+    def test_install_service_reports_published_and_service_state_separately(self):
+        """P2 §5.4: a missing systemd must not hide that the release was published."""
+        parser = mirror.build_parser()
+        arguments = parser.parse_args([
+            "--service-dir", str(self.root / "service-install"),
+            "--unit-dir", str(self.root / "units-install"),
+            "--site-root", str(self.site_root),
+            "--tls-dir", str(self.root / "tls-install"),
+            "publish", "--origin", ORIGIN, "--staging", str(self.staging), "--manage-service",
+        ])
+        tls = self.root / "tls-install"
+        tls.mkdir(parents=True, exist_ok=True)
+        (tls / "cert.pem").write_bytes(b"cert")
+        (tls / "key.pem").write_bytes(b"key")
+        setattr(arguments, "access_probe", lambda path: True)
+        # On this developer host systemd/root are unavailable: the runtime is prepared but the
+        # service is reported as not started with an explicit reason (no exception).
+        service = mirror._install_service(arguments)
+        self.assertIn("service_started", service)
+        self.assertFalse(service["service_started"])
+        self.assertTrue(service["service_error"])
+        result = mirror.op_deploy(self.arguments((mirror.op_deploy, dict(
+            origin=ORIGIN, staging=str(self.staging), manage_service=True,
+            service_dir=Path(self.root / "service-install"),
+            unit_dir=Path(self.root / "units-install"),
+            site_root=Path(self.site_root), tls_dir=Path(tls),
+            run_user="miga-site", site_port=443,
+            access_probe=lambda path: True,
+        ))))
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["published"])
+        self.assertIn("service", result)
+        self.assertFalse(result["service"]["service_started"])
+
+    def test_site_server_has_single_post_handler(self):
+        """P2 §5.3: no duplicate do_POST definitions (dead code)."""
+        source = (HERE / "miga-site.py").read_text(encoding="utf-8")
+        self.assertEqual(1, source.count("def do_POST"), "duplicate do_POST handler returned")
+
     def test_deploy_accepts_manage_service_and_site_port_after_subcommand(self):
         """B4: both syntaxes are accepted and reach the same namespace fields."""
         parser = mirror.build_parser()

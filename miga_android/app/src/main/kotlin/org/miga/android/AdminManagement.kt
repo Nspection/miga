@@ -898,6 +898,17 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         Text(siteMessage, style = MaterialTheme.typography.bodyMedium)
                         val reply = siteReply
                         if (reply != null && reply.optBoolean("ok")) {
+                            if (reply.has("service_active")) {
+                                Text(
+                                    when {
+                                        reply.isNull("service_active") -> "Состояние службы сайта проверяется на VPS."
+                                        reply.optBoolean("service_active") -> "Служба сайта: работает."
+                                        else -> "Служба сайта не запущена. Сайт не отвечает клиентам до её запуска."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             val https = reply.optJSONObject("https")
                             Text(
                                 when (https?.optString("state")) {

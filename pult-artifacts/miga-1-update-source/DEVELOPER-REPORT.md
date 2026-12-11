@@ -1,7 +1,11 @@
-# MIGA-1 — отчёт разработчика (этап «Разработчик», попытка 2 после REJECT)
+# MIGA-1 — отчёт разработчика (этап «Разработчик», попытка 3)
 
-> Попытка 1 (`0c93c1f2…`) была возвращена ревью с блокирующими дефектами B1–B6. Ниже —
-> исправления второй попытки и обновлённая доказательная база; журнал попытки 1 сохранён.
+> Попытка 1 (`0c93c1f2…`) — REJECT из-за B1–B6, попытка 2 (`22c3aa3a…`) — REJECT из-за новой
+> блокирующей регрессии B7 (major upgrade MSI терял сохранённый источник и seed). Ниже —
+> исправление B7, P2 из §5 отчёта ревью и обновлённая доказательная база; журналы предыдущих
+> попыток сохранены. Совместимость форматов/поддержки не менялась: v1-манифесты по-прежнему
+> отвергаются клиентом 1.3.40 (schema 2), Android- и Windows-версии не поднимаются, политика
+> выпуска RELEASE_COMPATIBILITY.md соблюдена.
 
 **Задача:** MIGA-1 «Источник обновлений MIGA и установщики с адресом сайта VPS».
 **Проект/репозиторий:** MIGA, `Nspection/miga`.
@@ -187,8 +191,8 @@
 |---|---|---|
 | tools .NET tests (v1+v2, 82 кейса) | PASS 82/82 | `evidence/tools-dotnet-tests.log` |
 | Python verifier (те же векторы, +паритетные проверки) | PASS 22/22 | `evidence/tools-python-verifier-tests.log` |
-| VPS mirror + page + static HTTPS | PASS 21/21 | `evidence/vps-mirror-tests.log` |
-| Windows client full suite (updater 78) | PASS | `evidence/windows-tests.log` |
+| VPS mirror + page + static HTTPS | PASS 25/25 | `evidence/vps-mirror-tests.log` |
+| Windows client full suite (updater 80) | PASS | `evidence/windows-tests.log` |
 | Named lists 1.3.35 после merge (ClientUi/списки, 29 наборов) | PASS | `evidence/windows-clientui-tests.log` |
 | Android unit tests | PASS 341/341 | `evidence/android-unit-tests.txt`, `evidence/android-unit-tests.log` |
 | `dotnet build "MIGA Agent"` / `MIGA Admin` / тестовый проект | PASS (0 ошибок) | `evidence/windows-agent-build.log`, `evidence/windows-admin-build.log`, `evidence/windows-tests-build.log` |
@@ -197,6 +201,7 @@
 | Reference-персонализатор MSI (identity неизменна, property внедрена) | PASS | `evidence/msi-personalizer.log` |
 | Официальный `VerifyPackage.ps1` (contract + personalized) | PASS | `evidence/verifypackage-contract.json`, `evidence/verifypackage-personalized.json` |
 | CA `ValidateUpdateSource` правила = клиентские | PASS 28/28 | `evidence/updateca-rules.log` |
+| MSI upgrade-контракт B7 (component identities 1.3.40↔1.3.41, REP после InstallExecute, cleanup без условия) | PASS | `evidence/verifypackage-upgrade.json`, `evidence/verifypackage-upgrade.log` |
 | Publisher→mirror→HTTPS e2e (B5/B6) | PASS 15/15 | `evidence/publisher-mirror-e2e.json`, `evidence/publisher-mirror-e2e.log` |
 | Windows named-lists 1.3.35 (ClientUi) | PASS | `evidence/windows-clientui-tests.log` |
 | Локальный подписанный стенд (v1+v2+site-bundle+page, HTTPS fetch) | PASS | `evidence/local-stand.log` |
@@ -284,12 +289,74 @@
 | MSI uninstall: удаление выбора `SOFTWARE\MIGA\Client\UpdateSource` | Компонент `UpdateSourceChoiceCleanup` (`RemoveRegistryKey`, `removeOnUninstall`, условие `NOT WIX_UPGRADE_DETECTED`, маркерный KeyPath) | `VerifyPackage` проверяет строку удаления; контракт PASS |
 | Evidence: `candidate.txt` с полным SHA, сырой `git status`, VerifyPackage, отделение синтетического MSI, команды/хэши | `run-evidence.ps1` пишет `candidate.txt`, сырой статус, VerifyPackage, синтетический пакет помечен `SYNTHETIC CONTRACT PACKAGE`, e2e/CA шаги | `results.json`, `candidate.txt`, `worktree-status.txt`, `commits.txt` |
 
+
+---
+
+## 8. Исправление B7 (major upgrade MSI сохраняет источник и seed)
+
+**Симптом.** Компонент `UpdateSourceChoiceCleanup` имел `Condition="NOT WIX_UPGRADE_DETECTED"`.
+При мажорном обновлении `RemoveExistingProducts After="InstallExecute"` удаляет старый продукт,
+условия его компонентов при удалении не проверяются, строка `Registry.Name='-'` исполняется —
+`HKLM\SOFTWARE\MIGA\Client\UpdateSource` теряется. Одновременно старый seed-компонент
+(`ForceDeleteOnUninstall`) удаляется, а общий пакет seed не ставит — источник владельца сайта
+откатывался на официальный.
+
+**Исправление (две части).**
+
+1. **MSI: очистка строго uninstall-only, upgrade мигрирует компонент.** Условие с
+   `UpdateSourceChoiceCleanup` убрано совсем; компонент ставится и новым продуктом. Так как
+   `Guid`/`KeyPath` компонента стабильны между версиями (`Guid="*"` от неизменного KeyPath),
+   `RemoveExistingProducts` выполняет миграцию компонента, а не его удаление; `RemoveRegistryKey`
+   (`Name='-'`, `removeOnUninstall`) исполняется только при настоящем uninstall. Seed-компонент
+   остаётся условным `MIGA_UPDATE_SOURCE` с `ForceCreateOnInstall/ForceDeleteOnUninstall`.
+2. **Клиент: seed «усыновляется» как сохранённый выбор.** На старте/при перезагрузке источника,
+   если действующий источник — установочный seed (нет явного выбора), координатор пишет его в
+   `UpdateSource` (`Source=installer-adopted`) и продолжает показывать seed-семантику
+   («Источник задан установщиком…»). После MSI-обновления, удалившего seed-компонент, сохранённый
+   выбор остаётся, тихого возврата на официальный канал нет. Явный выбор пользователя (в т.ч.
+   «Официальный») никогда не перезаписывается. Это же поведение закрывает первый запуск:
+   источник фиксируется до возможного обновления.
+
+**Проверки.**
+
+- `VerifyPackage.ps1` (contract mode): cleanup-компонент **без условия**, seed-компонент с
+  условием `MIGA_UPDATE_SOURCE` и force-delete маркером, `RemoveExistingProducts` после
+  `InstallExecute`, строка удаления `Name='-'`; с `-BaselineMsiPath` — совпадение `ComponentId`
+  `UpdateSourceChoiceCleanup`/`UpdateSourceSeed` между 1.3.40 и 1.3.41 (`component_identities_stable`),
+  т.е. REP мигрирует компоненты. Evidence: `verifypackage-contract.json`, `verifypackage-upgrade.json`
+  (`update_source_upgrade_contract`), шаг `msi-upgrade-contract`.
+- Windows updater-тесты: seed → adopt в реальном HKCU-реестре (`Source=installer-adopted`); после
+  удаления seed-ключа (симуляция REP) источник остаётся сайтом с seed-текстом; явный официальный
+  выбор не перезаписывается. Updater core: **80 кейсов PASS**.
+- **BLOCKED:** фактическая установка/upgrade на Windows VM (Q1) не выполнялась; проверены таблицы
+  MSI и контракт компонентов. На VM приёмке: установить персонализированный 1.3.40, сохранить
+  выбор, обновить общим 1.3.41 — ключ `UpdateSource` должен сохраниться, первая проверка идёт на
+  сайт (W-UI-05).
+
+## 9. P2 из §5 отчёта ревью (закрыто в этой попытке)
+
+| Пункт | Исправление | Проверка |
+|---|---|---|
+| `prepare_site_runtime`: fail-closed доступ run-user к TLS-каталогу/ключу и родителям, без проглатывания ошибок chown/useradd | `_ensure_run_user` (ошибка useradd → `site_user_missing`), `_ensure_mode(..., strict=True)` для TLS-каталога/ключа, проверка всех родителей TLS-дерева на traversal, `_verify_run_user_access` (на POSIX root — реальный `sudo -n -u run-user test -r`, иначе биты/родители; внедряемый probe) | VPS suite: `test_run_user_access_is_fail_closed`, `test_prepare_runtime_checks_tls_paths_as_run_user` (проверяются TLS dir + key), 25/25 PASS |
+| `_install_service`: не рапортовать успех без systemd-проверки, разделить «опубликовано» и «сервис не поднят» | `_install_service` возвращает `service_started`/`service_error` (после `systemctl is-active --quiet`), не бросает после публикации; `op_deploy` добавляет `published`, `service`, `service_started`, журнал `service_failed`; Windows admin показывает «Опубликовано …, но служба сайта не запущена: …», Android admin показывает состояние службы из `mirror_status` (`service_active`) | `test_install_service_reports_published_and_service_state_separately` (published=True, service_started=False, service_error задан, без исключения); сборки Admin/Android |
+| `miga-site.py`: убрать дублирующий `do_POST` | Дубликат удалён; один обработчик `do_POST` | `test_site_server_has_single_post_handler` |
+| Evidence: убрать устаревший `msi-contract.json` | Файл удалён, остаётся `msi-contract-synthetic.json` | git tree evidence |
+| `candidate.txt`: финальный SHA + code-freeze | `candidate.txt` содержит точный code-freeze SHA и правило разрешения финального кандидата через annotated-тег `miga-1-developer-candidate` (SHA коммита — в сообщении тега и в отчёте оркестратору; коммит не может содержать собственный SHA) | `evidence/candidate.txt`, `git tag -n99 miga-1-developer-candidate` |
+| Evidence: команда ClientUi | Зафиксирована последовательность `dotnet build "MIGA Agent"` → `dotnet build ClientUiTests --no-dependencies` → `ClientUiTests.exe`; лог начинается с этой команды | `evidence/windows-clientui-tests.log` |
+
+**P3, исправленные попутно:** CA нормализует все завершающие точки (как клиентский `TrimEnd('.')`);
+`stand-v2.ps1` по умолчанию пишет тестовый стенд вне репозитория (temp); `publish-v2.ps1` сообщает
+фактический `sequence_v1` и флаг `sequence_v1_clamped` (первый выпуск). Остальные P3 не трогались.
+
+**Матрица попытки 3 (обновлена):** см. таблицу ниже; добавлены шаги `msi-upgrade-contract`,
+`verifypackage-upgrade`; Windows updater **80**, VPS mirror **25/25**, остальное без ухудшений.
+
 **Не входило в минимум P2 и осталось как есть:** предсуществующие QA-пароли в логах прошлых
 циклов (не MIGA-1; вычистка — отдельная гигиеническая задача), а также runtime-проверки на
 VM/AVD/VPS (Q1–Q3, BLOCKED).
 
 **Обновлённая матрица прогонов (попытка 2):** tools .NET **82/82**, Python verifier **22/22**,
-VPS mirror **21/21**, Windows full suite PASS (updater **78**), Android unit PASS, VerifyPackage
+VPS mirror **25/25**, Windows full suite PASS (updater **80**), Android unit PASS, VerifyPackage
 contract + personalized PASS, CA rules **28/28**, publisher→mirror e2e **15/15**, admin bundle
 structure PASS, MSI C++/WiX builds PASS. Подробности и логи — `evidence/results.json`.
 
