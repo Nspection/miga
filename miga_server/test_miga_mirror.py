@@ -199,7 +199,7 @@ def build_release(now: datetime) -> dict:
         paths["site_apk"].lstrip("/"): site_apk,
     }
     return {"staging": staging, "keyring": keyring_json(KEY_ID, spki), "manifest": manifest,
-            "bundle": bundle, "payload": payload}
+            "bundle": bundle, "payload": payload, "private": private}
 
 
 class MirrorTestCase(unittest.TestCase):
@@ -383,6 +383,86 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(ORIGIN + "/update/%s/v2/manifest.json" % CHANNEL, result["update_url"])
         self.assertIn("publish", "\n".join(result["journal"]))
 
+    def test_publish_accepts_manage_service_and_prepares_runtime(self):
+        """B3/B4: `publish --manage-service` must work and prepare a runnable runtime."""
+        parser = mirror.build_parser()
+        arguments = parser.parse_args([
+            "--service-dir", str(self.root / "service"),
+            "--unit-dir", str(self.root / "units"),
+            "--run-user", "miga-site",
+            "--site-port", "1443",
+            "--site-root", str(self.site_root),
+            "--tls-dir", str(self.root / "tls-runtime"),
+            "publish", "--origin", ORIGIN, "--channel", CHANNEL,
+            "--staging", str(self.staging), "--manage-service",
+        ])
+        # Regression: the publish namespace previously missed site_port -> AttributeError.
+        self.assertEqual(1443, arguments.site_port)
+        self.assertTrue(arguments.manage_service)
+        self.assertEqual("publish", arguments.operation)
+
+        # The static service runtime: readable script, group-only TLS key, unit with the copy.
+        tls = self.root / "tls-runtime"
+        tls.mkdir(parents=True, exist_ok=True)
+        (tls / "cert.pem").write_bytes(b"test certificate")
+        (tls / "key.pem").write_bytes(b"test private key")
+        (self.site_root / "miga").mkdir(parents=True, exist_ok=True)
+        (self.site_root / "miga" / "index.html").write_bytes(b"<html></html>")
+        prepared = mirror.prepare_site_runtime(arguments)
+        script = self.root / "service" / "miga-site.py"
+        self.assertTrue(script.is_file())
+        self.assertTrue(os.stat(script).st_mode & 0o004, "service script must be world-readable")
+        self.assertTrue(os.stat(script.parent).st_mode & 0o001, "service dir must be traversable")
+        self.assertTrue(os.stat(tls / "key.pem").st_mode & 0o040, "TLS key must be group-readable")
+        unit = (self.root / "units" / "miga-site.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/bin/python3 %s" % script, unit)
+        self.assertIn("User=miga-site", unit)
+        self.assertIn("--port 1443", unit)
+        self.assertNotIn("Conflicts=nothing", unit)
+        self.assertIn("ReadOnlyPaths=%s" % script.parent, unit)
+        self.assertEqual(str(script), prepared["service_script"])
+        self.assertEqual("miga-site", prepared["run_user"])
+
+    def test_deploy_accepts_manage_service_and_site_port_after_subcommand(self):
+        """B4: both syntaxes are accepted and reach the same namespace fields."""
+        parser = mirror.build_parser()
+        arguments = parser.parse_args([
+            "deploy", "--origin", ORIGIN, "--channel", CHANNEL,
+            "--staging", str(self.staging), "--manage-service", "--site-port", "18443",
+        ])
+        self.assertEqual(18443, arguments.site_port)
+        self.assertTrue(arguments.manage_service)
+
+    def test_site_bundle_sequence_must_equal_manifest_sequence(self):
+        """B6: the publisher VPS contract is one release counter (bundle == manifest)."""
+        private = self.release["private"]
+        document = json.loads(self.release["bundle"])
+        bundle_payload = json.loads(base64.b64decode(document["payload"]))
+        bundle_payload["sequence"] = self.release["payload"]["sequence"] + 1
+        stale = self.root / "staging-sequence-mismatch"
+        for relative, data in self.release["staging"].items():
+            target = stale / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (stale / "site-bundle.json").write_bytes(
+            envelope(bundle_payload, KEY_ID, private))
+        with self.assertRaises(mirror.MirrorError) as raised:
+            self.deploy(staging=str(stale))
+        self.assertEqual("site_bundle_sequence_mismatch", raised.exception.code)
+
+    def test_published_page_links_are_servable_paths(self):
+        """B5: every download-page link is a path miga-site.py serves (incl. site/)."""
+        self.deploy()
+        state = json.loads((self.state_dir / "state.json").read_text(encoding="utf-8"))
+        page_html = (self.site_root / "miga" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(2, len(state["installers"]))
+        for installer in state["installers"]:
+            path = installer["path"]
+            self.assertIsNotNone(site.RELEASE_PATH.match(path),
+                                 "the static server must route %s" % path)
+            self.assertIn(path, page_html)
+            self.assertTrue((self.site_root / path.lstrip("/")).is_file())
+
     def test_signed_manifest_sequence_and_channel(self):
         now = datetime.now(timezone.utc)
         keyring = json.loads(self.keyring.read_text(encoding="utf-8"))
@@ -477,6 +557,9 @@ class StaticSiteTests(unittest.TestCase):
         (cls.www / "update" / "qa" / "v2" / "manifest.json").write_bytes(b'{"schema":1}')
         (cls.www / "update" / "releases" / "1.3.40" / "MIGA-1.3.40-x64.msi").write_bytes(b"msi-bytes")
         (cls.www / "update" / "releases" / "1.3.40" / "MIGA-1.3.40.apk").write_bytes(b"apk-bytes")
+        (cls.www / "update" / "releases" / "1.3.40" / "site").mkdir(parents=True, exist_ok=True)
+        (cls.www / "update" / "releases" / "1.3.40" / "site" / "MIGA-1.3.40-site-x64.msi").write_bytes(b"site-msi")
+        (cls.www / "update" / "releases" / "1.3.40" / "site" / "MIGA-1.3.40-site.apk").write_bytes(b"site-apk")
         (cls.www / "update" / "releases" / "1.3.40" / "secret.txt").write_bytes(b"not served")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -528,6 +611,20 @@ class StaticSiteTests(unittest.TestCase):
         with self.fetch("/update/releases/1.3.40/MIGA-1.3.40.apk") as response:
             self.assertEqual("application/vnd.android.package-archive", response.headers["Content-Type"])
 
+    def test_push_page_installer_links_are_served(self):
+        """B5: both personalized installer buttons of the push page answer 200."""
+        for name in ("MIGA-1.3.40-site-x64.msi", "MIGA-1.3.40-site.apk"):
+            with self.subTest(name=name):
+                with self.fetch("/update/releases/1.3.40/site/" + name) as response:
+                    self.assertEqual(200, response.status)
+                    self.assertEqual("public, max-age=31536000, immutable",
+                                     response.headers["Cache-Control"])
+        with self.fetch("/update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi") as response:
+            self.assertEqual("application/x-msi", response.headers["Content-Type"])
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.fetch("/update/releases/1.3.40/site/../MIGA-1.3.40-x64.msi")
+        self.assertEqual(404, raised.exception.code)
+
     def test_head_and_methods(self):
         with self.fetch("/update/qa/v2/manifest.json", method="HEAD") as response:
             self.assertEqual(200, response.status)
@@ -535,6 +632,9 @@ class StaticSiteTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as raised:
             self.fetch("/update/qa/v2/manifest.json", method="POST")
         self.assertEqual(405, raised.exception.code)
+        with self.assertRaises(urllib.error.HTTPError) as raised_trace:
+            self.fetch("/miga/", method="TRACE")
+        self.assertEqual(405, raised_trace.exception.code)
 
     def test_not_found_and_no_listing(self):
         for path in ("/", "/update/releases/1.3.40/", "/update/releases/1.3.40/secret.txt",

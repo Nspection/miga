@@ -174,7 +174,9 @@ if (!$NoSiteBundle) {
         purpose = 'miga-site-bundle-v1'
         product = 'miga'
         channel = $Channel
-        sequence = $Sequence + 1
+        # B6: one release counter. The site-bundle sequence is the signed manifest
+        # sequence; miga-mirror rejects a mismatch instead of accepting a second counter.
+        sequence = $Sequence
         release = $Release
         origin = $SiteOrigin
         update_manifest_sha256 = Get-Sha256 $v2Manifest

@@ -50,7 +50,11 @@ except ImportError:  # pragma: no cover - Windows developer stand only
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import miga_manifest_verify as mv  # noqa: E402
+try:
+    import miga_manifest_verify as mv  # noqa: E402
+except ImportError:  # developer checkout: the shared verifier lives in tools/
+    sys.path.insert(0, str(HERE.parent / "tools" / "update-manifest" / "python"))
+    import miga_manifest_verify as mv  # noqa: E402
 import miga_site_page as page  # noqa: E402
 
 DEFAULT_STATE_DIR = Path("/var/lib/miga-mirror")
@@ -58,6 +62,12 @@ DEFAULT_SITE_ROOT = Path("/var/lib/miga-site/www")
 DEFAULT_TLS_DIR = Path("/etc/miga-site/tls")
 DEFAULT_LOCK = Path("/run/miga-mirror.lock")
 DEFAULT_KEYRING = Path("/etc/miga-mirror/keyring.json")
+# B3: the static service runs as an unprivileged user, so its script lives in a dedicated
+# world-readable directory instead of the root-only admin bundle (0700/0600).
+DEFAULT_SERVICE_DIR = Path("/usr/local/lib/miga-site")
+DEFAULT_UNIT_DIR = Path("/etc/systemd/system")
+DEFAULT_RUN_USER = "miga-site"
+DEFAULT_SITE_PORT = 443
 SITE_UNIT_TEMPLATE = HERE / "miga-site.service"
 SERVICE_NAME = "miga-site.service"
 
@@ -417,6 +427,8 @@ def op_status(arguments) -> dict:
         "updated_at": state.get("updated_at"),
         "journal": journal_tail(arguments.state_dir, 20),
         "https": op_check_https(arguments)["https"],
+        "service_script": str(Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "miga-site.py"),
+        "run_user": getattr(arguments, "run_user", DEFAULT_RUN_USER),
     }
     return result
 
@@ -502,7 +514,10 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         raise MirrorError("site_bundle_manifest_hash_mismatch")
     manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
     if manifest["sequence"] != bundle["sequence"]:
-        raise MirrorError("site_bundle_sequence_mismatch")
+        # B6: the reference publisher and this verifier share one contract — the
+        # site-bundle sequence is the signed manifest sequence, not a second counter.
+        raise MirrorError("site_bundle_sequence_mismatch",
+                          "bundle=%s manifest=%s" % (bundle["sequence"], manifest["sequence"]))
     previous = load_state(arguments.state_dir)
     if isinstance(previous.get("sequence"), int) and manifest["sequence"] < previous["sequence"]:
         raise MirrorError("sequence_rolled_back",
@@ -570,36 +585,120 @@ def op_deploy(arguments) -> dict:
         raise MirrorError("staging_missing", str(staging))
     with MirrorLock(arguments.lock):
         result = _publish_from_staging(arguments, staging, origin, "push")
-        if arguments.manage_service and _is_root() and Path("/run/systemd/system").is_dir():
-            _install_service(arguments)
+        if getattr(arguments, "manage_service", False):
+            # B4: both `deploy` and `publish` support --manage-service and --site-port.
+            result["service"] = _install_service(arguments)
         return result
 
 
-def _install_service(arguments) -> None:
+def _ensure_mode(path: Path, mode: int, owner_group: str | None = None) -> None:
+    """Applies a mode and (best effort) a root:group ownership to a path."""
+    os.chmod(path, mode)
+    if owner_group:
+        try:
+            import grp
+
+            os.chown(path, 0, grp.getgrnam(owner_group).gr_gid)
+        except (ImportError, KeyError, PermissionError, OSError):
+            pass
+
+
+def prepare_site_runtime(arguments) -> dict:
+    """Prepares a runnable static site service (B3).
+
+    The admin bundle is root-only (umask 077, files 0600), so the service script is copied
+    into a dedicated world-readable directory; the TLS private key is made group-readable
+    by the service user only; the published tree is readable by everyone (content is public).
+    Every permission required by the unit is verified and a precise error is raised.
+    """
     import subprocess
 
-    # Dedicated unprivileged account: the site service can only read the published tree and
-    # bind 443. The VPN server user and configuration are never touched.
-    subprocess.run(["/usr/sbin/useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin",
-                    "miga-site"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # The published tree must be traversable/readable by the service user (content is public).
-    for directory, _dirs, files in os.walk(arguments.site_root):
-        os.chmod(directory, 0o755)
+    run_user = getattr(arguments, "run_user", DEFAULT_RUN_USER)
+    service_dir = Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR))
+    unit_dir = Path(getattr(arguments, "unit_dir", DEFAULT_UNIT_DIR))
+    site_root = Path(arguments.site_root)
+    tls_dir = Path(arguments.tls_dir)
+    port = int(getattr(arguments, "site_port", DEFAULT_SITE_PORT) or DEFAULT_SITE_PORT)
+
+    # Dedicated unprivileged account (idempotent; POSIX/root only — the developer stand
+    # runs on Windows and only exercises the file layout/permissions below).
+    if os.name == "posix" and _is_root():
+        subprocess.run(["/usr/sbin/useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin",
+                        run_user], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # 1. Service script in a readable directory: root:root 0755 dir, 0644 file.
+    service_dir.mkdir(parents=True, exist_ok=True)
+    for parent in (service_dir.parent, service_dir):
+        _ensure_mode(parent, 0o755)
+    source = HERE / "miga-site.py"
+    if not source.is_file():
+        raise MirrorError("site_runtime_missing", "%s is not part of the admin bundle" % source.name)
+    script = service_dir / "miga-site.py"
+    write_atomic(script, source.read_bytes(), 0o644)
+    os.chmod(script, 0o644)
+    for page_dependency in ("miga_site_page.py",):
+        dependency = HERE / page_dependency
+        if dependency.is_file():
+            write_atomic(service_dir / page_dependency, dependency.read_bytes(), 0o644)
+            os.chmod(service_dir / page_dependency, 0o644)
+
+    # 2. TLS material: certificate public, private key readable by the service group only.
+    tls_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_mode(tls_dir, 0o750, run_user)
+    certificate = tls_dir / "cert.pem"
+    private_key = tls_dir / "key.pem"
+    if not certificate.is_file() or not private_key.is_file():
+        raise MirrorError("tls_identity_missing",
+                          "%s and %s must exist before the site can be enabled" % (certificate, private_key))
+    _ensure_mode(certificate, 0o644)
+    _ensure_mode(private_key, 0o640, run_user)
+
+    # 3. Published tree readable/traversable by the service user.
+    site_root.mkdir(parents=True, exist_ok=True)
+    for directory, _dirs, files in os.walk(site_root):
+        _ensure_mode(Path(directory), 0o755)
         for name in files:
             path = Path(directory) / name
             if not path.is_symlink():
-                os.chmod(path, 0o644)
+                _ensure_mode(path, 0o644)
+
+    # 4. Unit: ExecStart points at the readable copy, never at the root-only bundle.
     template = SITE_UNIT_TEMPLATE.read_text(encoding="utf-8")
-    unit = template.replace("@ROOT@", str(arguments.site_root)) \
-        .replace("@TLS_DIR@", str(arguments.tls_dir)) \
-        .replace("@PORT@", str(arguments.site_port))
-    target = Path("/etc/systemd/system") / SERVICE_NAME
+    unit = template.replace("@ROOT@", str(site_root)) \
+        .replace("@TLS_DIR@", str(tls_dir)) \
+        .replace("@PORT@", str(port)) \
+        .replace("@SERVICE_SCRIPT@", str(script)) \
+        .replace("@SERVICE_DIR@", str(service_dir)) \
+        .replace("@RUN_USER@", run_user)
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    target = unit_dir / SERVICE_NAME
     write_atomic(target, unit.encode("utf-8"), 0o644)
     os.chmod(target, 0o644)
-    os.system("systemctl daemon-reload >/dev/null 2>&1")
-    code = os.system("systemctl enable --now %s >/dev/null 2>&1" % SERVICE_NAME)
-    if code != 0:
-        raise MirrorError("site_service_failed", "systemctl enable --now failed")
+
+    # 5. Verify the permissions the unit depends on (fail-closed before systemctl).
+    if not os.access(script, os.R_OK):
+        raise MirrorError("site_permissions_invalid", "%s is not readable" % script)
+    if not (os.stat(private_key).st_mode & 0o040):
+        raise MirrorError("site_permissions_invalid", "%s is not group-readable" % private_key)
+    if not (os.stat(script).st_mode & 0o004):
+        raise MirrorError("site_permissions_invalid", "%s is not world-readable" % script)
+    return {"service_script": str(script), "unit": str(target), "run_user": run_user,
+            "site_port": port, "site_root": str(site_root), "tls_dir": str(tls_dir)}
+
+
+def _install_service(arguments) -> dict:
+    prepared = prepare_site_runtime(arguments)
+    if _is_root() and Path("/run/systemd/system").is_dir():
+        os.system("systemctl daemon-reload >/dev/null 2>&1")
+        code = os.system("systemctl enable --now %s >/dev/null 2>&1" % SERVICE_NAME)
+        if code != 0:
+            raise MirrorError("site_service_failed", "systemctl enable --now failed")
+        prepared["service_started"] = True
+    else:
+        # Deployment (not `--manage-service`) can prepare the runtime without systemd; the
+        # caller enables the unit later.
+        prepared["service_started"] = False
+    return prepared
 
 
 def _download(url: str, destination: Path, limit: int) -> None:
@@ -769,6 +868,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--site-root", type=Path, default=DEFAULT_SITE_ROOT)
     parser.add_argument("--tls-dir", type=Path, default=DEFAULT_TLS_DIR)
     parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    parser.add_argument("--service-dir", type=Path, default=DEFAULT_SERVICE_DIR,
+                        help="world-readable directory with the site service script")
+    parser.add_argument("--unit-dir", type=Path, default=DEFAULT_UNIT_DIR)
+    parser.add_argument("--run-user", default=DEFAULT_RUN_USER)
+    parser.add_argument("--site-port", type=int, default=DEFAULT_SITE_PORT)
     subparsers = parser.add_subparsers(dest="operation", required=True)
 
     def common(sub, with_keyring: bool = False) -> None:
@@ -790,14 +894,28 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--origin", required=True)
     sub.add_argument("--staging", required=True)
     sub.add_argument("--manage-service", action="store_true")
-    sub.add_argument("--site-port", type=int, default=443)
+    for option, kwargs in (
+            ("--site-port", {"type": int}),
+            ("--service-dir", {"type": Path}),
+            ("--unit-dir", {"type": Path}),
+            ("--run-user", {})):
+        sub.add_argument(option, default=argparse.SUPPRESS, **kwargs)
     sub.set_defaults(handler=op_deploy)
+
+    # `publish` is an alias of deploy but historically lacked the service options;
+    # they are global now, so --manage-service works for both (review finding B4).
 
     sub = subparsers.add_parser("publish")
     common(sub, with_keyring=True)
     sub.add_argument("--origin", required=True)
     sub.add_argument("--staging", required=True)
     sub.add_argument("--manage-service", action="store_true")
+    for option, kwargs in (
+            ("--site-port", {"type": int}),
+            ("--service-dir", {"type": Path}),
+            ("--unit-dir", {"type": Path}),
+            ("--run-user", {})):
+        sub.add_argument(option, default=argparse.SUPPRESS, **kwargs)
     sub.set_defaults(handler=op_deploy)
 
     sub = subparsers.add_parser("sync")

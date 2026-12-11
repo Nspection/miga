@@ -3,15 +3,14 @@ Description=MIGA download site (static read-only HTTPS)
 Documentation=https://github.com/Nspection/miga
 After=network.target
 # The site is independent from the VPN: never order or conflict with miga_server.service.
-Conflicts=nothing
 
 [Service]
 Type=simple
-User=miga-site
-Group=miga-site
+User=@RUN_USER@
+Group=@RUN_USER@
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 /usr/local/lib/miga-admin/current/miga-site.py --root @ROOT@ --certificate @TLS_DIR@/cert.pem --private-key @TLS_DIR@/key.pem --port @PORT@
+ExecStart=/usr/bin/python3 @SERVICE_SCRIPT@ --root @ROOT@ --certificate @TLS_DIR@/cert.pem --private-key @TLS_DIR@/key.pem --port @PORT@
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -35,7 +34,7 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-ReadOnlyPaths=@ROOT@ @TLS_DIR@
+ReadOnlyPaths=@SERVICE_DIR@ @ROOT@ @TLS_DIR@
 # Plain HTTP is never served: only this TLS listener exists, ports 80/443 are not redirected.
 IPAddressAllow=any
 

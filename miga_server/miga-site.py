@@ -29,8 +29,11 @@ import sys
 from pathlib import Path
 
 MANIFEST_PATH = re.compile(r"^/update/(qa|stable)/v2/manifest\.json$")
+# B5: shared release artifacts live directly under the version directory, while the
+# primary personalized installers live in the version "site/" subdirectory. Both are
+# immutable signed files referenced by the download page.
 RELEASE_PATH = re.compile(
-    r"^/update/releases/([0-9]{1,5}(\.[0-9]{1,5}){2,3})/([A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(msi|msp|apk))$")
+    r"^/update/releases/([0-9]{1,5}(?:\.[0-9]{1,5}){2,3})/(site/)?([A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:msi|msp|apk))$")
 PAGE_PATHS = ("/miga/", "/miga/index.html")
 
 MIME_TYPES = {
@@ -58,7 +61,26 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._method_not_allowed()
 
-    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
+    def do_POST(self) -> None:
+        self._method_not_allowed()
+
+    def do_PUT(self) -> None:
+        self._method_not_allowed()
+
+    def do_DELETE(self) -> None:
+        self._method_not_allowed()
+
+    def do_PATCH(self) -> None:
+        self._method_not_allowed()
+
+    def do_OPTIONS(self) -> None:
+        self._method_not_allowed()
+
+    def do_TRACE(self) -> None:
+        self._method_not_allowed()
+
+    def do_CONNECT(self) -> None:
+        self._method_not_allowed()
 
     def log_message(self, format, *args):  # noqa: A002 - signature from http.server
         # Minimal logging: no query strings, no user agent, no client address.
@@ -101,8 +123,11 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
             return
         release = RELEASE_PATH.match(path)
         if release:
-            self._serve_file(self.root / "update" / "releases" / release.group(1) / release.group(3),
-                             "public, max-age=31536000, immutable", with_body)
+            relative = Path("update") / "releases" / release.group(1)
+            if release.group(2):
+                relative = relative / "site"
+            relative = relative / release.group(3)
+            self._serve_file(self.root / relative, "public, max-age=31536000, immutable", with_body)
             return
         self._not_found(with_body)
 
