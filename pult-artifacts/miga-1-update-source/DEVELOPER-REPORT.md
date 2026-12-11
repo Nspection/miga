@@ -172,12 +172,17 @@ evidence/verifypackage-upgrade.json для upgrade-контракта B7).
 | `f6dc155` | админки: Windows «Сайт загрузок…», Android admin SITE, фикс сборки MIGA Admin |
 | _(итоговый)_ | evidence + этот отчёт (`pult-artifacts/miga-1-update-source/`) |
 
-**Code-freeze SHA (все исправления кода/сборки/тестов):** `edf0e079bc8082e4d41d4a6dc16d6a6f5c7786ca`
+**Code-freeze SHA (все исправления кода/сборки/тестов):** `d9ae8fa3548cd38f89a42564cc741bab7120340b`
 (записан в `evidence/candidate.txt`).
 **SHA кандидата (HEAD ветки):** на финальный коммит с evidence/report поставлен annotated-тег
 `miga-1-developer-candidate`; точный полный SHA получается `git rev-parse miga-1-developer-candidate`
-и указан в финальном отчёте оркестратору. Авторитетный список коммитов — `git log b7fbc9b..HEAD`;
-`evidence/worktree-status.txt` фиксирует чистое дерево (`git status --porcelain` пуст).
+и указан в финальном отчёте оркестратору. Авторитетный список коммитов — `git log b7fbc9b..HEAD`.
+`evidence/worktree-status.txt` — это снимок рабочего дерева **в момент генерации evidence, до
+evidence-коммита**; он намеренно содержит непустой `git status --porcelain` (изменённые
+evidence-файлы и новый `verifypackage-upgrade.json`). Чистое дерево подтверждается отдельно:
+`git status --porcelain` пуст после коммита `c0dd4ae` (см. `pult-artifacts/miga-2/DEVELOPER-REPORT.md`).
+Причина, по которой часть `.log` не попала в тот коммит и перегенерируется в MIGA-2: правило
+`.gitignore` `*.log` (аддитивное исключение добавлено в MIGA-2, P2-3).
 
 ---
 
