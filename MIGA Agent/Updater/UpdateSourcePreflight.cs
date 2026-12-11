@@ -43,7 +43,7 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
-    /// Five mandatory preflight steps of the «Изменить источник» dialog (DESIGNER §4.4):
+    /// Five mandatory preflight steps of the «Изменить источник» dialog (04-UX §3.3, §3.6):
     /// 1 HTTPS/TLS, 2 manifest at the fixed v2 path, 3 signature, 4 channel/time/sequence,
     /// 5 platform artifact HEAD request. Nothing is downloaded and nothing is saved here; the
     /// caller saves the source only after a fully successful preflight.

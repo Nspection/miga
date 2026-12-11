@@ -238,18 +238,27 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        /// <summary>Display-only status for the settings entry and the update window block.</summary>
+        /// <summary>
+        /// Display-only status for the settings entry and the update window block. D5 priority:
+        /// available version → reboot required → check failed → up-to-date / never checked.
+        /// </summary>
         public UpdateTextsEntry EntryStatus()
         {
             var last = LastCheck;
-            if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
+            var installed = Installed;
             // W-UI-11: after a successful install the same last-check row must stop offering
             // the update; compare the offered version with the installed one.
-            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal) &&
-                !UpdateLog.IsOfferNewer(last.Version, Installed.ReleaseVersion))
-                return new UpdateTextsEntry(UpdateTexts.EntryUpToDate(last.CheckedAt), false);
-            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
+            if (last != null &&
+                string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal) &&
+                UpdateLog.IsOfferNewer(last.Version, installed.ReleaseVersion))
                 return new UpdateTextsEntry(UpdateTexts.EntryAvailable(last.Version ?? ""), true);
+            // D5: a completed install that still needs a restart is a real, reachable state; it
+            // outranks the previous check result but never hides an available update.
+            if (UpdateMarkerStore.RebootPending(UpdateMarkerStore.Read(Options), installed.ReleaseVersion))
+                return new UpdateTextsEntry(UpdateTexts.EntryRebootRequired, false);
+            if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
+            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
+                return new UpdateTextsEntry(UpdateTexts.EntryUpToDate(last.CheckedAt), false);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeFailed, StringComparison.Ordinal))
                 return new UpdateTextsEntry(UpdateTexts.EntryFailed, false);
             return new UpdateTextsEntry(

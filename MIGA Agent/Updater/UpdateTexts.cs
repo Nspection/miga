@@ -39,8 +39,9 @@ namespace MIGA_Agent.Updater
         public static string InstalledVersion(string? releaseVersion) =>
             string.IsNullOrEmpty(releaseVersion) ? "Версия неизвестна" : $"Установлена версия {releaseVersion}";
 
-        public static string BuildLine(string? exeVersion, string channel) =>
-            $"Сборка приложения {exeVersion ?? "неизвестна"} · канал {channel.ToUpperInvariant()}";
+        /// <summary>D1: the channel is shown once, in the source block; the build line has no channel.</summary>
+        public static string BuildLine(string? exeVersion) =>
+            $"Сборка приложения {exeVersion ?? "неизвестна"}";
 
         public static string CheckedAt(DateTimeOffset? checkedAt)
         {
@@ -136,7 +137,7 @@ namespace MIGA_Agent.Updater
         public const string Network = "Не удалось проверить обновления: нет связи с сервером. Проверьте подключение к интернету.";
         public const string Tls = "Не удалось установить защищённое соединение с сервером обновлений. Повторите позже.";
 
-        // ---- MIGA-1: update source (D3/D9/D10, DESIGNER §3.4/§4.7) --------------------
+        // ---- MIGA-1: update source (D3/D9/D10, 04-UX §3.2/§3.6) --------------------
         /// <summary>UPD_SOURCE_UNREACHABLE: the site the user (or installer) chose does not answer.</summary>
         public const string SourceUnreachable =
             "Сайт источника недоступен. Проверьте подключение к интернету или верните официальный источник.";
@@ -194,7 +195,7 @@ namespace MIGA_Agent.Updater
         public const string SourceIpWarning =
             "Для IP-адреса сертификат обычно действует недолго. Попросите владельца настроить домен.";
 
-        // Origin input validation (DESIGNER §4.6).
+        // Origin input validation (04-UX §3.6; the client rules are shared with the Android client).
         public const string OriginEmpty = "Введите адрес сайта.";
         public const string OriginSchemeRequired = "Адрес должен начинаться с https://.";
         public const string OriginHttpNotAllowed = "Обновления принимаются только по HTTPS. Замените http:// на https://.";
@@ -205,7 +206,7 @@ namespace MIGA_Agent.Updater
         public const string OriginTooLong = "Адрес слишком длинный.";
         public const string OriginMalformed = "Адрес сайта указан неверно.";
 
-        // Preflight steps and errors (DESIGNER §4.4/§4.7).
+        // Preflight steps and errors (04-UX §3.3/§3.6).
         public const string PreflightTlsStep = "Защищённое соединение (HTTPS)";
         public const string PreflightManifestStep = "Манифест обновлений";
         public const string PreflightSignatureStep = "Подпись обновления";
@@ -231,7 +232,7 @@ namespace MIGA_Agent.Updater
         public const string PreflightNoPlatform = "На сайте нет обновлений для этой платформы (Windows).";
         public const string PreflightArtifact = "Файл обновления на сайте недоступен или не совпадает с подписанным манифестом.";
 
-        // Settings entry (DESIGNER §5.1).
+        // Settings entry (DESIGNER §6.1, D5 priority).
         public static string EntryAvailable(string version) => $"Доступна версия {version}";
         public static string EntryUpToDate(DateTimeOffset? checkedAt) =>
             checkedAt is { } value ? $"Обновлений нет · проверено сегодня в {value.ToLocalTime():HH:mm}" : "Обновлений нет";

@@ -9,7 +9,7 @@ using MIGA_Agent.Updater;
 namespace MIGA_Agent.Views
 {
     /// <summary>
-    /// «Изменить источник обновлений» (DESIGNER §4): local origin validation, then the five
+    /// «Изменить источник обновлений» (04-UX §3.3): local origin validation, then the five
     /// mandatory preflight steps. «Сохранить» is enabled only after a fully successful
     /// preflight; cancelling or failing never changes the saved source.
     /// </summary>
@@ -23,6 +23,8 @@ namespace MIGA_Agent.Views
 
         public UpdateSourceWindow(UpdateCoordinator coordinator)
         {
+            // D2 (variant B): the action row is a fixed footer; the window fits the work area.
+            MaxHeight = UpdateWindowLayout.MaxHeight(SystemParameters.WorkArea.Height);
             InitializeComponent();
             this.coordinator = coordinator;
             preflight = new UpdateSourcePreflight(coordinator.Options, coordinator.Verifier);
@@ -155,6 +157,11 @@ namespace MIGA_Agent.Views
             }
         }
 
+        /// <summary>
+        /// D9: the visible line is «{marker} {title}» only; the step status goes to the
+        /// AutomationProperties.Name so a screen reader announces «Манифест обновлений: готово»
+        /// without duplicating status text in the visible list.
+        /// </summary>
         private void RenderSteps(System.Collections.Generic.IReadOnlyList<SourcePreflightStep> steps)
         {
             var texts = new[] { StepText1, StepText2, StepText3, StepText4, StepText5 };
@@ -169,7 +176,8 @@ namespace MIGA_Agent.Views
                     SourcePreflightStatus.Skipped => "—",
                     _ => "·"
                 };
-                texts[index].Text = $"{marker} {step.Title}: {step.StatusText}";
+                texts[index].Text = $"{marker} {step.Title}";
+                System.Windows.Automation.AutomationProperties.SetName(texts[index], step.AutomationName);
                 texts[index].Foreground = step.Status == SourcePreflightStatus.Failed
                     ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35))
                     : (System.Windows.Media.Brush)FindResource("TextFillColorPrimaryBrush");

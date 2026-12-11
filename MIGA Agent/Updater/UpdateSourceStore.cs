@@ -43,7 +43,10 @@ namespace MIGA_Agent.Updater
 
         public string KindText => Priority switch
         {
-            // Designer §3.3/§7.2: an explicit choice is older than the seed, and the UI says so.
+            // DESIGNER §6.3: an explicit choice is older than the seed, and the UI says so.
+            // P3: the same is true for a seed adopted earlier when a *new* personalization
+            // arrives — the saved choice wins and the new installer suggestion is not applied.
+            UpdateSourcePriority.Seed when SeedSuperseded => UpdateTexts.SourceKindSavedOverSeed,
             UpdateSourcePriority.Selected when SeedSuperseded => UpdateTexts.SourceKindSavedOverSeed,
             UpdateSourcePriority.Selected when IsOfficial => UpdateTexts.SourceKindSelectedOfficial,
             UpdateSourcePriority.Selected => UpdateTexts.SourceKindSelected,
@@ -53,7 +56,7 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
-    /// Canonical origin rules (D1/D3, DESIGNER §4.6): https only, port 443 only, no path,
+    /// Canonical origin rules (D1/D3, DESIGNER §6.3): https only, port 443 only, no path,
     /// query, fragment or userinfo, public host only (DNS name or public IP), lower case,
     /// no trailing dot, length limits.
     /// </summary>
@@ -66,7 +69,7 @@ namespace MIGA_Agent.Updater
             new("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
                 RegexOptions.CultureInvariant);
 
-        /// <summary>Normalizes user input; on failure returns false and the exact UI text (DESIGNER §4.6).</summary>
+        /// <summary>Normalizes user input; on failure returns false and the exact UI text (DESIGNER §6.3).</summary>
         public static bool TryNormalize(string? input, out string origin, out string error)
         {
             origin = string.Empty;
@@ -359,7 +362,7 @@ namespace MIGA_Agent.Updater
                 var adopted = string.Equals(selection.Source, "installer-adopted", StringComparison.Ordinal);
                 return new UpdateSource(UpdateSourceKind.Site, origin,
                     adopted ? UpdateSourcePriority.Seed : UpdateSourcePriority.Selected, options.Channel,
-                    SeedSuperseded: !adopted && seedSite != null &&
+                    SeedSuperseded: seedSite != null &&
                                     !string.Equals(seedSite, origin, StringComparison.Ordinal));
             }
             if (selection is { Kind: UpdateSourceKind.Official })

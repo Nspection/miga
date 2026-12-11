@@ -1021,7 +1021,7 @@ internal static class UpdaterTests
             if (!condition) throw new Exception(what);
         }
 
-        // ---- origin validation (DESIGNER §4.6) -------------------------------------
+        // ---- origin validation (DESIGNER §6.3) -------------------------------------
         Check(UpdateOrigin.TryNormalize("https://vps.example.com", out var normalized, out _) &&
               normalized == "https://vps.example.com", "valid origin");
         Check(UpdateOrigin.TryNormalize("HTTPS://VPS.Example.COM./", out normalized, out _) &&
@@ -1344,6 +1344,92 @@ internal static class UpdaterTests
             gated.CheckGate.End();
             Check(!gated.CheckGate.IsBusy, "the gate is released");
         }
+        cases++;
+
+        // ---- MIGA-2 D1: the build line no longer repeats the channel -------------------
+        Check(UpdateTexts.BuildLine("1.3.5.0") == "Сборка приложения 1.3.5.0",
+            "D1: the build line has no channel");
+        Check(!UpdateTexts.BuildLine("1.3.5.0").Contains("канал", StringComparison.OrdinalIgnoreCase),
+            "D1: the channel is shown once, in the source block");
+        Check(UpdateTexts.BuildLine(null) == "Сборка приложения неизвестна",
+            "D1: an unknown exe version stays honest");
+        cases++;
+
+        // ---- MIGA-2 D9: the step status lives in the accessible name, not the visible line
+        var doneStep = new SourcePreflightStep(UpdateTexts.PreflightManifestStep, SourcePreflightStatus.Done);
+        var failedStep = new SourcePreflightStep(UpdateTexts.PreflightTlsStep, SourcePreflightStatus.Failed);
+        Check(doneStep.AutomationName == "Манифест обновлений: готово",
+            "D9: a done step exposes «{title}: готово» to the screen reader");
+        Check(failedStep.AutomationName.EndsWith(": ошибка", StringComparison.Ordinal),
+            "D9: a failed step exposes the error status to the screen reader");
+        cases++;
+
+        // ---- MIGA-2 D2: MaxHeight = max(320, min(720, WorkArea - 40)) -------------------
+        Check(UpdateWindowLayout.MaxHeight(720) == 680, "D2: 100% (720 DIP work area) -> 680 DIP");
+        Check(UpdateWindowLayout.MaxHeight(480) == 440, "D2: 150% (480 DIP work area) -> 440 DIP");
+        Check(UpdateWindowLayout.MaxHeight(360) == 320, "D2: 200% (360 DIP work area) -> 320 DIP floor");
+        Check(UpdateWindowLayout.MaxHeight(100) == 320, "D2: the 320 floor is never undercut");
+        Check(UpdateWindowLayout.MaxHeight(10000) == 720, "D2: the 720 cap still applies");
+        Check(UpdateWindowLayout.MaxHeight(720) - 40 <= 720 - 40, "D2: the window fits the work area");
+        cases++;
+
+        // ---- MIGA-2 D5: settings-entry priority available -> reboot -> failed -> up-to-date
+        var priorityRoot = fixture.NewRoot();
+        var priorityOptions = fixture.Options(priorityRoot, installedVersion: "1.3.36");
+        var priorityLastCheck = new UpdateLastCheckStore(Path.Combine(priorityRoot, "last-check.json"));
+        priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeFailed, "UPD_FETCH",
+            null, "https://vps.example.com", "qa"));
+        var priority = new UpdateCoordinator(priorityOptions, fixture.Store(priorityOptions),
+            sourceStore: new InMemoryUpdateSourceStore(), lastCheck: priorityLastCheck);
+        {
+            var failedEntry = priority.EntryStatus();
+            Check(failedEntry.Text == UpdateTexts.EntryFailed,
+                "D5: without a reboot marker the failed check keeps its text");
+            UpdateMarkerStore.Write(priorityOptions, new UpdateMarker
+            {
+                To = "1.3.36",
+                RebootRequired = true,
+                Outcome = UpdateOutcomes.RebootRequired,
+                StartedAt = Now
+            });
+            var rebootEntry = priority.EntryStatus();
+            Check(rebootEntry.Text == UpdateTexts.EntryRebootRequired,
+                "D5: a completed install with a pending reboot is reachable and outranks the failed check");
+            Check(!rebootEntry.UpdateAvailable, "D5: the reboot state has no «update available» dot");
+            priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeAvailable, null,
+                "1.3.37", "https://vps.example.com", "qa"));
+            var availableEntry = priority.EntryStatus();
+            Check(availableEntry.Text == UpdateTexts.EntryAvailable("1.3.37") && availableEntry.UpdateAvailable,
+                "D5: an available version outranks the reboot state");
+            // The reboot flag clears after the restart (UpdateRecoveryHost), so the state ends.
+            var cleared = UpdateMarkerStore.Read(priorityOptions)!;
+            cleared.RebootRequired = false;
+            UpdateMarkerStore.Write(priorityOptions, cleared);
+            priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeUpToDate, null,
+                "1.3.36", "https://vps.example.com", "qa"));
+            Check(priority.EntryStatus().Text.StartsWith("Обновлений нет", StringComparison.Ordinal),
+                "D5: after the reboot flag clears the entry falls back to the last check");
+        }
+        cases++;
+
+        // ---- MIGA-2 п.18/P3: seed adoption is durable and explains a new personalization ----
+        var adoptionOptions = fixture.Options(fixture.NewRoot());
+        var adoptionStore = new InMemoryUpdateSourceStore(seedOrigin: "https://vps.example.com");
+        var adoptedSource = UpdateSourceResolver.Resolve(adoptionStore, adoptionOptions);
+        Check(adoptedSource.Priority == UpdateSourcePriority.Seed &&
+              adoptedSource.KindText == UpdateTexts.SourceKindSeed,
+            "п.18: the personalized installer seed routes to the owner site");
+        adoptionStore.SaveAdoptedSeed(adoptedSource.Origin);
+        var adoptedAgain = UpdateSourceResolver.Resolve(adoptionStore, adoptionOptions);
+        Check(adoptedAgain.Origin == "https://vps.example.com" &&
+              adoptedAgain.Priority == UpdateSourcePriority.Seed &&
+              adoptedAgain.KindText == UpdateTexts.SourceKindSeed,
+            "п.18: the adopted seed keeps the «задан установщиком» wording");
+        adoptionStore.SaveSeed("https://new-owner.example.com");
+        var overNewSeed = UpdateSourceResolver.Resolve(adoptionStore, adoptionOptions);
+        Check(overNewSeed.Origin == "https://vps.example.com" &&
+              overNewSeed.KindText == UpdateTexts.SourceKindSavedOverSeed,
+            "P3: a new personalization never silently replaces the saved source");
         cases++;
 
         return cases;

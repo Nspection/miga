@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -167,6 +167,16 @@ namespace MIGA_Agent.Updater
                 return false;
             return DateTimeOffset.UtcNow - marker.StartedAt <= TimeSpan.FromDays(7);
         }
+
+        /// <summary>
+        /// D5: the retained marker describes a finished install that already replaced the files
+        /// but still needs a Windows restart (3010/1641 or a pending WinDivert replacement). The
+        /// flag is cleared by the recovery host once the new boot is observed, so the state is
+        /// reachable and ends by itself.
+        /// </summary>
+        public static bool RebootPending(UpdateMarker? marker, string? installedVersion) =>
+            marker is { RebootRequired: true } && !string.IsNullOrEmpty(marker.To) &&
+            string.Equals(installedVersion, marker.To, StringComparison.Ordinal);
 
         /// <summary>User text for the retained attempt; the window adds the two actions.</summary>
         public static string RetryText(UpdateMarker marker)

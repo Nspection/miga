@@ -22,6 +22,8 @@ namespace MIGA_Agent.Views
 
         public UpdateWindow(UpdateCoordinator coordinator, MainViewModel model)
         {
+            // D2 (variant B): the window never exceeds the work area; «Закрыть» is a fixed footer.
+            MaxHeight = UpdateWindowLayout.MaxHeight(SystemParameters.WorkArea.Height);
             InitializeComponent();
             this.coordinator = coordinator;
             this.model = model;
@@ -94,11 +96,11 @@ namespace MIGA_Agent.Views
                 return;
             }
             // A completed 3010 install is not retryable, but the pending reboot must stay
-            // visible: the tunnel does not work until Windows is restarted.
-            if (marker != null && marker.Outcome == UpdateOutcomes.RebootRequired &&
-                string.Equals(installed, marker.To, StringComparison.Ordinal))
+            // visible: the tunnel does not work until Windows is restarted. D5: the same
+            // condition feeds the settings entry (UpdateMarkerStore.RebootPending).
+            if (UpdateMarkerStore.RebootPending(marker, installed))
             {
-                UpdateLog.Info($"retained reboot-required attempt: exit={marker.InstallerExitCode}");
+                UpdateLog.Info($"retained reboot-required attempt: exit={marker!.InstallerExitCode}");
                 ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
             }
             else if (marker is { Outcome: UpdateOutcomes.Failed } &&
@@ -114,7 +116,7 @@ namespace MIGA_Agent.Views
         {
             var installed = coordinator.Installed;
             InstalledText.Text = UpdateTexts.InstalledVersion(installed.ReleaseVersion);
-            BuildText.Text = UpdateTexts.BuildLine(InstalledRelease.ExeVersion(), coordinator.Options.Channel);
+            BuildText.Text = UpdateTexts.BuildLine(InstalledRelease.ExeVersion());
             RefreshSourceBlock();
         }
 
@@ -146,7 +148,7 @@ namespace MIGA_Agent.Views
             var window = new UpdateSourceWindow(coordinator) { Owner = this };
             if (window.ShowDialog() != true) return;
             RefreshHeader();
-            // DESIGNER §3.5: after saving a source one check runs without downloading anything.
+            // 04-UX §3.3: after saving a source one check runs without downloading anything.
             await RunCheckAsync(manual: true);
         }
 
