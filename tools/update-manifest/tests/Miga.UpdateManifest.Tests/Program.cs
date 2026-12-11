@@ -16,8 +16,27 @@ internal static class Program
             Console.WriteLine($"fixtures written to {Path.GetFullPath(directory)}");
             return 0;
         }
-        var root = args is ["--testdata", var testData] ? testData : FindTestData();
-        return TestRunner.Run(root);
+        if (args is ["--generate-v2-fixtures", var v2Directory])
+        {
+            FixtureGenerator.GenerateV2(v2Directory);
+            Console.WriteLine($"schema-2 fixtures written to {Path.GetFullPath(v2Directory)}");
+            return 0;
+        }
+        if (args is ["--materialize-packages", var testData])
+        {
+            FixtureGenerator.EnsurePackages(testData);
+            Console.WriteLine($"packages materialized in {Path.GetFullPath(testData)}");
+            return 0;
+        }
+        var root = args is ["--testdata", var testDataPath] ? testDataPath : FindTestData();
+        return TestRunner.Run(root, FindV2TestData(root));
+    }
+
+    private static string FindV2TestData(string root)
+    {
+        var sibling = Path.Combine(Path.GetDirectoryName(root) ?? root, "testdata-v2");
+        if (File.Exists(Path.Combine(sibling, "keyring.json"))) return Path.GetFullPath(sibling);
+        throw new InvalidOperationException("schema-2 testdata (testdata-v2) was not found");
     }
 
     private static string FindTestData()
@@ -39,9 +58,10 @@ internal static class TestRunner
     private static readonly string[] Hosts = ["45.90.16.221"];
     private static int failures;
 
-    public static int Run(string root)
+    public static int Run(string root, string v2Root)
     {
         using var fixtures = FixtureSet.Load(root);
+        using var v2Fixtures = FixtureSet.Load(v2Root, materializePackages: false);
         var tests = new (string Name, Action Action)[]
         {
             ("valid windows 1.3.35 selects MSP", () => ValidWindowsMsp(fixtures)),
@@ -89,7 +109,44 @@ internal static class TestRunner
             ("keyring pin mismatch", () => KeyringPinMismatch(fixtures)),
             ("sequence store persists", () => SequenceStorePersists()),
             ("record enables replay detection", () => RecordReplay(fixtures)),
-            ("testdata checksums", () => Checksums(fixtures.Root))
+            ("testdata checksums", () => Checksums(fixtures.Root)),
+            ("v2 testdata checksums", () => Checksums(v2Fixtures.Root)),
+            // ---- MIGA-1 schema 2 ----
+            ("v2 valid windows msi", () => V2ValidWindowsMsi(v2Fixtures)),
+            ("v2 valid windows msp", () => V2ValidWindowsMsp(v2Fixtures)),
+            ("v2 valid android", () => V2ValidAndroid(v2Fixtures)),
+            ("v2 artifact bytes accepted", () => V2ArtifactAccepted(fixtures, v2Fixtures)),
+            ("v2 artifact hash rejected", () => V2ArtifactHash(fixtures, v2Fixtures)),
+            ("v2 sequence equal is stale", () => V2SequenceStale(v2Fixtures)),
+            ("v2 sequence 99 is stale", () => V2SequenceOldStale(v2Fixtures)),
+            ("v2 sequence 101 passes saved 100", () => V2SequenceNewer(v2Fixtures)),
+            ("v2 downgrade", () => V2Downgrade(v2Fixtures)),
+            ("v2 expired", () => V2Expired(v2Fixtures)),
+            ("v2 tampered payload", () => V2Tampered(v2Fixtures)),
+            ("v2 bad signature", () => V2BadSignature(v2Fixtures)),
+            ("v2 unknown key", () => V2UnknownKey(v2Fixtures)),
+            ("v2 revoked manifest", () => V2Revoked(v2Fixtures)),
+            ("v2 revoked key", () => V2RevokedKey(v2Fixtures)),
+            ("v2 android-only on windows is no update", () => V2AndroidOnly(v2Fixtures)),
+            ("v2 no platform blocks is no update", () => V2NoPlatform(v2Fixtures)),
+            ("v2 channel mismatch", () => V2ChannelMismatch(v2Fixtures)),
+            ("v2 path traversal rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-traversal.json")),
+            ("v2 path percent-encoding rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-encoded.json")),
+            ("v2 path absolute url rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-absolute-url.json")),
+            ("v2 path backslash rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-backslash.json")),
+            ("v2 path query rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-query.json")),
+            ("v2 path double slash rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-double-slash.json")),
+            ("v2 path wrong extension rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-wrong-extension.json")),
+            ("v2 path outside prefix rejected", () => V2PathAttack(v2Fixtures, "windows-v2-path-outside-prefix.json")),
+            ("v2 artifact resolves on manifest origin", () => V2ArtifactOrigin(v2Fixtures)),
+            ("v2 non-https origin rejected", () => V2BadOrigin(v2Fixtures, "http://miga-updates.example")),
+            ("v2 origin with path rejected", () => V2BadOrigin(v2Fixtures, "https://miga-updates.example/update")),
+            ("v2 origin with userinfo rejected", () => V2BadOrigin(v2Fixtures, "https://user@miga-updates.example")),
+            ("v2 loopback origin rejected", () => V2BadOrigin(v2Fixtures, "https://127.0.0.1")),
+            ("v2 private origin rejected", () => V2BadOrigin(v2Fixtures, "https://192.168.1.10")),
+            ("v2 schema 1 manifest rejected by v2 verifier", () => V2RejectsSchema1(fixtures, v2Fixtures)),
+            ("v2 record enables replay detection", () => V2RecordReplay(v2Fixtures)),
+            ("v2 test vectors file present for KOTLIN/PYTHON parity", () => V2ParityVectorPresent(v2Fixtures))
         };
 
         foreach (var (name, action) in tests)
@@ -349,6 +406,189 @@ internal static class TestRunner
         ExpectFail(replay, UpdateErrorCode.UpdSequence);
     }
 
+    private const string V2Origin = "https://miga-updates.example";
+
+    private static ManifestV2Verifier.V2Result V2Verify(FixtureSet fixtures, string name, TargetContext context,
+        SequenceStore? store = null, string? artifact = null, bool canonical = true, bool record = false,
+        string origin = V2Origin, bool allowLocalPort = false) =>
+        ManifestV2Verifier.Verify(fixtures.Manifest(name), fixtures.Trust, context, Now, origin,
+            requireCanonical: canonical, store: store, recordState: record, artifactPath: artifact,
+            allowNonStandardPort: allowLocalPort);
+
+    private static TargetContext V2Windows(string installed = "1.3.38", int osBuild = 19045, string channel = "qa") =>
+        new("windows", channel, installed, null, osBuild, null, null);
+
+    private static TargetContext V2Android(long code = 28, int sdk = 34, string channel = "qa") =>
+        new("android", channel, "1.3.39-qa", code, null, sdk, "org.miga.android");
+
+    private static void V2ValidWindowsMsi(FixtureSet fixtures)
+    {
+        var result = V2Verify(fixtures, "windows-v2-valid.json", V2Windows("1.3.38"));
+        V2Ok(result);
+        Equal("msi", result.Artifact!.Kind, "artifact kind");
+        Equal("https://miga-updates.example/update/releases/1.3.40/MIGA-1.3.40-x64.msi",
+            result.Artifact.Url, "resolved artifact URL");
+        Equal(100L, result.Payload!.Sequence, "sequence");
+    }
+
+    private static void V2ValidWindowsMsp(FixtureSet fixtures)
+    {
+        var result = V2Verify(fixtures, "windows-v2-valid.json", V2Windows("1.3.39"));
+        V2Ok(result);
+        Equal("msp", result.Artifact!.Kind, "artifact kind");
+        Equal("1.3.39", result.Artifact.BaseVersion, "msp base");
+    }
+
+    private static void V2ValidAndroid(FixtureSet fixtures)
+    {
+        var result = V2Verify(fixtures, "windows-v2-valid.json", V2Android());
+        V2Ok(result);
+        Equal("apk", result.Artifact!.Kind, "artifact kind");
+        Equal("https://miga-updates.example/update/releases/1.3.40/MIGA-1.3.40.apk",
+            result.Artifact.Url, "resolved artifact URL");
+        Equal(29L, result.Payload!.Android!.VersionCode, "versionCode");
+    }
+
+    private static void V2ArtifactAccepted(FixtureSet v1Fixtures, FixtureSet v2Fixtures)
+    {
+        var result = V2Verify(v2Fixtures, "windows-v2-valid.json", V2Windows("1.3.38"),
+            artifact: v1Fixtures.PackagePath("windows-1.3.36.bin"));
+        V2Ok(result);
+    }
+
+    private static void V2ArtifactHash(FixtureSet v1Fixtures, FixtureSet v2Fixtures)
+    {
+        var corrupted = Path.Combine(Path.GetTempPath(), "miga-update-tests", Guid.NewGuid().ToString("N"),
+            "artifact.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(corrupted)!);
+        var bytes = v1Fixtures.Package("windows-1.3.36.bin").ToArray();
+        bytes[0] ^= 0x5a;
+        File.WriteAllBytes(corrupted, bytes);
+        var result = V2Verify(v2Fixtures, "windows-v2-valid.json", V2Windows("1.3.38"), artifact: corrupted);
+        ExpectFailV2(result, UpdateErrorCode.UpdHash);
+    }
+
+    private static void V2SequenceStale(FixtureSet fixtures)
+    {
+        var store = SequenceStore.Load(TempState());
+        store.Record("qa", 100, 0, "stage1-v2-fixture-2026a", new string('a', 64), Now);
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-valid.json", V2Windows(), store: store),
+            UpdateErrorCode.UpdSequence);
+    }
+
+    private static void V2SequenceOldStale(FixtureSet fixtures)
+    {
+        var store = SequenceStore.Load(TempState());
+        store.Record("qa", 100, 0, "stage1-v2-fixture-2026a", new string('a', 64), Now);
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-sequence-99.json", V2Windows(), store: store),
+            UpdateErrorCode.UpdSequence);
+    }
+
+    private static void V2SequenceNewer(FixtureSet fixtures)
+    {
+        var store = SequenceStore.Load(TempState());
+        store.Record("qa", 100, 0, "stage1-v2-fixture-2026a", new string('a', 64), Now);
+        V2Ok(V2Verify(fixtures, "windows-v2-sequence-101.json", V2Windows(), store: store));
+    }
+
+    private static void V2Downgrade(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-downgrade.json", V2Windows("1.3.39")),
+            UpdateErrorCode.UpdDowngrade);
+
+    private static void V2Expired(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-expired.json", V2Windows()), UpdateErrorCode.UpdExpired);
+
+    private static void V2Tampered(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-tampered.json", V2Windows()), UpdateErrorCode.UpdSigInvalid);
+
+    private static void V2BadSignature(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-bad-signature.json", V2Windows()),
+            UpdateErrorCode.UpdSigInvalid);
+
+    private static void V2UnknownKey(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-unknown-key.json", V2Windows()), UpdateErrorCode.UpdKeyUnknown);
+
+    private static void V2Revoked(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-revoked.json", V2Windows()), UpdateErrorCode.UpdRevoked);
+
+    private static void V2RevokedKey(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-revoked-key.json", V2Windows()), UpdateErrorCode.UpdKeyRevoked);
+
+    private static void V2AndroidOnly(FixtureSet fixtures)
+    {
+        var result = V2Verify(fixtures, "windows-v2-android-only.json", V2Windows());
+        Equal(VerificationOutcome.NoUpdate, result.Outcome, "outcome");
+        Equal(UpdateErrorCode.UpdPlatform, result.Code, "code");
+    }
+
+    private static void V2NoPlatform(FixtureSet fixtures)
+    {
+        var result = V2Verify(fixtures, "windows-v2-no-updates.json", V2Windows());
+        Equal(VerificationOutcome.NoUpdate, result.Outcome, "outcome");
+        Equal(UpdateErrorCode.UpdPlatform, result.Code, "code");
+    }
+
+    private static void V2ChannelMismatch(FixtureSet fixtures) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-valid.json", V2Windows(channel: "stable")),
+            UpdateErrorCode.UpdChannel);
+
+    private static void V2PathAttack(FixtureSet fixtures, string name) =>
+        ExpectFailV2(V2Verify(fixtures, name, V2Windows()), UpdateErrorCode.UpdSchema);
+
+    private static void V2ArtifactOrigin(FixtureSet fixtures)
+    {
+        var result = V2Verify(fixtures, "windows-v2-valid.json", V2Windows("1.3.38"));
+        V2Ok(result);
+        True(result.Artifact!.Url.StartsWith("https://miga-updates.example/update/releases/", StringComparison.Ordinal),
+            "artifact URL must stay on the manifest origin");
+    }
+
+    private static void V2BadOrigin(FixtureSet fixtures, string origin) =>
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-valid.json", V2Windows(), origin: origin),
+            UpdateErrorCode.UpdUrl);
+
+    private static void V2RejectsSchema1(FixtureSet v1Fixtures, FixtureSet v2Fixtures) =>
+        ExpectFailV2(ManifestV2Verifier.Verify(v1Fixtures.Manifest("windows-valid.json"), v2Fixtures.Trust,
+            V2Windows(), Now, V2Origin), UpdateErrorCode.UpdSchema);
+
+    private static void V2RecordReplay(FixtureSet fixtures)
+    {
+        var path = TempState();
+        var store = SequenceStore.Load(path);
+        V2Ok(V2Verify(fixtures, "windows-v2-valid.json", V2Windows(), store: store, record: true));
+        ExpectFailV2(V2Verify(fixtures, "windows-v2-valid.json", V2Windows(),
+            store: SequenceStore.Load(path)), UpdateErrorCode.UpdSequence);
+    }
+
+    private static void V2ParityVectorPresent(FixtureSet fixtures)
+    {
+        var vectors = Path.Combine(fixtures.Root, "vectors.json");
+        True(File.Exists(vectors), "testdata-v2/vectors.json is missing");
+        using var document = JsonDocument.Parse(File.ReadAllBytes(vectors));
+        var root = document.RootElement;
+        var manifest = File.ReadAllBytes(Path.Combine(fixtures.Root, root.GetProperty("manifest").GetString()!));
+        Equal(root.GetProperty("manifest_sha256").GetString(),
+            Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant(), "vectors manifest_sha256");
+        var envelope = EnvelopeCodec.Parse(manifest);
+        Equal(root.GetProperty("payload_sha256").GetString(),
+            Convert.ToHexString(SHA256.HashData(envelope.PayloadBytes)).ToLowerInvariant(), "vectors payload_sha256");
+        var payload = PayloadV2Codec.Parse(envelope.PayloadBytes);
+        Equal(root.GetProperty("sequence").GetInt64(), payload.Sequence, "vectors sequence");
+        Equal(root.GetProperty("windows_path").GetString(), payload.Windows!.Path, "vectors windows path");
+    }
+
+    private static void V2Ok(ManifestV2Verifier.V2Result result)
+    {
+        Equal(VerificationOutcome.Ok, result.Outcome, $"outcome ({result.Code.ToWire()} {result.Detail})");
+        Equal(UpdateErrorCode.None, result.Code, "code");
+    }
+
+    private static void ExpectFailV2(ManifestV2Verifier.V2Result result, UpdateErrorCode code)
+    {
+        Equal(VerificationOutcome.Failed, result.Outcome, $"outcome ({result.Code.ToWire()} {result.Detail})");
+        Equal(code, result.Code, $"code ({result.Detail})");
+    }
+
     private static void Checksums(string root)
     {
         var lines = File.ReadAllLines(Path.Combine(root, "SHA256SUMS"));
@@ -428,20 +668,51 @@ internal static class TestRunner
 
 internal sealed class FixtureSet : IDisposable
 {
-    private FixtureSet(string root, TrustStore trust)
+    private static readonly string[] PackageNames =
+        ["windows-1.3.36.bin", "android-1.3.19-qa.bin", "windows-1.3.36.msp.bin"];
+
+    private readonly string? materializedRoot;
+
+    private FixtureSet(string root, TrustStore trust, string? materializedRoot)
     {
         Root = root;
         Trust = trust;
+        this.materializedRoot = materializedRoot;
     }
 
     public string Root { get; }
     public TrustStore Trust { get; }
 
-    public static FixtureSet Load(string root)
+    public static FixtureSet Load(string root, bool materializePackages = true)
     {
         root = Path.GetFullPath(root);
+        // packages/ is excluded from git (`.gitignore:200`), so a clean checkout has no
+        // artifact fixtures. Materialize a scratch copy with the deterministic packages
+        // instead of depending on untracked files: the test run is then reproducible.
+        string materialized = null!;
+        if (materializePackages && PackageNames.Any(name => !File.Exists(Path.Combine(root, "packages", name))))
+        {
+            materialized = Path.Combine(Path.GetTempPath(), "miga-update-testdata",
+                Guid.NewGuid().ToString("N"));
+            CopyTree(root, materialized);
+            FixtureGenerator.EnsurePackages(materialized);
+            root = materialized;
+        }
         var trust = TrustStore.LoadKeyring(File.ReadAllBytes(Path.Combine(root, "keyring.json")));
-        return new FixtureSet(root, trust);
+        return new FixtureSet(root, trust, materialized);
+    }
+
+    private static void CopyTree(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
     }
 
     public byte[] Manifest(string name) => File.ReadAllBytes(Path.Combine(Root, "manifests", name));
@@ -450,5 +721,19 @@ internal sealed class FixtureSet : IDisposable
 
     public string PackagePath(string name) => Path.Combine(Root, "packages", name);
 
-    public void Dispose() => Trust.Dispose();
+    public void Dispose()
+    {
+        Trust.Dispose();
+        if (materializedRoot is null) return;
+        try
+        {
+            Directory.Delete(materializedRoot, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
 }

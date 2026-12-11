@@ -127,15 +127,41 @@ internal static class Program
 
     private static int Sign(string[] args)
     {
-        var options = Options.Parse(args, valueOptions: ["key", "in", "out"], flagOptions: []);
+        var options = Options.Parse(args, valueOptions: ["key", "in", "out", "schema"], flagOptions: []);
+        var schema = options.Value("schema") is { } schemaText
+            ? (schemaText switch
+            {
+                "1" => 1,
+                "2" => 2,
+                _ => throw new UsageException("--schema must be 1 or 2")
+            })
+            : ManifestSchema.Detect(File.ReadAllBytes(options.Required("in")))
+              is var detected && detected is 1 or 2
+                ? detected
+                : throw new UsageException("payload schema is not supported");
         var (keyId, key) = KeyMaterial.ReadPrivateKeyFile(File.ReadAllBytes(options.Required("key")));
         using (key)
         {
-            var payload = PayloadCodec.Write(PayloadCodec.Parse(CanonicalJson.Canonicalize(File.ReadAllBytes(options.Required("in")))));
-            var parsed = PayloadCodec.Parse(payload);
-            if (!string.Equals(parsed.KeyId, keyId, StringComparison.Ordinal))
-                throw new UpdateManifestException(UpdateErrorCode.UpdKeyInvalid,
-                    $"payload.key_id '{parsed.KeyId}' differs from key '{keyId}'");
+            byte[] payload;
+            string payloadSchema;
+            if (schema == 2)
+            {
+                var parsed = PayloadV2Codec.Parse(CanonicalJson.Canonicalize(File.ReadAllBytes(options.Required("in"))));
+                if (!string.Equals(parsed.KeyId, keyId, StringComparison.Ordinal))
+                    throw new UpdateManifestException(UpdateErrorCode.UpdKeyInvalid,
+                        $"payload.key_id '{parsed.KeyId}' differs from key '{keyId}'");
+                payload = PayloadV2Codec.Write(parsed);
+                payloadSchema = "2";
+            }
+            else
+            {
+                var parsed = PayloadCodec.Parse(CanonicalJson.Canonicalize(File.ReadAllBytes(options.Required("in"))));
+                if (!string.Equals(parsed.KeyId, keyId, StringComparison.Ordinal))
+                    throw new UpdateManifestException(UpdateErrorCode.UpdKeyInvalid,
+                        $"payload.key_id '{parsed.KeyId}' differs from key '{keyId}'");
+                payload = PayloadCodec.Write(parsed);
+                payloadSchema = "1";
+            }
             var signature = ManifestSigner.Sign(payload, keyId, key);
             var envelope = EnvelopeCodec.Create(payload, [signature]);
             var output = options.Required("out");
@@ -145,6 +171,7 @@ internal static class Program
                 manifest = Path.GetFullPath(output),
                 manifest_sha256 = Convert.ToHexString(SHA256.HashData(envelope)).ToLowerInvariant(),
                 payload_sha256 = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant(),
+                payload_schema = payloadSchema,
                 key_id = keyId,
                 alg = KeyMaterial.Algorithm,
                 signature = Base64.Encode(signature.Signature)
@@ -156,23 +183,39 @@ internal static class Program
     private static int Verify(string[] args)
     {
         var options = Options.Parse(args,
-            valueOptions: ["manifest", "keyring", "context", "now", "store", "artifact", "allowed-host"],
-            flagOptions: ["record", "allow-noncanonical", "json"]);
+            valueOptions: ["manifest", "keyring", "context", "now", "store", "artifact", "allowed-host", "origin", "schema"],
+            flagOptions: ["record", "allow-noncanonical", "json", "allow-local-port"]);
         using var trust = TrustStore.LoadKeyring(File.ReadAllBytes(options.Required("keyring")));
         var context = TargetContextJson.Read(File.ReadAllBytes(options.Required("context")));
         var now = options.Value("now") is { } text ? Timestamp.Parse(text) : DateTimeOffset.UtcNow;
         var store = options.Value("store") is { } storePath ? SequenceStore.Load(storePath) : null;
+        var manifest = File.ReadAllBytes(options.Required("manifest"));
+        var schema = options.Value("schema") is { } schemaText
+            ? schemaText
+            : ManifestSchema.Detect(manifest).ToString();
+        var allowLocalPort = options.Flag("allow-local-port");
+        if (schema == "2")
+        {
+            var origin = options.Required("origin");
+            var result = ManifestV2Verifier.Verify(manifest, trust, context, now, origin,
+                requireCanonical: !options.Flag("allow-noncanonical"),
+                store: store,
+                recordState: options.Flag("record"),
+                artifactPath: options.Value("artifact"),
+                allowNonStandardPort: allowLocalPort);
+            WriteV2Result(result, options.Flag("json"));
+            return result.Outcome == VerificationOutcome.Failed ? 1 : 0;
+        }
         var allowedHosts = options.Values("allowed-host");
         if (allowedHosts.Count == 0) allowedHosts.Add(DefaultHost);
-        var manifest = File.ReadAllBytes(options.Required("manifest"));
-        var result = ManifestVerifier.Verify(manifest, trust, context, now,
+        var legacy = ManifestVerifier.Verify(manifest, trust, context, now,
             requireCanonical: !options.Flag("allow-noncanonical"),
             store: store,
             recordState: options.Flag("record"),
             artifactPath: options.Value("artifact"),
             allowedHosts: allowedHosts);
-        WriteResult(result, options.Flag("json"));
-        return result.Outcome == VerificationOutcome.Failed ? 1 : 0;
+        WriteResult(legacy, options.Flag("json"));
+        return legacy.Outcome == VerificationOutcome.Failed ? 1 : 0;
     }
 
     private static int Inspect(string[] args)
@@ -180,8 +223,15 @@ internal static class Program
         var options = Options.Parse(args, valueOptions: ["manifest"], flagOptions: []);
         var envelope = EnvelopeCodec.Parse(File.ReadAllBytes(options.Required("manifest")));
         var preview = CanonicalJson.ReadPreview(envelope.PayloadBytes);
-        var payload = PayloadCodec.Parse(CanonicalJson.Canonicalize(envelope.PayloadBytes));
-        using var document = JsonDocument.Parse(envelope.PayloadBytes.ToArray());
+        object payload;
+        if (preview.Schema == 2)
+        {
+            payload = PayloadV2Codec.Parse(CanonicalJson.Canonicalize(envelope.PayloadBytes));
+        }
+        else
+        {
+            payload = PayloadCodec.Parse(CanonicalJson.Canonicalize(envelope.PayloadBytes));
+        }
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             envelope_schema = envelope.Schema,
@@ -194,10 +244,49 @@ internal static class Program
                 alg = signature.Alg,
                 sig_sha256 = Convert.ToHexString(SHA256.HashData(signature.Signature)).ToLowerInvariant()
             }),
-            payload = document.RootElement
+            payload
         }, new JsonSerializerOptions { WriteIndented = true }));
-        _ = payload;
         return 0;
+    }
+
+    private static void WriteV2Result(ManifestV2Verifier.V2Result result, bool json)
+    {
+        if (json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = result.Outcome switch
+                {
+                    VerificationOutcome.Ok => "ok",
+                    VerificationOutcome.NoUpdate => "no_update",
+                    _ => "failed"
+                },
+                payload_schema = 2,
+                code = result.Code.ToWire(),
+                detail = result.Detail,
+                channel = result.Payload?.Channel,
+                sequence = result.Payload?.Sequence,
+                key_id = result.Payload?.KeyId,
+                manifest_sha256 = result.ManifestSha256,
+                artifact = result.Artifact is null ? null : new
+                {
+                    platform = result.Artifact.Platform,
+                    kind = result.Artifact.Kind,
+                    url = result.Artifact.Url,
+                    size = result.Artifact.Size,
+                    sha256 = result.Artifact.Sha256,
+                    base_version = result.Artifact.BaseVersion
+                }
+            }, JsonOptions));
+            return;
+        }
+        if (result.Outcome == VerificationOutcome.Ok)
+            Console.WriteLine($"OK {result.Artifact!.Platform}/{result.Artifact.Kind} channel={result.Payload!.Channel} " +
+                              $"sequence={result.Payload.Sequence} key={result.Payload.KeyId} sha256={result.ManifestSha256}");
+        else if (result.Outcome == VerificationOutcome.NoUpdate)
+            Console.WriteLine($"NO_UPDATE {result.Code.ToWire()} {result.Detail}");
+        else
+            Console.WriteLine($"FAIL {result.Code.ToWire()} {result.Detail}");
     }
 
     private static void WriteResult(VerificationResult result, bool json)
@@ -252,10 +341,11 @@ internal static class Program
                        [--valid-days 1826] [--force]
           hash         --file <path> [--json]
           canonicalize --in <payload.json> --out <canonical.json> | --check
-          sign         --key <key.json> --in <payload.json> --out <manifest.json>
+          sign         --key <key.json> --in <payload.json> --out <manifest.json> [--schema 1|2]
           verify       --manifest <manifest.json> --keyring <json> --context <json>
                        [--now <yyyy-MM-ddTHH:mm:ssZ>] [--store <state.json>] [--record]
                        [--artifact <file>] [--allowed-host <host>]... [--allow-noncanonical] [--json]
+                       [--schema 1|2] [--origin https://host] [--allow-local-port]
           inspect      --manifest <manifest.json>
         """);
 
