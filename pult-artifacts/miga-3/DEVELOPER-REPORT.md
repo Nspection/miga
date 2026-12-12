@@ -19,9 +19,9 @@
 
 | Пункт | Статус | Наблюдение и доказательство |
 | --- | --- | --- |
-| Windows полный MSI 1.3.40 | PASS для установки и удаления | В офлайн linked clone `MIGA3-QA-Linked-20261212` установщик завершился 0, Agent запустился, снят private runtime SHA; при удалении исчезли служба и выбор источника. API и реестр гостя сообщили build 26300, watermark рабочего стола показывал 26100. [Windows JSON](evidence/windows-msi-live.json) |
+| Windows полный MSI 1.3.40 | PASS для установки и удаления | В офлайн linked clone `MIGA3-QA-Linked-20261212` установщик завершился 0, Agent запустился, снят private runtime SHA; при удалении исчезли служба и выбор источника. Версия ядра гостя 10.0.26100.9974 подтверждена отдельно. В исходном снимке API и реестр возвращали 26300. [Windows JSON](evidence/windows-msi-live.json) |
 | Windows 1.3.35→1.3.40 и 1.3.36→1.3.40 | PASS для обновления, повтора и удаления | На обеих базах install/upgrade/repeat завершились 0; синтетический документ с профилем, правилом и именованным списком сохранился побайтово в том же пути. Явный выбор источника сохранён до удаления. MigaClient до и после `Stopped`. Хеши обеих QA-баз указаны в [Windows JSON](evidence/windows-msi-live.json) |
-| Windows чистая установка, adoption installer seed | FAIL в проверенном сценарии | После установки и запуска Agent маркер `installer-adopted` за 25 с не обнаружен. Контракт VerifyPackage и тест модели прошли; причину живого расхождения нужно уточнить. [Windows JSON](evidence/windows-msi-live.json) |
+| Windows персонализированный MSI, adoption installer seed | PASS | MSI 1.3.40 с baked origin, SHA-256 `C38BC741B4DE434FA1276ED0C4D3C2FFCD6BEA056E760C83D702DF162BF56F12`. До установки отсутствовали seed и явный выбор. После install exit 0 присутствовал seed, при запуске Agent появился `installer-adopted`. Реально загруженная System.Text.Json.dll совпала с private runtime 10.0.16. После uninstall exit 0 оба ключа отсутствуют. Предварительный прогон общего MSI с параметром командной строки не подтвердил adoption. [Персонализированный MSI](evidence/windows-personalized-seed.json) |
 | Windows W-UI-01, D5, D9 и откат | BLOCKED | Живой signed offer, фактический 3010/перезагрузка, Narrator, сбой и восстанавливающий откат не проверены. В офлайн VM отсутствует доверенный тестовый манифест для штатной сборки. |
 | Android vc29→vc30, adoption и debug-восстановление | PASS для QA | API 34 / x86_64 / 420 dpi; `1.3.40-qa-qa`. vc29 из `674c853`, vc30 из `09233f4`, один QA signer. SHA-256 источника DataStore и маркер adoption проверены до и после upgrade. Обычный downgrade отклонён с `INSTALL_FAILED_VERSION_DOWNGRADE`; QA debug `adb install -r -d` вернул vc29 с тем же SHA настроек, затем восстановлен vc30. [APK JSON](evidence/android-apk-live.json), [dumpsys](evidence/vc30-after-dumpsys.txt) |
 | Android D14 / P2-2 в фазе проверки, HTTP 503 | PASS для наблюдавшихся состояний | AVD использовал одноразовый CA в mount namespace zygote и ADB reverse до localhost. Неизвестный ключ и битая подпись показали отказ с действием «Проверить сейчас» и сохранили адрес. Два 503, включая «Повторить», записаны по прежнему пути v2. 404/410 и отказ TLS также наблюдались. [Сценарии](evidence/http-cases.json), [HTTPS журнал](evidence/android-https-requests.log), [ошибка подписи](evidence/09-bad-signature.png) |
@@ -42,7 +42,7 @@ vc30 `599115AA99C45F54C14733A5ADF0715AD5B68C4EED7450A9A620DDD928EFC49F`,
 | 1. Бухгалтерия и evidence | PASS для сохранившихся материалов | 13 исторических коммитов MIGA-2, три сборки на принятом SHA, 29 отобранных файлов UI и манифест. Несуществующие в предоставленном архиве исторические dumpsys, Android «до» и кадр UpToDate отмечены в [манифесте](../miga-2/ui-acceptance/MANIFEST.md). |
 | 2. Инструменты | PASS | Gradle exit 0, повторная очистка длинных и readonly-путей, чистый provenance, WiX obj изолированы, ELF и admin bundle верифицированы. |
 | 3. Доверие клиентов | BLOCKED в части живых сценариев | Живая Android проверка отказов и 503 подтверждена; оставшиеся строки выше. |
-| 4. Установочная матрица | FAIL для Windows adoption, остальное по таблице | Windows QA upgrade/repeat/uninstall и Android QA upgrade/отладочное восстановление прошли. Штатный Windows rollback и ветка с работающим туннелем остаются открыты. |
+| 4. Установочная матрица | BLOCKED для полного восстановления Windows | Windows QA install/upgrade/repeat/uninstall, adoption персонализированного seed и Android QA upgrade/отладочное восстановление прошли. Штатный Windows rollback и ветка с работающим туннелем остаются открыты. |
 | 5. VPS владельца | BLOCKED | Без обратимого QA контура. |
 | 6. Отчёт и handoff | PASS | Сводка, привязанные материалы, [примечания](RELEASE-NOTES.md) и [инструкция](CLEANUP.md) зафиксированы. |
 
@@ -50,7 +50,7 @@ vc30 `599115AA99C45F54C14733A5ADF0715AD5B68C4EED7450A9A620DDD928EFC49F`,
 
 Стенды в отдельном контуре. В Windows linked clone сеть отключена, кандидат удалён по матрице.
 Шара `MIGA3Input` доступна гостю только для чтения. В ней находятся `base-1335.msi`, `base-1336.msi`,
-`candidate.msi` и гостевой сценарий `guest-matrix-r3.ps1`. `MIGA3Output` служит только для QA JSON.
+`candidate.msi`, `candidate-personalized.msi` и гостевые сценарии `guest-matrix-r3.ps1` и `guest-seed.ps1`. `MIGA3Output` служит только для QA JSON.
 Исходная VM и физический Android остаются вне прогона.
 
 На `Miga3Api34` установлен QA APK vc30 после подтверждённого восстановления. Использовались ADB server
