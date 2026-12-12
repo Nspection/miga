@@ -626,14 +626,20 @@ internal class UpdateCoordinator(
             if (tunnelWasActive) tunnel?.stop()
             // R3.1 path 4: the same revalidation runs again inside the session, immediately
             // before PackageInstaller.commit().
-            activeSessionId = installer.install(file) {
+            val submitted = installer.install(file) { sessionId ->
                 revalidateBeforeInstall(file, RevalidationReason.BEFORE_COMMIT)
+                withContext(Dispatchers.Main.immediate) {
+                    marker.writeSession(sessionId)
+                    activeSessionId = sessionId
+                }
             }
-            marker.writeSession(activeSessionId ?: 0)
-            publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
+            // The receiver may already have consumed a terminal result on the main thread.
+            if (activeSessionId == submitted) {
+                publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
+            }
         } catch (exception: UpdateException) {
-            marker.clear()
-            if (tunnelWasActive) tunnel?.start()
+            activeSessionId = null
+            finishFailedInstall()
             resetHandoff(exception.code, exception.message)
         } finally {
             installFlight.exit()

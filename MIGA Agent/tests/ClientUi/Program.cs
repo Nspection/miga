@@ -124,6 +124,8 @@ internal static class Program
             throw new Exception("rule was not recovered after reopening");
 
         var first = reopened.Servers.Single();
+        if (UpdateWindow.CloseBlockReason(reopened, adminBlocked: true) == null)
+            throw new Exception("update ignored pending VPS work");
         var draftPath = config.ConfigFilePath + ".draft.json";
         File.SetAttributes(draftPath, FileAttributes.ReadOnly);
         try
@@ -131,6 +133,8 @@ internal static class Program
             first.RedirectProcesses.Add(new("keep-me.exe"));
             if (await reopened.ConfirmClosingAsync() || !reopened.NeedsCloseConfirmation)
                 throw new Exception("closing accepted a failed draft write");
+            if (UpdateWindow.CloseBlockReason(reopened, adminBlocked: false) == null)
+                throw new Exception("update bypassed a failed draft write");
         }
         finally { File.SetAttributes(draftPath, FileAttributes.Normal); }
         first.RedirectProcesses.RemoveAt(first.RedirectProcesses.Count - 1);

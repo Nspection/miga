@@ -181,7 +181,7 @@ internal class UpdateInstaller(private val context: Context) {
         false
     }
 
-    suspend fun install(apk: File, beforeCommit: suspend () -> Unit = {}): Int = withContext(Dispatchers.IO) {
+    suspend fun install(apk: File, beforeCommit: suspend (Int) -> Unit): Int = withContext(Dispatchers.IO) {
         if (!canInstallPackages()) updateFailure(UpdateCodes.NOT_ALLOWED, "install permission is missing")
         val installer = context.packageManager.packageInstaller
         val parameters = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -200,7 +200,7 @@ internal class UpdateInstaller(private val context: Context) {
                     session.fsync(output)
                 }
                 // R3.1 path 4: revalidate immediately before the session is committed.
-                beforeCommit()
+                beforeCommit(sessionId)
                 val callback = Intent(context, UpdateInstallReceiver::class.java)
                     .setAction(UpdateInstallReceiver.ACTION_RESULT)
                     .putExtra(UpdateInstallReceiver.EXTRA_SESSION, sessionId)

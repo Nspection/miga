@@ -242,6 +242,17 @@ namespace MIGA_Agent.Views
             CheckButton.IsEnabled = true;
         }
 
+        internal static string? CloseBlockReason(MainViewModel model, bool adminBlocked)
+        {
+            if (adminBlocked)
+                return "Завершите операцию управления VPS и сохраните изменения перед обновлением.";
+            if (!model.CanInteractWithConfiguration)
+                return "Дождитесь завершения изменения конфигурации.";
+            if (model.NeedsCloseConfirmation || model.HasUnsavedChanges)
+                return "Сохраните изменения в MIGA перед обновлением.";
+            return null;
+        }
+
         private async Task InstallAsync(UpdateCandidate selected, DownloadedPackage downloaded, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -263,7 +274,7 @@ namespace MIGA_Agent.Views
                 return;
             }
 
-            if (model.HasUnsavedChanges)
+            if (model.CanInteractWithConfiguration && model.HasUnsavedChanges)
             {
                 if (!UpdateDialog.Confirm(this, "Неприменённые изменения", UpdateTexts.UnsavedChanges,
                         UpdateTexts.ApplyChangesButton, UpdateTexts.CancelButton))
@@ -281,6 +292,12 @@ namespace MIGA_Agent.Views
                 }
             }
 
+            if (CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true }) is { } blocked)
+            {
+                StatusText.Text = blocked;
+                ResetDownloadUi(selected);
+                return;
+            }
             var space = coordinator.Preflight.CheckFreeSpace(selected);
             if (!space.Ok)
             {
@@ -326,14 +343,15 @@ namespace MIGA_Agent.Views
                 // Recheck immediately before the GUI exits: another session or unsaved
                 // configuration appearing after the first preflight must abort cleanly.
                 var lateOthers = coordinator.Preflight.FindOtherSessionInstances();
-                if (lateOthers.Count > 0 || model.HasUnsavedChanges)
+                var lateBlock = CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true });
+                if (lateOthers.Count > 0 || lateBlock != null)
                 {
                     UpdateLog.Warn($"late pre-close guard: sessions={lateOthers.Count} unsaved={model.HasUnsavedChanges}");
                     coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
                     if (result.PreviousTunnel is { } previous)
                         coordinator.Installer.RestoreTunnel(previous);
                     FinishInstallFailure(selected,
-                        lateOthers.Count > 0 ? UpdateTexts.SecondSession : UpdateTexts.UnsavedChanges,
+                        lateOthers.Count > 0 ? UpdateTexts.SecondSession : lateBlock,
                         retryAvailable: false);
                     return;
                 }

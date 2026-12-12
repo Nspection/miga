@@ -10,11 +10,21 @@ namespace MIGA_Agent.Views
         private void OpenUpdates_Click(object sender, RoutedEventArgs e)
         {
             if (DataContext is not MainViewModel model || _updateCoordinator == null) return;
+            foreach (Window owned in OwnedWindows)
+            {
+                if (owned is not UpdateWindow) continue;
+                if (owned.WindowState == WindowState.Minimized) owned.WindowState = WindowState.Normal;
+                owned.Activate();
+                return;
+            }
             var window = new UpdateWindow(_updateCoordinator, model) { Owner = this };
             window.Closed += (_, _) => RefreshUpdateEntry();
             window.Show();
             RefreshUpdateEntry();
         }
+
+        internal bool AdminBlocksUpdate => _savingAdminOnClose || _adminPanel?.IsBusy == true ||
+            _adminPanel?.HasPendingChanges == true;
 
         private void RefreshUpdateEntry()
         {
