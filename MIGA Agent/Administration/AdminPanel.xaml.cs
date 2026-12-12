@@ -44,6 +44,8 @@ public partial class AdminPanel : UserControl, IDisposable
     internal Func<Window, string?>? PickAdministrativeInvitationFile { get; set; }
 
     internal bool IsBusy => loading || pendingWrites != 0 || servers.Any(server => !server.IsNotBusy) || cards.Any(card => card.Busy);
+    internal bool BlocksUpdate => IsBusy || servers.Any(server => server.BlocksUpdate) ||
+        cards.Any(card => card.HasPending) || VpsDetails.Content is ServerAdministrationCard { Ssh.IsDraft: true };
     internal bool ConfirmClosing() => !servers.Any(server => server.IsDirty) ||
         dialogs.ShowYesNo("Закрыть приложение без сохранения правок в карточках SSH-серверов?", "Настройки SSH-серверов");
     internal bool RecordsLoaded => ready;
@@ -120,6 +122,11 @@ public partial class AdminPanel : UserControl, IDisposable
         if (existing != null) removedProfileIds.UnionWith(existing.RemovedProfileIds);
         foreach (var entry in existing?.Servers ?? await config.LoadAsync(legacy))
         {
+            if (entry.AdminGrant != null)
+            {
+                LegacyGrantNotice.Visibility = Visibility.Visible;
+                if (string.IsNullOrWhiteSpace(entry.User)) continue;
+            }
             var server = CreateServer(entry.SshCredentialId);
             server.ConnectionName = entry.Name;
             server.ServerIp = entry.Host;
@@ -163,7 +170,7 @@ public partial class AdminPanel : UserControl, IDisposable
         foreach (var card in cards.Where(card => ReferenceEquals(card.Ssh, server) || card.SshRecords.Contains(server)))
             card.Notify();
         if (e.PropertyName == nameof(ManagedServerViewModel.IsNotBusy) && server.IsNotBusy && !server.IsDirty &&
-            savedEntries.TryGetValue(server, out var previous) && previous != Entry(server))
+            savedEntries.TryGetValue(server, out var previous) && previous != (Entry(server) with { AdminGrant = previous.AdminGrant }))
         {
             if (!await SaveRecordAsync(server)) server.IsDirty = true;
         }
@@ -421,6 +428,8 @@ public partial class AdminPanel : UserControl, IDisposable
             var previous = savedEntries.GetValueOrDefault(server);
             if (previous is null && !server.IsDraft) return false;
             var entry = Entry(server);
+            if (previous != null && entry.Host == previous.Host && entry.User == previous.User)
+                entry = entry with { AdminGrant = previous.AdminGrant };
             if (previous != entry)
             {
                 var next = servers.Select(row => row == server ? entry : savedEntries[row]).ToList();
@@ -440,7 +449,7 @@ public partial class AdminPanel : UserControl, IDisposable
             server.MarkClean();
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             dialogs.ShowError("Не удалось сохранить список серверов.");
             return false;
@@ -499,7 +508,7 @@ public partial class AdminPanel : UserControl, IDisposable
             }
             await RefreshQuickProfilesAsync();
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         {
             dialogs.ShowError("Не удалось сохранить список серверов.");
         }

@@ -47,6 +47,7 @@
   </ItemGroup>
   
   <ItemGroup>
+    <ProjectReference Include="..\tools\update-manifest\src\Miga.UpdateManifest\Miga.UpdateManifest.csproj" />
     <ProjectReference Include="..\miga_diagnostics\miga_diagnostics.csproj" ReferenceOutputAssembly="false" Private="false">
       <GlobalPropertiesToRemove Condition="'$(SelfContained)' == 'false'">PublishSingleFile</GlobalPropertiesToRemove>
     </ProjectReference>

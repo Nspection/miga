@@ -12,6 +12,8 @@
       </TextBlock>
 
     </WrapPanel>
+    <TextBlock x:Name="LegacyGrantNotice" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"
+               Text="Прежние права HTTPS сохранены отдельно. Они не дают доступа по SSH или UDP. Для управления по UDP 2.1 запросите у владельца новое приглашение с нужными правами и выберите «Импорт приглашения»."/>
     <TextBlock x:Name="ProjectLinkFooter" DockPanel.Dock="Bottom" TextAlignment="Right" Margin="0,8,0,0">
       <Hyperlink NavigateUri="https://github.com/exzod-ik/miga" RequestNavigate="ProjectLink_RequestNavigate">GitHub</Hyperlink>
     </TextBlock>
@@ -218,6 +220,9 @@
                         Visibility="{Binding ShowServerLifecycleAction, Converter={StaticResource ShowWhenAuthorized}}" Padding="12,6" Margin="0,0,8,0"/>
                 <Button DataContext="{Binding SshActionServer}" Content="Переустановить службу…" Command="{Binding ReinstallFoundCommand}"
                         Visibility="{Binding CanReinstallFound, Converter={StaticResource ShowWhenAuthorized}}" Padding="12,6" Margin="0,0,8,0"/>
+                <Button DataContext="{Binding SshActionServer}" Content="Сайт загрузок и зеркало…" Command="{Binding OpenDownloadSiteCommand}"
+                        Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}" IsEnabled="{Binding IsNotBusy}"
+                        ToolTip="Управление сайтом владельца по SSH" Padding="12,6" Margin="0,0,8,0"/>
                 <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click"
                         Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"
                         Padding="12,6"/>

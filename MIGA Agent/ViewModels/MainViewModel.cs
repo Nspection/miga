@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
@@ -83,11 +84,14 @@ namespace MIGA_Agent.ViewModels
         private readonly IClientConfigService _configService;
         private readonly IDialogService _dialogService;
 
+        private readonly UpdateOptions? _updateOptions;
+
         public MainViewModel(
             ILocalServiceManager localService,
             IClientConfigService configService,
-            IDialogService dialogService, IClientProfileAccess? profileAccess = null)
+            IDialogService dialogService, IClientProfileAccess? profileAccess = null, UpdateCoordinator? updates = null)
         {
+            _updateOptions = updates?.Options;
             _localService = localService;
             _configService = configService;
             _dialogService = dialogService;
@@ -132,7 +136,7 @@ namespace MIGA_Agent.ViewModels
 
         [RelayCommand(CanExecute = nameof(CanStartLocalService))]
         private async Task StartLocalService() => await StartLocalServiceAsync();
-        private bool CanStartLocalService() => !_serviceTransitionInProgress && ServiceStatus == "Остановлена";
+        private bool CanStartLocalService() => !_serviceTransitionInProgress && ServiceStatus == "Остановлена" && ServiceStartBlockReason == null;
 
         [RelayCommand(CanExecute = nameof(CanStopLocalService))]
         private async Task StopLocalService() => await StopLocalServiceAsync();
@@ -196,6 +200,7 @@ namespace MIGA_Agent.ViewModels
             _effectiveConfig = null;
             foreach (var tab in Servers) UnhookTabHandlers(tab);
             Servers.Clear();
+            RestoreRoutingLibrary(config);
             _pendingPackageRouting = config.PendingPackageRouting;
             LogLevel = config.LogLevel;
             TunnelMaxMss = config.TunnelMaxMss.ToString();
@@ -377,6 +382,7 @@ namespace MIGA_Agent.ViewModels
             };
             if (_pendingPackageRouting is { } pending && config.Servers.Any(tab => tab.SharedId == pending.Primary))
                 config.PendingPackageRouting = pending;
+            CaptureRoutingLibrary(config, includeRules);
             return config;
         }
 
@@ -619,9 +625,22 @@ namespace MIGA_Agent.ViewModels
             (StopLocalServiceCommand as IAsyncRelayCommand)?.NotifyCanExecuteChanged();
         }
 
-        private Task<bool> StartLocalServiceAsync(string? revision = null) => ChangeServiceStateAsync(
-            _localService.Start, System.ServiceProcess.ServiceControllerStatus.Running,
-            "Запускается…", "Локальная служба запущена", "Ошибка запуска локальной службы", revision);
+        internal bool IsBusyForUpdate => !Initialization.IsCompletedSuccessfully || !CanInteractWithConfiguration ||
+            _serviceTransitionInProgress || ApplyConfigurationCommand.IsRunning || Servers.Any(server => server.IsBusy);
+
+        private string? ServiceStartBlockReason =>
+            _updateOptions == null ? null : UpdateRecovery.ServiceStartBlockReason(_updateOptions);
+
+        private Task<bool> StartLocalServiceAsync(string? revision = null)
+        {
+            if (ServiceStartBlockReason is { } reason)
+            {
+                _dialogService.ShowError(reason, "Подключение");
+                return Task.FromResult(false);
+            }
+            return ChangeServiceStateAsync(_localService.Start, ServiceControllerStatus.Running,
+                "Запускается…", "Локальная служба запущена", "Ошибка запуска локальной службы", revision);
+        }
 
         private Task<bool> StopLocalServiceAsync() => ChangeServiceStateAsync(
             _localService.Stop, System.ServiceProcess.ServiceControllerStatus.Stopped,

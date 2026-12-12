@@ -5,6 +5,7 @@ using System.IO;
 using System.Security.Principal;
 using System.Windows;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Views;
 using MIGA_Agent.Views.Dialogs;
@@ -52,6 +53,7 @@ namespace MIGA_Agent
             var window = Services.GetRequiredService<MainWindow>();
             MainWindow = window;
             window.Show();
+            _ = ReportUpdateRecoveryAsync();
             var model = Services.GetRequiredService<MainViewModel>();
             await model.Initialization;
             if (activationStopping.IsCancellationRequested) return;
@@ -85,6 +87,40 @@ namespace MIGA_Agent
                 _ = ClientFileActivation.ListenAsync(OpenInvitationAsync, activationStopping.Token);
         }
 
+        private async Task ReportUpdateRecoveryAsync()
+        {
+            try
+            {
+                var options = Services.GetRequiredService<UpdateCoordinator>().Options;
+                PostLaunchReport? report = null;
+                var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+                while (!activationStopping.IsCancellationRequested)
+                {
+                    report = UpdateRecovery.EvaluateAndApply(options);
+                    if (report != null) break;
+                    if (!UpdateRecovery.IsRecoveryPending(options) || DateTimeOffset.UtcNow >= deadline) break;
+                    await Task.Delay(2000).ConfigureAwait(false);
+                }
+                if (report == null && UpdateRecovery.IsRecoveryPending(options))
+                    report = UpdateRecovery.EvaluateAndApply(options);
+                if (report == null) return;
+                var kind = report.Outcome switch
+                {
+                    PostLaunchOutcome.Failed => NotificationKind.Error,
+                    PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
+                    PostLaunchOutcome.Cancelled => NotificationKind.Warning,
+                    PostLaunchOutcome.Busy => NotificationKind.Warning,
+                    _ => NotificationKind.Success
+                };
+                await Dispatcher.InvokeAsync(() =>
+                    Services.GetRequiredService<NotificationCenter>().Show(report.Title, report.Message, kind));
+            }
+            catch (Exception error)
+            {
+                UpdateLog.Error("post-launch update check failed", error);
+            }
+        }
+
         private static async Task<string?> ReadActivationAsync(string[] args) => args switch
         {
             [var path] => await ClientFileActivation.ReadFileAsync(path),
@@ -106,6 +142,7 @@ namespace MIGA_Agent
 
                     // Регистрация ViewModel и окон
                     services.AddSingleton<MainViewModel>();
+                    services.AddSingleton(_ => new UpdateCoordinator(UpdateOptions.CreateDefault()));
                     services.AddSingleton<MainWindow>();
                 });
         }

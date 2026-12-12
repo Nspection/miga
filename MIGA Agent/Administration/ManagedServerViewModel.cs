@@ -49,6 +49,18 @@ namespace MIGA_Agent.ViewModels
         }
 
         [RelayCommand]
+        private Task OpenDownloadSite() => RunCardActionAsync("download-site", () =>
+        {
+            new DownloadSiteWindow(_sshManager, DisplayName, ConnectedHost(), null)
+                { Owner = Application.Current.MainWindow }.ShowDialog();
+            return Task.CompletedTask;
+        });
+
+        internal bool BlocksUpdate => IsDirty || PendingSshPassword != null || IsEditingSshPassword ||
+            pendingServerSettings != null || (editingDnsBaseline != null && DnsServer != editingDnsBaseline) ||
+            (editingLogBaseline != null && ServerLogLevel != editingLogBaseline);
+
+        [RelayCommand]
         private Task ManageClients() => RunCardActionAsync("clients", async () =>
         {
             new ServerClientsWindow(_sshManager, ImportClientInvitationAsync, server: DisplayName,
@@ -618,22 +630,34 @@ namespace MIGA_Agent.ViewModels
             {
                 string host = ConnectedHost();
                 string appDirectory = AppContext.BaseDirectory;
-                string staging = "/usr/local/.miga-update-" + Guid.NewGuid().ToString("N");
+                bool fullPackage = ServerBundle.HasArchive;
+                string staging = ServerBundle.NewStaging();
                 var updateFiles = ServerBundle.UpdateFiles;
                 foreach (string script in updateFiles)
-                    if (!File.Exists(Path.Combine(appDirectory, script)))
+                    if (!fullPackage && !File.Exists(Path.Combine(appDirectory, script)))
                         throw new FileNotFoundException(script + " отсутствует в установке Agent.");
                 _dialogService.UpdatePersistent(notification, title, "Подготовка временной папки на VPS…");
                 await _sshManager.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
                 string result;
                 try
                 {
-                    await UploadServerBinaryAsync(BundledServerBinary, staging + "/miga_server", notification, title);
-                    foreach (string script in updateFiles)
+                    if (fullPackage)
                     {
-                        _dialogService.UpdatePersistent(notification, title, $"Передача {script} по SFTP…");
-                        using var stream = new MemoryStream(Encoding.UTF8.GetBytes((await File.ReadAllTextAsync(Path.Combine(appDirectory, script))).Replace("\r\n", "\n")));
-                        await _sshManager.UploadFileAsync(stream, staging + "/" + script);
+                        _dialogService.UpdatePersistent(notification, title, "Передача и проверка комплекта Linux…");
+                        await ServerBundle.UploadPackageAsync(_sshManager, staging);
+                    }
+                    else
+                    {
+                        // Older Agent layouts contain the standalone VPN files only.
+                        if ((await _sshManager.ExecuteCheckedAsync("if [ -e /var/lib/miga-admin ] || [ -e /etc/systemd/system/miga-admin.service ]; then echo installed; else echo absent; fi")).Trim() != "absent")
+                            throw new InvalidOperationException("Для обновления административной службы требуется полный MSI с комплектом Linux.");
+                        await UploadServerBinaryAsync(BundledServerBinary, staging + "/miga_server", notification, title);
+                        foreach (string script in updateFiles)
+                        {
+                            _dialogService.UpdatePersistent(notification, title, $"Передача {script} по SFTP…");
+                            using var stream = new MemoryStream(Encoding.UTF8.GetBytes((await File.ReadAllTextAsync(Path.Combine(appDirectory, script))).Replace("\r\n", "\n")));
+                            await _sshManager.UploadFileAsync(stream, staging + "/" + script);
+                        }
                     }
                     _dialogService.UpdatePersistent(notification, title, "Резервное копирование и обновление службы на VPS…");
                     result = await _sshManager.ExecuteCheckedAsync($"cd {staging} && bash prepare-dependencies.sh && bash install.sh --update {QuoteShell(host)}", TimeSpan.FromMinutes(15));
@@ -642,7 +666,7 @@ namespace MIGA_Agent.ViewModels
                 {
                     try
                     {
-                        await _sshManager.ExecuteCheckedAsync(ServerBundle.Cleanup(staging, updateFiles));
+                        await _sshManager.ExecuteCheckedAsync(fullPackage ? ServerBundle.CleanupPackage(staging) : ServerBundle.Cleanup(staging, updateFiles));
                     }
                     catch (Exception cleanupError)
                     {
@@ -721,29 +745,38 @@ namespace MIGA_Agent.ViewModels
             try
             {
                 string appDirectory = AppContext.BaseDirectory;
+                bool fullPackage = ServerBundle.HasArchive;
                 var scripts = ServerBundle.InstallFiles;
                 foreach (var name in scripts)
-                    if (!File.Exists(Path.Combine(appDirectory, name)))
+                    if (!fullPackage && !File.Exists(Path.Combine(appDirectory, name)))
                         throw new FileNotFoundException(name + " отсутствует в установке Agent.");
                 if (!File.Exists(BundledServerBinary))
                     throw new FileNotFoundException($"miga_server не найден в {appDirectory}");
 
                 _dialogService.UpdatePersistent(notification, title, "Подготовка временной папки на VPS…");
                 string host = ConnectedHost();
-                string staging = "/usr/local/.miga-install-" + Guid.NewGuid().ToString("N");
+                string staging = fullPackage ? ServerBundle.NewStaging() : "/usr/local/.miga-install-" + Guid.NewGuid().ToString("N");
                 await _sshManager.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
-                string cleanup = ServerBundle.Cleanup(staging, scripts);
+                string cleanup = fullPackage ? ServerBundle.CleanupPackage(staging) : ServerBundle.Cleanup(staging, scripts);
                 bool trackedInstall = false;
                 ServerLifecycle.InstallResult? result = null;
                 try
                 {
-                    await UploadServerBinaryAsync(BundledServerBinary, staging + "/miga_server", notification, title);
-                    foreach (var script in scripts)
+                    if (fullPackage)
                     {
-                        var path = Path.Combine(appDirectory, script);
-                        _dialogService.UpdatePersistent(notification, title, $"Передача {script} по SFTP…");
-                        using var stream = new MemoryStream(Encoding.UTF8.GetBytes((await File.ReadAllTextAsync(path)).Replace("\r\n", "\n")));
-                        await _sshManager.UploadFileAsync(stream, staging + "/" + script);
+                        _dialogService.UpdatePersistent(notification, title, "Передача и проверка комплекта Linux…");
+                        await ServerBundle.UploadPackageAsync(_sshManager, staging);
+                    }
+                    else
+                    {
+                        await UploadServerBinaryAsync(BundledServerBinary, staging + "/miga_server", notification, title);
+                        foreach (var script in scripts)
+                        {
+                            var path = Path.Combine(appDirectory, script);
+                            _dialogService.UpdatePersistent(notification, title, $"Передача {script} по SFTP…");
+                            using var stream = new MemoryStream(Encoding.UTF8.GetBytes((await File.ReadAllTextAsync(path)).Replace("\r\n", "\n")));
+                            await _sshManager.UploadFileAsync(stream, staging + "/" + script);
+                        }
                     }
                     _dialogService.UpdatePersistent(notification, title, "Установка и запуск службы на VPS…");
                     string install = $"cd {staging} && bash install.sh --install {QuoteShell(host)} {QuoteShell(outgoingInterface)}";

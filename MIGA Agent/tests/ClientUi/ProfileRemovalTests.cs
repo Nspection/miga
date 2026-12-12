@@ -226,7 +226,16 @@ internal static class ProfileRemovalTests
             await CheckBlockedRemovalAsync("[null]");
             await CheckBlockedRemovalAsync("[");
 
-            await admin.SaveAsync([new("Managed", "other.example", "root")]);
+            // A damaged directory cannot be replaced by an ordinary save. Verify refusal
+            // before preparing the separate, valid editor fixture.
+            try
+            {
+                await admin.SaveAsync([new("Managed", "other.example", "root")]);
+                throw new Exception("saving overwrote damaged administrator data");
+            }
+            catch (System.Text.Json.JsonException) { }
+            Check(await File.ReadAllTextAsync(admin.FilePath) == "[", "failed save changed the corrupt directory");
+            await File.WriteAllTextAsync(admin.FilePath, """[{"Name":"Managed","Host":"other.example","User":"root"}]""");
             ((RadioButton)window.FindName("ManagedServersTab")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var panel = (AdminPanel)((ContentControl)window.FindName("ManagedServersPane")).Content;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));

@@ -13,8 +13,12 @@ public sealed record ManagedServerEntry(string Name, string Host, string User,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] VerifiedVpsManagement? AcceptedManagement = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ManagementInspectionOnly = false)
 {
+    // HTTPS grants from the separate administrator remain opaque. They never authorize SSH or UDP.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? AdminGrant { get; init; }
+
     internal bool HasManagementContext(string endpoint, Func<string, int, string, bool> verifyPin) =>
-        VerifiedManagement is { } proof && proof.SshHost == Host && proof.SshUser == User &&
+        !string.IsNullOrWhiteSpace(User) && VerifiedManagement is { } proof && proof.SshHost == Host && proof.SshUser == User &&
         proof.SshPort == 22 && proof.VpnFingerprint is { Length: 64 } && proof.VpnFingerprint.All(char.IsAsciiHexDigit) &&
         proof.SshFingerprint is { Length: 64 } && proof.SshFingerprint.All(char.IsAsciiHexDigit) &&
         (SameHost(proof.VpnHost, endpoint) || SameHost(Host, endpoint)) && verifyPin(Host, proof.SshPort, proof.SshFingerprint);
@@ -83,6 +87,8 @@ public sealed class AdminConfigService
             entries.Any(entry => entry == null || entry.Name == null || entry.Host == null || entry.User == null ||
             entry.Host.Contains('\0') || entry.User.Contains('\0')))
             throw new InvalidDataException("Повреждён список серверов.");
+        if (entries.Any(entry => entry.AdminGrant is { ValueKind: not JsonValueKind.Object }))
+            throw new InvalidDataException("Повреждён сохранённый HTTPS-доступ.");
         var credentialIds = new HashSet<Guid>();
         if (entries.Any(entry => entry.SshCredentialId is { } id && (id == Guid.Empty || !credentialIds.Add(id))))
             throw new InvalidDataException("Повреждены ссылки на сохранённые пароли SSH.");
@@ -125,10 +131,27 @@ public sealed class AdminConfigService
         string temporary = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            object directory = removedProfileIds.Count == 0 ? servers :
-                new AdminDirectory(servers.ToList(), removedProfileIds.Order(StringComparer.OrdinalIgnoreCase).ToArray());
+            var next = servers.ToList();
+            var current = await ReadDirectoryAsync();
+            foreach (var old in current?.Servers ?? [])
+            {
+                if (old.AdminGrant is not { } grant) continue;
+                int index = next.FindIndex(row => row.Host == old.Host && row.User == old.User &&
+                    (row.AdminGrant == null || JsonElement.DeepEquals(row.AdminGrant.Value, grant)));
+                if (index >= 0) next[index] = next[index] with { AdminGrant = grant };
+                else
+                {
+                    // Editing or removing SSH must neither move nor revoke an existing HTTPS identity.
+                    next.Add(new ManagedServerEntry(old.Name, old.Host, "") { AdminGrant = grant });
+                }
+            }
+            object directory = removedProfileIds.Count == 0 ? next :
+                new AdminDirectory(next, removedProfileIds.Order(StringComparer.OrdinalIgnoreCase).ToArray());
             await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(directory, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temporary, FilePath, true);
+            var backup = FilePath + ".pre-1.4.bak";
+            if (current != null && !File.Exists(backup))
+                File.Replace(temporary, FilePath, backup);
+            else File.Move(temporary, FilePath, true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

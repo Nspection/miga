@@ -42,6 +42,24 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--profile-removal"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-profile-removal-");
+                    await ProfileRemovalTests.RunAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
+                if (args is ["--updater-ui"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-updater-ui-");
+                    await CheckClientAsync(directory.FullName);
+                    var config = new ClientConfigService(Path.Combine(directory.FullName, "update-config.json"));
+                    var model = new MainViewModel(new DelayedService(), config, DispatchProxy.Create<IDialogService, TestDialogs>());
+                    await model.Initialization;
+                    await UpdateIntegrationTests.RunAsync(directory.FullName, model);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--invitation-protocol"])
                 {
                     await QuickVpsTests.CheckInvitationProtocolAsync();
@@ -227,6 +245,8 @@ internal static class Program
         model.AddServerCommand.Execute(null);
         var draft = model.SelectedServer!;
         draft.ConnectionName = "Draft";
+        if (UpdateWindow.CloseBlockReason(model, adminBlocked: false) == null)
+            throw new Exception("updater bypassed an unsaved draft");
         draft.RedirectProcesses.Add(new("demo.exe"));
         if (await model.ConfirmClosingAsync() || !model.HasUnsavedChanges || model.SelectedServer != draft ||
             !messages.Errors.Any(error => error.Contains("Draft")) || (await config.LoadAsync()).Servers.Count != 0)
@@ -241,6 +261,9 @@ internal static class Program
         if (reopened.Servers.Single().RedirectProcesses.Single().Value != "demo.exe")
             throw new Exception("rule was not recovered after reopening");
 
+        if (UpdateWindow.CloseBlockReason(reopened, adminBlocked: true) == null ||
+            UpdateWindow.CloseBlockReason(reopened, adminBlocked: false) != null)
+            throw new Exception("updater failed the VPS or clean model guard");
         var first = reopened.Servers.Single();
         reopened.AddServerCommand.Execute(null);
         var second = reopened.SelectedServer!;

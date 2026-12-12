@@ -10,6 +10,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 using MIGA_Agent.Views.Dialogs;
 
 namespace MIGA_Agent.Views
@@ -29,7 +30,7 @@ namespace MIGA_Agent.Views
         private readonly AdminConfigService? _adminConfig;
 
         public MainWindow(MainViewModel viewModel, NotificationCenter notificationCenter, IDialogService dialogService,
-            AdminConfigService? adminConfig = null)
+            AdminConfigService? adminConfig = null, UpdateCoordinator? updateCoordinator = null)
         {
             InitializeComponent();
             var assembly = typeof(MainWindow).Assembly;
@@ -41,6 +42,10 @@ namespace MIGA_Agent.Views
             ThemeSelection.SelectedValue = ThemePreference.Selected;
             ThemeSelection.SelectionChanged += ThemeSelection_Changed;
             _adminConfig = adminConfig;
+            _updateCoordinator = updateCoordinator;
+            UpdatesEntryButton.IsEnabled = updateCoordinator != null;
+            RefreshUpdateEntry();
+            StartUpdateScheduler();
             Notifications.UseCenter(notificationCenter);
             SharePanel.Notifications = notificationCenter;
             RoutesPanel.Notifications = notificationCenter;
@@ -67,6 +72,7 @@ namespace MIGA_Agent.Views
             Loaded += (_, _) => _homeRefreshTimer.Start();
             Closed += (_, _) =>
             {
+                StopUpdateScheduler();
                 _homeRefreshTimer.Stop();
                 _adminPanel?.Dispose();
             };
@@ -400,6 +406,12 @@ namespace MIGA_Agent.Views
                 return;
             }
 
+            if (OwnedWindows.OfType<UpdateWindow>().Any(window => window.IsInstalling))
+            {
+                e.Cancel = true;
+                _dialogService.ShowWarning("Дождитесь завершения установки обновления.");
+                return;
+            }
             if (_adminPanel?.IsBusy == true)
             {
                 e.Cancel = true;

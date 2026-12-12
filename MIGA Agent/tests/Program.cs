@@ -11,6 +11,16 @@ if (args.Length == 2 && args[0] == "--admin-editor-lock")
     catch (IOException error) when ((error.HResult & 0xffff) == 32) { Environment.ExitCode = 32; }
     return;
 }
+if (args is ["--admin-directory"])
+{
+    await AdminConfigTests.RunAsync();
+    return;
+}
+if (args is [] or ["--updater-only"])
+{
+    await MIGA_Agent.Tests.UpdaterTests.RunAsync();
+    if (args.Length != 0) return;
+}
 var testVersion = new ServerProtocol("test");
 var alternate = new ProtocolCatalog(new ProtocolDescriptor("test:", [testVersion],
     value => new(value[5..], 1234, 1234) { Protocol = testVersion }, _ => true, _ => false));

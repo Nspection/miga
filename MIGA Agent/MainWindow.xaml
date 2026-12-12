@@ -464,6 +464,21 @@
                         <StackPanel Margin="24">
                             <TextBlock Text="Настройки" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
                             <Border Style="{StaticResource ShellCardStyle}" HorizontalAlignment="Left" MinWidth="440" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <Button x:Name="UpdatesEntryButton" Click="OpenUpdates_Click" HorizontalContentAlignment="Left" Padding="12,8">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Версия и обновления" FontWeight="SemiBold"/>
+                                                <Ellipse x:Name="UpdatesEntryDot" Width="8" Height="8" Margin="8,0,0,0" Visibility="Collapsed"
+                                                         Fill="{DynamicResource AccentFillColorDefaultBrush}" AutomationProperties.Name="Доступно обновление"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="UpdatesEntryDetail" MaxWidth="410" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock Margin="0,8,0,0" TextWrapping="Wrap">Автор · <Hyperlink NavigateUri="https://github.com/exzod-ik/miga" RequestNavigate="ProjectLink_RequestNavigate">exzod-ik/miga</Hyperlink>   Дополнения · <Hyperlink NavigateUri="https://github.com/Nspection/miga" RequestNavigate="ProjectLink_RequestNavigate">Nspection/miga</Hyperlink>   MIT</TextBlock>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource ShellCardStyle}" HorizontalAlignment="Left" MinWidth="440" Margin="0,0,0,10">
                                 <DockPanel LastChildFill="False">
                                     <Label Content="Тема" Target="{Binding ElementName=ThemeSelection}" VerticalAlignment="Center"/>
                                     <ComboBox x:Name="ThemeSelection" Width="180" Margin="8,0,0,0" HorizontalAlignment="Left"
