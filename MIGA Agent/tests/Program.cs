@@ -20,7 +20,9 @@ if (args.Length == 2 && args[0] == "--invitation-pipe")
 {
     string received = await MIGA_Agent.Services.InvitationHandoff.ReceiveAsync(args[1]);
     if (received != Wrap(json)) throw new Exception("handoff payload changed");
-    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "handoff.ok"), "ok");
+    var handoffMarker = Path.Combine(AppContext.BaseDirectory, "handoff.ok");
+    await File.WriteAllTextAsync(handoffMarker + ".tmp", "ok");
+    File.Move(handoffMarker + ".tmp", handoffMarker);
     return;
 }
 if (args.Length == 1 && args[0] == "--handoff-test-admin")
