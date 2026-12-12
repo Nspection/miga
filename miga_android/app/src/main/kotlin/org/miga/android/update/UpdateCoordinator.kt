@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -179,8 +180,15 @@ internal class UpdateCoordinator(
     suspend fun readStoredState(): StoredUpdateState =
         withContext(Dispatchers.IO) { stateStore.readState(UpdateDefaults.CHANNEL) }
 
-    suspend fun sourceAndLastCheck(): Pair<UpdateSource, UpdateLastCheckRecord?> = checks.serialized {
-        val source = effectiveSource()
+    suspend fun sourceAndLastCheck(): Pair<UpdateSource, UpdateLastCheckRecord?>? = checks.serialized {
+        val source = try {
+            effectiveSource().also { currentSource = it }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "update source could not be read", error)
+            return@serialized null
+        }
         val record = withContext(Dispatchers.IO) {
             try {
                 sourceStore.lastCheck()?.forSource(source.origin, sourceStore.selection())
@@ -194,36 +202,50 @@ internal class UpdateCoordinator(
         source to record
     }
 
-    suspend fun lastCheckRecord(): UpdateLastCheckRecord? = sourceAndLastCheck().second
+    suspend fun lastCheckRecord(): UpdateLastCheckRecord? = sourceAndLastCheck()?.second
 
     /** Explicit user choice; only a fully successful preflight may call this. */
-    suspend fun saveSiteSource(origin: String) = selectSource { sourceStore.saveSite(origin) }
+    suspend fun saveSiteSource(origin: String): SourceSaveResult =
+        selectSource(UpdateSourceKind.SITE, origin) { sourceStore.saveSite(origin) }
 
     /** «Вернуть официальный» writes an explicit official choice: the installer seed stops applying. */
-    suspend fun saveOfficialSource() = selectSource { sourceStore.saveOfficial() }
+    suspend fun saveOfficialSource(): SourceSaveResult =
+        selectSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN) { sourceStore.saveOfficial() }
 
-    private suspend fun selectSource(save: suspend () -> Unit) {
+    private suspend fun selectSource(
+        kind: UpdateSourceKind, origin: String, save: suspend () -> Unit,
+    ): SourceSaveResult {
         initialization.join()
-        checks.serialized {
-            val source = withContext(Dispatchers.IO) {
-                save()
-                sourceStore.resolve()
-            }
-            queuedSourceCheck?.cancel()
-            currentSource = source
-            // The saved choice is used by the next manual check if PackageInstaller owns the update.
-            if (!canStartCheck(preserveInstallResult = true)) return@serialized
-            val active = job
-            if (active?.isActive == true && !checks.owns(active)) {
-                // Let the download or pre-commit validation finish. Recheck ownership after join.
-                publish { it.copy(sourceBusy = false, checkOrigin = null) }
-                queuedSourceCheck = scope.launch {
-                    active.join()
-                    checks.serialized { startCheck(source) }
+        return checks.serialized {
+            // Once started, finish reconciling the write even if rotation disposes the screen.
+            withContext(NonCancellable) {
+                val result = withContext(Dispatchers.IO) {
+                    persistSource(kind, origin, sourceStore::resolve, save)
                 }
-            } else {
-                startCheck(source)
+                result.actual?.let { source ->
+                    val changed = currentSource != source
+                    currentSource = source
+                    if (result.saved && (changed || result.attempted)) checkSelectedSource(source)
+                }
+                result
             }
+        }
+    }
+
+    private fun checkSelectedSource(source: UpdateSource) {
+        queuedSourceCheck?.cancel()
+        // The saved choice is used by the next manual check if PackageInstaller owns the update.
+        if (!canStartCheck(preserveInstallResult = true)) return
+        val active = job
+        if (active?.isActive == true && !checks.owns(active)) {
+            // Let the download or pre-commit validation finish. Recheck ownership after join.
+            publish { it.copy(sourceBusy = false, checkOrigin = null) }
+            queuedSourceCheck = scope.launch {
+                active.join()
+                checks.serialized { startCheck(source) }
+            }
+        } else {
+            startCheck(source)
         }
     }
 
@@ -242,7 +264,7 @@ internal class UpdateCoordinator(
     }
 
     suspend fun lastCheckWasBusy(): Boolean {
-        val (source, record) = sourceAndLastCheck()
+        val (source, record) = sourceAndLastCheck() ?: return false
         return record?.isSourceBusy(source.origin) == true
     }
 
@@ -1020,6 +1042,37 @@ internal class UpdateCoordinator(
 /** Build-time switch for the local-file stand flow, kept in one place. */
 internal object BuildConfigBinding {
     fun localSourceEnabled(): Boolean = BuildConfig.DEBUG || BuildConfig.UPDATE_LOCAL_SOURCE
+}
+
+internal data class SourceSaveResult(val actual: UpdateSource?, val saved: Boolean, val attempted: Boolean)
+
+/** Called under the check lock. An error may occur after commit, so verify before retrying. */
+internal suspend fun persistSource(
+    kind: UpdateSourceKind, origin: String, resolve: suspend () -> UpdateSource, save: suspend () -> Unit,
+): SourceSaveResult {
+    val target = UpdateOrigin.normalizeOrNull(origin) ?: return SourceSaveResult(null, saved = false, attempted = false)
+    fun matches(source: UpdateSource?) = source != null && source.priority == UpdateSourcePriority.SELECTED &&
+        source.kind == kind && UpdateOrigin.sameOrigin(source.origin, target)
+
+    suspend fun read(): UpdateSource? = try {
+        resolve()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+
+    val before = read() ?: return SourceSaveResult(null, saved = false, attempted = false)
+    if (matches(before)) return SourceSaveResult(before, saved = true, attempted = false)
+    try {
+        save()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        // The read below distinguishes a failed write from a lost acknowledgement.
+    }
+    val actual = read()
+    return SourceSaveResult(actual, saved = matches(actual), attempted = true)
 }
 
 /** Serializes source selection with check results while allowing a superseded fetch to drain. */

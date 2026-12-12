@@ -19,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +39,8 @@ import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -58,12 +62,15 @@ internal fun UpdateSourcePanel(
     var source by remember { mutableStateOf<UpdateSource?>(null) }
     var lastCheck by remember { mutableStateOf<UpdateLastCheckRecord?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
+    var resetting by remember { mutableStateOf(false) }
+    var readFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun reload() {
         val snapshot = coordinator.sourceAndLastCheck()
-        source = snapshot.first
-        lastCheck = snapshot.second
+        source = snapshot?.first
+        lastCheck = snapshot?.second
+        readFailed = snapshot == null
     }
     // Re-read the source and the last result when entering and after each check.
     val state by coordinator.state.collectAsStateWithLifecycle()
@@ -72,6 +79,11 @@ internal fun UpdateSourcePanel(
     val current = source
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Источник обновлений", style = MaterialTheme.typography.titleMedium)
+        if (readFailed) {
+            Text("Не удалось прочитать источник обновлений.", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { scope.launch { reload() } }) { Text("Повторить чтение") }
+            return@Column
+        }
         if (current == null) {
             Text(UpdateSourceTexts.NOT_RUN, style = MaterialTheme.typography.bodySmall)
         } else {
@@ -110,10 +122,10 @@ internal fun UpdateSourcePanel(
         }
         Text(UpdateSourceTexts.DAILY_HINT, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-        VariantRow("Изменить источник…", "Проверить адрес и сохранить", onClick = onOpenChange)
+        VariantRow("Изменить источник…", "Проверить адрес и сохранить", enabled = !resetting, onClick = onOpenChange)
         if (current != null && !current.isOfficial) {
             VariantRow("Вернуть официальный", "Обновления с официального сайта MIGA",
-                onClick = { confirmReset = true })
+                enabled = !resetting, onClick = { confirmReset = true })
         }
     }
 
@@ -124,11 +136,19 @@ internal fun UpdateSourcePanel(
             text = { Text("Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.") },
             confirmButton = {
                 TextButton(onClick = {
+                    if (resetting || !confirmReset) return@TextButton
                     confirmReset = false
+                    resetting = true
                     scope.launch {
-                        coordinator.saveOfficialSource()
-                        onMessage("Официальный источник обновлений восстановлен.")
-                        reload()
+                        try {
+                            val result = coordinator.saveOfficialSource()
+                            currentCoroutineContext().ensureActive()
+                            reload()
+                            onMessage(if (result.saved) "Официальный источник обновлений восстановлен."
+                                else result.failureMessage())
+                        } finally {
+                            resetting = false
+                        }
                     }
                 }) { Text("Вернуть") }
             },
@@ -166,6 +186,28 @@ internal fun lastResultText(record: UpdateLastCheckRecord?): String = when (reco
     else -> ""
 }
 
+private fun SourceSaveResult.failureMessage(): String =
+    if (actual == null) "Не удалось подтвердить сохранение источника. Повторите попытку."
+    else "Не удалось сохранить источник. Текущий адрес: ${actual.origin}. Повторите попытку."
+
+internal enum class DraftPhase { IDLE, CHECKING, CHECKED, SAVING, INTERRUPTED, UNCONFIRMED }
+
+internal data class SourceDraft(val address: String = "", val phase: DraftPhase = DraftPhase.IDLE) {
+    val canSave get() = phase == DraftPhase.CHECKED
+
+    // Never restore a successful preflight or a job that belonged to the previous composition.
+    fun restored() = copy(phase = when (phase) {
+        DraftPhase.CHECKING, DraftPhase.CHECKED -> DraftPhase.INTERRUPTED
+        DraftPhase.SAVING -> DraftPhase.UNCONFIRMED
+        else -> phase
+    })
+}
+
+internal val sourceDraftSaver = listSaver<SourceDraft, String>(
+    save = { listOf(it.address, it.phase.name) },
+    restore = { SourceDraft(it[0], DraftPhase.valueOf(it[1])).restored() },
+)
+
 /**
  * «Изменить источник» screen (DESIGNER §7.3): local validation, five preflight steps and
  * «Сохранить» enabled only after a fully successful check. Nothing is saved on failure or
@@ -177,21 +219,22 @@ internal fun UpdateSourceScreen(
     onBack: () -> Unit,
     onSaved: () -> Unit,
 ) {
-    var address by remember { mutableStateOf("") }
-    var inputError by remember { mutableStateOf<String?>(null) }
+    var draft by rememberSaveable(stateSaver = sourceDraftSaver) { mutableStateOf(SourceDraft()) }
+    val address = draft.address
+    val running = draft.phase == DraftPhase.CHECKING
+    val saving = draft.phase == DraftPhase.SAVING
+    var inputError by remember { mutableStateOf(inlineValidationError(address)) }
     var steps by remember { mutableStateOf(initialSteps()) }
-    var resultText by remember { mutableStateOf(UpdateSourceTexts.NOT_RUN) }
-    var running by remember { mutableStateOf(false) }
-    var canSave by remember { mutableStateOf(false) }
+    var resultText by remember {
+        mutableStateOf(when (draft.phase) {
+            DraftPhase.INTERRUPTED -> "Проверка прервана. Проверьте адрес ещё раз."
+            DraftPhase.UNCONFIRMED -> "Сохранение не подтверждено. Сверьте текущий источник в настройках."
+            else -> UpdateSourceTexts.NOT_RUN
+        })
+    }
     var ipWarning by remember { mutableStateOf(false) }
     var checkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
-
-    val state by coordinator.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.stage) {
-        if (state.stage == UpdateStage.CHECKING) resultText = "Проверяем обновления…"
-        else if (canSave) resultText = UpdateSourceTexts.CHECKED
-    }
 
     fun validate(): String? {
         var error = UpdateOrigin.validationError(address)
@@ -205,7 +248,8 @@ internal fun UpdateSourceScreen(
             }
         }
         inputError = error
-        canSave = false
+        draft = SourceDraft(address)
+        resultText = UpdateSourceTexts.NOT_RUN
         steps = initialSteps()
         val host = normalized?.let { runCatching { java.net.URI(it).host }.getOrNull() }
         ipWarning = host != null && host.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))
@@ -213,20 +257,21 @@ internal fun UpdateSourceScreen(
     }
 
     fun startCheck() {
-        if (running || validate() != null) return
-        running = true
+        if (draft.address != address) return
+        if (draft.phase == DraftPhase.CHECKING || draft.phase == DraftPhase.SAVING || validate() != null) return
+        draft = SourceDraft(address, DraftPhase.CHECKING)
         checkJob = scope.launch {
             try {
                 val outcome = preflight(coordinator, address.trim())
+                currentCoroutineContext().ensureActive()
                 steps = outcome.steps
                 resultText = outcome.error ?: UpdateSourceTexts.CHECKED
-                canSave = outcome.error == null
+                draft = SourceDraft(address, if (outcome.error == null) DraftPhase.CHECKED else DraftPhase.IDLE)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 steps = initialSteps()
-                canSave = false
+                draft = SourceDraft(address)
                 resultText = UpdateSourceTexts.CANCELLED
             } finally {
-                running = false
                 checkJob = null
             }
         }
@@ -237,20 +282,20 @@ internal fun UpdateSourceScreen(
         OutlinedTextField(
             value = address,
             onValueChange = { value ->
-                address = value
+                if (draft.phase == DraftPhase.CHECKING || draft.phase == DraftPhase.SAVING) return@OutlinedTextField
+                draft = SourceDraft(value)
                 // D16: inline validation while typing; an empty field stays without an error
                 // (the Windows client shows «Введите адрес сайта.» immediately — see DECISIONS).
                 inputError = inlineValidationError(value)
                 resultText = UpdateSourceTexts.NOT_RUN
                 ipWarning = false
-                canSave = false
                 steps = initialSteps()
             },
             label = { Text("Адрес сайта") },
             supportingText = { Text(inputError ?: UpdateSourceTexts.HINT) },
             isError = inputError != null,
             singleLine = true,
-            enabled = !running,
+            enabled = !running && !saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { startCheck() }),
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Адрес сайта обновлений" },
@@ -273,7 +318,7 @@ internal fun UpdateSourceScreen(
                 }) { Text("Отменить проверку") }
             }
         } else {
-            Button(onClick = { startCheck() }) { Text("Проверить") }
+            Button(enabled = !saving, onClick = { startCheck() }) { Text("Проверить") }
         }
         Text("Проверка источника", style = MaterialTheme.typography.titleSmall)
         steps.forEach { step ->
@@ -298,25 +343,33 @@ internal fun UpdateSourceScreen(
                     liveRegion = LiveRegionMode.Polite
                 })
         }
-        val resultIsError = !canSave && resultText != UpdateSourceTexts.NOT_RUN &&
+        val resultIsError = resultText != UpdateSourceTexts.NOT_RUN &&
             resultText != UpdateSourceTexts.CHECKED && resultText != UpdateSourceTexts.CANCELLED
         Text(resultText, style = MaterialTheme.typography.bodyMedium,
             color = when {
-                canSave -> MaterialTheme.colorScheme.primary
                 resultIsError -> MaterialTheme.colorScheme.error
+                draft.canSave -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             modifier = Modifier.semantics {
                 liveRegion = if (resultIsError) LiveRegionMode.Assertive else LiveRegionMode.Polite
             })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = canSave, onClick = {
+            Button(enabled = draft.canSave, onClick = {
+                if (!draft.canSave || draft.address != address) return@Button
+                draft = SourceDraft(address, DraftPhase.SAVING)
                 scope.launch {
-                    coordinator.saveSiteSource(address.trim())
-                    onSaved()
+                    val result = coordinator.saveSiteSource(address.trim())
+                    currentCoroutineContext().ensureActive()
+                    if (result.saved) {
+                        onSaved()
+                    } else {
+                        draft = SourceDraft(address, DraftPhase.CHECKED)
+                        resultText = result.failureMessage()
+                    }
                 }
-            }) { Text("Сохранить") }
-            TextButton(onClick = onBack) { Text("Отмена") }
+            }) { Text(if (saving) "Сохранение…" else "Сохранить") }
+            TextButton(enabled = !saving, onClick = onBack) { Text("Отмена") }
         }
     }
 }
