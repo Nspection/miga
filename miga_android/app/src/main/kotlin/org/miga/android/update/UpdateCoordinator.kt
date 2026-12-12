@@ -1,0 +1,1050 @@
+package org.miga.android.update
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.miga.android.BuildConfig
+import java.io.File
+import java.net.HttpURLConnection
+import java.time.Instant
+
+internal enum class UpdateStage {
+    IDLE,
+    CHECKING,
+    AVAILABLE,
+    DOWNLOADING,
+    VERIFYING,
+    NEEDS_PERMISSION,
+    INSTALLING,
+    WAITING_USER,
+    SUCCEEDED,
+    NO_UPDATE,
+    PAUSED,
+    FAILED,
+}
+
+/** R3.1: the four paths that must pass through the same pre-install revalidation. */
+internal enum class RevalidationReason {
+    FRESH_DOWNLOAD,
+    RETRY_CACHED,
+    RETURN_FROM_SETTINGS,
+    BEFORE_COMMIT,
+}
+
+internal enum class UpdateFailurePhase { CHECK, BEFORE_INSTALL, INSTALL }
+
+internal data class UpdateUiState(
+    val stage: UpdateStage = UpdateStage.IDLE,
+    val installedVersionName: String = "",
+    val installedVersionCode: Long = 0,
+    val release: AndroidRelease? = null,
+    val releaseDate: Long = 0,
+    val downloaded: Long = 0,
+    val total: Long = 0,
+    val errorCode: String? = null,
+    val details: String? = null,
+    val failurePhase: UpdateFailurePhase? = null,
+    val sourceBusy: Boolean = false,
+    val checkOrigin: String? = null,
+    val checkedAt: Long = 0,
+    val successVersionName: String? = null,
+    val tunnelWasActive: Boolean = false,
+    val localSource: Boolean = false,
+    val localManifestName: String? = null,
+    val localApkName: String? = null,
+    val artifactReady: Boolean = false,
+    val busy: Boolean = false,
+    /** Persistent warning when the installed version was revoked by a saved manifest. */
+    val revokedWarning: String? = null,
+    /** Persistent warning while a signed `revoked:true` manifest pauses the channel. */
+    val pausedWarning: String? = null,
+)
+
+/** Called by the UI so the coordinator can stop and restore the tunnel around install. */
+internal interface TunnelControl {
+    fun isActive(): Boolean
+    fun stop()
+    fun start()
+}
+
+/**
+ * Update state machine for the About card: check -> (signer/applicability gate) -> download ->
+ * verify -> PackageInstaller. All verification is delegated to [UpdateVerifier] and
+ * [ApkIdentityCheck]; the coordinator only sequences side effects.
+ *
+ * Revocation from every authenticated manifest is persisted before any policy early-return
+ * (ARCH-A-REVOCATION.md R1). The artifact `sequence` is still recorded only after the APK
+ * passed size/hash/identity (F-04/R2.4), so a retry with the same manifest is allowed.
+ */
+internal class UpdateCoordinator(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private var verifier: UpdateVerifier = UpdateVerifier(),
+    private val installer: UpdateInstaller = UpdateInstaller(context),
+    private val inspector: ApkInspector = ApkInspector(context),
+    private val stateStore: UpdateStateStore = UpdateStateStore(context),
+    private val marker: UpdateMarker = UpdateMarker(context),
+    private val sourceStore: UpdateSourceStore = UpdateSourceStore(context),
+    private val hasDraft: () -> Boolean = { false },
+) {
+    private val mutable = MutableStateFlow(UpdateUiState())
+    val state: StateFlow<UpdateUiState> = mutable.asStateFlow()
+
+    var tunnel: TunnelControl? = null
+        set(value) {
+            field = value
+            if (value != null && restorePending) restoreTunnel()
+        }
+    private var restorePending = false
+    private val permissionReturn = PermissionReturn()
+    private var job: Job? = null
+    private val checks = UpdateCheckFlight()
+    private var queuedSourceCheck: Job? = null
+    private var drainingDownload = false
+    private var verified: VerifiedUpdate? = null
+    private var artifact: File? = null
+    private var localManifest: ByteArray? = null
+    /** Authenticated envelope bytes kept for the pre-handoff re-check (R3). */
+    private var manifestBytes: ByteArray? = null
+    /** When the manifest was first accepted; bounds how long a cached verification is valid. */
+    private var acceptedAt: Long = 0
+    private val handoff = UpdateHandoff()
+    private var activeSessionId: Int? = null
+    private val installFlight = SingleFlight()
+    private val pending = UpdatePending(context)
+    private var autoJob: Job? = null
+    @Volatile private var currentSource: UpdateSource =
+        UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN, UpdateSourcePriority.DEFAULT)
+
+    /** D8: due at process start and then every 24 h while the app process is alive. */
+    fun startAutomaticChecks() {
+        if (autoJob?.isActive == true) return
+        autoJob = scope.launch {
+            initialization.join()
+            while (isActive) {
+                val last = lastCheckRecord()
+                if (canStartCheck(preserveInstallResult = true) && UpdateCheckSchedule.isDue(last, Instant.now())) {
+                    check()
+                }
+                delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
+            }
+        }
+    }
+
+    /**
+     * D4/MIGA-2 п.18: the source is resolved before every check and persistence of the
+     * installer seed as a saved choice happens exactly once (see [adoptSeed]).
+     */
+    private suspend fun effectiveSource(): UpdateSource = withContext(Dispatchers.IO) {
+        val resolved = sourceStore.resolve()
+        val origin = UpdateSourceAdoption.adopt(resolved, sourceStore.selection())
+        if (origin == null) return@withContext resolved
+        try {
+            // Mirrors Windows UpdateCoordinator.AdoptSeed: adoption is a durability improvement,
+            // a failed write must not block checks.
+            sourceStore.saveAdoptedSeed(origin)
+            Log.i(TAG, "installer seed adopted as saved update source: $origin")
+            sourceStore.resolve()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "installer seed adoption failed: ${error.message}")
+            resolved
+        }
+    }
+
+    suspend fun resolveSource(): UpdateSource = checks.serialized { effectiveSource() }
+
+    /** Last resolved source, for synchronous UI checks (duplicate address etc.). */
+    val CurrentSourceSnapshot: UpdateSource
+        get() = currentSource
+
+    suspend fun readStoredState(): StoredUpdateState =
+        withContext(Dispatchers.IO) { stateStore.readState(UpdateDefaults.CHANNEL) }
+
+    suspend fun sourceAndLastCheck(): Pair<UpdateSource, UpdateLastCheckRecord?> = checks.serialized {
+        val source = effectiveSource()
+        val record = withContext(Dispatchers.IO) {
+            try {
+                sourceStore.lastCheck()?.forSource(source.origin, sourceStore.selection())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "last update check could not be read", error)
+                null
+            }
+        }
+        source to record
+    }
+
+    suspend fun lastCheckRecord(): UpdateLastCheckRecord? = sourceAndLastCheck().second
+
+    /** Explicit user choice; only a fully successful preflight may call this. */
+    suspend fun saveSiteSource(origin: String) = selectSource { sourceStore.saveSite(origin) }
+
+    /** «Вернуть официальный» writes an explicit official choice: the installer seed stops applying. */
+    suspend fun saveOfficialSource() = selectSource { sourceStore.saveOfficial() }
+
+    private suspend fun selectSource(save: suspend () -> Unit) {
+        initialization.join()
+        checks.serialized {
+            val source = withContext(Dispatchers.IO) {
+                save()
+                sourceStore.resolve()
+            }
+            queuedSourceCheck?.cancel()
+            currentSource = source
+            // The saved choice is used by the next manual check if PackageInstaller owns the update.
+            if (!canStartCheck(preserveInstallResult = true)) return@serialized
+            val active = job
+            if (active?.isActive == true && !checks.owns(active)) {
+                // Let the download or pre-commit validation finish. Recheck ownership after join.
+                publish { it.copy(sourceBusy = false, checkOrigin = null) }
+                queuedSourceCheck = scope.launch {
+                    active.join()
+                    checks.serialized { startCheck(source) }
+                }
+            } else {
+                startCheck(source)
+            }
+        }
+    }
+
+    private suspend fun recordCheck(
+        outcome: String, code: String?, version: String?, origin: String?, sourceBusy: Boolean = false,
+    ) {
+        try {
+            withContext(Dispatchers.IO) {
+                sourceStore.recordLastCheck(Instant.now(), outcome, code, version, origin, sourceBusy)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "last update check could not be saved", error)
+        }
+    }
+
+    suspend fun lastCheckWasBusy(): Boolean {
+        val (source, record) = sourceAndLastCheck()
+        return record?.isSourceBusy(source.origin) == true
+    }
+
+    private val initialization = scope.launch {
+        withContext(Dispatchers.IO) { refreshInstalled() }
+        replayMarker()
+        loadStoredRevocation()
+        loadPendingInstall()
+    }
+
+    init {
+        scope.launch {
+            UpdateInstallEvents.events.collect { event ->
+                // Results are applied only to the session that produced them.
+                if (!SessionRouting.accepts(activeSessionId, event.sessionId)) {
+                    Log.w(TAG, "ignoring install event for stale session ${event.sessionId}")
+                    return@collect
+                }
+                if (activeSessionId == null) {
+                    // B4.3: after process death accept a callback only when it matches the
+                    // persisted committed marker (and its recorded session, when present).
+                    val persisted = marker.read()
+                    val markerSession = persisted?.sessionId ?: 0
+                    val matches = persisted != null &&
+                        (markerSession == 0 || event.sessionId == null || event.sessionId == markerSession)
+                    if (!matches) {
+                        Log.w(TAG, "ignoring install event without a matching committed marker")
+                        return@collect
+                    }
+                }
+                when (event) {
+                    is InstallEvent.UserActionRequired -> publish {
+                        it.copy(stage = UpdateStage.WAITING_USER, busy = true, details = null)
+                    }
+                    is InstallEvent.Succeeded -> {
+                        activeSessionId = null
+                        pending.clear()
+                        val installed = currentInstalled()
+                        publish {
+                            it.copy(
+                                stage = UpdateStage.SUCCEEDED,
+                                busy = false,
+                                successVersionName = installed?.versionName ?: it.release?.versionName,
+                                tunnelWasActive = it.tunnelWasActive,
+                            )
+                        }
+                        marker.clear()
+                    }
+                    is InstallEvent.Failed -> {
+                        val vpnWasActive = marker.read()?.vpnWasActive ?: mutable.value.tunnelWasActive
+                        reportInstallFailure(event.code, event.message, vpnWasActive)
+                    }
+                }
+            }
+        }
+    }
+
+    fun refresh() {
+        scope.launch(Dispatchers.IO) { refreshInstalled() }
+    }
+
+    /** Checks the channel manifest of the effective source. A local stand manifest wins. */
+    fun check() {
+        if (job?.isActive == true || queuedSourceCheck?.isActive == true || mutable.value.busy) return
+        startCheck()
+    }
+
+    private fun canStartCheck(preserveInstallResult: Boolean): Boolean =
+        UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
+
+    private fun startCheck(selected: UpdateSource? = null) {
+        if (!canStartCheck(preserveInstallResult = selected != null)) return
+        clearFailedMarker()
+        publish {
+            it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
+                sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null)
+        }
+        job = checks.create(scope) {
+            var origin = selected?.origin
+            try {
+                val source = checks.serialized {
+                    (selected ?: effectiveSource()).also {
+                        currentSource = it
+                        publish { state -> state.copy(checkOrigin = it.origin) }
+                    }
+                }
+                origin = source.origin
+                val installed = installedApp()
+                val now = System.currentTimeMillis() / 1000
+                val checkVerifier = UpdateVerifier(origin = source.origin)
+                val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
+                checks.serialized {
+                    completeCheck(source, checkVerifier, bytes, installed, now)
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: UpdateException) {
+                checks.serialized { handleCheckFailure(exception, origin) }
+            } catch (exception: Exception) {
+                Log.w(TAG, "update check failed", exception)
+                checks.serialized { fail(UpdateCodes.FETCH, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin) }
+            }
+        }
+        job?.start()
+    }
+
+    private suspend fun completeCheck(
+        source: UpdateSource, checkVerifier: UpdateVerifier, bytes: ByteArray, installed: InstalledApp, now: Long,
+    ) {
+        val authentic = checkVerifier.verifyAuthentic(bytes, now)
+        // B1.2: a check is never blocked by a pending permission continuation. A
+        // different manifest annuls the cached install; only the same manifest may
+        // keep it (and is revalidated again before hand-off).
+        if (verified?.manifestSha256 != authentic.manifestSha256) invalidateInstall()
+        // A: authority is checked against saved state before any revocation is written.
+        val storedBefore = stateStore.readState(UpdateDefaults.CHANNEL)
+        checkVerifier.verifySignerAuthority(authentic, storedBefore)
+        recordRevocation(authentic)
+        recordPauseIfSigned(authentic)
+        val stored = stateStore.readState(UpdateDefaults.CHANNEL)
+        val result = checkVerifier.verifyPolicy(authentic, installed, stored)
+        if (result.retry) {
+            Log.i(TAG, "retry allowed seq=${result.payload.sequence} sha=${result.manifestSha256}")
+        }
+        // R4: a newer trusted manifest without revoked:true lifts the persisted pause.
+        if (PauseRules.isPaused(stored) && result.payload.sequence > stored.pauseSequence) {
+            stateStore.clearPause(UpdateDefaults.CHANNEL)
+        }
+        verifier = checkVerifier
+        manifestBytes = bytes
+        acceptedAt = result.verifiedAt
+        val sameManifest = verified?.manifestSha256 == result.manifestSha256
+        verified = result
+        if (!sameManifest) artifact = null
+        recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName, source.origin)
+        publish {
+            it.copy(
+                stage = UpdateStage.AVAILABLE,
+                busy = false,
+                installedVersionName = installed.versionName,
+                installedVersionCode = installed.versionCode,
+                release = result.release,
+                releaseDate = result.payload.generatedAt,
+                checkedAt = now,
+                downloaded = 0,
+                total = result.release.size,
+                errorCode = null,
+                details = null,
+                artifactReady = false,
+                pausedWarning = null,
+                revokedWarning = if (result.installedRevoked) {
+                    UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
+                } else it.revokedWarning,
+            )
+        }
+    }
+
+    /** Resolves the artifact if needed, then hands it to PackageInstaller. */
+    fun confirmDownload() {
+        val release = verified?.release ?: return
+        if (job?.isActive == true) return
+        val existing = artifact
+        job = scope.launch {
+            try {
+                var file = existing
+                if (file == null || !file.isFile) {
+                    if (localManifest != null) {
+                        fail(UpdateCodes.LOCAL_SOURCE, "сначала выберите APK из файла")
+                        return@launch
+                    }
+                    val space = withContext(Dispatchers.IO) { UpdateNetwork.availableBytes(context.cacheDir) }
+                    if (space < release.size * 2.2) {
+                        fail(UpdateCodes.STORAGE, "needs ${release.size} bytes, available $space")
+                        return@launch
+                    }
+                    publish { it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size, errorCode = null) }
+                    file = withContext(Dispatchers.IO) {
+                        UpdateNetwork.download(release, cacheFile(release)) { downloaded, total ->
+                            publish { it.copy(downloaded = downloaded, total = total) }
+                        }
+                    }
+                    publish { it.copy(stage = UpdateStage.VERIFYING, downloaded = release.size) }
+                }
+                val reason = if (existing == null || !existing.isFile) {
+                    RevalidationReason.FRESH_DOWNLOAD
+                } else {
+                    RevalidationReason.RETRY_CACHED
+                }
+                val gate = revalidateBeforeInstall(file, reason)
+                // F-04/R2.4: record the sequence only after revalidation and identity passed.
+                // A failed download or hash stays retryable with the same manifest.
+                stateStore.write(
+                    UpdateDefaults.CHANNEL,
+                    gate.payload.sequence,
+                    gate.payload.keyId,
+                    gate.manifestSha256,
+                    gate.payload.revocationSequence,
+                    gate.payload.revokedKeys.toSet(),
+                    gate.payload.revokedReleases.toSet(),
+                )
+                verified = gate
+                artifact = file
+                handoff.arm(gate, gate.release.sha256)
+                publish {
+                    it.copy(
+                        stage = UpdateStage.VERIFYING, busy = true, artifactReady = true, details = null,
+                        revokedWarning = if (gate.installedRevoked) {
+                            UpdateTexts.revokedInstalledFix(
+                                currentInstalled()?.versionName ?: it.installedVersionName,
+                                gate.release.versionName,
+                            )
+                        } else it.revokedWarning,
+                    )
+                }
+                if (!installer.canInstallPackages()) {
+                    savePendingInstall(file)
+                    publish { it.copy(stage = UpdateStage.NEEDS_PERMISSION, busy = false) }
+                    return@launch
+                }
+                beginInstall(file)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: UpdateException) {
+                if (exception.code in TRANSIENT_CODES) fail(exception.code, exception.message)
+                else resetHandoff(exception.code, exception.message)
+            } catch (exception: Exception) {
+                Log.w(TAG, "update download failed", exception)
+                resetHandoff(UpdateCodes.FETCH, exception.message)
+            }
+        }
+    }
+
+    /** Called when the user returns from the "install unknown apps" settings screen. */
+    fun onResumed() {
+        if (!permissionReturn.consume()) return
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
+        if (!installer.canInstallPackages()) return
+        val file = artifact ?: return
+        startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
+    }
+
+    /**
+     * Explicit "continue installation" for the pending-permission state. Works from the saved
+     * APK and manifest without a network check, and still passes the full revalidation.
+     */
+    fun continueInstall() {
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
+        val file = artifact ?: run {
+            resetHandoff(UpdateCodes.STATE, "saved APK is unavailable")
+            return
+        }
+        if (!installer.canInstallPackages()) {
+            openInstallPermissionSettings()
+            return
+        }
+        startInstallFromArtifact(file, RevalidationReason.RETRY_CACHED)
+    }
+
+    /**
+     * R4: the return-from-settings callback and the "continue" button share one guarded path,
+     * so a repeated onResume or a fast double tap cannot create a second PackageInstaller
+     * session. The result is bound to [activeSessionId].
+     */
+    private fun startInstallFromArtifact(file: File, reason: RevalidationReason) {
+        if (job?.isActive == true) {
+            Log.i(TAG, "install hand-off already in flight; ignoring duplicate request")
+            return
+        }
+        job = scope.launch {
+            try {
+                val gate = revalidateBeforeInstall(file, reason)
+                verified = gate
+                beginInstall(file)
+            } catch (exception: UpdateException) {
+                resetHandoff(exception.code, exception.message)
+            } catch (exception: Exception) {
+                resetHandoff(UpdateCodes.INSTALL, exception.message)
+            }
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
+        if (installer.openInstallPermissionSettings()) permissionReturn.arm()
+        else scope.launch { fail(UpdateCodes.NOT_ALLOWED, null) }
+    }
+
+    fun cancelDownload() {
+        val download = job ?: return
+        if (drainingDownload || mutable.value.stage != UpdateStage.DOWNLOADING) return
+        drainingDownload = true
+        job = scope.launch {
+            try {
+                download.cancelAndJoin()
+                artifact?.delete()
+                artifact = null
+                handoff.reset()
+                clearPendingInstall()
+                publish { it.copy(stage = if (verified != null) UpdateStage.AVAILABLE else UpdateStage.IDLE, busy = false, downloaded = 0) }
+            } finally {
+                drainingDownload = false
+            }
+        }
+    }
+
+    fun retry() {
+        if (job?.isActive == true || mutable.value.busy) return
+        if (verified != null && artifact != null) {
+            clearFailedMarker()
+            confirmDownload()
+        } else check()
+    }
+
+    fun dismiss() {
+        clearFailedMarker()
+        clearPendingInstall()
+        if (verified != null) publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, errorCode = null, details = null) }
+        else publish { it.copy(stage = UpdateStage.IDLE, busy = false, errorCode = null, details = null) }
+    }
+
+    fun consumeSuccess() {
+        clearPendingInstall()
+        publish { it.copy(stage = UpdateStage.IDLE, successVersionName = null) }
+    }
+
+    fun allowLocalSource(): Boolean = BuildConfigBinding.localSourceEnabled()
+
+    /** Stand-only path: verify a manifest picked from a local file instead of HTTPS. */
+    fun selectLocalManifest(uri: Uri, displayName: String?) {
+        if (!allowLocalSource()) return
+        scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { readUri(uri, UpdateManifestParser.MAX_ENVELOPE_BYTES) }
+                val installed = installedApp()
+                val now = System.currentTimeMillis() / 1000
+                val authentic = verifier.verifyAuthentic(bytes, now)
+                // A: authority is checked against saved state before any revocation is written.
+                val storedBefore = stateStore.readState(UpdateDefaults.CHANNEL)
+                verifier.verifySignerAuthority(authentic, storedBefore)
+                recordRevocation(authentic)
+                recordPauseIfSigned(authentic)
+                val stored = stateStore.readState(UpdateDefaults.CHANNEL)
+                val result = verifier.verifyPolicy(authentic, installed, stored)
+                if (PauseRules.isPaused(stored) && result.payload.sequence > stored.pauseSequence) {
+                    stateStore.clearPause(UpdateDefaults.CHANNEL)
+                }
+                Log.i(TAG, "local manifest accepted sequence=${result.payload.sequence} version=${result.release.versionName}")
+                manifestBytes = bytes
+                acceptedAt = result.verifiedAt
+                verified = result
+                localManifest = bytes
+                artifact = null
+                publish {
+                    it.copy(
+                        stage = UpdateStage.AVAILABLE, busy = false, localSource = true,
+                        localManifestName = displayName, localApkName = null, artifactReady = false,
+                        installedVersionName = installed.versionName, installedVersionCode = installed.versionCode,
+                        release = result.release, releaseDate = result.payload.generatedAt, total = result.release.size,
+                        downloaded = 0, checkedAt = now, errorCode = null, details = null,
+                        pausedWarning = null,
+                        revokedWarning = if (result.installedRevoked) {
+                            UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
+                        } else it.revokedWarning,
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: UpdateException) {
+                Log.w(TAG, "local manifest rejected code=${exception.code}: ${exception.message}")
+                handleCheckFailure(exception, origin = null)
+            } catch (exception: Exception) {
+                Log.w(TAG, "local manifest failed", exception)
+                fail(UpdateCodes.LOCAL_SOURCE, exception.message)
+            }
+        }
+    }
+
+    /** Stand-only path: verify a working-copy APK picked from storage against the manifest. */
+    fun selectLocalApk(uri: Uri, displayName: String?) {
+        val release = verified?.release ?: return
+        if (!allowLocalSource()) return
+        scope.launch {
+            try {
+                val destination = cacheFile(release)
+                withContext(Dispatchers.IO) {
+                    destination.parentFile?.mkdirs()
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        destination.outputStream().use { output -> input.copyTo(output) }
+                    } ?: updateFailure(UpdateCodes.LOCAL_SOURCE, "file could not be opened")
+                    if (destination.length() != release.size) updateFailure(UpdateCodes.SIZE, "selected file size differs from the manifest")
+                    if (UpdateNetwork.hashFile(destination) != release.sha256) {
+                        destination.delete()
+                        updateFailure(UpdateCodes.HASH, "selected file hash differs from the manifest")
+                    }
+                }
+                val inspected = withContext(Dispatchers.IO) { inspector.inspect(destination) }
+                ApkIdentityCheck.check(inspected, installedApp(), release, UpdateDefaults.PACKAGE_NAME)
+                val accepted = verified ?: return@launch
+                stateStore.write(
+                    UpdateDefaults.CHANNEL,
+                    accepted.payload.sequence,
+                    accepted.payload.keyId,
+                    accepted.manifestSha256,
+                    accepted.payload.revocationSequence,
+                    accepted.payload.revokedKeys.toSet(),
+                    accepted.payload.revokedReleases.toSet(),
+                )
+                artifact = destination
+                publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: UpdateException) {
+                fail(exception.code, exception.message)
+            } catch (exception: Exception) {
+                fail(UpdateCodes.LOCAL_SOURCE, exception.message)
+            }
+        }
+    }
+
+    /**
+     * R1: persist the authenticated revocation data before any policy check. A write failure
+     * is fatal for the check (fail-closed, `UPD_STATE`), but the status stays readable.
+     */
+    private suspend fun recordRevocation(authentic: AuthenticManifest) {
+        stateStore.recordRevocation(
+            UpdateDefaults.CHANNEL,
+            authentic.payload.revocationSequence,
+            authentic.payload.revokedKeys.toSet(),
+            authentic.payload.revokedReleases.toSet(),
+        )
+        // A later applicability failure must not hide the newly persisted warning.
+        revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
+    }
+
+    private suspend fun handleCheckFailure(exception: UpdateException, origin: String?) {
+        // Codex round 4: rejecting a new manifest annuls the previously allowed install, so
+        // retry / return-from-settings / pre-commit cannot keep using the old APK.
+        if (InstallInvalidation.shouldInvalidate(exception.code)) invalidateInstall()
+        when (exception.code) {
+            UpdateCodes.SEQUENCE_CONFLICT -> {
+                // R2.5: log saved/candidate SHA-256 and the sequence for diagnostics.
+                Log.w(TAG, "retry conflict: ${exception.message}")
+                fail(exception.code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
+            }
+            UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
+                recordCheck(UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, null, mutable.value.installedVersionName, origin)
+                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
+            }
+            UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
+                val revoked = revokedWarning()
+                val paused = pausedWarning()
+                if (PauseRules.isPausedState(exception.code, paused)) {
+                    // P0: a signed pause is a channel state, not an error.
+                    publish {
+                        it.copy(
+                            stage = UpdateStage.PAUSED,
+                            busy = false,
+                            errorCode = null,
+                            details = exception.message,
+                            revokedWarning = revoked ?: it.revokedWarning,
+                            pausedWarning = paused,
+                        )
+                    }
+                    return
+                }
+                publish {
+                    it.copy(
+                        stage = UpdateStage.FAILED,
+                        busy = false,
+                        errorCode = exception.code,
+                        details = exception.message,
+                        revokedWarning = revoked ?: it.revokedWarning,
+                        pausedWarning = paused ?: it.pausedWarning,
+                    )
+                }
+            }
+            else -> fail(exception.code, exception.message, UpdateFailurePhase.CHECK,
+                sourceBusy = exception.httpStatus == HttpURLConnection.HTTP_UNAVAILABLE, checkOrigin = origin)
+        }
+    }
+
+    private suspend fun recordPauseIfSigned(authentic: AuthenticManifest) {
+        // B2.5: only a revocation-only `revoked:true` is a signed pause; with a platform
+        // block the manifest is contradictory and must not pause the channel.
+        if (!authentic.payload.revoked || authentic.payload.android != null) return
+        stateStore.recordPause(UpdateDefaults.CHANNEL, authentic.payload.sequence)
+        Log.i(TAG, "signed pause recorded seq=${authentic.payload.sequence}; cached install invalidated")
+    }
+
+    /** Drops the cached artifact, hand-off, session and pending continuation (not revocation). */
+    private fun invalidateInstall() {
+        permissionReturn.consume()
+        activeSessionId?.let { installer.abandon(it) }
+        activeSessionId = null
+        handoff.reset()
+        verified = null
+        artifact?.delete()
+        artifact = null
+        manifestBytes = null
+        acceptedAt = 0
+        pending.clear()
+    }
+
+    private suspend fun pausedWarning(): String? {
+        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull() ?: return null
+        return if (PauseRules.isPaused(stored)) UpdateTexts.paused() else null
+    }
+
+    private suspend fun revokedWarning(): String? {
+        val installed = currentInstalled() ?: return null
+        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull() ?: return null
+        return if (UpdateStateRules.isReleaseRevoked(stored.revokedReleases, installed.versionCode, installed.versionName)) {
+            UpdateTexts.revokedInstalled(installed.versionName)
+        } else null
+    }
+
+    private suspend fun loadStoredRevocation() {
+        revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
+        pausedWarning()?.let { warning -> publish { it.copy(pausedWarning = warning) } }
+    }
+
+    private suspend fun beginInstall(file: File) {
+        if (hasDraft()) {
+            fail(UpdateCodes.CANCELLED, "Примените или отмените изменения перед установкой")
+            return
+        }
+        val release = verified ?: return
+        // B3: one SingleFlight covers every entry into beginInstall (confirm/continue/resume).
+        if (!installFlight.tryEnter()) {
+            Log.i(TAG, "beginInstall ignored: another hand-off is in flight")
+            return
+        }
+        val tunnelWasActive = tunnel?.isActive() == true
+        try {
+            pending.clear()
+            publish {
+                it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive,
+                    failurePhase = null, errorCode = null, details = null)
+            }
+            if (tunnelWasActive) tunnel?.stop()
+            // R3.1 path 4: the same revalidation runs again inside the session, immediately
+            // before PackageInstaller.commit().
+            val sessionId = installer.install(file) { sessionId ->
+                revalidateBeforeInstall(file, RevalidationReason.BEFORE_COMMIT)
+                if (hasDraft()) updateFailure(UpdateCodes.CANCELLED, "Есть неприменённые изменения")
+                marker.writeCommitted(
+                    fromVersionCode = currentInstalled()?.versionCode ?: 0,
+                    toVersionCode = release.release.versionCode,
+                    toVersionName = release.release.versionName,
+                    vpnWasActive = tunnelWasActive,
+                    sessionId = sessionId,
+                )
+            }
+            // A terminal callback can arrive before install() returns to the main thread.
+            if (mutable.value.stage in setOf(UpdateStage.INSTALLING, UpdateStage.WAITING_USER)) {
+                activeSessionId = sessionId
+                publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
+            }
+        } catch (exception: UpdateException) {
+            activeSessionId = null
+            finishFailedInstall()
+            resetHandoff(exception.code, exception.message)
+        } finally {
+            installFlight.exit()
+        }
+    }
+
+    /**
+     * R3: the single revalidation entry used by all four hand-off paths (fresh install, retry
+     * of the cached APK, return from the settings screen, immediately before commit). It
+     * re-reads the current time, the saved revocation state, the installed version and the
+     * APK bytes, re-runs authentication/authority/policy/artifact binding, enforces
+     * [UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS], and repeats the APK identity check.
+     */
+    private suspend fun revalidateBeforeInstall(file: File, reason: RevalidationReason): VerifiedUpdate {
+        val bytes = manifestBytes ?: localManifest
+            ?: updateFailure(UpdateCodes.STATE, "verified manifest is unavailable")
+        val installed = installedApp()
+        val stored = stateStore.readState(UpdateDefaults.CHANNEL)
+        val sha256 = withContext(Dispatchers.IO) { UpdateNetwork.hashFile(file) }
+        val size = file.length()
+        val now = System.currentTimeMillis() / 1000
+        val gate = verifier.verifyInstall(bytes, installed, stored, sha256, size, acceptedAt, now)
+        val inspected = withContext(Dispatchers.IO) { inspector.inspect(file) }
+        ApkIdentityCheck.check(inspected, installed, gate.release, UpdateDefaults.PACKAGE_NAME)
+        Log.i(TAG, "revalidation ok reason=$reason seq=${gate.payload.sequence} sha=$sha256")
+        return gate
+    }
+
+    /**
+     * B/R4: a rejected hand-off or a rejected new manifest drops the cached manifest, the
+     * artifact, the PackageInstaller session and the pending permission continuation so
+     * nothing stale can be reused.
+     */
+    private fun resetHandoff(code: String, details: String?) {
+        invalidateInstall()
+        localManifest = null
+        publish {
+            it.copy(
+                stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+                failurePhase = UpdateFailurePhase.BEFORE_INSTALL,
+                artifactReady = false, downloaded = 0, total = 0, release = null, releaseDate = 0,
+                localManifestName = null, localApkName = null,
+            )
+        }
+    }
+
+    private fun finishFailedInstall() {
+        restorePending = mutable.value.tunnelWasActive
+        if (restorePending) restoreTunnel() else marker.clear()
+    }
+
+    private fun restoreTunnel() {
+        val control = tunnel ?: return
+        restorePending = false
+        marker.clear()
+        publish { it.copy(tunnelWasActive = false) }
+        if (!control.isActive()) control.start()
+    }
+
+    private fun reportInstallFailure(code: String, details: String?, vpnWasActive: Boolean) {
+        activeSessionId = null
+        pending.clear()
+        if (InstallInvalidation.shouldInvalidate(code)) invalidateInstall()
+        publish {
+            it.copy(
+                stage = UpdateStage.FAILED, busy = false, failurePhase = UpdateFailurePhase.INSTALL,
+                errorCode = code, details = details, tunnelWasActive = vpnWasActive,
+                artifactReady = artifact != null, sourceBusy = false,
+            )
+        }
+        finishFailedInstall()
+    }
+
+    private fun clearFailedMarker() {
+        if (marker.read()?.stage == UpdateMarker.STAGE_FAILED) marker.clear()
+    }
+
+    /**
+     * Designer P1: while the user is on the system settings screen the process can be killed.
+     * The verified artifact path and the authenticated manifest are kept so "continue
+     * installation" works after restart without a network check (the revalidation still runs).
+     */
+    private fun savePendingInstall(file: File) {
+        val bytes = manifestBytes ?: localManifest ?: return
+        val release = verified?.release ?: return
+        pending.save(file, bytes, acceptedAt, verified?.payload?.sequence ?: 0, release.versionCode)
+    }
+
+    /**
+     * R4: a pending continuation is not restored when it is stale: the update already
+     * succeeded, or the channel is paused by a signed `revoked:true` manifest.
+     */
+    private suspend fun loadPendingInstall() {
+        val record = pending.load() ?: return
+        val installed = currentInstalled()
+        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull()
+        val paused = stored != null && PauseRules.isPaused(stored)
+        if (!PendingRestoreRules.shouldRestore(record.toVersionCode, installed?.versionCode ?: 0, paused)) {
+            Log.i(TAG, "stale pending install dropped (installed=${installed?.versionCode}, to=${record.toVersionCode}, paused=$paused)")
+            pending.clear()
+            return
+        }
+        manifestBytes = record.manifestBytes
+        acceptedAt = record.acceptedAt
+        artifact = record.artifact
+        publish {
+            it.copy(
+                stage = UpdateStage.NEEDS_PERMISSION,
+                busy = false,
+                artifactReady = true,
+                installedVersionName = installed?.versionName ?: it.installedVersionName,
+                installedVersionCode = installed?.versionCode ?: it.installedVersionCode,
+                errorCode = null,
+                details = null,
+            )
+        }
+        Log.i(TAG, "pending install restored sequence=${record.sequence}")
+    }
+
+    private fun clearPendingInstall() {
+        permissionReturn.consume()
+        pending.clear()
+    }
+
+    private suspend fun fail(
+        code: String,
+        details: String?,
+        phase: UpdateFailurePhase? = null,
+        sourceBusy: Boolean = false,
+        checkOrigin: String? = null,
+    ) {
+        val wasChecking = phase == UpdateFailurePhase.CHECK
+        if (wasChecking) {
+            // Display-only: the source is never changed by a failed check (D9/F-01).
+            recordCheck(
+                if (code == UpdateCodes.CANCELLED) UpdateLastCheckRecord.OUTCOME_CANCELLED
+                else UpdateLastCheckRecord.OUTCOME_FAILED,
+                code, null, checkOrigin, sourceBusy,
+            )
+        }
+        publish {
+            it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+                failurePhase = phase ?: if (wasChecking) UpdateFailurePhase.CHECK else UpdateFailurePhase.BEFORE_INSTALL,
+                sourceBusy = sourceBusy, checkOrigin = checkOrigin)
+        }
+    }
+
+    private suspend fun refreshInstalled() {
+        try {
+            val installed = installedApp()
+            publish { it.copy(installedVersionName = installed.versionName, installedVersionCode = installed.versionCode) }
+        } catch (exception: Exception) {
+            Log.w(TAG, "installed identity is unavailable", exception)
+        }
+    }
+
+    private fun replayMarker() {
+        val stored = marker.read() ?: return
+        val installed = currentInstalled()
+        when (stored.stage) {
+            UpdateMarker.STAGE_SUCCEEDED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
+                publish {
+                    it.copy(
+                        stage = UpdateStage.SUCCEEDED,
+                        successVersionName = installed.versionName,
+                        tunnelWasActive = stored.vpnWasActive,
+                    )
+                }
+                marker.clear()
+            }
+            UpdateMarker.STAGE_FAILED -> {
+                if (installed != null && installed.versionCode >= stored.toVersionCode) {
+                    marker.clear()
+                } else if (mutable.value.failurePhase != UpdateFailurePhase.INSTALL) {
+                    reportInstallFailure(UpdateInstallReceiver.codeFor(stored.status), stored.message, stored.vpnWasActive)
+                }
+            }
+            UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
+                publish { it.copy(stage = UpdateStage.SUCCEEDED, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
+                marker.clear()
+            } else if (stored.sessionId > 0 && installer.isSessionSealed(stored.sessionId)) {
+                activeSessionId = stored.sessionId
+                publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true, tunnelWasActive = stored.vpnWasActive) }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun currentInstalled(): InstalledApp? = runCatching { inspector.installedApp() }.getOrNull()
+
+    private fun installedApp(): InstalledApp = inspector.installedApp()
+
+    private fun cacheFile(release: AndroidRelease): File =
+        File(File(context.cacheDir, "update"), "MIGA-${release.versionName}.apk")
+
+    private fun readUri(uri: Uri, limit: Int): ByteArray {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: updateFailure(UpdateCodes.LOCAL_SOURCE, "file could not be opened")
+        if (bytes.size > limit) updateFailure(UpdateCodes.ENVELOPE, "selected manifest is too large")
+        return bytes
+    }
+
+    private fun publish(transform: (UpdateUiState) -> UpdateUiState) {
+        mutable.value = transform(mutable.value)
+    }
+
+    private companion object {
+        const val TAG = "MigaUpdate"
+        /** Download/transport failures keep the verified manifest for a retry. */
+        val TRANSIENT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.STORAGE, UpdateCodes.CANCELLED)
+    }
+}
+
+/** Build-time switch for the local-file stand flow, kept in one place. */
+internal object BuildConfigBinding {
+    fun localSourceEnabled(): Boolean = BuildConfig.DEBUG || BuildConfig.UPDATE_LOCAL_SOURCE
+}
+
+/** Serializes source selection with check results while allowing a superseded fetch to drain. */
+internal class UpdateCheckFlight {
+    private val lock = Mutex()
+    private var active: Job? = null
+
+    fun owns(job: Job): Boolean = active === job
+
+    fun create(scope: CoroutineScope, block: suspend CoroutineScope.() -> Unit): Job {
+        active?.cancel()
+        return scope.launch(start = CoroutineStart.LAZY, block = block).also { active = it }
+    }
+
+    suspend fun <T> serialized(block: suspend () -> T): T = lock.withLock {
+        currentCoroutineContext().ensureActive()
+        block()
+    }
+}
+
+internal object UpdateInstallCheckRules {
+    fun canStart(sessionId: Int?, state: UpdateUiState, preserveInstallResult: Boolean): Boolean {
+        if (sessionId != null || state.stage == UpdateStage.INSTALLING || state.stage == UpdateStage.WAITING_USER) {
+            return false
+        }
+        return !preserveInstallResult || (state.stage != UpdateStage.SUCCEEDED && state.failurePhase != UpdateFailurePhase.INSTALL)
+    }
+}

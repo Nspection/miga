@@ -32,11 +32,16 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val editor = SettingsEditor(secretStore)
     private val repository = SettingsRepository(editor, editor) { false }
     private val editLock = Mutex()
+    private val mutableRouting = MutableStateFlow(StoredSettings(null))
+    internal val routing = mutableRouting.asStateFlow()
+    internal fun switchRouting() = change { editor.switchRouting() }
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
     val settings = mutableSettings.asStateFlow()
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
     internal val vpnDirectoryProfiles = mutableVpnDirectoryProfiles.asStateFlow()
     private val mutableDirty = MutableStateFlow(false)
+    internal val update = org.miga.android.update.UpdateCoordinator(application, viewModelScope,
+        hasDraft = { mutableSettings.value == null || mutableDirty.value })
     internal val dirty = mutableDirty.asStateFlow()
     private val mutableTheme = MutableStateFlow(ThemeChoice.SYSTEM)
     internal val theme = mutableTheme.asStateFlow()
@@ -148,19 +153,24 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         directAdministration.remove(cardId)?.transport?.close()
     }
 
-    init { viewModelScope.launch {
-        try {
-            editLock.withLock {
-                val stored = savedStore.read()
-                editor.load(stored)
-                mutableTheme.value = stored.theme
-                publish(routingDefaults(stored.decode()))
+    init {
+        if (BuildConfig.APPLICATION_ID == org.miga.android.update.UpdateDefaults.PACKAGE_NAME) update.startAutomaticChecks()
+        viewModelScope.launch {
+            try {
+                editLock.withLock {
+                    val stored = savedStore.read()
+                    editor.load(stored)
+                    mutableTheme.value = stored.theme
+                    publish(routingDefaults(stored.decode()))
+                    mutableMessage.value = if (stored.unavailable) LISTS_UNAVAILABLE_NOTICE else ""
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                mutableMessage.value = safeMessage(ex)
             }
-            mutableMessage.value = ""
         }
-        catch (ex: CancellationException) { throw ex }
-        catch (ex: Exception) { mutableMessage.value = safeMessage(ex) }
-    } }
+    }
 
     private fun safeMessage(ex: Exception): String = when (ex) {
         is org.json.JSONException -> "Server configuration is invalid"
@@ -391,9 +401,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             catch (_: SecretUnavailable) { null }
             catch (_: IllegalArgumentException) { null }
         }
+        mutableRouting.value = editor.read()
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
-        mutableDirty.value = settings != routingDefaults(editor.original) || editor.theme != editor.originalTheme
+        mutableDirty.value = editor.routingChanged || settings != routingDefaults(editor.original) || editor.theme != editor.originalTheme
     }
 
     internal fun answerSplit(enable: Boolean) {
@@ -429,15 +440,17 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         editLock.withLock {
             if (!mutableDirty.value) return
             val changes = editor.changes()
+            val draft = editor.read()
             val rollback = updateVpn(changes.after)
             try {
                 val importedTheme = editor.theme.takeIf { it != editor.originalTheme }
-                persistent.applyPackage(changes, allowDuringSession = true, theme = importedTheme)
+                persistent.applyPackage(changes, allowDuringSession = true, theme = importedTheme,
+                    draft = draft, expectedRouting = editor.originalRouting)
             } catch (e: Exception) {
                 rollback?.invoke()
                 throw e
             }
-            editor.load(StoredSettings(SettingsCodec.encode(changes.after), changes.after.full, editor.theme))
+            editor.load(draft)
             publish(changes.after)
             val requests = pendingDevices.all.values.filterIsInstance<String>().toSet()
             for (profile in changes.after.vpnProfiles.filter { it.id in requests }) {

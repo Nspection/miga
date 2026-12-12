@@ -99,6 +99,26 @@ class LocalDirectSocksTest {
         }
     }
 
+    @Test fun failedUdpSendClosesOnlyTheAssociation() {
+        val failing = object : DirectSocketFactory {
+            override fun tcp() = Socket()
+            override fun udp() = object : DatagramSocket() {
+                override fun send(packet: DatagramPacket) { throw java.net.SocketException("Socket closed") }
+            }
+        }
+        LocalDirectSocks(failing, username, password, allowLoopbackForTests = true).use { proxy ->
+            handshake(proxy).use { control ->
+                val port = request(control, 3, 0)
+                DatagramSocket(0, loopback).use { client ->
+                    val data = byteArrayOf(0, 0, 0, 1, 127, 0, 0, 1, 0, 53, 1)
+                    client.send(DatagramPacket(data, data.size, loopback, port))
+                    assertEquals(-1, control.getInputStream().read())
+                }
+            }
+            handshake(proxy).close()
+        }
+    }
+
     @Test fun sessionLimitAndCloseAreFinite() {
         LocalDirectSocks(factory, username, password, maxSessions = 1, idleMillis = 1_000,
             allowLoopbackForTests = true).use { proxy ->

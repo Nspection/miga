@@ -226,10 +226,16 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (tab == 0) Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy && !locked) {
             Text("Выбрать файл…")
         } else {
+            if (model.routing.collectAsState().value.routing != null)
+                Text("В файл попадут только выбранные правила текущего режима. Сами списки и второй набор правил останутся на устройстве.")
             val available = remember(saved, theme) { saved.exportablePackage(theme) }
             var selection by remember(available) { mutableStateOf(available.allSelected()) }
             ExchangeOptions(available, selection, !busy && !locked) { selection = it }
-            Button(onClick = { saveSettings(available.select(selection)) },
+            val outgoing = available.select(selection)
+            val v1 = outgoing.servers.isNotEmpty() && outgoing.servers.none { it.routesOnly || it.first < 1024 }
+            Text(if (v1 && outgoing.settings == null) "Формат miga-user 1 · Совместим с прежними версиями"
+                else "Формат miga-user 2 · Для старых версий выберите серверы с портами от 1024 вместе с их правилами и снимите настройки.")
+            Button(onClick = { saveSettings(outgoing) },
                 enabled = !selection.isEmpty && !busy && !locked) { Text("Выгрузить") }
         }
     }

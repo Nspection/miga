@@ -12,6 +12,7 @@ val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PAS
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull == "true"
+val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.0"
 val endToEnd = providers.gradleProperty("migaE2e").orNull == "true"
 val serverAssets = providers.gradleProperty("migaServerAssets").map { file(it) }
 val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
@@ -19,6 +20,8 @@ val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
     into(layout.buildDirectory.dir("generated/lifecycleAssets"))
 }
 val releaseSigningValues = listOf(releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+val updateSourceOrigin = providers.gradleProperty("migaUpdateSourceOrigin")
+    .orElse("https://45.90.16.221")
 val releaseSigningEnabled = releaseSigningValues.all { !it.isNullOrBlank() }
 check(releaseSigningValues.none { !it.isNullOrBlank() } || releaseSigningEnabled) {
     "Set all four MIGA_RELEASE_* environment variables to sign the release APK."
@@ -32,8 +35,15 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = 21
-        versionName = "1.4.0"
+        versionCode = providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 31
+        versionName = requestedVersion
+        buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
+            (providers.gradleProperty("migaUpdateLocalSource").orNull == "true").toString())
+        // MIGA-1 (D4/D5): the installer seed of the update source. The trusted packaging
+        // system overrides it with -PmigaUpdateSourceOrigin; the shared build keeps the
+        // official origin so a first check goes to the official v2 manifest.
+        buildConfigField("String", "UPDATE_SOURCE_ORIGIN", "\"${updateSourceOrigin.get()}\"")
+
         testInstrumentationRunner = when {
             endToEnd -> "org.miga.android.EndToEndInstrumentation"
             providers.gradleProperty("routingScaleTest").orNull == "true" -> "org.miga.android.RoutingScaleInstrumentation"
@@ -49,7 +59,7 @@ android {
         clear()
         add(protocolJniDir.asFile.absolutePath)
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     val releaseSigningConfig = if (releaseSigningEnabled) {
         signingConfigs.create("release") {
             storeFile = file(requireNotNull(releaseStorePath))
@@ -60,12 +70,12 @@ android {
     } else null
     buildTypes {
         getByName("debug") {
-            versionNameSuffix = "-qa"
+            if (!requestedVersion.endsWith("-qa")) versionNameSuffix = "-qa"
             if (endToEnd) applicationIdSuffix = ".e2e"
         }
         getByName("release") {
             signingConfig = releaseSigningConfig
-            if (qaRelease) versionNameSuffix = "-qa"
+            if (qaRelease && !requestedVersion.endsWith("-qa")) versionNameSuffix = "-qa"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -156,6 +166,9 @@ if (!serverAssets.isPresent) {
     val bundleInputs = rootProject.fileTree("..") {
         include("miga_server/ServerVersion.inc", "miga_server/install-v2.sh", "miga_server/install.sh")
         include("miga_server/prepare-dependencies.sh", "miga_server/update-v2.py")
+        include("miga_server/ADMIN_GRANT_PROTOCOL.md", "miga_server/admin_*.py", "miga_server/install-admin.sh")
+        include("miga_server/miga-mirror.py", "miga_server/miga-site.*", "miga_server/miga_site_page.py")
+        include("tools/update-manifest/python/miga_manifest_verify.py")
         include("LICENSE.txt", "MigaInstaller.Wix/OpenSSL-LICENSE.txt")
         include("dependencies/manifest.json", "dependencies/libsodium-*.tar.gz", "dependencies/noise-c-*.tar.gz")
     }

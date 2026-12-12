@@ -137,6 +137,50 @@ internal object VpsAccess {
             throw AdministrationError("admin_response_unavailable")
         }
 
+        private fun siteCommand(expected: VpnIdentity, args: List<String>): String {
+            check(connected && identity == expected)
+            val arguments = encodedArguments(args)
+            return requireIdentity(expected) + """
+                tool = "/usr/local/lib/miga-mirror/current/miga-mirror.py"
+                if not os.path.isfile(tool):
+                    tool = "/usr/local/lib/miga-admin/current/miga-mirror.py"
+                if not os.path.isfile(tool):
+                    print(json.dumps(dict(ok=False, error="missing_tool")))
+                    sys.exit(0)
+                result = subprocess.run(["/usr/bin/python3", tool] + json.loads(base64.b64decode("$arguments")),
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                response = json.loads(result.stdout)
+                if result.returncode != 0:
+                    response = dict(ok=False, error="mirror_failed")
+                print(json.dumps(response))
+            """.trimIndent()
+        }
+
+        suspend fun site(expected: VpnIdentity, operation: String): JSONObject = withContext(Dispatchers.IO) {
+            require(operation in setOf("status", "journal", "enable", "disable", "check-https"))
+            val result = execute(session, siteCommand(expected, listOf(operation)), probeRights = true,
+                timeoutMillis = 35000, maxReplyBytes = 128 * 1024)
+            check(result.optString("state") != "denied" && !result.has("error") && result.opt("ok") != false)
+            result
+        }
+
+        suspend fun syncMirror(context: Context, expected: VpnIdentity, command: SiteSyncRequest): JSONObject =
+            withContext(Dispatchers.IO) {
+                val id = UUID(command.id.take(16).toULong(16).toLong(), command.id.takeLast(16).toULong(16).toLong())
+                val script = siteCommand(expected, mirrorArguments(JSONObject(command.body)))
+                val response = lifecycleRequest(context, id, script, timeoutMillis = 300_000)
+                when (response.optString("receipt")) {
+                    "busy" -> JSONObject().put("state", "accepted")
+                    "succeeded" -> JSONObject().put("state", "succeeded").put("reply",
+                        if (response.has("release") || response.has("up_to_date")) response
+                        else site(expected, "status"))
+                    "failed" -> JSONObject().put("state", "failed")
+                        .put("reply", JSONObject().put("error", "mirror_failed"))
+                    else -> JSONObject().put("state", "unknown")
+                        .put("reply", JSONObject().put("status", "unknown").put("reason", "executor_restarted"))
+                }
+            }
+
         private fun lifecycleSource(context: Context) =
             context.assets.open("ssh-lifecycle.py").use { Base64.getEncoder().encodeToString(it.readBytes()) }
 

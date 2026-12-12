@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "mode": "LISTS",
+  "seeded": true,
+  "servers": [
+    {"id": "11111111-1111-4111-8111-111111111111", "name": "Amsterdam", "address": "8.8.8.8", "firstPort": 12000, "lastPort": 12000},
+    {"id": "22222222-2222-4222-8222-222222222222", "name": "Berlin", "address": "9.9.9.9", "firstPort": 12000, "lastPort": 12000},
+    {"id": "33333333-3333-4333-8333-333333333333", "name": "Tokyo", "address": "1.1.1.1", "firstPort": 12000, "lastPort": 12000}
+  ],
+  "lists": [
+    {
+      "id": "a0000000-0000-4000-8000-000000000001",
+      "name": "openai-work",
+      "server": "11111111-1111-4111-8111-111111111111",
+      "enabled": true,
+      "apps": ["com.openai.chatgpt"],
+      "ipv4": ["104.18.32.0-104.18.32.255"],
+      "ipv6": ["2001:db8::/32"],
+      "domains": ["openai.com", "*.oaistatic.com"]
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000002",
+      "name": "berlin-draft",
+      "server": "22222222-2222-4222-8222-222222222222",
+      "enabled": false,
+      "apps": ["org.example.berlin"],
+      "ipv4": ["9.9.9.9"],
+      "ipv6": [],
+      "domains": ["example.org"]
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000003",
+      "name": "later",
+      "server": null,
+      "enabled": false,
+      "apps": [],
+      "ipv4": [],
+      "ipv6": ["::1"],
+      "domains": ["example.net"]
+    }
+  ],
+  "ordinary": {
+    "assignments": {"org.example.legacy": "11111111-1111-4111-8111-111111111111"},
+    "ipv4": [
+      {"id": "b0000000-0000-4000-8000-000000000001", "server": "11111111-1111-4111-8111-111111111111", "expression": "8.8.4.4"}
+    ],
+    "domains": [
+      {"id": "b0000000-0000-4000-8000-000000000002", "server": "22222222-2222-4222-8222-222222222222", "pattern": "legacy.example"}
+    ]
+  }
+}

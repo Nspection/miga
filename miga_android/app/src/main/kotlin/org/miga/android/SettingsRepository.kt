@@ -96,9 +96,43 @@ data class InvitationSecret(val invitation: String)
 data class FullPreferences(val enabled: Boolean = false, val profileId: String? = null, val strict: Boolean = false)
 
 data class StoredSettings(val document: String?, val full: FullPreferences = FullPreferences(),
-                          val theme: ThemeChoice = ThemeChoice.SYSTEM) {
+                          val theme: ThemeChoice = ThemeChoice.SYSTEM, val routing: String? = null) {
+    private val resolved by lazy {
+        routing?.let { raw ->
+            runCatching {
+                val lists = RoutingListsCodec.decode(raw)
+                val base = SettingsCodec.decode(document)
+                val active = if (lists.mode == RoutesMode.LISTS)
+                    base.withCompiledRoutes(RoutingListsCompiler.compile(base, lists)) else base
+                lists to if (active.sameRoutes(base)) base else active
+            }.getOrNull()
+        }
+    }
+    val library get() = resolved?.first
+    val unavailable get() = routing != null && library == null
+    val compiled get() = library?.mode == RoutesMode.LISTS
+
+    fun checkWrite(next: SavedSettings, target: String? = routing) {
+        if (routing == null && target == null) return
+        val current = decode()
+        val original = library ?: throw ListsUnavailableException()
+        val remaining = next.profiles.mapTo(HashSet()) { it.id }
+        val references = original.lists.mapNotNull { it.serverId }.toSet() + original.ordinary.assignments.values +
+            original.ordinary.ipv4.map { it.profileId } + original.ordinary.domains.map { it.profileId }
+        require(current.profiles.none { it.id in references && it.id !in remaining }) {
+            "Сервер используется в сохранённых списках или правилах. Удаление отменено."
+        }
+        val destination = if (target == routing) original else RoutingListsCodec.decode(requireNotNull(target))
+        if (target != routing) {
+            require(original.lists == destination.lists && original.seeded == destination.seeded)
+        }
+        if (destination.mode == RoutesMode.LISTS) {
+            require(next.sameRoutes(next.withCompiledRoutes(RoutingListsCompiler.compile(next, destination)))) { LISTS_MODE_GUARD }
+        }
+    }
+
     fun decode(): SavedSettings {
-        val settings = SettingsCodec.decode(document)
+        val settings = resolved?.second ?: SettingsCodec.decode(document)
         return settings.copy(full = full.copy(profileId = full.profileId?.takeIf { id -> settings.profiles.any { it.id == id } }))
     }
 }
@@ -106,6 +140,9 @@ data class StoredSettings(val document: String?, val full: FullPreferences = Ful
 interface SettingsStore {
     suspend fun read(): StoredSettings
     suspend fun write(document: String, full: FullPreferences)
+    suspend fun writeRouting(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String) {
+        error("Хранилище не поддерживает обновление списков")
+    }
     suspend fun write(document: String, full: FullPreferences, theme: ThemeChoice?) = write(document, full)
 }
 
@@ -268,7 +305,7 @@ class SettingsRepository(
         val raw = settingsStore.read()
         val saved = raw.decode()
         val encoded = SettingsCodec.encode(saved)
-        if (raw.document != null && raw.document != encoded) {
+        if (!raw.unavailable && raw.document != null && raw.document != encoded) {
             requireDisconnected()
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) { settingsStore.write(encoded, saved.full) }
@@ -678,10 +715,14 @@ class SettingsRepository(
     }
 
     internal suspend fun applyPackage(preview: PackagePreview, allowDuringSession: Boolean = false,
-                                      theme: ThemeChoice? = null): SavedSettings = mutex.withLock {
+                                      theme: ThemeChoice? = null, draft: StoredSettings? = null,
+                                      expectedRouting: String? = null): SavedSettings = mutex.withLock {
         if (!allowDuringSession) requireDisconnected()
-        check(settingsStore.read().decode() == preview.before) { "Настройки изменились. Повторите предпросмотр." }
+        val before = settingsStore.read()
+        check(before.decode() == preview.before && (draft == null || before.routing == expectedRouting)) { "Настройки изменились. Повторите предпросмотр." }
         val updated = preview.after
+        val target = draft?.routing ?: before.routing
+        before.checkWrite(updated, target)
         val document = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
@@ -701,10 +742,12 @@ class SettingsRepository(
                 throw ex
             }
             try {
-                settingsStore.write(document, updated.full, theme)
+                if (target != null && target != before.routing)
+                    settingsStore.writeRouting(document, updated.full, theme, before.routing, target)
+                else settingsStore.write(document, updated.full, theme)
             } catch (ex: Exception) {
-                val stored = runCatching { settingsStore.read().let { it.decode() to it.theme } }.getOrNull()
-                if (stored?.first != updated || theme != null && stored.second != theme) {
+                val stored = runCatching { settingsStore.read().let { Triple(it.decode(), it.theme, it.routing) } }.getOrNull()
+                if (stored?.first != updated || stored.third != target || theme != null && stored.second != theme) {
                     if (stored?.first == preview.before) discard(staged)
                     throw ex
                 }

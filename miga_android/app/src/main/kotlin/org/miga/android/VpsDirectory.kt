@@ -199,6 +199,13 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
     }
     val status by model.status.collectAsState()
+    val legacyGrants = remember { context.getSharedPreferences("miga_admin_profiles", 0).all.size }
+    if (selectedId == null && legacyGrants > 0) VariantPanel {
+        VariantRow("Сохранённые доступы прежней версии · $legacyGrants",
+            "Старые приглашения администратора сохранены на устройстве. Эта версия не использует их для управления. " +
+                "Запросите у владельца новое приглашение с правами администратора или подключитесь по SSH. " +
+                "Для управления сайтом нужен SSH владельца.")
+    }
     val cards = administrationCards(rows, directoryProfiles.profiles, directoryProfiles.identities, removedProfileIds)
     val selected = cards.firstOrNull { card -> card.id == selectedId ||
         card.ssh.any { it.id == selectedId } || card.profiles.any { "profile:${it.id}" == selectedId } }
@@ -343,6 +350,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 if (canRestore) connectDeviceButton("Подключить это устройство", canEditProfiles, ::restoreConnection)
                 shareInvitationAction()
                 directAction()
+                VariantPanel { VariantRow("Сайт загрузки и зеркало", "Требуется подтверждённый SSH владельца", enabled = false) }
                 VariantPanel {
                     VariantRow("Управление сервером", enabled = access.route != null,
                         leadingIcon = R.drawable.ic_settings) { administration = true }
@@ -596,6 +604,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VariantRow("Подключиться по SSH", enabled = opening == null && verifying == null && !directConnecting) { openSsh() }
                 }
                 directAction()
+                if (connection != null && lifecycleIdentity != null && pendingLifecycle == null)
+                    key(connection, lifecycleIdentity) { MirrorPanel(connection, lifecycleIdentity) }
+                else VariantPanel { VariantRow("Сайт загрузки и зеркало", "Требуется подтверждённый SSH владельца", enabled = false) }
                 VariantPanel {
                     VariantRow("Управление сервером", enabled = access.route != null,
                         leadingIcon = R.drawable.ic_settings) { administration = true }

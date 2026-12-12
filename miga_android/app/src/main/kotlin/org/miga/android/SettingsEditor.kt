@@ -6,10 +6,26 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
     private val pendingSecrets = mutableMapOf<String, InvitationSecret>()
     private val removed = mutableSetOf<String>()
 
+    val originalRouting get() = saved.routing
+    val routingChanged get() = edited.routing != saved.routing
+
+    fun switchRouting(): SavedSettings {
+        val previous = edited.library ?: throw ListsUnavailableException()
+        val current = edited.decode()
+        val next = if (edited.compiled) previous.copy(mode = RoutesMode.ORDINARY)
+            else previous.copy(mode = RoutesMode.LISTS, ordinary = current.ordinaryRoutes())
+        val result = if (edited.compiled) current.withOrdinaryRoutes(previous.ordinary)
+            else current.withCompiledRoutes(RoutingListsCompiler.compile(current, next))
+        val routing = RoutingListsCodec.encode(next)
+        edited.checkWrite(result, routing)
+        edited = edited.copy(document = SettingsCodec.encode(result), routing = routing)
+        return result
+    }
+
     val original get() = saved.decode()
     val originalTheme get() = saved.theme
     val theme get() = edited.theme
-    val hasChanges get() = edited.decode() != original || edited.theme != saved.theme
+    val hasChanges get() = routingChanged || edited.decode() != original || edited.theme != saved.theme
 
     fun load(settings: StoredSettings) {
         saved = settings
@@ -77,6 +93,7 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
     override suspend fun read() = edited
 
     override suspend fun write(document: String, full: FullPreferences) {
+        edited.checkWrite(SettingsCodec.decode(document))
         edited = edited.copy(document = document, full = full)
     }
 

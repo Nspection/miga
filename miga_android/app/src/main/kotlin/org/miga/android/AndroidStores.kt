@@ -26,6 +26,19 @@ enum class ThemeChoice {
 }
 
 class DataStoreSettings(private val context: Context) : SettingsStore {
+    private val routingKey = stringPreferencesKey("routing_lists")
+    private fun backup(data: androidx.datastore.preferences.core.MutablePreferences) {
+        val done = booleanPreferencesKey("before_1_4_saved")
+        if (data[done] == true) return
+        // DataStore commits the old snapshot and replacement in one private transaction.
+        data[document]?.let { data[stringPreferencesKey("before_1_4_document")] = it }
+        data[routingKey]?.let { data[stringPreferencesKey("before_1_4_routing_lists")] = it }
+        data[fullProfile]?.let { data[stringPreferencesKey("before_1_4_full_profile")] = it }
+        data[fullEnabled]?.let { data[booleanPreferencesKey("before_1_4_full_enabled")] = it }
+        data[fullStrict]?.let { data[booleanPreferencesKey("before_1_4_full_strict")] = it }
+        data[themeKey]?.let { data[stringPreferencesKey("before_1_4_theme")] = it }
+        data[done] = true
+    }
     private val document = stringPreferencesKey("document")
     private val fullEnabled = booleanPreferencesKey("full_enabled")
     private val fullProfile = stringPreferencesKey("full_profile")
@@ -34,15 +47,24 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
     override suspend fun read(): StoredSettings {
         val preferences = context.settingsDataStore.data.first()
         return StoredSettings(preferences[document], FullPreferences(preferences[fullEnabled] ?: false,
-            preferences[fullProfile], preferences[fullStrict] ?: false), ThemeChoice.fromStored(preferences[themeKey]))
+            preferences[fullProfile], preferences[fullStrict] ?: false), ThemeChoice.fromStored(preferences[themeKey]), preferences[routingKey])
     }
     internal suspend fun writeTheme(theme: ThemeChoice) {
-        context.settingsDataStore.edit { it[themeKey] = theme.name }
+        context.settingsDataStore.edit { backup(it); it[themeKey] = theme.name }
     }
 
     override suspend fun write(document: String, full: FullPreferences) = write(document, full, null)
-    override suspend fun write(document: String, full: FullPreferences, theme: ThemeChoice?) {
+    override suspend fun write(document: String, full: FullPreferences, theme: ThemeChoice?) =
+        persist(document, full, theme, null, null)
+    override suspend fun writeRouting(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String) =
+        persist(document, full, theme, expected, routing)
+    private suspend fun persist(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String?) {
         context.settingsDataStore.edit {
+            val previous = it[routingKey]
+            if (routing != null) check(previous == expected) { "Списки изменились. Повторите действие." }
+            StoredSettings(it[this.document], routing = previous).checkWrite(SettingsCodec.decode(document), routing ?: previous)
+            backup(it)
+            if (routing != null) it[routingKey] = routing
             it[this.document] = document
             it[fullEnabled] = full.enabled
             if (full.profileId == null) it.remove(fullProfile) else it[fullProfile] = full.profileId

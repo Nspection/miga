@@ -26,6 +26,11 @@ internal data class AppCatalogState(
 )
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        model.update.onResumed()
+    }
+
     private val model by viewModels<MigaViewModel>()
     private val appsState = mutableStateOf(AppCatalogState(loading = true))
     private var catalogJob: Job? = null

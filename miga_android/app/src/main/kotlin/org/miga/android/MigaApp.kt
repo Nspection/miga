@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.miga.core.ConnectionState
+import org.miga.android.update.*
 
 private const val githubUrl = "https://github.com/exzod-ik/miga"
 private val activePhases = setOf(Phase.RUNNING, Phase.PARTIAL, Phase.NO_RESPONSE, Phase.REPLIED, Phase.LEGACY_REPLY,
@@ -46,7 +47,7 @@ internal fun editsLocked(phase: Phase) = phase in activePhases || phase in
     setOf(Phase.PREPARING, Phase.STARTING, Phase.STOPPING)
 internal fun tunnelOn(phase: Phase) = phase in activePhases
 
-private enum class Page { TUNNEL, PRIMARY_SERVER, SERVERS, SERVER_DETAILS, VPS, TRANSFER, ROUTES, SETTINGS, DIAGNOSTICS, ABOUT }
+private enum class Page { TUNNEL, PRIMARY_SERVER, SERVERS, SERVER_DETAILS, VPS, TRANSFER, ROUTES, SETTINGS, DIAGNOSTICS, ABOUT, UPDATES, UPDATE_SOURCE }
 internal enum class RouteTab { APPS, DOMAINS, IP }
 internal enum class Editor { NONE, ADD, ADD_ADMIN, SERVER, IP, DOMAIN }
 
@@ -61,6 +62,21 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val saved by model.settings.collectAsStateWithLifecycle()
     val applied by VpnState.applied.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
+    val updateTunnelActive by rememberUpdatedState(tunnelOn(status.phase))
+    val startUpdateTunnel by rememberUpdatedState(onStart)
+    val stopUpdateTunnel by rememberUpdatedState(onStop)
+    DisposableEffect(model.update, saved != null) {
+        if (saved == null) return@DisposableEffect onDispose { }
+        val control = object : TunnelControl {
+            override fun isActive() = updateTunnelActive
+            override fun start() = startUpdateTunnel()
+            override fun stop() = stopUpdateTunnel()
+        }
+        model.update.tunnel = control
+        onDispose {
+            if (model.update.tunnel === control) model.update.tunnel = null
+        }
+    }
     val message by model.message.collectAsStateWithLifecycle()
     val theme by model.theme.collectAsStateWithLifecycle()
     val dirty by model.dirty.collectAsStateWithLifecycle()
@@ -125,8 +141,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         if (page == Page.ROUTES && !directAvailable) routeTabName = RouteTab.APPS.name
     }
     LaunchedEffect(page) { onRoutesVisible(page == Page.ROUTES) }
-    BackHandler(enabled = editor == Editor.NONE && page in setOf(Page.SETTINGS, Page.DIAGNOSTICS, Page.ABOUT)) {
-        pageName = if (page == Page.SETTINGS) settingsReturnPage else Page.SETTINGS.name
+    BackHandler(enabled = editor == Editor.NONE && page in setOf(Page.SETTINGS, Page.DIAGNOSTICS, Page.ABOUT, Page.UPDATES, Page.UPDATE_SOURCE)) {
+        pageName = when (page) {
+            Page.SETTINGS -> settingsReturnPage
+            Page.UPDATE_SOURCE -> Page.UPDATES.name
+            else -> Page.SETTINGS.name
+        }
     }
     BackHandler(enabled = editor == Editor.NONE && page == Page.VPS && sshVpsId == null) {
         pageName = Page.SERVERS.name
@@ -379,18 +399,45 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             if (tunnelOn(status.phase) && applied?.let { current -> saved?.sameRoutes(current) == false } == true)
                                 Text("Есть неприменённые маршруты.", color = MaterialTheme.colorScheme.primary)
                         }
-                        if (advanced) TextButton(onClick = { advanced = false }) { Text("Вернуться к простому списку") }
-                        if (!advanced) SimpleRoutes(saved!!, catalog, applying, directAvailable, model,
-                            if (routeProfileChosen) routeProfile else saved?.primaryVpnProfile?.id ?: saved?.routeProfiles?.firstOrNull()?.id,
-                            { routeProfile = it; routeProfileChosen = true }, routeStatus, onAdvanced = { advanced = true },
-                            onTunnel = if (fullMode) ({ pageName = Page.TUNNEL.name }) else null)
-                        else {
+                        val routing by model.routing.collectAsStateWithLifecycle()
+                        if (routing.unavailable) Text(LISTS_UNAVAILABLE_NOTICE)
+                        routing.library?.let {
+                            VariantPanel {
+                                VariantRow(if (routing.compiled) "Правила из списков" else "Обычные правила",
+                                    if (routing.compiled) "Перейти к обычным правилам" else "Вернуться к спискам",
+                                    enabled = !applying, onClick = model::switchRouting)
+                            }
+                        }
+                        if (routing.compiled || routing.unavailable) {
                             routeStatus()
-                            RoutesScreen(saved!!, catalog, applying, directAvailable, model, search, { search = it },
-                                assignedOnly, { assignedOnly = it },
-                                if (directAvailable) RouteTab.valueOf(routeTabName) else RouteTab.APPS,
-                                { routeTabName = it.name }, onEdit = { kind, id -> editingId = id; editorName = kind.name },
-                                onReloadApps = { onRoutesVisible(true) }, modifier = Modifier.weight(1f))
+                            val current = saved!!
+                            LazyColumn(Modifier.weight(1f)) {
+                                routing.library?.lists?.filter { it.enabled }?.forEach { list ->
+                                    val profile = current.routeProfiles.find { it.id == list.serverId } ?: return@forEach
+                                    item { Text(list.name + " · " + profile.name +
+                                        (if (!profile.enabled || profile.requiresInvitation) " · неактивен" else ""),
+                                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 8.dp)) }
+                                    items(list.entries.apps + list.entries.domains + list.entries.ipv4) { Text(it) }
+                                }
+                                if (routing.unavailable) {
+                                    items(current.assignments.keys.toList() + current.domainRules.map { it.pattern } +
+                                        current.ipv4Rules.map { it.expression }) { Text(it) }
+                                }
+                            }
+                        } else {
+                            if (advanced) TextButton(onClick = { advanced = false }) { Text("Вернуться к простому списку") }
+                            if (!advanced) SimpleRoutes(saved!!, catalog, applying, directAvailable, model,
+                                if (routeProfileChosen) routeProfile else saved?.primaryVpnProfile?.id ?: saved?.routeProfiles?.firstOrNull()?.id,
+                                { routeProfile = it; routeProfileChosen = true }, routeStatus, onAdvanced = { advanced = true },
+                                onTunnel = if (fullMode) ({ pageName = Page.TUNNEL.name }) else null)
+                            else {
+                                routeStatus()
+                                RoutesScreen(saved!!, catalog, applying, directAvailable, model, search, { search = it },
+                                    assignedOnly, { assignedOnly = it },
+                                    if (directAvailable) RouteTab.valueOf(routeTabName) else RouteTab.APPS,
+                                    { routeTabName = it.name }, onEdit = { kind, id -> editingId = id; editorName = kind.name },
+                                    onReloadApps = { onRoutesVisible(true) }, modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -437,7 +484,40 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                 "Максимальный объём данных в одном TCP-сегменте.")
                         }
                         HorizontalDivider()
+                        if (BuildConfig.APPLICATION_ID == UpdateDefaults.PACKAGE_NAME) {
+                            UpdatesSettingsRow(model.update) { pageName = Page.UPDATES.name }
+                            HorizontalDivider()
+                        }
                         VariantRow("О приложении", onClick = { pageName = Page.ABOUT.name })
+                    }
+                }
+                Page.UPDATES -> PageColumn(base) {
+                    Header(pageTitle(page), onBack = { pageName = Page.SETTINGS.name })
+                    VariantPanel {
+                        UpdateSourcePanel(
+                            coordinator = model.update,
+                            onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
+                            onOpenChange = { pageName = Page.UPDATE_SOURCE.name },
+                        )
+                    }
+                    if (dirty || applying) Text("Перед установкой примените или отмените изменения.")
+                    else UpdateSection(
+                        coordinator = model.update,
+                        tunnelActive = tunnelOn(status.phase),
+                        onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
+                    )
+                }
+                Page.UPDATE_SOURCE -> PageColumn(base) {
+                    Header(pageTitle(page), onBack = { pageName = Page.UPDATES.name })
+                    VariantPanel {
+                        UpdateSourceScreen(
+                            coordinator = model.update,
+                            onBack = { pageName = Page.UPDATES.name },
+                            onSaved = {
+                                pageName = Page.UPDATES.name
+                                scope.launch { snack.showSnackbar(UpdateSourceTexts.SAVED) }
+                            },
+                        )
                     }
                 }
                 Page.ABOUT -> PageColumn(base) {
@@ -447,6 +527,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             Text(stringResource(R.string.version,
                                 context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()))
                             Text(stringResource(R.string.author_info))
+                            Text("Дополнения Nspection · Обновления, сайт и совместимость списков")
                             Text(stringResource(R.string.license_info))
                         }
                         HorizontalDivider()
@@ -486,6 +567,8 @@ private fun pageIcon(page: Page) = when (page) {
     Page.ROUTES -> "Маршрутизация"
     Page.SETTINGS -> stringResource(R.string.settings)
     Page.DIAGNOSTICS -> stringResource(R.string.diagnostics)
+    Page.UPDATES -> "Обновления"
+    Page.UPDATE_SOURCE -> "Источник обновлений"
     Page.ABOUT -> "О приложении"
     Page.PRIMARY_SERVER -> "Основной сервер"
     Page.SERVER_DETAILS -> "Настройки сервера"

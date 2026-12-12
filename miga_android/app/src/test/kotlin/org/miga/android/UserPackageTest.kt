@@ -31,6 +31,17 @@ class UserPackageTest {
             InvitationSecret(testInvitation(ip, 12000, 12000))).profiles.last().id
     }
     private fun decode(bytes: ByteArray) = UserPackageCodec.read(bytes.inputStream())
+    @Test fun unsupportedPackageVersionCannotBeRoundedIntoASupportedVersion() {
+        val pack = RoutingListsGoldenFixture.saved().exportablePackage(ThemeChoice.SYSTEM)
+        val raw = UserPackageCodec.encode(pack).decodeToString()
+        assertEquals(pack, UserPackageCodec.parse(raw))
+        for (version in listOf("2.1", "4294967298", "3")) {
+            val invalid = raw.replace("\"version\":2", "\"version\":" + version)
+            assertNotEquals(raw, invalid)
+            assertTrue(runCatching { UserPackageCodec.parse(invalid) }.isFailure)
+        }
+    }
+
     @Test fun firstInvitationCanStartWithoutRulesAndRespectsSavedRouting() = runBlocking {
         val clean = Fixture()
         val invitation = testInvitation()

@@ -48,7 +48,9 @@ internal object UserPackageCodec {
         }
         try {
             val root = strictObject(raw)
-            val version = root.getAsJsonPrimitive("version").also { require(it.isNumber) }.asInt
+            val version = root.getAsJsonPrimitive("version").also {
+                require(it.isNumber && it.asString in setOf("1", "2"))
+            }.asInt
             require(root.string("format") == "miga-user" && version in 1..2)
             root.fields(setOf("format", "version", "platform", "servers"),
                 if (version == 2) setOf("routing", "settings") else setOf("routing"))
