@@ -44,7 +44,7 @@ timeout() {
         helper = (SOURCE / 'prepare-dependencies.sh').read_text(encoding='utf8').replace('[ "$EUID" -eq 0 ]', 'true')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'test.sh'
-            path.write_text(harness + helper, encoding='utf8', newline='\n')
+            path.write_bytes((harness + helper).encode('utf8'))
             return subprocess.run([BASH, path.as_posix(), missing, manager, str(failure), systemd, str(int(verify)), failure_stage], capture_output=True, text=True, timeout=15)
 
     def test_existing_no_package_commands(self):
