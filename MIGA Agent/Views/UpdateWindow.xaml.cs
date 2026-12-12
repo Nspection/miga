@@ -553,6 +553,7 @@ namespace MIGA_Agent.Views
             {
                 var token = downloadCancellation.Token;
                 var result = await coordinator.CheckAsync(token);
+                RefreshHeader();
                 if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
                 {
                     FinishRetry(null,
