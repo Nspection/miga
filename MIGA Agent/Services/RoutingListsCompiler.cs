@@ -222,11 +222,30 @@ public static class RoutingListsCompiler
     }
 
     /// <summary>Удаление профиля: привязка снимается, правила строки в Ordinary удаляются.</summary>
-    public static void DetachServer(RoutingListsDocument library, string key)
+    public static void DetachServer(RoutingListsDocument? library, ServerEntry server)
     {
-        foreach (var list in library.Lists)
-            if (list.Server == key) list.Server = null;
-        library.Ordinary.RemoveAll(rules => rules.Server == key);
+        if (library == null) return;
+        string key = RuleKey(server);
+        string? vpn = server.ProfileId is { Length: > 0 } id ? "vpn:" + id : null;
+        if (vpn != null)
+            foreach (var list in library.Lists)
+                if (list.Server == vpn) list.Server = null;
+        library.Ordinary.RemoveAll(rules => rules.Server == key || rules.Server == vpn);
+    }
+
+    // A shared identity supersedes the VPN key only for ordinary rules. Older drafts
+    // may still use the VPN key. Never overwrite an existing shared snapshot.
+    internal static void BindOrdinaryToSharedIds(RoutingListsDocument? library, IReadOnlyList<ServerEntry> servers)
+    {
+        if (library == null || library.Ordinary.Count == 0) return;
+        var rows = ListRows(servers);
+        var keys = library.Ordinary.Select(rules => rules.Server).ToHashSet(StringComparer.Ordinal);
+        foreach (var rules in library.Ordinary)
+        {
+            if (!rows.TryGetValue(rules.Server, out var row) || row.SharedId == null) continue;
+            string key = RuleKey(row);
+            if (!keys.Contains(key)) rules.Server = key;
+        }
     }
 
     /// <summary>Замена приглашения: ключ привязки переносится в списках и в Ordinary.</summary>
@@ -359,6 +378,7 @@ public static class RoutingListsCompiler
 
     private static void RestoreOrdinary(ClientConfig config, RoutingListsDocument library)
     {
+        BindOrdinaryToSharedIds(library, config.Servers);
         var rows = RowsByKey(config);
         foreach (var server in config.Servers)
         {

@@ -81,6 +81,7 @@ public partial class MainViewModel
             if (deleted.Length > 0)
             {
                 desired = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(previous.Config))!;
+                foreach (var row in deleted) RoutingListsCompiler.DetachServer(desired.RoutingLists, row);
                 desired.Servers.RemoveAll(row => row.ProfileId is { } id && ids.Contains(id));
                 if (await _configService.TrySaveWithRevisionAsync(desired, previous) == null)
                     throw new IOException("Конфигурация изменилась во время удаления приглашений.");
@@ -177,8 +178,9 @@ public partial class MainViewModel
             if (alreadySaved && obsolete.Count == 0) return true;
             string? credential = alreadySaved ? null : await _profileAccess.ImportNewAsync(value, []);
             var desired = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(previous.Config))!;
-            var removedCredentials = desired.Servers.Where(row => row.ProfileId is { } id && obsolete.Contains(id))
-                .Select(row => row.StoredCredentialId).ToArray();
+            var removed = desired.Servers.Where(row => row.ProfileId is { } id && obsolete.Contains(id)).ToArray();
+            var removedCredentials = removed.Select(row => row.StoredCredentialId).ToArray();
+            foreach (var row in removed) RoutingListsCompiler.DetachServer(desired.RoutingLists, row);
             desired.Servers.RemoveAll(row => row.ProfileId is { } id && obsolete.Contains(id));
             var imported = credential == null ? null : new ServerEntry
             {

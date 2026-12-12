@@ -33,7 +33,9 @@ internal static class UserPackageTests
         await config.SaveAsync(new ClientConfig
         {
             RoutingMode = "full", FullRoutingProfileId = id, PrimaryProfileId = id,
-            Servers = [new() { ProfileId = id, ServerIp = "8.8.8.8" }]
+            Servers = [new() { ProfileId = id, ServerIp = "8.8.8.8" }],
+            RoutingLists = new() { Enabled = true, Seeded = true,
+                Ordinary = [new() { Server = "vpn:" + id, Domains = ["manual.example"] }] }
         });
         var service = new OfflineService { Running = true };
         var profiles = new TestAccess { ReadAccess = _ => Invitation("8.8.8.8", first: 10000, last: 15000) };
@@ -47,10 +49,76 @@ internal static class UserPackageTests
         Assert(await model.SaveAndApplyConfigurationAsync() && profiles.UpdatedPorts.SequenceEqual([new string('c', 32)]) &&
             profiles.Removed.SequenceEqual([id]) && (await config.LoadAsync()).Servers.Single().ControlPorts.Start == 16000,
             "port update did not use isolated access and publish the new ports on Apply");
+        var saved = await config.LoadAsync();
+        Assert(saved.RoutingLists!.Ordinary.Single().Server == "shared:" + saved.Servers.Single().SharedId,
+            "port update left ordinary rules on the previous VPN key");
+    }
+
+    private static async Task CheckLibraryProfileKeysAsync()
+    {
+        using var temp = new TemporaryConfig();
+        string id = new('a', 32);
+        var server = new ServerEntry { ProfileId = id, ServerIp = "8.8.8.8", RedirectDomains = ["manual.example"],
+            RedirectProcesses = ["manual.exe"], RedirectIps = ["1.1.1.1"] };
+        var local = new ClientConfig { PrimaryProfileId = id, RoutingMode = "split", Servers = [server] };
+        var library = local.RoutingLists = RoutingListsCompiler.Seed(local);
+        var list = library.Lists.Single();
+        list.Domains = ["active.example"];
+        list.Apps.Clear();
+        list.Ipv4.Clear();
+        RoutingListsCompiler.Compile(local, library, null);
+        await temp.Config.SaveAsync(local);
+
+        async Task<MainViewModel> ReopenAsync()
+        {
+            var model = new MainViewModel(new OfflineService(), temp.Config, DispatchProxy.Create<IDialogService, TestDialogs>(), new TestAccess());
+            await model.Initialization;
+            return model;
+        }
+
+        var source = new ClientConfig { RoutingMode = "full", PrimaryProfileId = id, FullRoutingProfileId = id, Servers = [server] };
+        var package = UserPackageCodec.Decode(UserPackageExchange.ExportSelection(source, new HashSet<ServerEntry> { server },
+            [], includeRouting: true, includeSettings: false, "System"));
+        var model = await ReopenAsync();
+        var context = await model.ReadExchangeAsync();
+        var plan = await UserPackageExchange.PlanAsync(context.Current, package, false, true, model.ReadExchangeAccessAsync);
+        string shared = "shared:" + UserPackageExchange.ExchangeId(server);
+        Assert(plan.Config.RoutingMode == "full" && plan.Config.RoutingLists!.Ordinary.Single().Server == shared &&
+            plan.Config.RoutingLists.Lists.Single().Server == "vpn:" + id && context.Current.Servers.Single().SharedId == null,
+            "K2: import must migrate only the ordinary key on the preview copy");
+        Assert(await model.StageExchangeAsync(context, plan) && await model.SaveAndApplyConfigurationAsync(), "K2: import failed");
+        for (int cycle = 1; cycle <= 2; cycle++)
+        {
+            model = await ReopenAsync();
+            model.SwitchRoutingLibrary(false);
+            Assert(await model.SaveAndApplyConfigurationAsync(), "K2: disabling library failed");
+            model = await ReopenAsync();
+            var manual = (await model.ReadExchangeAsync()).Current.Servers.Single();
+            Assert(manual.RedirectDomains.SequenceEqual(["manual.example"]) && manual.RedirectProcesses.SequenceEqual(["manual.exe"]) &&
+                manual.RedirectIps.SequenceEqual(["1.1.1.1"]), $"K2: lost ordinary rules in cycle {cycle}");
+            model.SwitchRoutingLibrary(true);
+            Assert(await model.SaveAndApplyConfigurationAsync(), "K2: enabling library failed");
+            model = await ReopenAsync();
+            var active = (await model.ReadExchangeAsync()).Current;
+            Assert(active.Servers.Single().RedirectDomains.SequenceEqual(["active.example"]) &&
+                active.RoutingLists!.Lists.Single().Server == "vpn:" + id && active.RoutingLists.Ordinary.Single().Server == shared,
+                $"K2: lost library or ordinary binding in cycle {cycle}");
+        }
+        Console.WriteLine("K2 PASS: routing-only import and two persisted mode cycles");
+
+        Assert(await model.RemoveLocalProfileAsync(model.Servers.Single(), hasManagement: false) &&
+            await model.SaveAndApplyConfigurationAsync(), "K6: removal failed");
+        model = await ReopenAsync();
+        var removed = (await model.ReadExchangeAsync()).Current;
+        list.Server = null;
+        Assert(removed.Servers.Count == 0 && removed.RoutingLists!.Ordinary.Count == 0 &&
+            RoutingListsCompiler.SameList(list, removed.RoutingLists.Lists.Single()), "K6: removed profile retained bindings or lost list content");
+        Console.WriteLine("K6 PASS: detached list and removed ordinary snapshot after reopening");
     }
 
     internal static async Task CheckSelectiveExportAsync()
     {
+        await CheckLibraryProfileKeysAsync();
         var androidSettings = UserPackageCodec.Decode("""
             {"format":"miga-user","version":2,"platform":"android","servers":[],"settings":{"theme":"Dark","strict_full_mode":true}}
             """u8);
@@ -291,6 +359,7 @@ internal static class UserPackageTests
 
     internal static async Task RunAsync()
     {
+        await CheckLibraryProfileKeysAsync();
         byte[] fixture = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "user-package-v1.json"));
         var package = UserPackageCodec.Decode(fixture);
         Assert(package.Platform == "android" && package.Servers[0].Ipv4.SequenceEqual(["9.9.9.0-9.9.9.255"]),

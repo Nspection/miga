@@ -288,6 +288,7 @@ internal static class UserPackageExchange
             else
             {
                 server.SharedId ??= ExchangeId(server);
+                RoutingListsCompiler.BindOrdinaryToSharedIds(after.RoutingLists, [server]);
                 after.PendingPackageRouting = new() { Primary = server.SharedId, Split = routing.Split };
                 if (ApplyPending(after))
                     changes.Add($"Установить: {routingDescription}.");

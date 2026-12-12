@@ -323,13 +323,8 @@ namespace MIGA_Agent.ViewModels
                 return;
             }
 
-            UnhookTabHandlers(tab);
-            Servers.Remove(tab);
-
-            if (SelectedServer == null)
-                SelectedServer = Servers.FirstOrDefault();
-
-            RecalculateConflicts();
+            DiscardProfileTab(tab);
+            DropUnusedPendingInvitations();
 
             // Удаление сервера меняет состав конфигурации — помечаем как несохранённое
             foreach (var t in Servers.ToList())

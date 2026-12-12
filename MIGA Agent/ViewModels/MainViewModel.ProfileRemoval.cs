@@ -54,6 +54,7 @@ public partial class MainViewModel
         foreach (var server in config.Servers.Where(server => server.ProfileId is { } id && revoked.Contains(id)))
         {
             server.SharedId ??= Guid.NewGuid().ToString("D");
+            RoutingListsCompiler.BindOrdinaryToSharedIds(config.RoutingLists, [server]);
             if (server.ProfileId == restorePrimary)
                 config.PendingPackageRouting ??= new() { Primary = server.SharedId, Split = !restoreFullRouting };
             server.ProfileId = null;
@@ -94,10 +95,7 @@ public partial class MainViewModel
     private void DiscardProfileTab(ServerTabViewModel tab)
     {
         if (_routingLibrary != null)
-        {
-            string key = RoutingListsCompiler.RuleKey(tab.ToServerEntry(includeRules: false));
-            if (!string.IsNullOrEmpty(key)) RoutingListsCompiler.DetachServer(_routingLibrary, key);
-        }
+            RoutingListsCompiler.DetachServer(_routingLibrary, tab.ToServerEntry(includeRules: false));
         UnhookTabHandlers(tab);
         Servers.Remove(tab);
         if (ReferenceEquals(SelectedServer, tab)) SelectedServer = Servers.FirstOrDefault();

@@ -42,7 +42,10 @@ public partial class MainViewModel
     {
         config.KeepSplitAfterLastProfile = _keepSplitAfterLastProfile;
         if (includeRules && _routingLibrary != null)
+        {
             config.RoutingLists = RoutingListsCompiler.Clone(_routingLibrary);
+            RoutingListsCompiler.BindOrdinaryToSharedIds(config.RoutingLists, config.Servers);
+        }
     }
 
     internal void SwitchRoutingLibrary(bool enabled)
