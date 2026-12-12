@@ -14,8 +14,14 @@ namespace MIGA_Agent.Updater
         string? WireCode,
         string? Version,
         string Origin,
-        string Channel)
+        string Channel,
+        int? HttpStatus = null)
     {
+        public bool IsSourceBusy(UpdateSource source) =>
+            Outcome == OutcomeFailed && WireCode == "UPD_SOURCE_UNREACHABLE" &&
+            HttpStatus == (int)System.Net.HttpStatusCode.ServiceUnavailable &&
+            UpdateOrigin.SameOrigin(Origin, source.Origin) && Channel == source.Channel;
+
         public const string OutcomeUpToDate = "up_to_date";
         public const string OutcomeAvailable = "available";
         public const string OutcomeFailed = "failed";
@@ -64,7 +70,9 @@ namespace MIGA_Agent.Updater
                     Text(root, "wire_code"),
                     Text(root, "version"),
                     Text(root, "origin"),
-                    Text(root, "channel"));
+                    Text(root, "channel"),
+                    root.TryGetProperty("http_status", out var http) && http.ValueKind == JsonValueKind.Number &&
+                        http.TryGetInt32(out var status) ? status : null);
             }
             catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
             {
@@ -86,7 +94,8 @@ namespace MIGA_Agent.Updater
                     wire_code = value.WireCode,
                     version = value.Version,
                     origin = value.Origin,
-                    channel = value.Channel
+                    channel = value.Channel,
+                    http_status = value.HttpStatus
                 };
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Options);
                 var temporary = path + ".tmp";
@@ -111,7 +120,8 @@ namespace MIGA_Agent.Updater
                 result.Failure?.WireCode,
                 result.Candidate?.Windows.ProductVersion ?? result.Installed.ReleaseVersion,
                 source.Origin,
-                source.Channel);
+                source.Channel,
+                result.Failure?.HttpStatus);
             Record(value);
             return value;
         }

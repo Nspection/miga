@@ -168,11 +168,18 @@ internal class UpdateCoordinator(
     /** «Вернуть официальный» writes an explicit official choice: the installer seed stops applying. */
     suspend fun saveOfficialSource() = withContext(Dispatchers.IO) { sourceStore.saveOfficial() }
 
-    private fun recordCheck(outcome: String, code: String?, version: String?) {
-        scope.launch(Dispatchers.IO) {
-            runCatching { sourceStore.recordLastCheck(Instant.now(), outcome, code, version) }
+    private suspend fun recordCheck(outcome: String, code: String?, version: String?, busyOrigin: String? = null) {
+        try {
+            withContext(Dispatchers.IO) { sourceStore.recordLastCheck(Instant.now(), outcome, code, version, busyOrigin) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "last update check could not be saved", error)
         }
     }
+
+    suspend fun lastCheckWasBusy(): Boolean =
+        lastCheckRecord()?.isSourceBusy(resolveSource().origin) == true
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -286,6 +293,7 @@ internal class UpdateCoordinator(
                 val sameManifest = verified?.manifestSha256 == result.manifestSha256
                 verified = result
                 if (!sameManifest) artifact = null
+                recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName)
                 publish {
                     it.copy(
                         stage = UpdateStage.AVAILABLE,
@@ -306,7 +314,6 @@ internal class UpdateCoordinator(
                         } else it.revokedWarning,
                     )
                 }
-                recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName)
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
@@ -442,7 +449,7 @@ internal class UpdateCoordinator(
     }
 
     fun openInstallPermissionSettings() {
-        if (!installer.openInstallPermissionSettings()) fail(UpdateCodes.NOT_ALLOWED, null)
+        if (!installer.openInstallPermissionSettings()) scope.launch { fail(UpdateCodes.NOT_ALLOWED, null) }
     }
 
     fun cancelDownload() {
@@ -595,8 +602,8 @@ internal class UpdateCoordinator(
                 fail(exception.code, exception.message)
             }
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
-                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
                 recordCheck(UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, null, mutable.value.installedVersionName)
+                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
             }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
                 val revoked = revokedWarning()
@@ -794,7 +801,7 @@ internal class UpdateCoordinator(
         pending.clear()
     }
 
-    private fun fail(
+    private suspend fun fail(
         code: String,
         details: String?,
         phase: UpdateFailurePhase? = null,
@@ -802,18 +809,18 @@ internal class UpdateCoordinator(
     ) {
         if (code == UpdateCodes.CANCELLED) restoreTunnel()
         val wasChecking = mutable.value.stage == UpdateStage.CHECKING
-        publish {
-            it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
-                failurePhase = phase ?: if (wasChecking) UpdateFailurePhase.CHECK else UpdateFailurePhase.BEFORE_INSTALL,
-                sourceBusy = sourceBusy)
-        }
         if (wasChecking) {
             // Display-only: the source is never changed by a failed check (D9/F-01).
             recordCheck(
                 if (code == UpdateCodes.CANCELLED) UpdateLastCheckRecord.OUTCOME_CANCELLED
                 else UpdateLastCheckRecord.OUTCOME_FAILED,
-                code, null,
+                code, null, busyOrigin = currentSource.origin.takeIf { sourceBusy },
             )
+        }
+        publish {
+            it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+                failurePhase = phase ?: if (wasChecking) UpdateFailurePhase.CHECK else UpdateFailurePhase.BEFORE_INSTALL,
+                sourceBusy = sourceBusy)
         }
     }
 

@@ -4,7 +4,7 @@ param(
     [string]$ReportDirectory,
     [Parameter(Mandatory)][string]$PayloadDir,
     [string]$BuildOutputRoot,
-    [string]$RuntimeVersion = '10.0.14',
+    [string]$RuntimeVersion = '10.0.16',
     # MIGA-1 evidence: verify the MSI contract tables (property/seed/CA/upgrades) on a
     # package built with a synthetic payload, without payload hash/version assertions.
     [switch]$ContractMode,

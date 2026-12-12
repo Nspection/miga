@@ -11,6 +11,8 @@ Run: python miga_server/test_miga_mirror.py
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import hashlib
 import importlib.util
 import json
@@ -27,6 +29,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -373,6 +376,19 @@ class MirrorTestCase(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIn("1.3.30", result["removed"])
         self.assertTrue((releases / RELEASE).is_dir())
+
+    def test_sync_failures_are_visible_in_existing_journal(self):
+        args = ["--state-dir", str(self.state_dir), "sync", "--origin", ORIGIN,
+                "--upstream", ORIGIN, "--channel", CHANNEL]
+        for error, expected in [(mirror.MirrorError("sync_fetch_failed", "hidden detail"), "sync_fetch_failed"),
+                                (mv.VerifyError("UPD_SIG_INVALID", "hidden detail"), "signature_invalid")]:
+            with mock.patch.object(mirror, "op_sync", side_effect=error):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(mirror.main(args), 1)
+                    self.assertEqual(json.loads(output.getvalue())["error"], expected)
+            journal = "\n".join(mirror.journal_tail(self.state_dir, 20))
+            self.assertIn("sync_failed " + expected, journal)
+            self.assertNotIn("hidden detail", journal)
 
     def test_status_reports_paths_and_journal(self):
         self.deploy()

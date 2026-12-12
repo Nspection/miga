@@ -25,6 +25,8 @@ namespace MIGA_Agent.Updater
         {
             var marker = UpdateMarkerStore.Read(options);
             if (marker == null) return null;
+            var installed = InstalledRelease.Read(options);
+            if (UpdateMarkerStore.IsSuperseded(marker, installed.ReleaseVersion)) return null;
             if (marker.ReportedAt != null && marker.Outcome != UpdateOutcomes.RebootRequired)
             {
                 if (DateTimeOffset.UtcNow - marker.ReportedAt.Value > TimeSpan.FromDays(7))
@@ -48,7 +50,6 @@ namespace MIGA_Agent.Updater
                     UpdateLog.Warn("post-launch: recovery marker is stuck; resolving by version/hashes");
             }
 
-            var installed = InstalledRelease.Read(options);
             // A5: reboot is detected by the 32-bit tick counter written by the recovery
             // script. Wall-clock boot time is only diagnostic; CIM/access failures must
             // not clear a saved 3010.
@@ -196,6 +197,8 @@ namespace MIGA_Agent.Updater
         public static string? ServiceStartBlockReason(UpdateOptions options)
         {
             var marker = UpdateMarkerStore.Read(options);
+            if (marker == null || UpdateMarkerStore.IsSuperseded(marker, InstalledRelease.Read(options).ReleaseVersion))
+                return null;
             if (marker is { RebootRequired: true } || marker?.InstallerExitCode is 3010 or 1641)
                 return UpdateTexts.RebootRequired;
             return IsRecoveryPending(marker) ? "Дождитесь завершения обновления MIGA." : null;

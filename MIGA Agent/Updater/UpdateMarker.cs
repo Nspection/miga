@@ -148,6 +148,14 @@ namespace MIGA_Agent.Updater
             }
         }
 
+        // Keep history and active recovery, but ignore a completed attempt superseded by a later MSI.
+        public static bool IsSuperseded(UpdateMarker? marker, string? installedVersion) =>
+            marker != null &&
+            (marker.ReportedAt != null || marker.RecoveryComplete ||
+                (marker.RecoveryPath == null && marker.InstallerExitCode != null)) &&
+            Version.TryParse(marker.To, out var target) &&
+            Version.TryParse(installedVersion, out var installed) && installed > target;
+
         /// <summary>
         /// True when the retained marker describes a finished attempt that left the previous
         /// version installed, so «Повторить обновление» can reuse the verified package.
@@ -155,7 +163,7 @@ namespace MIGA_Agent.Updater
         /// </summary>
         public static bool OffersRetry(UpdateMarker? marker, string? installedVersion)
         {
-            if (marker == null || string.IsNullOrEmpty(marker.To)) return false;
+            if (marker == null || string.IsNullOrEmpty(marker.To) || IsSuperseded(marker, installedVersion)) return false;
             // A busy attempt has no msiexec exit code (it was stopped while waiting for the
             // installer mutex) but it is still a retryable state with a verified package.
             if (marker.InstallerExitCode == null && marker.Outcome != UpdateOutcomes.Busy) return false;

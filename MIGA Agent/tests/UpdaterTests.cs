@@ -648,6 +648,25 @@ internal static class UpdaterTests
             throw new Exception("a reboot-required attempt must not offer a retry");
         cases++;
 
+        // An out-of-band MSI upgrade supersedes a finished attempt without modifying support history.
+        var supersededOptions = fixture.Options(fixture.NewRoot(), installedVersion: "1.3.40");
+        var superseded = new UpdateMarker
+        {
+            Stage = "launched", From = "1.3.36", To = "1.3.37", InstallerExitCode = 3010,
+            Outcome = UpdateOutcomes.Failed, RebootRequired = true, RecoveryComplete = true,
+            ReportedAt = DateTimeOffset.UtcNow, StartedAt = DateTimeOffset.UtcNow
+        };
+        UpdateMarkerStore.Write(supersededOptions, superseded);
+        var history = File.ReadAllText(UpdateMarkerStore.PathFor(supersededOptions));
+        fixture.Equal(false, UpdateMarkerStore.OffersRetry(superseded, "1.3.40"), "old package cannot be retried after a newer MSI");
+        fixture.Equal(false, UpdateMarkerStore.RebootPending(superseded, "1.3.40"), "the old 3010 does not appear in D5");
+        fixture.Equal(true, UpdateRecovery.ServiceStartBlockReason(supersededOptions) == null, "obsolete 3010 cannot block the new service");
+        fixture.Equal(true, UpdateRecovery.EvaluateAndApply(supersededOptions) == null &&
+            File.ReadAllText(UpdateMarkerStore.PathFor(supersededOptions)) == history,
+            "superseded support history is preserved");
+        fixture.Equal(true, UpdateMarkerStore.OffersRetry(superseded, "1.3.36"), "actual rollback still offers retry");
+        cases++;
+
         // The 3010 round evidence showed outcome=reboot-required with installer_exit_code=0
         // and reboot_required=false. A pending reboot found by the post-launch check must be
         // written into the marker instead of contradicting it.
@@ -1144,6 +1163,27 @@ internal static class UpdaterTests
                 throw new Exception("connection failure was accepted as a manifest");
             }
             catch (UpdateFailure failure) when (failure.WireCode == "UPD_SOURCE_UNREACHABLE") { }
+        }
+        cases++;
+
+        using (var overloaded = new HttpClient(new StatusHandler(HttpStatusCode.ServiceUnavailable)))
+        {
+            var chooser = new UpdateSource(UpdateSourceKind.Site, origin, UpdateSourcePriority.Selected, "qa");
+            var fetcher = new ManifestFetcher(transportOptions, overloaded);
+            UpdateFailure? unavailable = null;
+            try { _ = fetcher.FetchAsync(manifestUri, origin, CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (UpdateFailure failure) { unavailable = failure; }
+            Check(unavailable is { WireCode: "UPD_SOURCE_UNREACHABLE", HttpStatus: 503 },
+                "503 transport keeps the existing wire code");
+            var store = UpdateLastCheckStore.Create(transportOptions);
+            store.RecordResult(new UpdateCheckResult(UpdateCheckStatus.Failed, InstalledRelease.Read(transportOptions), null, unavailable), chooser);
+            var reopened = UpdateLastCheckStore.Create(transportOptions).Read();
+            Check(reopened?.IsSourceBusy(chooser) == true && chooser.ManifestUri == manifestUri,
+                "reopening restores overload on the same v2 origin");
+            Check(reopened?.IsSourceBusy(chooser with { Origin = "https://elsewhere.example" }) == false,
+                "an explicitly changed source does not inherit the overload");
+            Check((reopened! with { HttpStatus = null }).IsSourceBusy(chooser) == false,
+                "older unreachable records do not imply 503");
         }
         cases++;
 

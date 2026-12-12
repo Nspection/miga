@@ -9,7 +9,7 @@ param(
     [string]$VisualStudioPath,
     [string]$CrtDirectory,
     [string]$DotNetRoot = (Split-Path (Get-Command dotnet -ErrorAction Stop).Source -Parent),
-    [string]$DotNetRuntimeVersion = '10.0.14',
+    [string]$DotNetRuntimeVersion = '10.0.16',
     [string]$WinDivertArchive,
     [string]$OutputDirectory,
     [string]$VerificationDirectory,

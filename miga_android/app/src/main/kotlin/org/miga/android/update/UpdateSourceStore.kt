@@ -294,6 +294,7 @@ internal class UpdateSourceStore(private val context: Context) {
         val CHECK_OUTCOME = stringPreferencesKey("checked_outcome")
         val CHECK_CODE = stringPreferencesKey("checked_code")
         val CHECK_VERSION = stringPreferencesKey("checked_version")
+        val CHECK_BUSY_ORIGIN = stringPreferencesKey("checked_busy_origin")
     }
 
     suspend fun selection(): UpdateSourceChoice? {
@@ -355,12 +356,14 @@ internal class UpdateSourceStore(private val context: Context) {
     }
 
     /** Display-only result of the last completed check; never used for trust decisions. */
-    suspend fun recordLastCheck(checkedAt: Instant, outcome: String, code: String?, version: String?) {
+    suspend fun recordLastCheck(checkedAt: Instant, outcome: String, code: String?, version: String?, busyOrigin: String?) {
         context.updateLastCheckDataStore.edit { preferences ->
             preferences[Keys.CHECK_AT] = checkedAt.toString()
             preferences[Keys.CHECK_OUTCOME] = outcome
             if (code == null) preferences.remove(Keys.CHECK_CODE) else preferences[Keys.CHECK_CODE] = code
             if (version == null) preferences.remove(Keys.CHECK_VERSION) else preferences[Keys.CHECK_VERSION] = version
+            if (busyOrigin == null) preferences.remove(Keys.CHECK_BUSY_ORIGIN)
+            else preferences[Keys.CHECK_BUSY_ORIGIN] = busyOrigin
         }
     }
 
@@ -369,7 +372,7 @@ internal class UpdateSourceStore(private val context: Context) {
         val checkedAt = preferences[Keys.CHECK_AT] ?: return null
         val instant = runCatching { Instant.parse(checkedAt) }.getOrNull() ?: return null
         return UpdateLastCheckRecord(instant, preferences[Keys.CHECK_OUTCOME].orEmpty(),
-            preferences[Keys.CHECK_CODE], preferences[Keys.CHECK_VERSION])
+            preferences[Keys.CHECK_CODE], preferences[Keys.CHECK_VERSION], preferences[Keys.CHECK_BUSY_ORIGIN])
     }
 }
 
@@ -378,7 +381,12 @@ internal data class UpdateLastCheckRecord(
     val outcome: String,
     val code: String?,
     val version: String?,
+    val busyOrigin: String? = null,
 ) {
+    fun isSourceBusy(origin: String): Boolean =
+        outcome == OUTCOME_FAILED && code == UpdateCodes.SOURCE_UNREACHABLE &&
+            busyOrigin?.let { UpdateOrigin.sameOrigin(it, origin) } == true
+
     companion object {
         const val OUTCOME_UP_TO_DATE = "up_to_date"
         const val OUTCOME_AVAILABLE = "available"

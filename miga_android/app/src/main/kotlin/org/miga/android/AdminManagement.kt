@@ -37,6 +37,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.miga.android.update.UpdateTexts
 
+internal fun confirmedSiteReply(answer: JSONObject): JSONObject {
+    val reply = answer.optJSONObject("reply") ?: throw AdminCommandFailure("invalid_response")
+    val state = answer.optString("state")
+    // Older replies may carry an explicit ok field. Current status and journal return data
+    // directly inside the successful operation receipt.
+    if ((state != "succeeded" && !(state.isEmpty() && reply.opt("ok") == true)) ||
+        (reply.has("ok") && reply.opt("ok") != true)
+    ) throw AdminCommandFailure(reply.optString("error", "invalid_response"))
+    return reply
+}
+
 internal data class AdminProfile(val endpoint: AdminEndpoint, val grant: String, val name: String? = null) {
     val displayName: String get() = name ?: endpoint.host
 }
@@ -874,26 +885,46 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         "nothing_to_enable" -> "Включать нечего: на VPS нет опубликованного выпуска."
                     else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
                 }
-                fun siteRefresh(showStatus: Boolean = true) {
-                    if (busy || siteBusy || syncRunning) return
-                    siteBusy = true
-                    run("mirror_status") { value ->
-                        try {
-                            val answer = value as JSONObject
-                            val reply = answer.optJSONObject("reply")
-                            siteReply = reply
-                            if (showStatus) siteMessage = if (reply == null || !reply.optBoolean("ok")) {
-                                "Не удалось прочитать состояние сайта. Проверьте установку админ-комплекта MIGA на VPS."
-                            } else if (!reply.optBoolean("configured")) {
-                                "Сайт загрузок не настроен на этом VPS."
-                            } else if (reply.optBoolean("enabled")) {
-                                val release = reply.optString("release")
-                                if (release.isEmpty()) "Сайт включён, но выпуск ещё не опубликован."
-                                else "Сайт включён. Опубликована версия $release, канал " +
-                                    reply.optString("channel", "qa").uppercase() + "."
-                            } else "Сайт отключён. Клиенты не получают обновления с этого адреса."
-                        } finally { siteBusy = false }
+                suspend fun siteCall(operation: String): JSONObject =
+                    confirmedSiteReply(client.call(operation, JSONObject().put("actor", profile.grant)) as JSONObject)
+
+                suspend fun refreshSite(showStatus: Boolean) {
+                    val reply = siteCall("mirror_status")
+                    val configured = reply.opt("configured") as? Boolean ?: throw AdminCommandFailure("invalid_response")
+                    val enabled = reply.opt("enabled") as? Boolean
+                    if (configured && enabled == null) throw AdminCommandFailure("invalid_response")
+                    siteReply = reply
+                    val release = reply.opt("release") as? String
+                    if (showStatus) siteMessage = when {
+                        !configured -> "Сайт загрузок не настроен на этом VPS."
+                        enabled != true -> "Сайт отключён. Клиенты не получают обновления с этого адреса."
+                        release.isNullOrEmpty() -> "Сайт включён, но выпуск ещё не опубликован."
+                        else -> "Сайт включён. Опубликована версия " + release +
+                            ", канал " + reply.optString("channel", "qa").uppercase() + "."
                     }
+                }
+
+                fun runSite(request: suspend () -> Unit) {
+                    if (busy || siteBusy) return
+                    siteBusy = true
+                    scope.launch {
+                        try {
+                            request()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: AdminCommandFailure) {
+                            if (error.reason == "access_denied") markAccessRevoked()
+                            siteMessage = siteFailureText(error.reason)
+                        } catch (_: Exception) {
+                            siteMessage = "Не удалось связаться с VPS. Повторите проверку."
+                        } finally {
+                            siteBusy = false
+                        }
+                    }
+                }
+
+                fun siteRefresh(showStatus: Boolean = true) {
+                    if (!syncRunning) runSite { refreshSite(showStatus) }
                 }
                 LaunchedEffect(section) { if (section == AdminSection.SITE) siteRefresh() }
                 VariantPanel {
@@ -901,7 +932,7 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         Text("Состояние сайта", style = MaterialTheme.typography.titleMedium)
                         Text(siteMessage, style = MaterialTheme.typography.bodyMedium)
                         val reply = siteReply
-                        if (reply != null && reply.optBoolean("ok")) {
+                        if (reply != null) {
                             if (reply.has("service_active")) {
                                 Text(
                                     when {
@@ -951,8 +982,8 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            val siteUrl = reply.optString("site_url")
-                            val updateUrl = reply.optString("update_url")
+                            val siteUrl = (reply.opt("site_url") as? String).orEmpty()
+                            val updateUrl = (reply.opt("update_url") as? String).orEmpty()
                             if (siteUrl.isNotEmpty()) {
                                 val page = runCatching { java.net.URI(siteUrl) }.getOrNull()
                                 if (page?.scheme.equals("https", ignoreCase = true) && page?.host != null && page.userInfo == null) {
@@ -986,7 +1017,7 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         }
                         // D18: the published release with its artifacts and sizes.
                         Text("Выпуск", style = MaterialTheme.typography.titleMedium)
-                        val published = reply?.optString("release").orEmpty()
+                        val published = (reply?.opt("release") as? String).orEmpty()
                         if (reply != null && reply.optBoolean("enabled") && published.isNotEmpty()) {
                             Text("Версия $published · канал " +
                                 reply.optString("channel", "qa").uppercase())
@@ -1006,21 +1037,16 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = { siteRefresh() }) { Text("Проверить сайт") }
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
-                            siteBusy = true
-                            run("mirror_check_https") { value ->
-                                try {
-                                    val answer = value as JSONObject
-                                    val reply = answer.optJSONObject("reply")
-                                    val https = reply?.optJSONObject("https")
-                                    siteMessage = when (https?.optString("state")) {
-                                        "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
-                                        "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
-                                        "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
-                                        "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
-                                        else -> "Не удалось проверить HTTPS. Проверьте сервер и сертификат."
-                                    }
-                                } finally { siteBusy = false }
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                            runSite {
+                                val https = siteCall("mirror_check_https").optJSONObject("https")
+                                siteMessage = when (https?.optString("state")) {
+                                    "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
+                                    "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
+                                    "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
+                                    "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
+                                    else -> "Не удалось проверить HTTPS. Проверьте сервер и сертификат."
+                                }
                             }
                         }) { Text("Проверить HTTPS") }
                         OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
@@ -1029,20 +1055,15 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             siteMessage = "Синхронизируем подписанный выпуск с официального сайта…"
                             scope.launch {
                                 try {
-                                    val answer = client.call("mirror_sync", JSONObject()
+                                    val reply = confirmedSiteReply(client.call("mirror_sync", JSONObject()
                                         .put("actor", profile.grant)
                                         .put("origin", siteReply?.optString("origin").orEmpty())
                                         .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
-                                        .put("upstream", "https://45.90.16.221")) as JSONObject
-                                    val reply = answer.optJSONObject("reply")
-                                    if (answer.optString("state") == "succeeded" && reply?.optBoolean("ok") == true) {
-                                        if (syncWaiting) {
-                                            siteMessage = if (reply.optBoolean("up_to_date")) {
-                                                "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
-                                            } else "Сайт обновлён: версия " + reply.optString("release") + "."
-                                        }
-                                    } else if (syncWaiting) {
-                                        siteMessage = siteFailureText(reply?.optString("error"))
+                                        .put("upstream", "https://45.90.16.221")) as JSONObject)
+                                    if (syncWaiting) {
+                                        siteMessage = if (reply.optBoolean("up_to_date")) {
+                                            "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                        } else "Сайт обновлён: версия " + reply.optString("release") + "."
                                     }
                                 } catch (error: CancellationException) {
                                     throw error
@@ -1091,18 +1112,9 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                 TextButton(onClick = {
                                     val operation = if (action == "disable") "mirror_disable" else "mirror_enable"
                                     siteConfirm = null
-                                    siteBusy = true
-                                    run(operation, onFailure = { failure ->
-                                        siteMessage = siteFailureText(failure.reason)
-                                        siteBusy = false
-                                        false
-                                    }) { _ ->
-                                        try {
-                                            siteMessage = if (action == "disable")
-                                                "Сайт отключён. Клиенты не получают обновления с этого адреса."
-                                            else "Сайт включён."
-                                            siteRefresh()
-                                        } finally { siteBusy = false }
+                                    runSite {
+                                        siteCall(operation)
+                                        refreshSite(showStatus = true)
                                     }
                                 }) { Text(if (action == "disable") "Отключить" else "Включить") }
                             },
@@ -1112,14 +1124,10 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         )
                     }
                         OutlinedButton(enabled = !siteBusy && !busy, onClick = {
-                            siteBusy = true
-                            run("mirror_journal") { value ->
-                                try {
-                                    val answer = value as JSONObject
-                                    val lines = answer.optJSONObject("reply")?.optJSONArray("lines")
-                                    siteJournal = if (lines == null || lines.length() == 0) emptyList()
-                                    else List(lines.length()) { lines.optString(it) }
-                                } finally { siteBusy = false }
+                            runSite {
+                                val lines = siteCall("mirror_journal").optJSONArray("lines")
+                                    ?: throw AdminCommandFailure("invalid_response")
+                                siteJournal = List(lines.length()) { lines.optString(it) }
                             }
                         }) { Text("Показать журнал") }
                         // D18: the journal is a dialog with a scrollable monospace list.

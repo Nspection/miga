@@ -64,8 +64,7 @@ internal fun UpdateSourcePanel(
         source = coordinator.resolveSource()
         lastCheck = coordinator.lastCheckRecord()
     }
-    LaunchedEffect(Unit) { reload() }
-    // Re-read the source and the last result after every completed check.
+    // Re-read the source and the last result when entering and after each check.
     val state by coordinator.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.stage) { reload() }
 
@@ -92,7 +91,8 @@ internal fun UpdateSourcePanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val checkFailure = state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK
         val resultText = when {
-            checkFailure && state.sourceBusy -> UpdateSourceTexts.SOURCE_BUSY
+            (checkFailure && state.sourceBusy) ||
+                (current != null && lastCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
             checkFailure && state.errorCode in manifestSignatureCodes -> UpdateSourceTexts.CHECK_SIGNATURE
             else -> lastResultText(lastCheck)
         }

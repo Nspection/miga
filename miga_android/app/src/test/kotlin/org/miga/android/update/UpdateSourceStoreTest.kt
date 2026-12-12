@@ -1,5 +1,6 @@
 package org.miga.android.update
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -14,6 +15,20 @@ import java.time.Instant
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
+    @Test
+    fun saved503IsSpecificToThatOriginAndKeepsTheSchedule() {
+        val now = Instant.parse("2026-12-12T12:00:00Z")
+        val origin = "https://miga-qa.invalid"
+        val old = UpdateLastCheckRecord(now, UpdateLastCheckRecord.OUTCOME_FAILED,
+            UpdateCodes.SOURCE_UNREACHABLE, null)
+        val busy = old.copy(busyOrigin = origin)
+        assertFalse(old.isSourceBusy(origin))
+        assertTrue(busy.isSourceBusy(origin))
+        assertFalse(busy.isSourceBusy("https://other.invalid"))
+        assertFalse(UpdateCheckSchedule.isDue(busy, now.plusSeconds(86399)))
+        assertTrue(UpdateCheckSchedule.isDue(busy, now.plusSeconds(86400)))
+    }
+
     @Test
     fun acceptsPublicHttpsOrigins() {
         assertEquals("https://vps.example.com", UpdateOrigin.normalizeOrNull("https://vps.example.com"))

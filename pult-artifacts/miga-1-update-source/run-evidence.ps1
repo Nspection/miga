@@ -184,16 +184,16 @@ $payload = Join-Path $msiRoot 'payload'
 $client = Join-Path $msiRoot 'client'
 $runtime = Join-Path $payload 'Runtime'
 foreach ($directory in @($payload, (Join-Path $payload 'Diagnostics'), (Join-Path $payload 'ServerAdmin'), $client,
-        (Join-Path $runtime 'host\fxr\10.0.14'),
-        (Join-Path $runtime 'shared\Microsoft.NETCore.App\10.0.14'),
-        (Join-Path $runtime 'shared\Microsoft.WindowsDesktop.App\10.0.14'))) {
+        (Join-Path $runtime 'host\fxr\10.0.16'),
+        (Join-Path $runtime 'shared\Microsoft.NETCore.App\10.0.16'),
+        (Join-Path $runtime 'shared\Microsoft.WindowsDesktop.App\10.0.16'))) {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
 }
 foreach ($name in @('miga_client.exe', 'miga_server', 'miga_diagnostics.exe', 'Diagnostics\miga_diagnostics.exe',
         'WinDivert.dll', 'WinDivert64.sys', 'install.sh', 'install-v2.sh', 'update-v2.py', 'ServerVersion.inc',
-        'prepare-dependencies.sh', 'Runtime\host\fxr\10.0.14\hostfxr.dll',
-        'Runtime\shared\Microsoft.NETCore.App\10.0.14\coreclr.dll',
-        'Runtime\shared\Microsoft.WindowsDesktop.App\10.0.14\PresentationFramework.dll')) {
+        'prepare-dependencies.sh', 'Runtime\host\fxr\10.0.16\hostfxr.dll',
+        'Runtime\shared\Microsoft.NETCore.App\10.0.16\coreclr.dll',
+        'Runtime\shared\Microsoft.WindowsDesktop.App\10.0.16\PresentationFramework.dll')) {
     Set-Content -LiteralPath (Join-Path $payload $name) -Value 'synthetic' -NoNewline -Encoding ascii
 }
 Set-Content -LiteralPath (Join-Path $client 'MIGA.exe') -Value 'synthetic' -NoNewline -Encoding ascii

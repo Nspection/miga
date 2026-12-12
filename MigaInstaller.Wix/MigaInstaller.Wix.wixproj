@@ -8,7 +8,7 @@
     <OutputName>MIGA-$(ProductVersion)-x64</OutputName>
     <PayloadDir Condition="'$(PayloadDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MigaInstaller.Wix\payload</PayloadDir>
     <ClientPublishDir Condition="'$(ClientPublishDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MIGA Agent\publish</ClientPublishDir>
-    <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.14</DotNetRuntimeVersion>
+    <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.16</DotNetRuntimeVersion>
     <ServiceStateDll Condition="'$(ServiceStateDll)' == ''">$(MigaOutputRoot)ServiceState\bin\x64\Release\ServiceState.dll</ServiceStateDll>
     <UpdateCADll Condition="'$(UpdateCADll)' == ''">$(MigaOutputRoot)UpdateCA\bin\x64\Release\UpdateCA.dll</UpdateCADll>
     <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll);UpdateCADll=$(UpdateCADll)</DefineConstants>

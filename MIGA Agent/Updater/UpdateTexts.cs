@@ -10,12 +10,15 @@ namespace MIGA_Agent.Updater
     /// </summary>
     public sealed class UpdateFailure : Exception
     {
-        public UpdateFailure(string wireCode, string userText, string? detail = null, Exception? inner = null)
+        public UpdateFailure(string wireCode, string userText, string? detail = null, Exception? inner = null, int? httpStatus = null)
             : base(detail ?? userText, inner)
         {
             WireCode = wireCode;
             UserText = userText;
+            HttpStatus = httpStatus;
         }
+
+        public int? HttpStatus { get; }
 
         public string WireCode { get; }
 

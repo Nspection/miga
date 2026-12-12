@@ -45,7 +45,7 @@ namespace MIGA_Agent.Views
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (installing) return;
-                RefreshHeader(result);
+                RefreshHeader();
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable when result.Candidate is { } value:
@@ -112,16 +112,16 @@ namespace MIGA_Agent.Views
             }
         }
 
-        private void RefreshHeader(UpdateCheckResult? result = null)
+        private void RefreshHeader()
         {
             var installed = coordinator.Installed;
             InstalledText.Text = UpdateTexts.InstalledVersion(installed.ReleaseVersion);
             BuildText.Text = UpdateTexts.BuildLine(InstalledRelease.ExeVersion());
-            RefreshSourceBlock(result);
+            RefreshSourceBlock();
         }
 
         /// <summary>D3/D8: shows the effective source, its origin priority and the last result.</summary>
-        private void RefreshSourceBlock(UpdateCheckResult? result)
+        private void RefreshSourceBlock()
         {
             var source = coordinator.ReloadSource();
             SourceNameText.Text = source.DisplayName;
@@ -132,10 +132,8 @@ namespace MIGA_Agent.Views
             ResetSourceButton.Visibility = source.IsOfficial ? Visibility.Collapsed : Visibility.Visible;
             var last = coordinator.LastCheck;
             CheckedText.Text = UpdateTexts.CheckedAt(last?.CheckedAt);
-            var sourceBusy = result?.Failure is { UserText: UpdateTexts.SourceBusy };
-            LastResultText.Text = sourceBusy
-                ? $"{UpdateTexts.SourceBusy}\n{UpdateTexts.SourceNotChanged}"
-                : coordinator.LastResultText();
+            var sourceBusy = last?.IsSourceBusy(source) == true;
+            LastResultText.Text = coordinator.LastResultText();
             var checkLabel = sourceBusy ? UpdateTexts.SourceRetryButton : UpdateTexts.CheckNowButton;
             CheckButton.Content = checkLabel;
             AutomationProperties.SetName(CheckButton, checkLabel);
@@ -194,7 +192,7 @@ namespace MIGA_Agent.Views
             try
             {
                 var result = await coordinator.CheckAsync(CancellationToken.None);
-                RefreshHeader(result);
+                RefreshHeader();
                 if (result.Status == UpdateCheckStatus.Busy)
                 {
                     ShowChecking();
