@@ -133,9 +133,9 @@ internal class UpdateCoordinator(
             initialization.join()
             while (isActive) {
                 val last = lastCheckRecord()
-                if (mutable.value.failurePhase != UpdateFailurePhase.INSTALL &&
-                    UpdateCheckSchedule.isDue(last, Instant.now())
-                ) check()
+                if (canStartCheck(preserveInstallResult = true) && UpdateCheckSchedule.isDue(last, Instant.now())) {
+                    check()
+                }
                 delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
             }
         }
@@ -195,23 +195,28 @@ internal class UpdateCoordinator(
     /** «Вернуть официальный» writes an explicit official choice: the installer seed stops applying. */
     suspend fun saveOfficialSource() = selectSource { sourceStore.saveOfficial() }
 
-    private suspend fun selectSource(save: suspend () -> Unit) = checks.serialized {
-        val source = withContext(Dispatchers.IO) {
-            save()
-            sourceStore.resolve()
-        }
-        queuedSourceCheck?.cancel()
-        currentSource = source
-        val active = job
-        if (active?.isActive == true && !checks.owns(active)) {
-            // Let a download or installer hand-off finish. A check can be superseded immediately.
-            publish { it.copy(sourceBusy = false, checkOrigin = null) }
-            queuedSourceCheck = scope.launch {
-                active.join()
-                checks.serialized { startCheck(source) }
+    private suspend fun selectSource(save: suspend () -> Unit) {
+        initialization.join()
+        checks.serialized {
+            val source = withContext(Dispatchers.IO) {
+                save()
+                sourceStore.resolve()
             }
-        } else {
-            startCheck(source)
+            queuedSourceCheck?.cancel()
+            currentSource = source
+            // The saved choice is used by the next manual check if PackageInstaller owns the update.
+            if (!canStartCheck(preserveInstallResult = true)) return@serialized
+            val active = job
+            if (active?.isActive == true && !checks.owns(active)) {
+                // Let the download or pre-commit validation finish. Recheck ownership after join.
+                publish { it.copy(sourceBusy = false, checkOrigin = null) }
+                queuedSourceCheck = scope.launch {
+                    active.join()
+                    checks.serialized { startCheck(source) }
+                }
+            } else {
+                startCheck(source)
+            }
         }
     }
 
@@ -298,7 +303,11 @@ internal class UpdateCoordinator(
         startCheck()
     }
 
+    private fun canStartCheck(preserveInstallResult: Boolean): Boolean =
+        UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
+
     private fun startCheck(selected: UpdateSource? = null) {
+        if (!canStartCheck(preserveInstallResult = selected != null)) return
         clearFailedMarker()
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
@@ -947,6 +956,9 @@ internal class UpdateCoordinator(
             UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
                 publish { it.copy(stage = UpdateStage.SUCCEEDED, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
                 marker.clear()
+            } else if (stored.sessionId > 0 && installer.isSessionSealed(stored.sessionId)) {
+                activeSessionId = stored.sessionId
+                publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true, tunnelWasActive = stored.vpnWasActive) }
             }
             else -> Unit
         }
@@ -997,5 +1009,14 @@ internal class UpdateCheckFlight {
     suspend fun <T> serialized(block: suspend () -> T): T = lock.withLock {
         currentCoroutineContext().ensureActive()
         block()
+    }
+}
+
+internal object UpdateInstallCheckRules {
+    fun canStart(sessionId: Int?, state: UpdateUiState, preserveInstallResult: Boolean): Boolean {
+        if (sessionId != null || state.stage == UpdateStage.INSTALLING || state.stage == UpdateStage.WAITING_USER) {
+            return false
+        }
+        return !preserveInstallResult || (state.stage != UpdateStage.SUCCEEDED && state.failurePhase != UpdateFailurePhase.INSTALL)
     }
 }

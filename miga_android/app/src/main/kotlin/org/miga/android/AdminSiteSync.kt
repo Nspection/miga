@@ -14,33 +14,65 @@ internal data class SiteSyncRequest(val id: String, val body: String) {
     init {
         require(id.matches(Regex("[0-9a-f]{32}")) && body.encodeToByteArray().size in 1..16384)
     }
+}
 
-    fun encode(): String = JSONObject().put("id", id).put("body", body).toString()
+internal data class PendingSiteSync(val request: SiteSyncRequest, val executorRestarted: Boolean = false) {
+    fun encode(): String = JSONObject().put("id", request.id).put("body", request.body)
+        .put("executorRestarted", executorRestarted).toString()
 
     companion object {
-        fun decode(raw: String): SiteSyncRequest {
+        fun decode(raw: String): PendingSiteSync {
             val record = JSONObject(raw)
-            return SiteSyncRequest(record.getString("id"), record.getString("body"))
+            val request = SiteSyncRequest(record.getString("id"), record.getString("body"))
+            return PendingSiteSync(request, record.opt("executorRestarted") == true)
         }
     }
 }
 
-/** Saves the command before execute, scoped to the installation and the administrator grant. */
-internal class SiteSyncJournal(context: Context, profile: AdminProfile) {
+internal interface SiteSyncStorage {
+    fun read(): String?
+    fun put(raw: String)
+    fun clear()
+}
+
+private class ProtectedSiteSyncStorage(context: Context, profile: AdminProfile) : SiteSyncStorage {
     private val storage = ProtectedFiles(context, "miga-admin-mirror-sync", "miga_admin_mirror_sync_v1")
     private val binding = profile.endpoint.installation + "/" + profile.grant
     private val ref = UUID.nameUUIDFromBytes(binding.encodeToByteArray()).toString()
 
-    fun read(): SiteSyncRequest? = synchronized(lock) {
-        if (storage.exists(ref)) SiteSyncRequest.decode(storage.read(ref, binding)) else null
+    override fun read(): String? = if (storage.exists(ref)) storage.read(ref, binding) else null
+    override fun put(raw: String) = storage.put(ref, binding, raw, replace = true)
+    override fun clear() = storage.delete(ref)
+}
+
+/** Saves the command before execute, scoped to the installation and the administrator grant. */
+internal class SiteSyncJournal(private val storage: SiteSyncStorage) {
+    constructor(context: Context, profile: AdminProfile) : this(ProtectedSiteSyncStorage(context, profile))
+
+    fun read(): PendingSiteSync? = synchronized(lock) {
+        storage.read()?.let(PendingSiteSync::decode)
     }
 
-    fun open(body: () -> String): SiteSyncRequest = synchronized(lock) {
-        read() ?: SiteSyncRequest(adminOperationId(), body()).also { storage.put(ref, binding, it.encode(), replace = false) }
+    fun open(body: () -> String): PendingSiteSync = synchronized(lock) {
+        read() ?: PendingSiteSync(SiteSyncRequest(adminOperationId(), body())).also { storage.put(it.encode()) }
     }
 
-    fun finish(request: SiteSyncRequest) = synchronized(lock) {
-        if (read() == request) storage.delete(ref)
+    fun recordExecutorRestart(request: SiteSyncRequest, receipt: SiteSyncReceipt): PendingSiteSync = synchronized(lock) {
+        require(receipt == SiteSyncReceipt.ExecutorRestarted)
+        val current = checkNotNull(read())
+        check(current.request == request)
+        current.copy(executorRestarted = true).also { storage.put(it.encode()) }
+    }
+
+    fun finish(request: SiteSyncRequest, receipt: SiteSyncReceipt) = synchronized(lock) {
+        require(receipt is SiteSyncReceipt.Completed || receipt is SiteSyncReceipt.Failed)
+        if (read()?.request == request) storage.clear()
+    }
+
+    fun acknowledgeUnknown(request: SiteSyncRequest): Boolean = synchronized(lock) {
+        if (read() != PendingSiteSync(request, executorRestarted = true)) return@synchronized false
+        storage.clear()
+        true
     }
 
     private companion object { val lock = Any() }
@@ -51,6 +83,7 @@ internal sealed interface SiteSyncReceipt {
     data class Failed(val reason: String) : SiteSyncReceipt
     data object Accepted : SiteSyncReceipt
     data object Unknown : SiteSyncReceipt
+    data object ExecutorRestarted : SiteSyncReceipt
     data object AccessDenied : SiteSyncReceipt
 }
 
@@ -58,17 +91,23 @@ internal fun siteSyncReceipt(answer: Any): SiteSyncReceipt? {
     val receipt = answer as? JSONObject ?: return null
     return when (receipt.optString("state")) {
         "accepted" -> SiteSyncReceipt.Accepted
-        "unknown" -> SiteSyncReceipt.Unknown
-        "failed" -> receipt.optJSONObject("reply")?.let {
-            SiteSyncReceipt.Failed(it.optString("error", "invalid_response"))
+        "unknown" -> {
+            val reply = receipt.optJSONObject("reply")
+            if (reply?.opt("status") == "unknown" && reply.opt("reason") == "executor_restarted") {
+                SiteSyncReceipt.ExecutorRestarted
+            } else SiteSyncReceipt.Unknown
         }
+        "failed" -> (receipt.optJSONObject("reply")?.opt("error") as? String)
+            ?.takeIf { it.isNotBlank() }?.let { reason ->
+                if (reason == "access_denied") SiteSyncReceipt.AccessDenied else SiteSyncReceipt.Failed(reason)
+            }
         "", "succeeded" -> {
             val reply = try {
                 confirmedSiteReply(receipt)
             } catch (_: AdminCommandFailure) {
                 return null
             }
-            reply.takeIf { it.opt("up_to_date") == true || !it.optString("release").isBlank() }
+            reply.takeIf { it.opt("up_to_date") == true || (it.opt("release") as? String)?.isNotBlank() == true }
                 ?.let { SiteSyncReceipt.Completed(it) }
         }
         else -> null

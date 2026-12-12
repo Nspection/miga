@@ -263,7 +263,8 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
     val syncObserver = remember(profile, client, scope) {
         SiteSyncObserver(scope) { command -> client.call("mirror_sync", command.body.encodeToByteArray(), command.id) }
     }
-    var syncPending by remember(profile) { mutableStateOf<SiteSyncRequest?>(null) }
+    var syncPending by remember(profile) { mutableStateOf<PendingSiteSync?>(null) }
+    var confirmSyncReview by remember(profile) { mutableStateOf<SiteSyncRequest?>(null) }
     var syncJournalReady by remember(profile) { mutableStateOf(false) }
     var syncNotice by remember(profile) { mutableStateOf<String?>(null) }
     var syncJob by remember(profile) { mutableStateOf<Job?>(null) }
@@ -273,7 +274,9 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
         try {
             syncPending = withContext(Dispatchers.IO) { syncJournal.read() }
             syncJournalReady = true
-            if (syncPending != null) syncNotice = "Проверьте итог ранее начатой синхронизации."
+            if (syncPending?.executorRestarted == false) {
+                syncNotice = "Проверьте итог ранее начатой синхронизации."
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -1035,61 +1038,124 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             }
                         }) { Text("Проверить HTTPS") }
                         val canSync = syncPending != null || !sitePanel.reply?.optString("origin").isNullOrBlank()
-                        OutlinedButton(enabled = canSync && syncJournalReady && !siteBusy && !busy && !syncRunning, onClick = {
-                            syncRunning = true
-                            sitePanel = sitePanel.copy(syncResult = null)
-                            syncNotice = if (syncPending == null) {
-                                "Синхронизируем подписанный выпуск с официального сайта…"
-                            } else "Проверяем итог ранее начатой синхронизации…"
-                            val body = JSONObject().put("actor", profile.grant)
-                                .put("origin", sitePanel.reply?.optString("origin").orEmpty())
-                                .put("channel", sitePanel.reply?.optString("channel", "qa") ?: "qa")
-                                .put("upstream", "https://45.90.16.221").toString()
-                            syncJob = scope.launch {
-                                try {
-                                    val command = withContext(Dispatchers.IO) { syncJournal.open { body } }
-                                    syncPending = command
-                                    syncWaiting = true
-                                    val result = syncObserver.waitForReceipt(command)
-                                    syncWaiting = false
-                                    when (result) {
-                                        is SiteSyncReceipt.Completed -> {
-                                            val text = if (result.reply.optBoolean("up_to_date")) {
-                                                "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
-                                            } else "Сайт обновлён: версия " + result.reply.optString("release") + "."
-                                            sitePanel = sitePanel.copy(syncResult = text)
+                        val interrupted = syncPending?.takeIf { it.executorRestarted }
+                        if (interrupted == null) {
+                            OutlinedButton(enabled = canSync && syncJournalReady && !siteBusy && !busy && !syncRunning, onClick = {
+                                syncRunning = true
+                                sitePanel = sitePanel.copy(syncResult = null)
+                                syncNotice = if (syncPending == null) {
+                                    "Синхронизируем подписанный выпуск с официального сайта…"
+                                } else "Проверяем итог ранее начатой синхронизации…"
+                                val body = JSONObject().put("actor", profile.grant)
+                                    .put("origin", sitePanel.reply?.optString("origin").orEmpty())
+                                    .put("channel", sitePanel.reply?.optString("channel", "qa") ?: "qa")
+                                    .put("upstream", "https://45.90.16.221").toString()
+                                syncJob = scope.launch {
+                                    try {
+                                        val pending = withContext(Dispatchers.IO) { syncJournal.open { body } }
+                                        syncPending = pending
+                                        if (pending.executorRestarted) {
+                                            syncNotice = null
+                                            return@launch
                                         }
-                                        is SiteSyncReceipt.Failed -> {
-                                            sitePanel = sitePanel.copy(syncResult = siteFailureText(result.reason))
+                                        val command = pending.request
+                                        syncWaiting = true
+                                        val result = syncObserver.waitForReceipt(command)
+                                        syncWaiting = false
+                                        when (result) {
+                                            is SiteSyncReceipt.Completed -> {
+                                                val text = if (result.reply.optBoolean("up_to_date")) {
+                                                    "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                                } else "Сайт обновлён: версия " + result.reply.optString("release") + "."
+                                                sitePanel = sitePanel.copy(syncResult = text)
+                                            }
+                                            is SiteSyncReceipt.Failed -> {
+                                                sitePanel = sitePanel.copy(syncResult = siteFailureText(result.reason))
+                                            }
+                                            SiteSyncReceipt.AccessDenied -> {
+                                                markAccessRevoked()
+                                                syncNotice = "Доступ к проверке результата отозван."
+                                            }
+                                            SiteSyncReceipt.ExecutorRestarted -> {
+                                                syncPending = withContext(Dispatchers.IO) {
+                                                    syncJournal.recordExecutorRestart(command, result)
+                                                }
+                                                syncNotice = null
+                                            }
+                                            SiteSyncReceipt.Unknown -> {
+                                                syncNotice = "VPS не подтвердил итог синхронизации. Проверьте журнал VPS."
+                                            }
+                                            else -> {
+                                                syncNotice = "Время ожидания истекло. Проверьте итог этой синхронизации или откройте журнал VPS."
+                                            }
                                         }
-                                        SiteSyncReceipt.AccessDenied -> {
-                                            markAccessRevoked()
-                                            syncNotice = "Доступ к проверке результата отозван."
+                                        if (result is SiteSyncReceipt.Completed || result is SiteSyncReceipt.Failed) {
+                                            syncNotice = null
+                                            withContext(Dispatchers.IO) { syncJournal.finish(command, result) }
+                                            syncPending = null
                                         }
-                                        SiteSyncReceipt.Unknown -> {
-                                            syncNotice = "VPS не подтвердил итог синхронизации. Проверьте журнал VPS."
-                                        }
-                                        else -> {
-                                            syncNotice = "Время ожидания истекло. Проверьте итог этой синхронизации или откройте журнал VPS."
-                                        }
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (_: Exception) {
+                                        syncNotice = "Не удалось обработать сохранённую команду. Проверьте журнал VPS."
+                                    } finally {
+                                        syncWaiting = false
+                                        syncRunning = false
+                                        syncJob = null
                                     }
-                                    if (result is SiteSyncReceipt.Completed || result is SiteSyncReceipt.Failed) {
-                                        syncNotice = null
-                                        withContext(Dispatchers.IO) { syncJournal.finish(command) }
-                                        syncPending = null
-                                    }
-                                } catch (error: CancellationException) {
-                                    throw error
-                                } catch (_: Exception) {
-                                    syncNotice = "Не удалось обработать сохранённую команду. Проверьте журнал VPS."
-                                } finally {
-                                    syncWaiting = false
-                                    syncRunning = false
-                                    syncJob = null
+                                    if (syncPending == null) siteRefresh()
                                 }
-                                if (syncPending == null) siteRefresh()
-                            }
-                        }) { Text(if (syncPending == null) "Обновить сайт" else "Проверить итог синхронизации") }
+                            }) { Text(if (syncPending == null) "Обновить сайт" else "Проверить итог синхронизации") }
+                        } else {
+                            Text(
+                                "VPS перезапустился во время синхронизации. Итог операции неизвестен.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                                confirmSyncReview = interrupted.request
+                            }) { Text("Подтвердить сверку…") }
+                        }
+                        confirmSyncReview?.let { reviewed ->
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { confirmSyncReview = null },
+                                title = { Text("Подтвердить сверку синхронизации?") },
+                                text = {
+                                    Text(
+                                        "Сверьте опубликованный выпуск и журнал VPS. ID операции — " + reviewed.id +
+                                            ". После подтверждения ожидание этой команды на телефоне завершится. " +
+                                            "Следующую синхронизацию можно будет запустить вручную.",
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                                        confirmSyncReview = null
+                                        syncRunning = true
+                                        scope.launch {
+                                            try {
+                                                val cleared = withContext(Dispatchers.IO) {
+                                                    syncJournal.acknowledgeUnknown(reviewed)
+                                                }
+                                                if (cleared) {
+                                                    syncPending = null
+                                                    syncNotice = "Сверка подтверждена. Итог команды остался неизвестен."
+                                                } else {
+                                                    syncNotice = "Сохранённая команда изменилась. Сверьте её состояние."
+                                                }
+                                            } catch (error: CancellationException) {
+                                                throw error
+                                            } catch (_: Exception) {
+                                                syncNotice = "Не удалось завершить ожидание сохранённой команды."
+                                            } finally {
+                                                syncRunning = false
+                                            }
+                                        }
+                                    }) { Text("Подтвердить сверку") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { confirmSyncReview = null }) { Text("Отмена") }
+                                },
+                            )
+                        }
                         sitePanel.syncResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         syncNotice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         if (syncRunning) {

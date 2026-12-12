@@ -221,6 +221,9 @@ internal class UpdateInstaller(private val context: Context) {
         sessionId
     }
 
+    fun isSessionSealed(sessionId: Int): Boolean =
+        context.packageManager.packageInstaller.getSessionInfo(sessionId)?.isSealed == true
+
     /** Drops a created session when a pre-install re-check rejects the hand-off. */
     fun abandon(sessionId: Int) {
         runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
