@@ -799,6 +799,109 @@ class StaticSiteTests(unittest.TestCase):
         request = urllib.request.Request("https://127.0.0.1:%d%s" % (self.port, path), method=method)
         return urllib.request.urlopen(request, context=self.context, timeout=5)
 
+    def test_qa_then_stable_legacy_disable(self):
+        self.check_channels("qa", "stable", legacy=True)
+
+    def test_stable_then_qa_disable(self):
+        self.check_channels("stable", "qa", legacy=False)
+
+    def check_channels(self, first, second, legacy):
+        # Keep the same running HTTPS process and restore the static fixture.
+        backup = self.root / "static-fixture"
+        self.www.rename(backup)
+        self.addCleanup(backup.rename, self.www)
+        self.www.mkdir()
+        self.addCleanup(shutil.rmtree, self.www)
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            root = Path(directory)
+            upstream = "https://upstream.example.org"
+            args = type("Arguments", (), dict(state_dir=root / "state", site_root=self.www,
+                                             lock=root / "lock", keyring=root / "keyring.json",
+                                             origin=ORIGIN, upstream=upstream))
+            fixture = build_release(datetime.now(timezone.utc))
+            args.keyring.write_text(json.dumps(fixture["keyring"]), encoding="utf-8")
+            files = fixture["staging"]
+            paths = {channel: "/update/%s/v2/manifest.json" % channel for channel in (first, second)}
+
+            def download(url, destination, limit):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(files[url[len(upstream) + 1:]])
+
+            signed = {}
+
+            def sync(channel, sequence):
+                args.channel = channel
+                payload = dict(fixture["payload"], channel=channel, sequence=sequence)
+                if (channel, sequence) not in signed:
+                    signed[channel, sequence] = envelope(payload, KEY_ID, fixture["private"])
+                files[paths[channel][1:]] = signed[channel, sequence]
+                return mirror.op_sync(args)
+
+            def check(enabled):
+                for path in paths.values():
+                    if enabled:
+                        with self.fetch(path) as response:
+                            self.assertEqual(files[path[1:]], response.read())
+                    else:
+                        for method in ("GET", "HEAD"):
+                            with self.assertRaises(urllib.error.HTTPError) as error:
+                                self.fetch(path, method)
+                            self.assertEqual(404, error.exception.code)
+
+            # No service commands or signals to the VPN daemon are allowed.
+            with mock.patch.object(mirror, "_download", download), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("service command")), \
+                    mock.patch.object(os, "kill", side_effect=AssertionError("process signal")):
+                sync(first, SEQUENCE)
+                sync(second, SEQUENCE + 1)
+                check(True)
+                if legacy:
+                    state = mirror.load_state(args.state_dir)
+                    state.pop("publications")
+                    mirror.save_state(args.state_dir, state)
+                    replace = os.replace
+
+                    def interrupt(source, target):
+                        if source == self.www / paths[second][1:]:
+                            raise OSError("interrupted after the first rename")
+                        replace(source, target)
+
+                    with mock.patch.object(os, "replace", interrupt):
+                        with self.assertRaises(mirror.MirrorError):
+                            mirror.op_disable(args)
+                    check(False)
+                for _ in range(2):
+                    mirror.op_disable(args)
+                    check(False)
+                self.assertTrue(sync(first, SEQUENCE)["up_to_date"])
+                public = self.www / paths[first][1:]
+                hidden = public.with_suffix(".json.disabled")
+                public.write_bytes(b"stale")
+                check(False)
+                mirror.op_disable(args)
+                hidden.write_bytes(b"damaged")
+                with self.assertRaises(mirror.MirrorError):
+                    mirror.op_enable(args)
+                check(False)
+                signed[first, SEQUENCE] = envelope(dict(fixture["payload"], channel=first),
+                                                   KEY_ID, fixture["private"])
+                original = files[paths[first][1:]]
+                with self.assertRaises(mirror.MirrorError):
+                    sync(first, SEQUENCE)
+                signed[first, SEQUENCE] = original
+                self.assertTrue(sync(first, SEQUENCE)["recovered"])
+                check(False)
+                for _ in range(2):
+                    mirror.op_enable(args)
+                    check(True)
+                mirror.op_disable(args)
+                sync(first, SEQUENCE + 2)
+                check(False)
+                mirror.op_enable(args)
+                check(True)
+                self.assertEqual(0o600, mirror.state_path(args.state_dir).stat().st_mode & 0o777)
+                self.assertEqual(0o644, public.stat().st_mode & 0o777)
+
     def test_page_and_manifest(self):
         with self.fetch("/miga/") as response:
             self.assertEqual(200, response.status)

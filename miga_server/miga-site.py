@@ -125,6 +125,14 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
             return
         manifest = MANIFEST_PATH.match(path)
         if manifest:
+            try:
+                (self.root / ".manifests-disabled").lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return self._not_found(with_body)
+            else:
+                return self._not_found(with_body)
             self._serve_file(self.root / "update" / manifest.group(1) / "v2" / "manifest.json",
                              "no-store", with_body)
             return

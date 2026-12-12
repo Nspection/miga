@@ -17,7 +17,7 @@ Operations (all output JSON on stdout, exit code 0/1):
   gc            delete obsolete releases (current + previous + retention window are kept)
   journal       last journal lines
 
-Publication is atomic and ordered: artifacts -> manifest -> page. An interrupted or failed
+Publication is atomic and ordered: artifacts -> page and state -> manifest. An interrupted or failed
 publication leaves the previous release untouched. The VPS holds public keys only; it can
 verify signatures but can never create or alter a signed release.
 """
@@ -83,6 +83,7 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RELEASE_DIR = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
 RETENTION_DAYS = 30
 DEFAULT_KEEP = 2
+CHANNELS = ("qa", "stable")
 
 
 class MirrorError(Exception):
@@ -342,6 +343,56 @@ def verify_artifact(path: Path, size: int, sha256: str) -> None:
 # ---------------------------------------------------------------------------------------
 # Atomic publication
 # ---------------------------------------------------------------------------------------
+def published_manifest_path(root: Path, channel: str) -> Path:
+    if channel not in CHANNELS:
+        raise MirrorError("state_invalid", "unknown channel")
+    return root / "update" / channel / "v2" / "manifest.json"
+
+
+def publications(state: dict) -> dict:
+    # Keep the schema-1 top level for status, the page and older admin bundles.
+    records = dict(state.get("publications", {}))
+    if state.get("channel") in CHANNELS:
+        records[state["channel"]] = {key: state.get(key) for key in
+                                     ("release", "previous_release", "sequence", "manifest_sha256", "shared")}
+    return records
+
+
+def verify_published_artifacts(root: Path, manifest: dict) -> list:
+    shared = []
+    for platform in ("windows", "android", "msp"):
+        path = manifest[platform + "_path"]
+        if path:
+            size, digest = manifest[platform + "_size"], manifest[platform + "_sha256"]
+            verify_artifact(root / path.lstrip("/"), size, digest)
+            shared.append({"path": path, "size": size, "sha256": digest})
+    return shared
+
+
+def publication_history(arguments, state: dict) -> dict:
+    records = publications(state)
+    # Old mirrors retained the other public URL without recording its hash.
+    # Only adopt it after full verification. Never trust an orphan .disabled file.
+    if "publications" not in state and state.get("origin"):
+        for channel in CHANNELS:
+            path = published_manifest_path(arguments.site_root, channel)
+            if channel in records or not path.is_file() or path.is_symlink():
+                continue
+            try:
+                manifest = verify_signed_manifest(read_bounded(path, MAX_MANIFEST_BYTES),
+                                                  load_keyring(arguments.keyring), now_utc(), channel)
+                shared = verify_published_artifacts(arguments.site_root, manifest)
+                if not shared:
+                    continue
+                records[channel] = {"sequence": manifest["sequence"], "shared": shared,
+                                    "release": _release_from_path(shared[0]["path"]),
+                                    "manifest_sha256": manifest["manifest_sha256"]}
+            except (OSError, MirrorError, mv.VerifyError):
+                # Disabling must also work without keys or with damaged legacy files.
+                continue
+    return records
+
+
 def publish_release(state_dir: Path, site_root: Path, state: dict, manifest_bytes: bytes,
                     artifacts: dict[str, tuple[Path, int, str]], page_installers: list[dict],
                     mode: str) -> dict:
@@ -353,7 +404,10 @@ def publish_release(state_dir: Path, site_root: Path, state: dict, manifest_byte
     staging = site_root / (".miga-stage." + os.urandom(6).hex())
     staging.mkdir(parents=True, exist_ok=False)
     try:
-        manifest_path = site_root / "update" / state["channel"] / "v2" / "manifest.json"
+        manifest_path = published_manifest_path(site_root, state["channel"])
+        if not state["enabled"]:
+            write_atomic(site_root / ".manifests-disabled", b"")
+            manifest_path = manifest_path.with_suffix(".json.disabled")
         page_path = site_root / "miga" / "index.html"
         # The administration service runs with umask 077. New public paths
         # must still be readable by the separate unprivileged HTTPS service.
@@ -380,10 +434,10 @@ def publish_release(state_dir: Path, site_root: Path, state: dict, manifest_byte
             destination.chmod(0o644)
             public_directory(target.parent)
             os.replace(destination, target)
-        state["enabled"] = True
         state["mode"] = mode
         state["updated_at"] = iso(now_utc())
         state["manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+        state["publications"] = publications(state)
         state["installers"] = page_installers
         html = page.render(state).encode("utf-8")
         backups = {}
@@ -454,7 +508,7 @@ def op_status(arguments) -> dict:
     state = load_state(arguments.state_dir)
     result = {
         "configured": bool(state.get("origin")),
-        "enabled": bool(state.get("enabled")),
+        "enabled": bool(state.get("enabled")) and not (arguments.site_root / ".manifests-disabled").exists(),
         "origin": state.get("origin"),
         "host": state.get("host"),
         "channel": state.get("channel"),
@@ -563,7 +617,9 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         # site-bundle sequence is the signed manifest sequence, not a second counter.
         raise MirrorError("site_bundle_sequence_mismatch",
                           "bundle=%s manifest=%s" % (bundle["sequence"], manifest["sequence"]))
-    previous = load_state(arguments.state_dir)
+    current = load_state(arguments.state_dir)
+    records = publication_history(arguments, current)
+    previous = records.get(channel, {})
     if isinstance(previous.get("sequence"), int) and manifest["sequence"] < previous["sequence"]:
         raise MirrorError("sequence_rolled_back",
                           "%s < %s" % (manifest["sequence"], previous["sequence"]))
@@ -600,6 +656,8 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         "channel": channel,
         "release": release,
         "previous_release": previous.get("release"),
+        "publications": records,
+        "enabled": not current.get("origin") or bool(current.get("enabled")),
         "sequence": manifest["sequence"],
         "mode": mode,
         "generated_at": iso(now),
@@ -914,24 +972,22 @@ def op_sync(arguments) -> dict:
             manifest_bytes = manifest_file.read_bytes()
             now = now_utc()
             manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
-            previous = load_state(arguments.state_dir)
+            current = load_state(arguments.state_dir)
+            records = publication_history(arguments, current)
+            previous = records.get(channel, {})
             if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
                 # SIGKILL can leave page and state committed before the final
                 # manifest rename. Complete only that exact signed publication.
-                published = arguments.site_root / "update" / channel / "v2" / "manifest.json"
-                if not previous.get("enabled"):
+                published = published_manifest_path(arguments.site_root, channel)
+                if not current.get("enabled"):
+                    write_atomic(arguments.site_root / ".manifests-disabled", b"")
                     published = published.with_suffix(".json.disabled")
                 expected = previous.get("manifest_sha256")
                 if not published.is_file() or sha256_file(published) != expected:
                     if (manifest["sequence"] != previous["sequence"]
-                            or manifest["manifest_sha256"] != expected
-                            or previous.get("channel") != channel):
+                            or manifest["manifest_sha256"] != expected):
                         raise MirrorError("published_manifest_mismatch")
-                    for platform in ("windows", "android", "msp"):
-                        path = manifest[platform + "_path"]
-                        if path:
-                            verify_artifact(arguments.site_root / path.lstrip("/"),
-                                            manifest[platform + "_size"], manifest[platform + "_sha256"])
+                    verify_published_artifacts(arguments.site_root, manifest)
                     write_atomic(published, manifest_bytes)
                     journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
                     return {"ok": True, "recovered": True, "release": previous.get("release"),
@@ -964,6 +1020,8 @@ def op_sync(arguments) -> dict:
                 "channel": channel,
                 "release": release,
                 "previous_release": previous.get("release"),
+                "publications": records,
+                "enabled": not current.get("origin") or bool(current.get("enabled")),
                 "sequence": manifest["sequence"],
                 "mode": "pull",
                 "generated_at": iso(now),
@@ -988,40 +1046,69 @@ def _release_from_path(path: str) -> str:
     raise MirrorError("manifest_path_invalid", path)
 
 
-def op_disable(arguments) -> dict:
+def set_enabled(arguments, enabled: bool) -> dict:
     with MirrorLock(arguments.lock):
         state = load_state(arguments.state_dir)
         if not state.get("origin"):
             raise MirrorError("not_configured")
-        manifest_path = arguments.site_root / "update" / state["channel"] / "v2" / "manifest.json"
-        if manifest_path.exists():
-            os.replace(manifest_path, manifest_path.with_suffix(".json.disabled"))
-        state["enabled"] = False
-        save_state(arguments.state_dir, state)
-        page_state = dict(state, installers=[])
-        write_atomic(arguments.site_root / "miga" / "index.html", page.render(page_state).encode("utf-8"))
-        journal(arguments.state_dir, "disable", "release=%s" % state.get("release"))
-        return {"ok": True, "enabled": False, "release": state.get("release")}
+        root = arguments.site_root
+        gate = root / ".manifests-disabled"
+        try:
+            # The HTTPS reader sees a single switch. Interrupted changes stay
+            # closed until a successful retry, including on the first migration.
+            if not enabled:
+                write_atomic(gate, b"")
+            records = publication_history(arguments, state)
+            moves = []
+            for channel in CHANNELS:
+                public = published_manifest_path(root, channel)
+                hidden = public.with_suffix(".json.disabled")
+                if enabled and channel in records:
+                    expected = records[channel]["manifest_sha256"]
+                    source = hidden
+                    if public.is_file() and not public.is_symlink() and sha256_file(public) == expected:
+                        source = public
+                    if not source.is_file():
+                        raise MirrorError("nothing_to_enable", channel)
+                    if source.is_symlink() or sha256_file(source) != expected:
+                        raise MirrorError("published_manifest_mismatch", channel)
+                    for item in records[channel].get("shared") or []:
+                        verify_artifact(root / item["path"].lstrip("/"), item["size"], item["sha256"])
+                    if source == hidden:
+                        moves.append((hidden, public))
+                elif public.exists() or public.is_symlink():
+                    # An old, already-disabled mirror may have a stale public copy.
+                    # Preserve the recorded bytes for recovery in that case.
+                    if (hidden.is_file() and not hidden.is_symlink()
+                            and sha256_file(hidden) == records.get(channel, {}).get("manifest_sha256")):
+                        hidden = public.with_suffix(".json.untracked")
+                    moves.append((public, hidden))
+            if enabled and moves:
+                write_atomic(gate, b"")
+            state.update(enabled=enabled, publications=records)
+            if not enabled:
+                # Persist verified legacy hashes before hiding the first URL.
+                save_state(arguments.state_dir, state)
+            for source, target in moves:
+                os.replace(source, target)
+            if enabled:
+                save_state(arguments.state_dir, state)
+            page_state = state if enabled else dict(state, installers=[])
+            write_atomic(root / "miga" / "index.html", page.render(page_state).encode("utf-8"))
+            if enabled:
+                gate.unlink(missing_ok=True)
+        except OSError as error:
+            raise MirrorError("site_toggle_failed", str(error)) from error
+        journal(arguments.state_dir, "enable" if enabled else "disable", "release=%s" % state.get("release"))
+        return {"ok": True, "enabled": enabled, "release": state.get("release")}
+
+
+def op_disable(arguments) -> dict:
+    return set_enabled(arguments, False)
 
 
 def op_enable(arguments) -> dict:
-    with MirrorLock(arguments.lock):
-        state = load_state(arguments.state_dir)
-        if not state.get("origin"):
-            raise MirrorError("not_configured")
-        manifest_path = arguments.site_root / "update" / state["channel"] / "v2" / "manifest.json"
-        disabled = manifest_path.with_suffix(".json.disabled")
-        if disabled.exists() and not manifest_path.exists():
-            os.replace(disabled, manifest_path)
-        elif not manifest_path.exists():
-            raise MirrorError("nothing_to_enable")
-        state["enabled"] = True
-        save_state(arguments.state_dir, state)
-        page_state = dict(state)
-        page_state["installers"] = state.get("installers", [])
-        write_atomic(arguments.site_root / "miga" / "index.html", page.render(page_state).encode("utf-8"))
-        journal(arguments.state_dir, "enable", "release=%s" % state.get("release"))
-        return {"ok": True, "enabled": True, "release": state.get("release")}
+    return set_enabled(arguments, True)
 
 
 def op_gc(arguments) -> dict:
@@ -1030,8 +1117,11 @@ def op_gc(arguments) -> dict:
         releases_root = arguments.site_root / "update" / "releases"
         if not releases_root.is_dir():
             return {"ok": True, "removed": []}
-        current = state.get("release")
-        protected = {current, state.get("previous_release")}
+        protected = set()
+        for record in publications(state).values():
+            protected.update((record.get("release"), record.get("previous_release")))
+            for item in record.get("shared") or []:
+                protected.add(_release_from_path(item["path"]))
         keep = max(DEFAULT_KEEP, arguments.keep)
         candidates = sorted((entry for entry in releases_root.iterdir()
                              if entry.is_dir() and RELEASE_DIR.fullmatch(entry.name)
@@ -1067,7 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="operation", required=True)
 
     def common(sub, with_keyring: bool = False) -> None:
-        sub.add_argument("--channel", choices=("qa", "stable"), default="qa")
+        sub.add_argument("--channel", choices=CHANNELS, default="qa")
         if with_keyring:
             sub.add_argument("--keyring", type=Path, default=DEFAULT_KEYRING)
         sub.add_argument("--json", action="store_true")
@@ -1116,11 +1206,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.set_defaults(handler=op_sync)
 
     sub = subparsers.add_parser("disable")
-    common(sub)
+    common(sub, with_keyring=True)
     sub.set_defaults(handler=op_disable)
 
     sub = subparsers.add_parser("enable")
-    common(sub)
+    common(sub, with_keyring=True)
     sub.set_defaults(handler=op_enable)
 
     sub = subparsers.add_parser("gc")
