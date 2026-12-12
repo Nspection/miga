@@ -32,7 +32,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val editor = SettingsEditor(secretStore)
     private val repository = SettingsRepository(editor, editor) { false }
     private val editLock = Mutex()
-    private val mutableRouting = MutableStateFlow(StoredSettings(null))
+    private val mutableRouting = MutableStateFlow(RoutingView(StoredSettings(null), null, false))
     internal val routing = mutableRouting.asStateFlow()
     internal fun switchRouting() = change { editor.switchRouting() }
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
@@ -391,7 +391,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             catch (_: SecretUnavailable) { null }
             catch (_: IllegalArgumentException) { null }
         }
-        mutableRouting.value = editor.read()
+        mutableRouting.value = editor.routingView()
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
         mutableDirty.value = editor.routingChanged || settings != routingDefaults(editor.original) || editor.theme != editor.originalTheme

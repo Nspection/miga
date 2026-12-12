@@ -59,11 +59,17 @@ internal class RoutingListsRepositoryTest {
     }
 
     @Test fun switchingIsStagedAndDiscardable() = runBlocking {
+        assertFalse(editor.routingView().pending)
         assertTrue(editor.switchRouting().sameRoutes(fixture.saved()))
+        val preview = editor.routingView()
+        assertTrue(preview.pending)
+        assertEquals(RoutesMode.LISTS, preview.committedMode)
+        assertTrue(preview.sourceLabel.contains("Черновик — Обычные правила"))
         assertTrue(editor.hasChanges)
         assertEquals(fixture.library().lists, editor.read().library?.lists)
         editor.discard()
         assertEquals(original, editor.read())
+        assertFalse(editor.routingView().pending)
         assertFalse(editor.hasChanges)
     }
 

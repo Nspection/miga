@@ -198,7 +198,7 @@ internal fun UpdateSourceScreen(
         val normalized = UpdateOrigin.normalizeOrNull(address)
         if (error == null && normalized != null) {
             val current = coordinator.CurrentSourceSnapshot
-            if (current.kind == UpdateSourceKind.SITE && current.origin == normalized) {
+            if (UpdateOrigin.sameOrigin(current.origin, normalized)) {
                 error = UpdateSourceTexts.ALREADY_SELECTED
             } else if (normalized == UpdateOrigin.normalizeOrNull(UpdateDefaults.OFFICIAL_ORIGIN)) {
                 error = UpdateSourceTexts.OFFICIAL_VIA_BUTTON
@@ -241,6 +241,8 @@ internal fun UpdateSourceScreen(
                 // D16: inline validation while typing; an empty field stays without an error
                 // (the Windows client shows «Введите адрес сайта.» immediately — see DECISIONS).
                 inputError = inlineValidationError(value)
+                resultText = UpdateSourceTexts.NOT_RUN
+                ipWarning = false
                 canSave = false
                 steps = initialSteps()
             },
@@ -316,8 +318,6 @@ internal fun UpdateSourceScreen(
             }) { Text("Сохранить") }
             TextButton(onClick = onBack) { Text("Отмена") }
         }
-        Text(UpdateSourceTexts.HINT, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

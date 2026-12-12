@@ -1,10 +1,26 @@
 package org.miga.android
 
+internal data class RoutingView(
+    val draft: StoredSettings,
+    val committedMode: RoutesMode?,
+    val pending: Boolean,
+) {
+    val sourceLabel: String get() {
+        val current = if (committedMode == RoutesMode.LISTS) "Правила из списков" else "Обычные правила"
+        if (!pending) return current
+        val next = if (draft.compiled) "Правила из списков" else "Обычные правила"
+        return "Сейчас — $current\nЧерновик — $next\nНажмите «Применить изменения», чтобы сохранить черновик."
+    }
+}
+
 internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsStore, SecretStore {
     private var saved = StoredSettings(null)
     private var edited = saved
     private val pendingSecrets = mutableMapOf<String, InvitationSecret>()
     private val removed = mutableSetOf<String>()
+
+    fun routingView() = RoutingView(edited, saved.library?.mode,
+        routingChanged || (edited.library != null && !edited.decode().sameRoutes(original)))
 
     val originalRouting get() = saved.routing
     val routingChanged get() = edited.routing != saved.routing

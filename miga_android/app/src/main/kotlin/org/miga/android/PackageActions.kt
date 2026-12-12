@@ -226,7 +226,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (tab == 0) Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy && !locked) {
             Text("Выбрать файл…")
         } else {
-            if (model.routing.collectAsState().value.routing != null)
+            if (model.routing.collectAsState().value.draft.routing != null)
                 Text("В файл попадут только выбранные правила текущего режима. Сами списки и второй набор правил останутся на устройстве.")
             val available = remember(saved, theme) { saved.exportablePackage(theme) }
             var selection by remember(available) { mutableStateOf(available.allSelected()) }

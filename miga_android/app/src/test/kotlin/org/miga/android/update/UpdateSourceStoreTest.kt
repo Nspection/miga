@@ -243,6 +243,11 @@ class UpdateSourceStoreTest {
         assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.ENVELOPE)))
         assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.CANONICAL)))
         assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.SCHEMA)))
+        for (code in listOf(UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.NO_MANIFEST)) {
+            val message = lastResultText(failed(code))
+            assertFalse(message.contains("верните официальный", ignoreCase = true))
+            assertEquals(message, UpdateTexts.error(code, null))
+        }
         // Other failures keep their own texts.
         assertEquals(UpdateSourceTexts.UNREACHABLE, lastResultText(failed(UpdateCodes.SOURCE_UNREACHABLE)))
         assertEquals(UpdateSourceTexts.FAILED, lastResultText(failed("UPD_FETCH")))

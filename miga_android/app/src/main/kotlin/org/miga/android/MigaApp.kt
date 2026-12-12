@@ -398,11 +398,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             if (tunnelOn(status.phase) && applied?.let { current -> saved?.sameRoutes(current) == false } == true)
                                 Text("Есть неприменённые маршруты.", color = MaterialTheme.colorScheme.primary)
                         }
-                        val routing by model.routing.collectAsStateWithLifecycle()
+                        val view by model.routing.collectAsStateWithLifecycle()
+                        val routing = view.draft
                         if (routing.unavailable) Text(LISTS_UNAVAILABLE_NOTICE)
                         routing.library?.let {
                             VariantPanel {
-                                VariantRow(if (routing.compiled) "Правила из списков" else "Обычные правила",
+                                VariantRow(view.sourceLabel,
                                     if (routing.compiled) "Перейти к обычным правилам" else "Вернуться к спискам",
                                     enabled = !applying, onClick = model::switchRouting)
                             }
@@ -410,8 +411,17 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         if (routing.compiled || routing.unavailable) {
                             routeStatus()
                             val current = saved!!
+                            val visibleLists = routing.library?.lists.orEmpty().filter { list ->
+                                list.enabled && current.routeProfiles.any { it.id == list.serverId }
+                            }
                             LazyColumn(Modifier.weight(1f)) {
-                                routing.library?.lists?.filter { it.enabled }?.forEach { list ->
+                                if (visibleLists.isEmpty() && !routing.unavailable) item {
+                                    val reason = if (routing.library?.lists.isNullOrEmpty()) "Библиотека списков пуста."
+                                        else "Нет включённых списков для доступных серверов."
+                                    Text("$reason Чтобы вернуть обычные правила, нажмите «Перейти к обычным правилам», затем «Применить изменения».",
+                                        modifier = Modifier.padding(vertical = 12.dp))
+                                }
+                                visibleLists.forEach { list ->
                                     val profile = current.routeProfiles.find { it.id == list.serverId } ?: return@forEach
                                     item { Text(list.name + " · " + profile.name +
                                         (if (!profile.enabled || profile.requiresInvitation) " · неактивен" else ""),
