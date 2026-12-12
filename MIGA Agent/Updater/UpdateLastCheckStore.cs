@@ -59,18 +59,18 @@ namespace MIGA_Agent.Updater
                 var root = document.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) return null;
                 var checkedAt = root.TryGetProperty("checked_at", out var checkedAtText) &&
-                                DateTimeOffset.TryParse(checkedAtText.GetString(), CultureInfo.InvariantCulture,
+                                DateTimeOffset.TryParse(checkedAtText.ValueKind == JsonValueKind.String ? checkedAtText.GetString() : null, CultureInfo.InvariantCulture,
                                     DateTimeStyles.RoundtripKind, out var parsed)
                     ? parsed
                     : DateTimeOffset.MinValue;
                 if (checkedAt == DateTimeOffset.MinValue) return null;
                 return new UpdateLastCheck(
                     checkedAt,
-                    Text(root, "outcome"),
+                    Text(root, "outcome") ?? string.Empty,
                     Text(root, "wire_code"),
                     Text(root, "version"),
-                    Text(root, "origin"),
-                    Text(root, "channel"),
+                    Text(root, "origin") ?? string.Empty,
+                    Text(root, "channel") ?? string.Empty,
                     root.TryGetProperty("http_status", out var http) && http.ValueKind == JsonValueKind.Number &&
                         http.TryGetInt32(out var status) ? status : null);
             }

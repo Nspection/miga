@@ -11,6 +11,17 @@ import org.junit.Test
  * install when a new manifest is rejected, single-flight hand-off and pending-restore rules.
  */
 class UpdatePauseAndHandoffTest {
+    @Test
+    fun permissionReturnIsExplicitAndConsumedOnce() {
+        val permission = PermissionReturn()
+        assertFalse(permission.consume())
+        permission.arm()
+        assertTrue(permission.consume())
+        assertFalse(permission.consume())
+        permission.arm()
+        assertFalse(PermissionReturn().consume()) // process recreation with a cached APK
+    }
+
     private val now = UpdateFixture.NOW
     private val installed = UpdateFixture.installed()
     private val hash = UpdateFixture.HASH

@@ -80,7 +80,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val updateTunnelActive by rememberUpdatedState(tunnelOn(status.phase))
     val startUpdateTunnel by rememberUpdatedState(onStart)
     val stopUpdateTunnel by rememberUpdatedState(onStop)
-    DisposableEffect(model.update) {
+    DisposableEffect(model.update, saved != null) {
+        if (saved == null) return@DisposableEffect onDispose { }
         val control = object : TunnelControl {
             override fun isActive() = updateTunnelActive
             override fun start() = startUpdateTunnel()

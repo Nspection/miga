@@ -197,6 +197,13 @@ namespace MIGA_Agent.Updater
                 }
             }
 
+            var installedRevoked = !string.IsNullOrEmpty(installed.ReleaseVersion) &&
+                                   payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal);
+            if (payload.Windows == null && installedRevoked)
+                throw new UpdateFailure("UPD_REVOKED_INSTALLED", UpdateTexts.InstalledRevoked,
+                    "installed release revoked without a Windows replacement");
+            if (payload.Windows == null && payload.Revoked)
+                throw new UpdateFailure("UPD_REVOKED", UpdateTexts.Paused, "Windows updates paused");
             var windows = payload.Windows ??
                 throw new UpdateFailure("UPD_PLATFORM", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),
                     "manifest has no windows block");
@@ -210,8 +217,6 @@ namespace MIGA_Agent.Updater
 
             // R2.1: two independent predicates. Installed-revoked is not a refusal
             // reason (R2.3); the offered version is checked separately (R2.2/R2.4).
-            var installedRevoked = !string.IsNullOrEmpty(installed.ReleaseVersion) &&
-                                   payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal);
             var offeredRevoked = payload.RevokedReleases.Contains(windows.ProductVersion, StringComparer.Ordinal);
             if (offeredRevoked)
             {
@@ -235,6 +240,9 @@ namespace MIGA_Agent.Updater
             if (!installedRevoked && installedVersion < Version.Parse(windows.MinSupported))
                 throw new UpdateFailure("UPD_APPLICABILITY", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),
                     $"installed {installed.ReleaseVersion} is below min_supported {windows.MinSupported}");
+            if (installedRevoked && installedVersion >= Version.Parse(windows.ProductVersion))
+                throw new UpdateFailure("UPD_REVOKED_INSTALLED", UpdateTexts.InstalledRevoked,
+                    "installed release revoked without a newer Windows replacement");
             if (installedVersion >= Version.Parse(windows.ProductVersion))
                 throw new UpdateFailure("UPD_DOWNGRADE", UpdateTexts.NoCompatiblePackage(installed.ReleaseVersion),
                     $"manifest version {windows.ProductVersion} is not newer than installed {installed.ReleaseVersion}");

@@ -186,7 +186,7 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
         val manager = connectivity ?: return null
         return try {
             val source = protectedRouteSource(target)
-            val candidates = manager.allNetworks.mapNotNull { candidate ->
+            val candidates = manager.networkSnapshot().mapNotNull { candidate ->
                 val caps = manager.getNetworkCapabilities(candidate) ?: return@mapNotNull null
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                     !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||

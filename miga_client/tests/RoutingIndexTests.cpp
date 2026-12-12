@@ -140,6 +140,9 @@ int main() {
         R"("servers":[{"protocol":2,"profile_id":"first","redirect_processes":["app.exe"],"redirect_ips":["203.0.113.20-203.0.113.30","203.0.113.1-203.0.113.22"]},{"protocol":2,"profile_id":"second","redirect_processes":["app.exe"],"redirect_ips":["203.0.113.10-203.0.113.40"]}]})";
     { std::ofstream file(path); file << conflicting; }
     Require(!config.Load(path), "routing_lists conflicts must reject the configuration");
+    { std::ofstream file(path); file << R"({"protocol":2,)" << listsHeader <<
+        R"("servers":[{"protocol":2,"profile_id":"first","redirect_processes":["\u0418\u0433\u0440\u0430.exe"]},{"protocol":2,"profile_id":"second","redirect_processes":["\u0438\u0433\u0440\u0430.EXE"]}]})"; }
+    Require(!config.Load(path), "Unicode process aliases must conflict without overlapping IP ranges");
     Require(config.GetServers().size() == 2 && config.GetServers()[0].processRules[0] == "app.exe",
         "a rejected routing_lists configuration preserves the active rules");
     { std::ofstream file(path); file << conflicting; }

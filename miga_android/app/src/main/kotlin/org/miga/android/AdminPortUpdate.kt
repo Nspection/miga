@@ -222,7 +222,7 @@ private fun JSONArray?.portValues(): List<Int> {
 internal fun probeDeviceUdp(context: Context, host: String, port: Int): Boolean {
     require(port in 1024..65535)
     val manager = context.getSystemService(ConnectivityManager::class.java)
-    val network = manager.allNetworks.firstOrNull {
+    val network = manager.networkSnapshot().firstOrNull {
         val caps = manager.getNetworkCapabilities(it)
         caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)

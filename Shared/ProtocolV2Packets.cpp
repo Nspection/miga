@@ -76,7 +76,8 @@ bool FragmentInner(const uint8_t* p, size_t length, std::vector<Bytes>& fragment
     }
     return true;
 }
-Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, Bytes& complete, const std::string& context) {
+Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, Bytes& complete, const std::string& context,
+                                           std::chrono::steady_clock::time_point now) {
     complete.clear();
     if (context.size() > 64) return Result::Rejected;
     if (!p || length < 20 || length > 65535 || (p[0] >> 4) != 4 || Get16(p + 2) != length) return Result::Rejected;
@@ -91,9 +92,9 @@ Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, By
     if ((fragment & 0xc000) || (p[9] != 6 && p[9] != 17)) return Result::Rejected;
     const auto start = size_t(fragment & 0x1fff) * 8, size = length - header;
     if (!size || ((fragment & 0x2000) && size % 8) || start + size > 65515) return Result::Rejected;
-    const auto now = std::chrono::steady_clock::now();
+    constexpr auto lifetime = std::chrono::seconds(30);
     size_t budget = 128;
-    while (budget-- && !expiry_.empty() && now - expiry_.front().second > std::chrono::seconds(30)) {
+    while (budget-- && !expiry_.empty() && now - expiry_.front().second > lifetime) {
         const auto expired = std::move(expiry_.front());
         expiry_.pop_front();
         const auto found = entries_.find(expired.first);
@@ -108,6 +109,13 @@ Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, By
     key.push_back(char(p[9]));
     key.append(reinterpret_cast<const char*>(p + 4), 2);
     auto found = entries_.find(key);
+    // The bounded sweep may not have reached this datagram after an idle period.
+    if (found != entries_.end() && now - found->second.created > lifetime) {
+        bytes_ -= found->second.payload.size() * 2 + found->second.header.size();
+        expiry_.erase(found->second.expiry);
+        entries_.erase(found);
+        found = entries_.end();
+    }
     if (found == entries_.end()) {
         if (entries_.size() >= 1024 || bytes_ >= 4 * 1024 * 1024) return Result::Rejected;
         found = entries_.emplace(key, Entry{}).first;

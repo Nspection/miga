@@ -47,10 +47,9 @@ namespace MIGA_Agent.Updater
     public sealed record UpdateTextsEntry(string Text, bool UpdateAvailable);
 
     /// <summary>
-    /// Orchestrates check в†’ verify в†’ state в†’ download в†’ identity в†’ preflight в†’ backup в†’
-    /// service stop в†’ msiexec handshake. UI-agnostic; every failure is fail-closed.
+    /// Coordinates verification, download, backup and the installer handshake.
     /// </summary>
-    public sealed class UpdateCoordinator
+    public sealed class UpdateCoordinator : IDisposable
     {
         private readonly ManifestFetcher fetcher;
         private readonly PackageDownloader downloader;
@@ -319,6 +318,7 @@ namespace MIGA_Agent.Updater
                 copied.Add(target);
                 UpdateLog.Info($"backup {source} -> {target}");
             }
+            File.WriteAllText(Path.Combine(directory, ".miga-backup"), "1");
             PruneBackups();
             return new BackupResult(directory, copied);
         }
@@ -330,8 +330,17 @@ namespace MIGA_Agent.Updater
                 if (!Directory.Exists(Options.BackupRoot)) return;
                 foreach (var directory in Directory.GetDirectories(Options.BackupRoot))
                 {
-                    if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory) > TimeSpan.FromDays(7))
-                        Directory.Delete(directory, recursive: true);
+                    var info = new DirectoryInfo(directory);
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                        DateTime.UtcNow - info.LastWriteTimeUtc <= TimeSpan.FromDays(7)) continue;
+                    var entries = info.GetFileSystemInfos();
+                    var marker = Path.Combine(directory, ".miga-backup");
+                    if (Array.Exists(entries, entry =>
+                            (entry.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                            entry.Name is not (".miga-backup" or "config.json" or "config.applied.sha256")) ||
+                        !File.Exists(marker) || File.ReadAllText(marker) != "1") continue;
+                    foreach (var entry in entries) entry.Delete();
+                    info.Delete();
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)

@@ -19,6 +19,15 @@ namespace MIGA_Agent.Views
         private DownloadedPackage? package;
         private bool installing;
         private bool closing;
+        private bool restartRequired;
+
+        private void ClearOffer()
+        {
+            candidate = null;
+            package = null;
+            AvailableCard.Visibility = Visibility.Collapsed;
+            InstallButton.Visibility = Visibility.Collapsed;
+        }
 
         public UpdateWindow(UpdateCoordinator coordinator, MainViewModel model)
         {
@@ -44,7 +53,7 @@ namespace MIGA_Agent.Views
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (installing) return;
+                if (installing || restartRequired || downloadCancellation != null) return;
                 RefreshHeader();
                 switch (result.Status)
                 {
@@ -74,8 +83,8 @@ namespace MIGA_Agent.Views
 
         private void SetCheckEnabled(bool enabled)
         {
-            CheckButton.IsEnabled = enabled && !installing;
-            ChangeSourceButton.IsEnabled = enabled;
+            CheckButton.IsEnabled = enabled && !installing && !restartRequired;
+            ChangeSourceButton.IsEnabled = ResetSourceButton.IsEnabled = enabled && !restartRequired;
         }
 
         /// <summary>
@@ -101,6 +110,8 @@ namespace MIGA_Agent.Views
             if (UpdateMarkerStore.RebootPending(marker, installed))
             {
                 UpdateLog.Info($"retained reboot-required attempt: exit={marker!.InstallerExitCode}");
+                restartRequired = true;
+                SetCheckEnabled(false);
                 ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
             }
             else if (marker is { Outcome: UpdateOutcomes.Failed } &&
@@ -169,13 +180,13 @@ namespace MIGA_Agent.Views
 
         private async void CheckButton_Click(object sender, RoutedEventArgs e)
         {
-            if (installing) return;
+            if (installing || restartRequired) return;
             await RunCheckAsync(manual: true);
         }
 
         private async Task RunCheckAsync(bool manual)
         {
-            if (installing) return;
+            if (installing || restartRequired) return;
             if (coordinator.CheckGate.IsBusy)
             {
                 // A background/manual check is already running: stay single-flight and show it.
@@ -183,7 +194,7 @@ namespace MIGA_Agent.Views
                 return;
             }
             SetCheckEnabled(false);
-            AvailableCard.Visibility = Visibility.Collapsed;
+            ClearOffer();
             Progress.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
             HideErrorActions();
@@ -229,6 +240,7 @@ namespace MIGA_Agent.Views
         private void ShowAvailable(UpdateCandidate value)
         {
             candidate = value;
+            DetailsButton.IsEnabled = true;
             HideErrorActions();
             AvailableCard.Visibility = Visibility.Visible;
             AvailableText.Text = UpdateTexts.Available(value.Windows.ProductVersion);
@@ -259,7 +271,7 @@ namespace MIGA_Agent.Views
 
         private async void InstallButton_Click(object sender, RoutedEventArgs e)
         {
-            if (installing || candidate is not { } selected) return;
+            if (installing || restartRequired || candidate is not { } selected) return;
             // The retained error card stays visible until the user really starts a new
             // attempt: cancelling the confirmation must not erase the 1602/1603 state.
             var tunnel = coordinator.Preflight.ReadTunnelServices();
@@ -281,7 +293,7 @@ namespace MIGA_Agent.Views
             downloadCancellation = new CancellationTokenSource();
             InstallButton.Visibility = Visibility.Collapsed;
             DetailsButton.IsEnabled = false;
-            CheckButton.IsEnabled = false;
+            SetCheckEnabled(false);
             Progress.Visibility = Visibility.Visible;
             Progress.IsIndeterminate = false;
             Progress.Value = 0;
@@ -301,7 +313,7 @@ namespace MIGA_Agent.Views
                 await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
                 Progress.IsIndeterminate = false;
                 Progress.Value = 100;
-                await InstallAsync(selected, package, tunnel);
+                await InstallAsync(selected, package, downloadCancellation.Token);
             }
             catch (OperationCanceledException)
             {
@@ -338,11 +350,31 @@ namespace MIGA_Agent.Views
             InstallButton.Content = UpdateTexts.UpdateButton(selected.Windows.ProductVersion);
             InstallButton.IsEnabled = true;
             DetailsButton.IsEnabled = true;
-            CheckButton.IsEnabled = true;
+            SetCheckEnabled(true);
         }
 
-        private async Task InstallAsync(UpdateCandidate selected, DownloadedPackage downloaded, TunnelServices tunnel)
+        internal static string? CloseBlockReason(MainViewModel model, bool adminBlocked)
         {
+            if (adminBlocked)
+                return "Завершите операцию управления VPS и сохраните изменения перед обновлением.";
+            if (!model.CanInteractWithConfiguration)
+                return "Дождитесь завершения изменения конфигурации.";
+            if (model.NeedsCloseConfirmation || model.HasUnsavedChanges)
+                return "Сохраните изменения в MIGA перед обновлением.";
+            return null;
+        }
+
+        private async Task InstallAsync(UpdateCandidate selected, DownloadedPackage downloaded, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (UpdateRecovery.ServiceStartBlockReason(coordinator.Options) is { } reason)
+            {
+                ClearOffer();
+                Progress.Visibility = Visibility.Collapsed;
+                SetCheckEnabled(true);
+                ShowFailure(reason, retryAvailable: false);
+                return;
+            }
             var others = coordinator.Preflight.FindOtherSessionInstances();
             if (others.Count > 0)
             {
@@ -353,7 +385,7 @@ namespace MIGA_Agent.Views
                 return;
             }
 
-            if (model.HasUnsavedChanges)
+            if (model.CanInteractWithConfiguration && model.HasUnsavedChanges)
             {
                 if (!UpdateDialog.Confirm(this, "Неприменённые изменения", UpdateTexts.UnsavedChanges,
                         UpdateTexts.ApplyChangesButton, UpdateTexts.CancelButton))
@@ -362,6 +394,7 @@ namespace MIGA_Agent.Views
                     return;
                 }
                 var applied = await model.SaveAndApplyConfigurationAsync();
+                token.ThrowIfCancellationRequested();
                 if (!applied)
                 {
                     StatusText.Text = "Изменения не применены. Обновление отменено.";
@@ -370,6 +403,12 @@ namespace MIGA_Agent.Views
                 }
             }
 
+            if (CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true }) is { } blocked)
+            {
+                StatusText.Text = blocked;
+                ResetDownloadUi(selected);
+                return;
+            }
             var space = coordinator.Preflight.CheckFreeSpace(selected);
             if (!space.Ok)
             {
@@ -378,8 +417,9 @@ namespace MIGA_Agent.Views
                 return;
             }
 
+            token.ThrowIfCancellationRequested();
             installing = true;
-            CheckButton.IsEnabled = false;
+            SetCheckEnabled(false);
             DetailsButton.IsEnabled = false;
             InstallButton.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
@@ -414,14 +454,15 @@ namespace MIGA_Agent.Views
                 // Recheck immediately before the GUI exits: another session or unsaved
                 // configuration appearing after the first preflight must abort cleanly.
                 var lateOthers = coordinator.Preflight.FindOtherSessionInstances();
-                if (lateOthers.Count > 0 || model.HasUnsavedChanges)
+                var lateBlock = CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true });
+                if (lateOthers.Count > 0 || lateBlock != null)
                 {
                     UpdateLog.Warn($"late pre-close guard: sessions={lateOthers.Count} unsaved={model.HasUnsavedChanges}");
                     coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
                     if (result.PreviousTunnel is { } previous)
                         coordinator.Installer.RestoreTunnel(previous);
                     FinishInstallFailure(selected,
-                        lateOthers.Count > 0 ? UpdateTexts.SecondSession : UpdateTexts.UnsavedChanges,
+                        lateOthers.Count > 0 ? UpdateTexts.SecondSession : lateBlock,
                         retryAvailable: false);
                     return;
                 }
@@ -436,6 +477,7 @@ namespace MIGA_Agent.Views
             // pending, so showing «Повторить обновление» would run the installer again.
             var rebootRequired = result.ExitCode is 3010 or 1641 ||
                                  result.Failure?.WireCode == "UPD_INSTALL_REBOOT_REQUIRED";
+            restartRequired = rebootRequired;
             FinishInstallFailure(selected,
                 result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion),
                 retryAvailable: !rebootRequired);
@@ -453,11 +495,18 @@ namespace MIGA_Agent.Views
             Progress.Visibility = Visibility.Collapsed;
             InstallNote.Visibility = Visibility.Collapsed;
             CloseButton.Visibility = Visibility.Visible;
+            if (restartRequired)
+            {
+                ClearOffer();
+                SetCheckEnabled(false);
+                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                return;
+            }
             InstallButton.Visibility = Visibility.Visible;
             InstallButton.Content = UpdateTexts.UpdateButton(selected.Windows.ProductVersion);
             InstallButton.IsEnabled = true;
             DetailsButton.IsEnabled = true;
-            CheckButton.IsEnabled = true;
+            SetCheckEnabled(true);
             if (!string.IsNullOrEmpty(message)) ShowFailure(message, retryAvailable);
         }
 
@@ -487,11 +536,12 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async void RetryButton_Click(object sender, RoutedEventArgs e)
         {
-            if (installing) return;
+            if (installing || restartRequired) return;
+            ClearOffer();
             var retained = UpdateMarkerStore.Read(coordinator.Options);
             RetryButton.IsEnabled = false;
             OpenLogButton.IsEnabled = false;
-            CheckButton.IsEnabled = false;
+            SetCheckEnabled(false);
             InstallButton.IsEnabled = false;
             HideErrorActions();
             StatusText.Text = UpdateTexts.Checking;
@@ -509,17 +559,28 @@ namespace MIGA_Agent.Views
                         result.Failure?.UserText ?? UpdateTexts.UpToDate(result.Installed.ReleaseVersion));
                     return;
                 }
-                candidate = selected;
                 var cached = retained?.PackageSha256 is { Length: 64 } hash &&
-                             string.Equals(hash, selected.Artifact.Sha256, StringComparison.OrdinalIgnoreCase);
-                StatusText.Text = cached
-                    ? UpdateTexts.RetryingCached
-                    : UpdateTexts.Downloading(0, selected.Artifact.Size);
+                             string.Equals(hash, selected.Artifact.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                             retained.To == selected.Windows.ProductVersion;
+                if (!cached)
+                {
+                    // A different offer requires the normal explicit confirmation.
+                    Progress.Visibility = Visibility.Collapsed;
+                    Progress.IsIndeterminate = false;
+                    SetCheckEnabled(true);
+                    InstallButton.IsEnabled = true;
+                    ShowAvailable(selected);
+                    return;
+                }
+                ShowAvailable(selected);
+                InstallButton.Visibility = Visibility.Collapsed;
+                DetailsButton.IsEnabled = false;
+                StatusText.Text = UpdateTexts.RetryingCached;
                 UpdateLog.Info($"retry attempt: manifest={selected.Payload.Sequence} cached_package={cached} " +
                                $"package_sha256={selected.Artifact.Sha256}");
                 var progress = new Progress<UpdateDownloadProgress>(value =>
                 {
-                    if (!cached && value.Total > 0)
+                    if (value.Total > 0)
                     {
                         Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
                         StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
@@ -532,18 +593,19 @@ namespace MIGA_Agent.Views
                 await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
                 Progress.IsIndeterminate = false;
                 Progress.Value = 100;
-                await InstallAsync(selected, package, coordinator.Preflight.ReadTunnelServices());
+                await InstallAsync(selected, package, token);
             }
             catch (OperationCanceledException)
             {
                 package = null;
                 RetryButton.IsEnabled = true;
                 OpenLogButton.IsEnabled = true;
-                CheckButton.IsEnabled = true;
+                SetCheckEnabled(true);
                 InstallButton.IsEnabled = true;
                 Progress.IsIndeterminate = false;
                 Progress.Visibility = Visibility.Collapsed;
                 StatusText.Text = UpdateTexts.RetryCancelled;
+                ClearOffer();
             }
             catch (UpdateFailure failure)
             {
@@ -569,9 +631,9 @@ namespace MIGA_Agent.Views
         {
             Progress.IsIndeterminate = false;
             Progress.Visibility = Visibility.Collapsed;
-            CheckButton.IsEnabled = true;
+            SetCheckEnabled(true);
             InstallButton.IsEnabled = true;
-            if (selected != null) InstallButton.Content = UpdateTexts.UpdateButton(selected.Windows.ProductVersion);
+            ClearOffer();
             ShowFailure(message, retryAvailable: selected != null);
         }
 

@@ -4,6 +4,7 @@
 #include <sodium/utils.h>
 #include "ConfigManager.h"
 #include "ProtocolProfiles.h"
+#include "runtime/ProcessName.h"
 
 using namespace std;
 
@@ -36,9 +37,7 @@ ConfigManager::ConfigManager(Logger* logger, std::function<bool(const std::strin
 bool ConfigManager::ParseProcessRules(const json& config, ServerConfig& server) {
     if (config.contains("redirect_processes") && config["redirect_processes"].is_array()) {
         for (const auto& procJson : config["redirect_processes"]) {
-            string procName = procJson.get<string>();
-            for (auto& character : procName)
-                if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
+            auto procName = miga::runtime::LowerProcessName(procJson.get<string>());
             server.processRules.push_back(procName);
             m_Logger->log(LOGGER_LEVEL_INFO, "process_rule_loaded process=" + LogValue(procName));
         }

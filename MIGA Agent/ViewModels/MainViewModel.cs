@@ -360,6 +360,7 @@ namespace MIGA_Agent.ViewModels
         {
             EnsureProfilesCanBeSaved();
             var previous = await _configService.ReadSnapshotAsync();
+            RebaseExternalOptions(previous.Config);
             // Metadata writes never apply a pending lists draft; the applied library is preserved.
             var intended = CaptureClientConfig(validateMss: false, useDraftLists: false);
             KeepEffectiveRulesAndOptions(intended, previous.Config);
@@ -433,7 +434,7 @@ namespace MIGA_Agent.ViewModels
                     try
                     {
                         await SaveClientConfigAsync();
-                        return true;
+                        return !_draftWriteFailed;
                     }
                     catch (Exception error)
                     {

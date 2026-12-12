@@ -309,7 +309,7 @@ internal sealed class DownloadSiteWindow : Window
         ["nothing_to_enable"] = "Включать нечего: на VPS нет опубликованного выпуска.",
     };
 
-    private async Task<JsonDocument?> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
+    private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
     {
         var output = await _ssh.ExecuteCheckedAsync($"{Module} {arguments}", timeout);
         var line = output.Split('\n').LastOrDefault(part => part.TrimStart().StartsWith('{'));

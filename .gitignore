@@ -367,5 +367,31 @@ FodyWeavers.xsd
 /miga_server/config.json
 /AGENTS.md
 
+# Local QA runs and generated acceptance evidence. Keep authored reports visible.
+/qa-final-*/
+/final-acceptance-*/verification-*/
+/final-acceptance-*/_extract-*/
+/final-acceptance-*/stand/
+/final-acceptance-*/**/*.msi
+/final-acceptance-*/*manifest*.json
+/final-acceptance-*/served.json
+/pult-artifacts/**/vm/
+/pult-artifacts/**/test-site/
+/pult-artifacts/update-implementation/_extract-*/
+/pult-artifacts/update-implementation/_*msi-extract/
+/pult-artifacts/update-implementation/_apk-check/
+/pult-artifacts/**/verification/files/
+/pult-artifacts/**/TEST-*.xml
+/pult-artifacts/**/*.tlog
+/pult-artifacts/**/*.msi
+/pult-artifacts/**/*.apk
+/pult-artifacts/**/*.wixpdb
+/pult-artifacts/**/*.log
+/pult-artifacts/**/*.err
+/pult-artifacts/**/*.vdi
+/pult-artifacts/**/*.vbox*
+/debug.log
+/tampered-manifest.json
+
 # MIGA evidence bundles: logs are deliverables (MIGA-2 P2-3 additive exception).
 !pult-artifacts/**/evidence/*.log
