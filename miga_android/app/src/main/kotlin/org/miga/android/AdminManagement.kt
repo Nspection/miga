@@ -1108,7 +1108,7 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             }) { Text(if (syncPending == null) "Обновить сайт" else "Проверить итог синхронизации") }
                         } else {
                             Text(
-                                "VPS перезапустился во время синхронизации. Итог операции неизвестен.",
+                                "Служба MIGA на VPS перезапустилась во время синхронизации. Итог операции неизвестен.",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
