@@ -3,12 +3,9 @@ package org.miga.android
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.system.Os
-import android.system.OsConstants
 import android.util.Log
 import java.net.DatagramSocket
 import java.net.DatagramPacket
@@ -17,33 +14,37 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.BooleanSupplier
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import org.miga.core.DatagramTransport
 import org.miga.core.ReceivedDatagram
-import org.miga.core.SessionCodec
 
-internal data class SessionRefusal(val reason: Int, val retryAfterMs: Int)
-
-internal class ProtocolV2Transport(private val service: VpnService, initialNetwork: Network, profile: ServerSession, tryLegacy: Boolean = false) : DatagramTransport, SessionCodec {    // Swapped by rebind while the reader is inside receive(), so the reference must be visible
-    // across threads; the swap itself happens under the same lock as close().
+internal class ProtocolV2Transport(private val context: Context, initialNetwork: Network, initialProfile: ServerSession,
+                                   initialPath: PhysicalPath?) : ProtocolTransport {
+    private val service = context as? VpnService
+    @Volatile private var profile = initialProfile
     @Volatile private var data = DatagramSocket(null)
     @Volatile private var control = DatagramSocket(null)
     private val receiveBuffer = ByteArray(65508)
     private val receivePacket = DatagramPacket(receiveBuffer, receiveBuffer.size)
     private val server = InetAddress.getByAddress(profile.serverAddress.split('.').map { it.toInt().toByte() }.toByteArray())
-    private val routeProbePort = profile.firstPort
+    private val routeProbePort get() = profile.firstPort
     private val lock = Any()
+    private val administrationLock = Mutex()
     private val serverIp = profile.serverIp
     private val health = DataPathHealth()
     private var handle = 0L
+    private var boundNetwork = initialNetwork
     @Volatile private var closed = false
-    private val policy = service.getSharedPreferences("login_policy", 0)
-    private val connectivity: ConnectivityManager? = service.getSystemService(ConnectivityManager::class.java)
+    private val policy = context.getSharedPreferences("login_policy", 0)
+    private val connectivity: ConnectivityManager? = context.getSystemService(ConnectivityManager::class.java)
     private val identity = profile.loginKey
     private val pin = challengePin(identity)
-    private val legacy = identity.isNotEmpty() && !policy.getBoolean(pin, false) &&
-        (tryLegacy || policy.getBoolean("verified-legacy/" + identity, false))
-    private val started = SystemClock.elapsedRealtime()
+    private val legacy = profile.protocol != "2.1" && (identity.isEmpty() || !policy.getBoolean(pin, false))
     private var confirmed = false
     private var droppedEncodes = 0
     private var sendFailures = 0
@@ -57,22 +58,55 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
 
     private fun confirmedPort(): Int {
         val activePort = if (handle == 0L) 0 else ProtocolV2Native.port(handle)
-        if (activePort != 0 && !confirmed && identity.isNotEmpty()) {
-            val edit = policy.edit()
-            if (legacy) edit.putBoolean("verified-legacy/" + identity, true)
-            else edit.putBoolean(pin, true).remove("verified-legacy/" + identity)
-            if (!edit.commit()) return 0
+        if (activePort != 0 && !confirmed) {
+            if (identity.isNotEmpty() && ProtocolV2Native.hasNegotiatedUpgrade(handle)) {
+                if (!policy.edit().putBoolean(pin, true).remove("verified-legacy/" + identity).commit()) return 0
+            }
             confirmed = true
         }
         return activePort
     }
 
-    fun sessionReady(): Boolean = synchronized(lock) {
+    override fun sessionReady(): Boolean = synchronized(lock) {
         confirmedPort() != 0 && ProtocolV2Native.ready(handle)
     }
 
-    /** Authenticated pre-session refusal; null means there is nothing to report. */
-    fun refusal(): SessionRefusal? = synchronized(lock) {
+    override suspend fun requestSessionAdmin(operation: java.util.UUID, command: ByteArray,
+                                    isCurrent: () -> Boolean): JSONObject = administrationLock.withLock {
+        val dispatch = IntArray(1)
+        val authorization = BooleanSupplier(isCurrent)
+        val (session, datagramLimit) = synchronized(lock) {
+            if (closed || handle == 0L) throw AdministrationPreflightError("session_not_ready")
+            val link = connectivity?.getLinkProperties(boundNetwork)
+            val mtu = link?.mtu?.takeIf { it > 0 }
+                ?: link?.interfaceName?.let { runCatching { NetworkInterface.getByName(it)?.mtu }.getOrNull() }
+                ?: 0
+            val limit = if (mtu > 0) (mtu - 28).coerceAtLeast(0) else -1
+            requireAdministrationRoute(isCurrent)
+            ProtocolV2Native.retainAdminSession(handle) to limit
+        }
+        if (session == 0L) throw AdministrationPreflightError("session_not_ready")
+        val response = ProtocolV2Native.sessionAdmin(session, operation.mostSignificantBits, operation.leastSignificantBits,
+            datagramLimit, command, authorization, dispatch)
+        val parsed = response?.let { runCatching { JSONObject(it.toString(Charsets.UTF_8)) }.getOrNull() }
+        sessionAdminReply(dispatch.single(), parsed)
+    }
+
+    override fun setControlPorts(updated: ServerSession) = synchronized(lock) {
+        profile = updated
+        if (handle != 0L) ProtocolV2Native.setControlPorts(handle, updated.firstPort, updated.lastPort)
+    }
+
+    override fun checkAdministrationUdp(ticket: JSONObject, confirmEntry: Boolean, isCurrent: () -> Boolean): Boolean {
+        val network = synchronized(lock) { if (closed) return false else boundNetwork }
+        return checkAdministrationUdp(server, ticket, confirmEntry, routeProbePort, isCurrent) { socket ->
+            requireAdministrationRoute(isCurrent)
+            check((service ?: MigaVpnService.current)?.protect(socket) != false)
+            network.bindSocket(socket)
+        }
+    }
+
+    override fun refusal(): SessionRefusal? = synchronized(lock) {
         if (handle == 0L) return@synchronized null
         val reason = ProtocolV2Native.refusalReason(handle)
         if (reason == 0) return@synchronized null
@@ -82,38 +116,28 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
     private fun currentPath(): Long = if (handle == 0L || !ProtocolV2Native.ready(handle)) 0L
         else ProtocolV2Native.probePath(handle).takeUnless { it == retiredPath } ?: 0L
 
-    fun dataPathReady(): Boolean = synchronized(lock) {
+    override fun dataPathReady(): Boolean = synchronized(lock) {
         val path = currentPath()
         path != 0L && ProtocolV2Native.authenticatedPath(handle, path, latestDecode = false)
     }
 
-    fun legacyDataPathActive(): Boolean = synchronized(lock) {
+    override fun legacyDataPathActive(): Boolean = synchronized(lock) {
         val path = currentPath()
         path != 0L && path == legacyReplyPath
     }
 
-    fun dataPathNoResponse(now: Long): Boolean = synchronized(lock) {
+    override fun dataPathNoResponse(now: Long): Boolean = synchronized(lock) {
         health.usePath(currentPath())
         health.noResponse(now)
     }
 
-    fun physicalPathChanged(target: Network): Boolean {
-        // Runs from the periodic check on the main thread, so it must not wait for a retry: one
-        // probe keeps the loop responsive. A transient null leaves the confirmed path untouched
-        // and the next periodic check measures again, which is how a short UNKNOWN is retried.
-        val observed = physicalEgress(target)
+    override fun physicalPathChanged(observed: PhysicalPath?): Boolean {
         return synchronized(lock) { pathGate.requiresRebind(observed, SystemClock.elapsedRealtime()) }
     }
 
-    /**
-     * Keeps the authenticated session while the underlying network changes: the VPN
-     * sockets are recreated on the new network and the native worker re-binds the
-     * endpoint with RESUME instead of starting a new session.
-     */
-    fun rebind(target: Network) {
+    override fun rebind(target: Network, path: PhysicalPath?) {
         check(!closed) { "Retired VPN capture" }
         val freshData = DatagramSocket(null)
-        // The second constructor can fail; the first socket must not leak in that case.
         val freshControl = try {
             DatagramSocket(null)
         } catch (error: Throwable) {
@@ -128,7 +152,7 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
             freshData.soTimeout = 150
             for (socket in listOf(freshData, freshControl)) {
                 socket.bind(InetSocketAddress(0))
-                check(service.protect(socket)) { "VPN socket protection failed" }
+                check(service?.protect(socket) ?: true) { "VPN socket protection failed" }
                 if (BIND_TO_NETWORK) {
                     try {
                         target.bindSocket(socket)
@@ -137,13 +161,9 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
                     }
                 }
             }
-            val path = measuredPhysicalEgress(target)
             val egress = path?.egress ?: PhysicalEgress.UNKNOWN
             val mobile = egress == PhysicalEgress.CELLULAR
-            val warmup = udpWarmupConfig(service)
-            // close() frees the native handle under the same lock, so the rebind call and the
-            // publication of the new pair must both hold it: a concurrent close must neither
-            // delete the handle mid-call nor leave the fresh sockets published after it ran.
+            val warmup = udpWarmupConfig(context)
             synchronized(lock) {
                 check(!closed) { "Retired VPN capture" }
                 check(handle != 0L) { "Retired VPN capture" }
@@ -159,6 +179,7 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
                 previousControl = control
                 data = freshData
                 control = freshControl
+                boundNetwork = target
                 retiredPath = previousPath
                 pathGate.confirm(path)
                 health.usePath(0L)
@@ -174,68 +195,6 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
         previousControl?.close()
     }
 
-    fun mayTryLegacy(now: Long): Boolean = synchronized(lock) {
-        confirmedPort() == 0 && !closed && !confirmed && !legacy && identity.isNotEmpty() &&
-            now - started >= 30_000 && !policy.getBoolean(pin, false)
-    }
-
-    // UDP connect selects the route and source address without transmitting a packet. Use a
-    // separate socket with the same protection and binding policy, leaving the session sockets
-    // unconnected so their endpoints can change during negotiation and resume.
-    private fun physicalEgress(target: Network): PhysicalPath? {
-        val manager = connectivity ?: return null
-        return try {
-            val source = protectedRouteSource(target)
-            val candidates = manager.networkSnapshot().mapNotNull { candidate ->
-                val caps = manager.getNetworkCapabilities(candidate) ?: return@mapNotNull null
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
-                val egress = when {
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> PhysicalEgress.WIFI
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> PhysicalEgress.ETHERNET
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> PhysicalEgress.CELLULAR
-                    else -> PhysicalEgress.UNKNOWN
-                }
-                val link = manager.getLinkProperties(candidate)
-                val addresses = link?.linkAddresses?.map { it.address }.orEmpty()
-                PhysicalCandidate(candidate.networkHandle, egress, addresses, link?.interfaceName)
-            }
-            val sourceInterface = source?.let { runCatching { NetworkInterface.getByInetAddress(it)?.name }.getOrNull() }
-            observePhysicalPath(candidates, source, sourceInterface)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    // Opening, rebinding and the periodic path check read the route from one probe.
-    // Right after a network switch that probe can return no source before the new
-    // interface is configured, so retry briefly instead of freezing UNKNOWN.
-    private fun measuredPhysicalEgress(target: Network): PhysicalPath? =
-        retryPhysicalMeasurement(PATH_PROBE_ATTEMPTS, PATH_PROBE_RETRY_MILLIS,
-            { SystemClock.sleep(it) }) { physicalEgress(target) }
-
-    private fun protectedRouteSource(target: Network): InetAddress? {
-        return try {
-            val socket = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_DGRAM, 0)
-            try {
-                ParcelFileDescriptor.dup(socket).use { fd ->
-                    if (!service.protect(fd.fd)) return null
-                    if (BIND_TO_NETWORK) runCatching { target.bindSocket(fd.fileDescriptor) }
-                    Os.connect(fd.fileDescriptor, server, routeProbePort)
-                    (Os.getsockname(fd.fileDescriptor) as? InetSocketAddress)?.address
-                        ?.takeUnless { it.isAnyLocalAddress }
-                }
-            } finally {
-                Os.close(socket)
-            }
-        } catch (error: Exception) {
-            Log.i(TAG, "UDP route source lookup unavailable (${error.javaClass.simpleName})")
-            null
-        }
-    }
-
-    // The warmup tuple is read here (open) and again in rebind(); count 0 disables it.
     init {
         try {
             try { data.receiveBufferSize = DATA_RECEIVE_BUFFER_BYTES }
@@ -243,10 +202,9 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
             data.soTimeout = 150
             for (socket in listOf(data, control)) {
                 socket.bind(InetSocketAddress(0))
-                check(service.protect(socket)) { "VPN socket protection failed" }
-                // A/B: with bindSocket the kernel accepted our datagrams but they never reached
-                // the wire, so route through the default network the way WireGuard does.
-                if (BIND_TO_NETWORK) {
+                check((service ?: MigaVpnService.current)?.protect(socket) != false) { "VPN socket protection failed" }
+                if (service == null) initialNetwork.bindSocket(socket)
+                else if (BIND_TO_NETWORK) {
                     try {
                         initialNetwork.bindSocket(socket)
                     } catch (error: Throwable) {
@@ -254,11 +212,10 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
                     }
                 }
             }
-            val initialPath = measuredPhysicalEgress(initialNetwork)
             pathGate.confirm(initialPath)
             val egress = initialPath?.egress ?: PhysicalEgress.UNKNOWN
             val mobile = egress == PhysicalEgress.CELLULAR
-            val warmup = udpWarmupConfig(service)
+            val warmup = udpWarmupConfig(context)
             Log.i(TAG, "sockets ready bindToNetwork=$BIND_TO_NETWORK network=$initialNetwork " +
                 "egress=${egress.label} egress_handle=${initialPath?.networkHandle} mobile=$mobile warmup=${warmupLabel(warmup, mobile)}")
             val effectiveBuffer = try { data.receiveBufferSize } catch (_: SocketException) { null }
@@ -287,11 +244,16 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
         }
         return encoded
     }
-    override fun decode(datagram: ByteArray, port: Int): ByteArray? = synchronized(lock) {
+    override fun decode(datagram: ByteArray, port: Int): ByteArray? = decodePacket(datagram, port, null)
+
+    override fun decode(datagram: ByteArray, port: Int, receivedAtNanos: LongArray): ByteArray? =
+        decodePacket(datagram, port, receivedAtNanos)
+
+    private fun decodePacket(datagram: ByteArray, port: Int, receivedAtNanos: LongArray?): ByteArray? = synchronized(lock) {
         if (handle == 0L) return@synchronized null
         if (confirmedPort() == 0) return@synchronized null
         val before = currentPath()
-        val packet = ProtocolV2Native.decode(handle, datagram, port) ?: return@synchronized null
+        val packet = ProtocolV2Native.decode(handle, datagram, port, receivedAtNanos) ?: return@synchronized null
         val path = currentPath()
         health.usePath(path)
         if (path != 0L && ProtocolV2Native.authenticatedPath(handle, path, latestDecode = true)) health.replied()
@@ -301,9 +263,16 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
         }
         packet.takeUnless { it.isEmpty() }
     }
-    override fun send(bytes: ByteArray, destinationPort: Int) {
+    override fun send(bytes: ByteArray, destinationPort: Int) = sendPacket(bytes, destinationPort, null)
+
+    override fun send(bytes: ByteArray, destinationPort: Int, submittedAtNanos: LongArray) =
+        sendPacket(bytes, destinationPort, submittedAtNanos)
+
+    private fun sendPacket(bytes: ByteArray, destinationPort: Int, submittedAtNanos: LongArray?) {
         try {
-            data.send(DatagramPacket(bytes, bytes.size, server, destinationPort))
+            val packet = DatagramPacket(bytes, bytes.size, server, destinationPort)
+            submittedAtNanos?.set(0, System.nanoTime())
+            data.send(packet)
             if (sentDatagrams < 3) {
                 sentDatagrams++
                 Log.i(TAG, "send ok port=$destinationPort size=${bytes.size} local=${data.localPort}")
@@ -324,7 +293,7 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
             }
         }
     }
-    fun checkDataPath(now: Long): Boolean = synchronized(lock) {
+    override fun checkDataPath(now: Long): Boolean = synchronized(lock) {
         if (handle == 0L) return@synchronized false
         if (ProtocolV2Native.sendStale(handle)) return@synchronized true
         val path = currentPath()
@@ -351,10 +320,10 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
             catch (_: SocketTimeoutException) { continue }
             catch (error: SocketException) {
                 if (closed) return null
-                // A rebind swaps the socket underneath the reader; retry on the new one.
                 if (socket !== data) continue
                 throw error
             }
+            val receivedAt = System.nanoTime()
             if (retired()) return null
             if (receivedDatagrams < 5) {
                 receivedDatagrams++
@@ -364,18 +333,20 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
             val ip = if (address.size == 4) address.fold(0) { result, octet ->
                 (result shl 8) or (octet.toInt() and 255)
             } else 0
-            return ReceivedDatagram(receiveBuffer.copyOf(packet.length), ip, packet.port)
+            return ReceivedDatagram(receiveBuffer.copyOf(packet.length), ip, packet.port, receivedAt)
         }
         return null
     }
 
-    /** An engine may end its readership while the controller keeps both VPN sockets open. */
-    fun lease(): DatagramTransport = object : DatagramTransport {
+    override fun lease(): DatagramTransport = object : DatagramTransport {
         private val retired = AtomicBoolean()
         override fun receive() = receiveUntil(retired::get)
-        override fun send(bytes: ByteArray, destinationPort: Int) {
+        override fun send(bytes: ByteArray, destinationPort: Int) = sendOnLease(bytes, destinationPort, null)
+        override fun send(bytes: ByteArray, destinationPort: Int, submittedAtNanos: LongArray) =
+            sendOnLease(bytes, destinationPort, submittedAtNanos)
+        private fun sendOnLease(bytes: ByteArray, destinationPort: Int, submittedAtNanos: LongArray?) {
             if (retired.get()) throw SocketException("Retired VPN capture")
-            this@ProtocolV2Transport.send(bytes, destinationPort)
+            sendPacket(bytes, destinationPort, submittedAtNanos)
         }
         override fun close() { retired.set(true) }
     }
@@ -393,12 +364,6 @@ internal class ProtocolV2Transport(private val service: VpnService, initialNetwo
 
 private const val TAG = "MigaUdpBuffer"
 private const val DATA_RECEIVE_BUFFER_BYTES = 2 * 1024 * 1024
-// Bounded retry (3 x 100 ms) for a route probe that returns no source during a handover.
-private const val PATH_PROBE_ATTEMPTS = 3
-private const val PATH_PROBE_RETRY_MILLIS = 100L
-// Default for the mobile-path BIND warmup. One zero-filled 1000-byte datagram is the verified
-// working configuration; the dialog keeps 0/1/6 and the count can be raised to 6 for A/B via
-// vpn_diagnostics without a rebuild. Defaults: size 1000, fill 0x00, pause 150 ms.
 internal const val UDP_PATH_WARMUP = true
 private const val UDP_WARMUP_COUNT_KEY = "udp_path_warmup_count"
 private const val UDP_WARMUP_SIZE_KEY = "udp_path_warmup_size"
@@ -447,10 +412,6 @@ internal fun warmupLabel(config: UdpWarmupConfig, enabled: Boolean = true): Stri
     else "${config.count}×${config.size} Б" +
         (if (config.count > 1) ", ${config.pauseMs} мс" else "") + ", " +
         (if (config.content == 1) "handshake" else "0x${config.fill.toString(16).padStart(2, '0')}")
-// WireGuard routes through the default network with protect() only. Binding to a Network object
-// makes sendto succeed while the datagrams are dropped once that object is replaced, so the
-// binding is kept behind a switch until the route is proven on a live LTE session.
-private const val BIND_TO_NETWORK = false
+internal const val BIND_TO_NETWORK = false
 
-// SessionValidator builds the key from profile ID, pinned public key and client ID.
 internal fun challengePin(loginKey: String) = "challenge/" + loginKey

@@ -1,59 +1,31 @@
 package org.miga.android
 
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.miga.core.TunnelStats
 import org.miga.core.ConnectionState
+import org.miga.core.InputDrops
 import org.miga.core.DirectCounters
 import org.miga.core.DnsCounters
 
 enum class Phase { IDLE, STOPPED, PREPARING, STARTING, RUNNING, PARTIAL, NO_RESPONSE, REPLIED, LEGACY_REPLY, NETWORK_LOST, WAITING, RETRYING, BUSY, STOPPING, UNAVAILABLE, REVOKED }
-
-/**
- * The immutable state of the last successful VPN install. The handle is the only identity of the
- * installed session; `settings` and `lists` are derived from it, so they can never disagree with
- * the handle after a rollback publishes the previous state with a new handle.
- */
-data class AppliedState(val handle: SessionHandle, val at: Long) {
-    val settings: SavedSettings get() = checkNotNull(handle.settings.source) {
-        "Применённая сессия без исходных настроек"
-    }
-    val lists: RoutingLists? get() = handle.settings.routingLists
-}
 
 data class ServerStatus(val state: ConnectionState, val stats: TunnelStats = TunnelStats(), val noResponse: Boolean = false,
                         val refusalReason: Int = 0, val retryAfterMs: Int = 0)
 data class VpnStatus(val phase: Phase, val message: String, val stats: TunnelStats = TunnelStats(),
                      val servers: Map<String, ServerStatus> = emptyMap(), val unknownOwnerDrops: Long = 0,
                      val directState: ConnectionState? = null, val direct: DirectCounters = DirectCounters(),
-                     val dns: DnsCounters = DnsCounters())
+                     val dns: DnsCounters = DnsCounters(), val inputDrops: InputDrops = InputDrops())
 
 object VpnState {
-    private val mutableAppliedState = MutableStateFlow<AppliedState?>(null)
-    val appliedState: StateFlow<AppliedState?> = mutableAppliedState.asStateFlow()
+    private val mutableApplied = MutableStateFlow<SavedSettings?>(null)
+    val applied = mutableApplied.asStateFlow()
+    internal fun applied(settings: SavedSettings?) { mutableApplied.value = settings }
 
-    /** The only setter for the applied session; null clears it when the tunnel is gone. */
-    internal fun publish(state: AppliedState?) {
-        mutableAppliedState.value = state
-    }
-
-    private var offlineDrops = 0L
-    private var observedReplies = 0L
     private val mutable = MutableStateFlow(VpnStatus(Phase.IDLE, "VPN is off"))
     val status = mutable.asStateFlow()
     fun begin() {
-        offlineDrops = 0
-        beginTransport()
         mutable.value = VpnStatus(Phase.STARTING, "Starting local tunnel")
-    }
-    fun beginTransport() {
-        observedReplies = 0
-        mutable.value = mutable.value.copy(stats = TunnelStats(queueDrops = offlineDrops))
-    }
-    fun addOfflineDrops(count: Long) {
-        offlineDrops += count
-        mutable.value = mutable.value.copy(stats = mutable.value.stats.copy(queueDrops = mutable.value.stats.queueDrops + count))
     }
     fun update(phase: Phase, message: String) {
         val current = mutable.value
@@ -62,20 +34,10 @@ object VpnState {
         else current.stats
         mutable.value = current.copy(phase = phase, message = message, stats = stats)
     }
-    fun updateStats(stats: TunnelStats) {
-        val current = mutable.value
-        val merged = stats.copy(queueDrops = stats.queueDrops + offlineDrops)
-        val newReply = stats.received > observedReplies
-        observedReplies = maxOf(observedReplies, stats.received)
-        mutable.value = if (newReply && current.phase in listOf(Phase.RUNNING, Phase.NO_RESPONSE))
-            current.copy(phase = Phase.REPLIED, message = "Valid server reply received", stats = merged)
-        else current.copy(stats = merged)
-    }
-
     fun updateServerState(id: String, state: ConnectionState) {
         val current = mutable.value
         val previous = current.servers[id]
-        mutable.value = current.copy(servers = current.servers + (id to ServerStatus(state,
+        mutable.value = current.withServers(current.servers + (id to ServerStatus(state,
             if (state == ConnectionState.RUNNING) previous?.stats ?: TunnelStats() else TunnelStats())))
     }
 
@@ -84,6 +46,10 @@ object VpnState {
         val previous = current.servers[id] ?: return
         if (previous.state != ConnectionState.RUNNING) return
         val next = current.servers + (id to previous.copy(stats = stats))
+        mutable.value = current.withServers(next)
+    }
+
+    private fun VpnStatus.withServers(next: Map<String, ServerStatus>): VpnStatus {
         val aggregate = next.values.fold(TunnelStats()) { total, server ->
             total.copy(sent = total.sent + server.stats.sent, received = total.received + server.stats.received,
                 malformed = total.malformed + server.stats.malformed,
@@ -91,9 +57,15 @@ object VpnState {
                 unknownEndpoint = total.unknownEndpoint + server.stats.unknownEndpoint,
                 unknownFlow = total.unknownFlow + server.stats.unknownFlow,
                 oversized = total.oversized + server.stats.oversized,
-                queueDrops = total.queueDrops + server.stats.queueDrops)
+                encodeDrops = total.encodeDrops + server.stats.encodeDrops,
+                outboundDelay = total.outboundDelay + server.stats.outboundDelay,
+                inboundDelay = total.inboundDelay + server.stats.inboundDelay)
         }
-        mutable.value = current.copy(servers = next, stats = aggregate)
+        return copy(servers = next, stats = aggregate)
+    }
+
+    fun updateInputDrops(drops: InputDrops) {
+        mutable.value = mutable.value.copy(inputDrops = drops)
     }
 
     fun addUnknownOwnerDrops(count: Long) {

@@ -1,8 +1,7 @@
-using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using Microsoft.Win32;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Navigation;
@@ -11,7 +10,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Services;
-using MIGA_Agent.Updater;
 using MIGA_Agent.Views.Dialogs;
 
 namespace MIGA_Agent.Views
@@ -22,75 +20,53 @@ namespace MIGA_Agent.Views
     public partial class MainWindow : Window
     {
         private bool _forceClose;
-        private bool _updatingLists;
         private string? _openedTunnelProfile;
         private AdminPanel? _adminPanel;
-        private bool _savingAdminOnClose;
         private readonly System.Windows.Threading.DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromSeconds(3) };
         private readonly NotificationCenter _notificationCenter;
         private readonly IDialogService _dialogService;
-        private readonly UpdateCoordinator? _updateCoordinator;
 
         private readonly AdminConfigService? _adminConfig;
 
         public MainWindow(MainViewModel viewModel, NotificationCenter notificationCenter, IDialogService dialogService,
-            AdminConfigService? adminConfig = null, UpdateCoordinator? updateCoordinator = null)
+            AdminConfigService? adminConfig = null)
         {
             InitializeComponent();
+            var assembly = typeof(MainWindow).Assembly;
+            var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+', 2)[0]
+                ?? assembly.GetName().Version?.ToString(3);
+            AppVersionText.Text = $"Версия {version}";
             _notificationCenter = notificationCenter;
             _dialogService = dialogService;
-            _updateCoordinator = updateCoordinator;
-            RoutesPanel.Dialogs = dialogService;
-            ListsPanel.Dialogs = dialogService;
-            ListsPanel.AddServerRequested += () =>
-            {
-                SetSection("Servers");
-                AddVpnServer_Click(this, new RoutedEventArgs());
-            };
-            ListsPanel.Attach(viewModel);
-            viewModel.Lists.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName is nameof(RoutingListsViewModel.IsEnabled) or nameof(RoutingListsViewModel.Draft))
-                {
-                    UpdateListsModeUi();
-                    UpdateListsTunnel();
-                    if (SharePanel.IsVisible) UpdateListsExchange();
-                    if (RoutesPanel.IsVisible || ListsPanel.IsVisible) SetSection("Routes");
-                }
-            };
-            viewModel.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName is nameof(MainViewModel.HomeHasProfiles) or nameof(MainViewModel.HomeShowApply)
-                    or nameof(MainViewModel.HomeSessionConfirmed) or nameof(MainViewModel.SavedClientProfiles))
-                    UpdateListsTunnel();
-            };
-            Loaded += (_, _) => { UpdateListsModeUi(); UpdateListsTunnel(); };
+            ThemeSelection.SelectedValue = ThemePreference.Selected;
+            ThemeSelection.SelectionChanged += ThemeSelection_Changed;
             _adminConfig = adminConfig;
-            UpdatesEntryButton.IsEnabled = updateCoordinator != null;
-            RefreshUpdateEntry();
-            StartUpdateScheduler();
-            NotificationList.ItemsSource = notificationCenter.Items;
+            Notifications.UseCenter(notificationCenter);
+            SharePanel.Notifications = notificationCenter;
+            RoutesPanel.Notifications = notificationCenter;
             DataContext = viewModel;
+            viewModel.SaveThemePreference = PersistThemePreference;
             viewModel.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName == nameof(MainViewModel.SavedClientProfiles))
+                if (e.PropertyName is nameof(MainViewModel.SavedClientProfiles) or nameof(MainViewModel.HomePrimary))
                 {
-                    if (SharePanel.IsVisible) RefreshShareChoices();
-                    if (_adminPanel != null) _ = _adminPanel.RefreshQuickProfilesAsync();
+                    if (_adminPanel != null && ManagedServersPane.IsVisible) _ = _adminPanel.RefreshQuickProfilesAsync();
                 }
                 if (e.PropertyName is nameof(MainViewModel.SavedClientProfiles) or nameof(MainViewModel.HomePrimary))
                     RefreshOpenedTunnelProfile(viewModel);
-                if (e.PropertyName == nameof(MainViewModel.ApplyPreparedError) && HomePanel.IsVisible && viewModel.ApplyPreparedError.Length > 0)
-                    _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(ApplyPreparedErrorText.BringIntoView));
+                if (e.PropertyName == nameof(MainViewModel.ServiceStatus) && _adminPanel != null)
+                    _ = _adminPanel.RefreshSelectedAdminAccessAsync();
             };
             _homeRefreshTimer.Tick += async (_, _) =>
             {
-                if (HomePanel.IsVisible && viewModel.Initialization.IsCompletedSuccessfully) await viewModel.RefreshHomeAsync();
+                if (!viewModel.Initialization.IsCompletedSuccessfully) return;
+                if (HomePanel.IsVisible) await viewModel.RefreshHomeAsync();
+                else if (ManagedServersPane.IsVisible && _adminPanel != null)
+                    await _adminPanel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             };
             Loaded += (_, _) => _homeRefreshTimer.Start();
             Closed += (_, _) =>
             {
-                StopUpdateScheduler();
                 _homeRefreshTimer.Stop();
                 _adminPanel?.Dispose();
             };
@@ -98,167 +74,77 @@ namespace MIGA_Agent.Views
 
 
 
-        private bool ListsEnabled() => (DataContext as MainViewModel)?.Lists.IsEnabled == true;
-
-        private void ListsModeToggle_Click(object sender, RoutedEventArgs e)
-        {
-            if (_updatingLists || DataContext is not MainViewModel model || ListsModeToggle == null) return;
-            bool desired = ListsModeToggle.IsChecked == true;
-            if (desired == model.Lists.IsEnabled) return;
-            // Both directions can throw away work that has not been applied: enabling ignores pending
-            // ordinary rules, disabling means the pending list edits will not reach the configuration.
-            bool warn = desired ? model.HasUnsavedChanges : model.Lists.HasChanges || model.HasUnsavedChanges;
-            string? warning = !warn ? null : desired
-                ? "Неприменённые изменения обычных правил будут отброшены: они не попадут в списки."
-                : "Неприменённые изменения списков не попадут в конфигурацию: вернутся обычные правила " +
-                  "по серверам. Сами списки сохранятся в библиотеке.";
-            if (!ListsDialogs.ConfirmMode(Window.GetWindow(this), desired, warning))
-            {
-                UpdateListsModeUi();
-                return;
-            }
-            try
-            {
-                if (!model.SetRoutingListsEnabled(desired))
-                    _dialogService.ShowError("Сначала загрузите применённую конфигурацию сервера.");
-            }
-            catch (Exception ex)
-            {
-                _dialogService.ShowError(ex.Message);
-                UpdateListsModeUi();
-                UpdateListsTunnel();
-                return;
-            }
-            UpdateListsModeUi();
-            UpdateListsTunnel();
-            if (RoutesPanel.IsVisible || ListsPanel.IsVisible) SetSection("Routes");
-        }
-
-        private void UpdateListsModeUi()
-        {
-            if (ListsModeToggle == null || DataContext is not MainViewModel model) return;
-            _updatingLists = true;
-            try
-            {
-                bool on = model.Lists.IsEnabled;
-                ListsModeToggle.IsChecked = on;
-                ListsModeDetail.Text = on
-                    ? "Включено. Раздел „Маршрутизация“ показывает только списки. Настройки по серверам сохранены."
-                    : "Выключено. Раздел „Маршрутизация“ строится по серверам, как сейчас.";
-            }
-            finally { _updatingLists = false; }
-        }
-
-        private void UpdateListsExchange()
-        {
-            if (ListsExchangeNote == null) return;
-            bool on = ListsEnabled();
-            ListsExchangeNote.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            LoadMigaDataButton.Visibility = Visibility.Visible;
-            ReadMigaQrButton.Visibility = Visibility.Visible;
-            ShareAccessButton.Visibility = Visibility.Visible;
-            ShareSettingsButton.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        }
-
-        private void UpdateListsTunnel()
-        {
-            if (ListsTunnelPanel == null || DataContext is not MainViewModel model) return;
-            // The tunnel shows the applied configuration. The lists draft only feeds the pending
-            // indicator; it must never change the mode or the active counter. A configuration that
-            // the service has not reloaded yet (exchange) is not confirmed: hide the lists row.
-            var confirmed = model.ExchangeNeedsReload ? null : model.Lists.Applied;
-            bool listsActive = confirmed?.Enabled == true;
-            bool showListsRow = listsActive && model.HomeSplitEnabled;
-            // The panel itself stays visible in full mode: it carries the label explaining that lists
-            // are suspended while the whole traffic goes through one server (see UI_ACCEPTANCE).
-            ListsTunnelPanel.Visibility = listsActive ? Visibility.Visible : Visibility.Collapsed;
-            HomeProfileBox.Visibility = showListsRow ? Visibility.Collapsed
-                : model.HomeHasProfiles ? Visibility.Visible : Visibility.Collapsed;
-            ListsTunnelPending.Visibility = model.HomeShowApply || model.Lists.HasChanges
-                ? Visibility.Visible : Visibility.Collapsed;
-            ListsTunnelPending.Text = "Есть изменения";
-            if (!listsActive) return;
-            if (!model.HomeSplitEnabled)
-            {
-                ListsTunnelSummary.Visibility = Visibility.Collapsed;
-                ListsTunnelStatus.Visibility = Visibility.Collapsed;
-                ListsTunnelFull.Visibility = Visibility.Visible;
-                return;
-            }
-            ListsTunnelSummary.Visibility = Visibility.Visible;
-            ListsTunnelFull.Visibility = Visibility.Collapsed;
-            int count = confirmed!.Lists.Count;
-            var rows = model.ConfirmedServerEntries;
-            int active = confirmed.Lists.Count(list => list.Enabled && list.Server != null &&
-                rows.Any(row => ListServerKey.Of(row) == list.Server));
-            ListsTunnelSummary.Text = $"{count} {Plural(count, "список", "списка", "списков")} · {active} действует";
-            ListsTunnelStatus.Visibility = model.HomeSessionConfirmed ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        private static string Plural(int count, string one, string few, string many)
-        {
-            int mod100 = count % 100, mod10 = count % 10;
-            return mod100 is >= 11 and <= 14 ? many : mod10 == 1 ? one : mod10 is >= 2 and <= 4 ? few : many;
-        }
-
-        private void SetSection(string section, string? highlight = null)
+        private void SetSection(string section)
         {
             HomePanel.Visibility = section == "Tunnel" ? Visibility.Visible : Visibility.Collapsed;
             ServersPanel.Visibility = section == "Servers" ? Visibility.Visible : Visibility.Collapsed;
             SharePanel.Visibility = section == "Share" ? Visibility.Visible : Visibility.Collapsed;
-            RoutesPanel.Visibility = section == "Routes" && !ListsEnabled() ? Visibility.Visible : Visibility.Collapsed;
-            ListsPanel.Visibility = section == "Routes" && ListsEnabled() ? Visibility.Visible : Visibility.Collapsed;
-            if (section == "Routes" && ListsEnabled()) ListsPanel.Refresh();
+            RoutesPanel.Visibility = section == "Routes" ? Visibility.Visible : Visibility.Collapsed;
             PreferencesPanel.Visibility = section == "Preferences" ? Visibility.Visible : Visibility.Collapsed;
-            ConnectionPanel.Visibility = section == "Connection" ? Visibility.Visible : Visibility.Collapsed;
-            DnsPanel.Visibility = section == "Dns" ? Visibility.Visible : Visibility.Collapsed;
-            DiagnosticsPanel.Visibility = section == "Diagnostics" ? Visibility.Visible : Visibility.Collapsed;
-            SettingsPanel.Visibility = section == "Advanced" ? Visibility.Visible : Visibility.Collapsed;
-            string? nav = highlight ?? (section is "Tunnel" or "Servers" or "Share" or "Routes" ? section : null);
-            if (nav != null)
-            {
-                NavTunnel.IsChecked = nav == "Tunnel";
-                NavServers.IsChecked = nav == "Servers";
-                NavShare.IsChecked = nav == "Share";
-                NavRoutes.IsChecked = nav == "Routes";
-            }
+            NavTunnel.IsChecked = section == "Tunnel";
+            NavServers.IsChecked = section == "Servers";
+            NavShare.IsChecked = section == "Share";
+            NavRoutes.IsChecked = section == "Routes";
+            NavPreferences.IsChecked = section == "Preferences";
             if (section != "Tunnel" && DataContext is MainViewModel viewModel)
             {
                 _openedTunnelProfile = null;
                 RefreshOpenedTunnelProfile(viewModel);
             }
-            if (section == "Share") RefreshShareChoices();
-            if (section == "Share") UpdateListsExchange();
+            if (section == "Share") _ = SharePanel.RefreshAsync();
             if (section == "Tunnel" && DataContext is MainViewModel model && model.Initialization.IsCompletedSuccessfully)
                 _ = model.RefreshHomeAsync();
         }
 
         private void NavigateSection_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is FrameworkElement { Tag: string section }) SetSection(section);
+            var section = sender switch
+            {
+                FrameworkElement { Tag: string tag } => tag,
+                FrameworkContentElement { Tag: string tag } => tag,
+                _ => null
+            };
+            if (section is not null) SetSection(section);
         }
 
-        private void ShowSettings_Click(object sender, RoutedEventArgs e) => SetSection("Preferences");
-        private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-        private void Maximize_Click(object sender, RoutedEventArgs e) =>
-            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        private void Close_Click(object sender, RoutedEventArgs e) => Close();
-
-        private void AddServerManually_Click(object sender, RoutedEventArgs e)
+        private void ThemeSelection_Changed(object sender, SelectionChangedEventArgs e)
         {
-            if (DataContext is not MainViewModel model) return;
-            SetSection("Advanced", "Servers");
-            model.AddServerCommand.Execute(null);
+            if (ThemeSelection.SelectedValue is not string selected || DataContext is not MainViewModel model)
+                return;
+
+            try { model.SaveThemeImmediately(selected); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                SyncThemeSelection(ThemePreference.Selected);
+                _dialogService.ShowError("Не удалось сохранить тему приложения.");
+            }
         }
 
-        private void OpenConnectionOptions_Click(object sender, RoutedEventArgs e) => SetSection("Connection", "Servers");
+        private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
+        {
+            e.Handled = true;
+            try
+            {
+                Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+            }
+            catch (Win32Exception)
+            {
+                _notificationCenter.Show("GitHub", "Не удалось открыть ссылку в браузере.", NotificationKind.Error);
+            }
+        }
 
         private void OpenVpnRowMenu_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not Button { DataContext: ServerTabViewModel server } button || DataContext is not MainViewModel model) return;
             var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-            var details = new MenuItem { Header = "Настроить профиль" };
-            details.Click += (_, _) => { model.SelectedServer = server; SetSection("Advanced", "Servers"); };
+            var rename = new MenuItem { Header = "Переименовать…", IsEnabled = server.IsNotBusy };
+            rename.Click += (_, _) =>
+            {
+                string? name = _dialogService.ShowInputDialog("Новое название", "Переименовать сервер", server.DisplayName, "Переименовать");
+                if (!string.IsNullOrWhiteSpace(name)) server.ConnectionName = name.Trim();
+            };
+            var invitation = new MenuItem { Header = server.InvitationMenuTitle + "…", IsEnabled = server.IsNotBusy };
+            invitation.Click += (_, _) => new InvitationSourceWindow(this, server).Open();
             var routing = new MenuItem { Header = "Посмотреть правила маршрутизации" };
             routing.Click += (_, _) =>
             {
@@ -267,19 +153,32 @@ namespace MIGA_Agent.Views
             };
             var remove = new MenuItem { Header = "Удалить подключение с этого устройства" };
             remove.Click += async (_, _) => await RemoveVpnProfileAsync(model, server);
-            menu.Items.Add(details);
+            var management = new MenuItem { Header = "Открыть управление сервером",
+                IsEnabled = !server.RequiresInvitation && server.ProfileId is { Length: 32 } };
+            management.Click += async (_, _) =>
+            {
+                SetSection("Servers");
+                ManagedServersTab.IsChecked = true;
+                var panel = await ShowManagedServersAsync();
+                if (ManagedServersPane.IsVisible && !await panel.OpenProfileCardAsync(server))
+                    _dialogService.ShowWarning("Карточка сервера недоступна в «Администрировании».");
+            };
+            menu.Items.Add(rename);
+            menu.Items.Add(invitation);
+            menu.Items.Add(new Separator());
             menu.Items.Add(routing);
+            menu.Items.Add(management);
             menu.Items.Add(remove);
             button.ContextMenu = menu;
             menu.IsOpen = true;
         }
 
-        private async Task RemoveVpnProfileAsync(MainViewModel model, ServerTabViewModel server, string? verifiedEndpoint = null)
+        private async Task RemoveVpnProfileAsync(MainViewModel model, ServerTabViewModel server)
         {
             try
             {
                 Task<string?> ReadFingerprint() => model.ReadProfileServerFingerprintAsync(server);
-                string endpoint = verifiedEndpoint ?? server.ServerIp;
+                string endpoint = server.ServerIp;
                 bool admin = _adminPanel is { RecordsLoaded: true } adminPanel
                     ? await adminPanel.HasVerifiedManagementAsync(endpoint, ReadFingerprint)
                     : await (_adminConfig ?? new AdminConfigService()).HasVerifiedManagementAsync(endpoint, ReadFingerprint, SshManager.MatchesPinnedIdentity);
@@ -287,7 +186,7 @@ namespace MIGA_Agent.Views
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
-                _dialogService.ShowError("Не удалось прочитать список управления VPS. Подключение и правила маршрутизации сохранены.");
+                _dialogService.ShowError("Не удалось прочитать список администрируемых серверов. Подключение и правила маршрутизации сохранены.");
             }
         }
 
@@ -299,8 +198,7 @@ namespace MIGA_Agent.Views
                 .SelectMany(group => group.Select(match => new VpsQuickProfile(
                     group.Count() == 1 ? match.Profile.SelectionLabel : $"{match.Profile.SelectionLabel} · {match.Profile.ProfileId![^6..]}",
                     match.ClientId,
-                    () => OpenInTunnel(model, MainViewModel.RuleProfileKey(match.Profile.ToServerEntry())),
-                    () => RemoveVpnProfileAsync(model, match.Profile, entry.VerifiedManagement?.VpnHost)))).ToArray();
+                    () => OpenInTunnel(model, MainViewModel.RuleProfileKey(match.Profile.ToServerEntry()))))).ToArray();
         }
 
         internal void OpenInTunnel(MainViewModel model, string profileKey)
@@ -313,7 +211,7 @@ namespace MIGA_Agent.Views
         private void RefreshOpenedTunnelProfile(MainViewModel model)
         {
             var profile = _openedTunnelProfile is { } key
-                ? model.SavedClientProfiles.FirstOrDefault(tab => MainViewModel.RuleProfileKey(tab.ToServerEntry()) == key)
+                ? model.RouteClientProfiles.FirstOrDefault(tab => MainViewModel.RuleProfileKey(tab.ToServerEntry()) == key)
                 : null;
             OpenedTunnelProfile.Visibility = profile is not null && !ReferenceEquals(profile, model.HomePrimary)
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -327,7 +225,7 @@ namespace MIGA_Agent.Views
             {
                 if (!File.Exists(model.ClientLogPath))
                 {
-                    _dialogService.ShowInfo("Журнал появится после запуска службы.");
+                    _dialogService.ShowInfo("Журнал появится после запуска локальной службы.");
                     return;
                 }
                 Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { model.ClientLogPath }, UseShellExecute = false })?.Dispose();
@@ -340,8 +238,8 @@ namespace MIGA_Agent.Views
 
         private void OpenHomeDiagnostics_Click(object sender, RoutedEventArgs e)
         {
-            if (DataContext is MainViewModel { HomePrimary: { } profile })
-                new DiagnosticsWindow(profile.ServerIp, profile.ProfileId) { Owner = this }.Show();
+            if (DataContext is MainViewModel { HomePrimary: { } profile } model)
+                new DiagnosticsWindow(model.HomeProfiles, profile) { Owner = this }.Show();
         }
 
         private void ShowVpnServers_Click(object sender, RoutedEventArgs e)
@@ -350,76 +248,78 @@ namespace MIGA_Agent.Views
             VpnServersPane.Visibility = Visibility.Visible;
         }
 
-        private async void ShowManagedServers_Click(object sender, RoutedEventArgs e)
+        private async void ShowManagedServers_Click(object sender, RoutedEventArgs e) => await ShowManagedServersAsync();
+
+        private async Task<AdminPanel> ShowManagedServersAsync()
         {
             VpnServersPane.Visibility = Visibility.Collapsed;
             ManagedServersPane.Visibility = Visibility.Visible;
-            await EnsureAdminPanel().ActivateAsync();
+            var panel = EnsureAdminPanel();
+            await panel.ActivateAsync(waitForProfiles: false);
+            return panel;
         }
 
         private AdminPanel EnsureAdminPanel()
         {
             if (_adminPanel is not null) return _adminPanel;
-            var notifications = new NotificationCenter();
-            _adminPanel = new AdminPanel(new DialogService(notifications), notifications, OpenUserPackageAsync, _adminConfig, FindVpsProfilesAsync,
-                OpenUserPackageAsync);
+            _adminPanel = new AdminPanel(_dialogService, OpenUserPackageAsync, _adminConfig, FindVpsProfilesAsync,
+                ImportDeviceInvitationAsync, showProjectLink: false,
+                syncLocalInvitations: (entry, active) => DataContext is MainViewModel model
+                    ? model.SyncVpsInvitationsAsync(entry, active, SshManager.MatchesPinnedIdentity)
+                    : Task.CompletedTask)
+            { AdminModel = DataContext as MainViewModel };
             ManagedServersPane.Content = _adminPanel;
             return _adminPanel;
         }
 
-        private async void OpenProfileFile_Click(object sender, RoutedEventArgs e)
-        {
-            if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return;
-            var dialog = new OpenFileDialog { Title = "Загрузить данные MIGA", Filter = "Данные MIGA (*.miga)|*.miga" };
-            if (dialog.ShowDialog(this) != true) return;
-            try { await OpenUserPackageAsync(await ClientFileActivation.ReadFileAsync(dialog.FileName)); }
-            catch (Exception error)
-            {
-                _dialogService.ShowError(error is InvalidDataException or IOException ? error.Message : "Не удалось импортировать приглашение MIGA.");
-            }
-        }
-
-
         private async void AddVpnServer_Click(object sender, RoutedEventArgs e)
         {
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return;
-            string? payload = new MigaAddServerWindow(this).Read();
-            if (payload != null) await OpenUserPackageAsync(payload);
+            switch (new MigaAddServerWindow(this).Read())
+            {
+                case (MigaAddServerWindow.Method.Import, string payload):
+                    await OpenUserPackageAsync(payload);
+                    break;
+                case (MigaAddServerWindow.Method.Ssh, _):
+                    SetSection("Servers");
+                    ManagedServersTab.IsChecked = true;
+                    var panel = await ShowManagedServersAsync();
+                    if (ManagedServersPane.IsVisible) panel.AddVpsServer();
+                    break;
+            }
         }
 
-        private async void ReadInvitationQr_Click(object sender, RoutedEventArgs e)
-        {
-            if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return;
-            string? payload = new MigaQrScanWindow(this).Read();
-            if (payload != null) await OpenUserPackageAsync(payload);
-        }
-
-        internal Task<bool> OpenUserPackageAsync(string payload) => OpenUserPackageAsync(payload, null);
-
-        internal async Task<bool> OpenUserPackageAsync(string payload, string? profileName)
+        internal async Task<bool> ImportDeviceInvitationAsync(string payload, string serverName)
         {
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return false;
             try
             {
-                var incoming = MigaIncomingData.Decode(payload);
-                var owner = Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) ?? this;
-                if (incoming.AdminInvitation is { } admin)
-                {
-                    bool saved = new ReceiveAdminGrantWindow(owner, admin, grant => EnsureAdminPanel().SaveReceivedGrantAsync(grant)).ShowInvitation();
-                    if (saved) _notificationCenter.Show("Административный доступ", "Профиль добавлен в Серверы → Управление VPS по SSH.", NotificationKind.Information);
-                    return saved;
-                }
                 var context = await model.ReadExchangeAsync();
-                var package = incoming.Package!;
-                if (package.Legacy && !string.IsNullOrWhiteSpace(profileName))
-                    package = package with { Servers = [package.Servers[0] with { Name = profileName }] };
+                var plan = await UserPackageExchange.PlanDeviceInvitationAsync(context.Current, payload, serverName,
+                    model.ReadExchangeAccessAsync);
+                if (plan != null)
+                    await model.StageExchangeAsync(context, plan);
+                return true;
+            }
+            catch (Exception error)
+            {
+                _dialogService.ShowError(error is InvalidDataException or IOException or InvalidOperationException
+                    ? error.Message : "Не удалось добавить сервер на это устройство.");
+                return false;
+            }
+        }
+
+        internal async Task<bool> OpenUserPackageAsync(string payload)
+        {
+            if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return false;
+            try
+            {
+                var package = MigaIncomingData.Decode(payload);
+                var owner = Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) ?? this;
+                var context = await model.ReadExchangeAsync();
                 var preview = PackageExchangeWindow.PreviewImport(owner, model, context, package);
                 if (preview == null) return false;
-                bool applied = await model.ApplyExchangeAsync(context, preview);
-                _notificationCenter.Show("Импорт .miga", applied
-                    ? model.ExchangeNeedsReload ? "Изменения записаны. Примените конфигурацию к текущему подключению."
-                      : "Изменения сохранены."
-                    : "Конфигурация уже совпадает с выбранным дополнением.", NotificationKind.Information);
+                _notificationCenter.Show("Импорт .miga", await StagePackageAsync(model, context, preview), NotificationKind.Information);
                 return true;
             }
             catch (Exception error)
@@ -430,23 +330,37 @@ namespace MIGA_Agent.Views
             }
         }
 
-        private void RefreshShareChoices()
+        internal async Task<string> StagePackageAsync(MainViewModel model, ExchangeContext context, ExchangePreview preview) =>
+            await model.StageExchangeAsync(context, preview)
+                ? "Настройки импортированы. Чтобы записать их, нажмите «Применить изменения»."
+                : "Конфигурация уже совпадает с файлом.";
+
+        private void PersistThemePreference(string theme)
         {
-            if (DataContext is not MainViewModel model) return;
-            var profiles = model.SavedClientProfiles.ToArray();
-            ShareSettingsButton.IsEnabled = profiles.Length > 0;
-            ShareAccessButton.IsEnabled = profiles.Any(profile => profile.CanUseForFullRouting);
+            ThemePreference.Save(ThemePreference.FilePath, theme);
+            ThemePreference.Apply(Application.Current, theme);
+            SyncThemeSelection(theme);
+        }
+
+        private void SyncThemeSelection(string theme)
+        {
+            ThemeSelection.SelectionChanged -= ThemeSelection_Changed;
+            try { ThemeSelection.SelectedValue = theme; }
+            finally { ThemeSelection.SelectionChanged += ThemeSelection_Changed; }
         }
 
         private async void ShareUserPackage_Click(object sender, RoutedEventArgs e)
         {
-            if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return;
+            if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully ||
+                sender is not Button { DataContext: ServerTabViewModel row }) return;
             try
             {
                 var context = await model.ReadExchangeAsync();
-                bool access = sender is FrameworkElement { Tag: "Access" };
-                PackageExchangeWindow.CreateExport(this, model, context.Current, access,
-                    () => _notificationCenter.Show("Экспорт .miga", "Пользовательский пакет сохранён.", NotificationKind.Information))
+                var accessServer = context.Current.Servers.FirstOrDefault(server => server.ProfileId == row.ProfileId &&
+                    server.Enabled && !server.RequiresInvitation && !string.IsNullOrWhiteSpace(server.ProfileId));
+                if (accessServer == null) return;
+                PackageExchangeWindow.ShareAccess(this, model, accessServer,
+                    () => _notificationCenter.Show("Экспорт .miga", "Приглашение сохранено.", NotificationKind.Information))
                     .ShowDialog();
             }
             catch (Exception error)
@@ -473,12 +387,6 @@ namespace MIGA_Agent.Views
             await model.SetHomeSplitAsync(split);
         }
 
-        private void DismissNotification_Click(object sender, RoutedEventArgs e)
-        {
-            if (sender is FrameworkElement { DataContext: NotificationEntry entry })
-                _notificationCenter.Dismiss(entry);
-        }
-
         protected override async void OnClosing(CancelEventArgs e)
         {
             base.OnClosing(e);
@@ -492,25 +400,15 @@ namespace MIGA_Agent.Views
                 return;
             }
 
-            if (_savingAdminOnClose || _adminPanel?.IsBusy == true)
+            if (_adminPanel?.IsBusy == true)
             {
                 e.Cancel = true;
-                _dialogService.ShowWarning("Дождитесь завершения операции управления VPS.");
+                _dialogService.ShowWarning("Дождитесь завершения операции управления сервером.");
                 return;
             }
-
-            if (_adminPanel is { HasPendingChanges: true } admin)
+            if (_adminPanel?.ConfirmClosing() == false)
             {
                 e.Cancel = true;
-                _savingAdminOnClose = true;
-                admin.IsEnabled = false;
-                try
-                {
-                    await admin.SaveAsync();
-                    _ = Dispatcher.BeginInvoke(new Action(Close));
-                }
-                catch { _dialogService.ShowError("Не удалось сохранить список VPS. Окно остаётся открытым."); }
-                finally { _savingAdminOnClose = false; admin.IsEnabled = true; }
                 return;
             }
 

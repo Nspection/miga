@@ -18,6 +18,15 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.miga.core.ConnectionController
 import org.miga.core.ConnectionOwnerResolver
 import org.miga.core.ConnectionState
@@ -30,29 +39,23 @@ import org.miga.core.StatsTaskScheduler
 import org.miga.core.TunnelPacketLimits
 import java.io.Closeable
 import java.net.InetAddress
+import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
 
-internal class MigaVpnService : VpnService(), SessionInstaller {
+class MigaVpnService : VpnService() {
     private val main = Handler(Looper.getMainLooper())
     private var tun: ParcelFileDescriptor? = null
     private var engine: MultiTunnelEngine? = null
     private var auxiliaryDnsTcp: AuxiliaryDnsTcpClient? = null
     private var eventDispatcher: ServerEventDispatcher? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var probeScope: CoroutineScope? = null
+    private val physicalPaths = mutableMapOf<Network, Map<String, PhysicalPath?>>()
     private val controllers = linkedMapOf<String, ConnectionController<Network>>()
-    private val transports = mutableMapOf<String, ProtocolV2Transport>()
+    private val transports = mutableMapOf<String, ProtocolTransport>()
     private var directController: ConnectionController<Network>? = null
     private var captureMode = CaptureMode.ASSIGNED_APPS
     private var replyCheck: Runnable? = null
-    private val legacyAttempts = mutableSetOf<String>()
-    internal fun tryLegacy(id: String) {
-        val controller = controllers[id] ?: return
-        if (transports[id]?.mayTryLegacy(SystemClock.elapsedRealtime()) != true) return
-        legacyAttempts.add(id)
-        legacyChoices.value = legacyChoices.value - id
-        controller.failed(controller.token)
-    }
-
     private var generation = 0L
     private var captureGeneration = 0L
 
@@ -75,31 +78,58 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     }
 
     private var installed: SessionSettings? = null
-    private var installedHandle: SessionHandle? = null
-    private var installedSerial = 0L
 
     internal fun usesProfile(id: String) = installed?.profiles?.containsKey(id) == true
 
-    /** The only place that publishes a live session: object, serial, handle and AppliedState. */
-    private fun publishSession(settings: SessionSettings, at: Long): SessionHandle {
-        installed = settings
-        val handle = SessionHandle(settings, ++installedSerial)
-        installedHandle = handle
-        VpnState.publish(AppliedState(handle, at))
-        return handle
+    internal fun adminTarget(profileId: String, expected: VpnIdentity): VpnAdminTarget? {
+        val profile = installed?.profiles?.get(profileId) ?: return null
+        val (_, key, client) = profile.loginKey.split('/').takeIf { it.size == 3 } ?: return null
+        val identity = VpnIdentity(profile.serverAddress, key)
+        if (identity != expected || transports[profileId]?.sessionReady() != true) return null
+        return VpnAdminTarget(profileId, identity, client)
     }
 
-    private fun clearSession() {
-        installed = null
-        installedHandle = null
-        ++installedSerial
-        VpnState.publish(null)
+    private fun administrationTransport(target: VpnAdminTarget): ProtocolTransport? =
+        transports[target.profileId]?.takeIf {
+            current === this && adminTarget(target.profileId, target.identity) == target
+        }
+
+    internal suspend fun requestSessionAdmin(target: VpnAdminTarget, operation: UUID, command: JSONObject,
+                                             isCurrent: () -> Boolean): JSONObject {
+        val payload = command.toString().toByteArray(Charsets.UTF_8)
+        return withContext(Dispatchers.Main.immediate) {
+            requireAdministrationRoute(isCurrent)
+            val transport = administrationTransport(target)
+                ?: throw AdministrationPreflightError("session_not_ready")
+            val response = withContext(Dispatchers.IO) { transport.requestSessionAdmin(operation, payload, isCurrent) }
+            if (administrationTransport(target) !== transport)
+                throw AdministrationError("session_changed")
+            response
+        }
+    }
+
+    internal suspend fun checkAdministrationUdp(target: VpnAdminTarget, ticket: JSONObject, confirmEntry: Boolean,
+                                                isCurrent: () -> Boolean): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            requireAdministrationRoute(isCurrent)
+            val transport = administrationTransport(target) ?: throw AdministrationError("session_changed")
+            val confirmed = withContext(Dispatchers.IO) { transport.checkAdministrationUdp(ticket, confirmEntry, isCurrent) }
+            if (administrationTransport(target) !== transport) throw AdministrationError("session_changed")
+            confirmed
+        }
+
+    internal fun updateControlPorts(profileId: String, profile: ServerSession, saved: SavedSettings) {
+        val previous = installed ?: return
+        if (!previous.profiles.containsKey(profileId)) return
+        transports[profileId]?.setControlPorts(profile)
+        installed = previous.withControlPorts(profileId, profile, saved)
+        VpnState.applied(saved)
     }
 
     internal fun forgetUnusedProfile(id: String) {
         val previous = installed ?: return
-        val at = VpnState.appliedState.value?.at ?: System.currentTimeMillis()
-        publishSession(previous.withoutUnusedProfile(id), at)
+        installed = previous.withoutUnusedProfile(id)
+        VpnState.applied(installed?.source)
     }
 
     override fun onCreate() {
@@ -107,35 +137,20 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
         current = this
     }
 
-    // UI and VpnService share the app process and main looper. Only an established service
-    // can replace its TUN; no stop/start intents or foreground-service deadline are involved.
-    override fun replace(expected: SessionHandle, next: SessionSettings): ReplaceResult {
+    internal fun replace(expected: SavedSettings, next: SessionSettings): SessionSettings {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val previous = installed
-        val previousHandle = installedHandle
-        // A stopped session and a replaced session are both "stale", never a generic failure.
-        if (!sessionMatches(previous, previousHandle, expected, tun != null)) throw SessionChangedException()
-        val previousSettings = checkNotNull(previous)
-        val previousApplied = VpnState.appliedState.value ?: throw SessionChangedException()
-        if (mayKeepTransport(previousSettings, next)) {
-            try { replaceKeepingTransport(previousSettings, next) }
-            catch (ex: Exception) {
-                if (installed === previousSettings && tun != null)
-                    publishSession(previousSettings, previousApplied.at)
-                throw ex
-            }
-            return ReplaceResult(previousSettings, checkNotNull(installedHandle) { "Сессия не установлена" })
+        val previous = checkNotNull(installed) { "VPN отключён" }
+        check(previous.source === expected && tun != null) { "Сессия уже изменилась" }
+        if (mayKeepTransport(previous, next)) {
+            replaceKeepingTransport(previous, next)
+            return previous
         }
         try {
             install(next)
         } catch (ex: Exception) {
-            if (installed !== previousSettings) {
+            if (installed !== previous) {
                 release(keepForeground = true)
-                try {
-                    install(previousSettings)
-                    if (installed === previousSettings)
-                        publishSession(previousSettings, previousApplied.at)
-                }
+                try { install(previous) }
                 catch (rollback: Exception) {
                     release()
                     VpnState.update(Phase.UNAVAILABLE, "Не удалось восстановить VPN")
@@ -145,40 +160,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
             }
             throw IllegalStateException("Изменения не применены. Действует прежняя конфигурация VPN.", ex)
         }
-        return ReplaceResult(previousSettings, checkNotNull(installedHandle) { "Сессия не установлена" })
-    }
-
-    /**
-     * Roll back through the regular replace path. The handle names the session the service really
-     * installed, not the pre-install settings object; a replaced or stopped session is never
-     * touched. On success the prior AppliedState is restored byte-for-byte, including its time.
-     */
-    override fun rollback(handle: SessionHandle, previous: SessionSettings, prior: AppliedState): RollbackResult {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        return rollbackSession(
-            handle = handle,
-            previous = previous,
-            prior = prior,
-            replace = ::replace,
-            restoreApplied = { state, newHandle -> VpnState.publish(state.copy(handle = newHandle)) },
-            observed = ::observedTunnel,
-        )
-    }
-
-    override fun observedTunnel(): TunnelState {
-        val settings = installed
-        if (settings == null || tun == null) return TunnelState(false, false, false, 0, 0)
-        val lists = settings.routingLists
-        val usable = settings.source?.profiles.orEmpty()
-            .filterNot { it.requiresInvitation }.map { it.id }.toSet()
-        val active = lists?.lists?.count { it.enabled && it.serverId != null && it.serverId in usable } ?: 0
-        return TunnelState(
-            connected = true,
-            full = settings.captureMode == CaptureMode.FULL_PUBLIC_IPV4,
-            listsEnabled = lists?.mode == RoutesMode.LISTS,
-            activeLists = active,
-            totalLists = lists?.lists?.size ?: 0,
-        )
+        return previous
     }
 
     private data class PreparedCapture(val builder: Builder, val uidProfiles: Map<Int, String?>)
@@ -186,12 +168,9 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     private fun prepareCapture(settings: SessionSettings): PreparedCapture {
         val builder = Builder().setSession("M.I.G.A.").setMtu(TunnelPacketLimits.TUN_MTU)
             .setBlocking(false).addAddress("10.254.83.2", 32).addDnsServer("1.1.1.1")
-            // Protected transport sockets follow the system default network.
             .setUnderlyingNetworks(null)
         val full = settings.captureMode == CaptureMode.FULL_PUBLIC_IPV4
         val strict = full && settings.strictFullMode
-        // The v2 tunnel carries IPv4. For a per-app VPN, Android should block
-        // IPv6 for the selected UIDs so their connections stay on the assigned path.
         if (!strict && settings.captureMode != CaptureMode.ASSIGNED_APPS)
             builder.allowFamily(OsConstants.AF_INET6)
         val routes = if (full) PublicRoutes.fullCaptureCidrs(strict) else PublicRoutes.publicCidrs()
@@ -207,7 +186,6 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
                 try { builder.addAllowedApplication(names.next()) }
                 catch (_: PackageManager.NameNotFoundException) { names.remove() }
             }
-            // An empty platform allowlist captures every UID.
             check(captured.isNotEmpty()) { "Ни одно из выбранных приложений не установлено. Правила сохранены." }
         }
         val uidProfiles = assignedUidProfiles(captured, installedPackages)
@@ -231,7 +209,6 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
         val id = next.profiles.keys.single()
         val token = checkNotNull(controllers[id]).token
         val transport = checkNotNull(transports[id])
-        // Build and validate the new allowlist before stopping packet processing on the old TUN.
         val prepared = prepareCapture(next)
         ++captureGeneration
         runCatching { auxiliaryDnsTcp?.close() }
@@ -262,7 +239,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     }
 
     private fun installCapture(settings: SessionSettings, prepared: PreparedCapture, id: String, token: Long,
-                               transport: ProtocolV2Transport, delivery: ServerEventDispatcher) {
+                               transport: ProtocolTransport, delivery: ServerEventDispatcher) {
         val previousTun = checkNotNull(tun)
         val replacement = prepared.builder.establish() ?: error("VPN TUN was not established")
         tun = replacement
@@ -271,7 +248,8 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
         created.attach(ServerTransport(id, token, transport.lease(), transport, settings.profiles.getValue(id).serverIp))
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
         captureMode = settings.captureMode
-        publishSession(settings, System.currentTimeMillis())
+        installed = settings
+        VpnState.applied(settings.source)
         updateOverall()
     }
 
@@ -281,8 +259,6 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
         val prepared = prepareCapture(settings)
         startForeground(NOTIFICATION_ID, notification())
         val replacement = prepared.builder.establish() ?: error("VPN TUN was not established")
-        // Android switches routing at establish(). Keep the previous TUN and readers
-        // alive up to that point; any subsequent setup error is handled by replace().
         val cleanup = if (tun != null) release(keepForeground = true) else null
         tun = replacement
         check(cleanup == null) { cleanup.orEmpty() }
@@ -339,19 +315,56 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
                 } })
         }
         val seen = mutableSetOf<Network>()
+        val ranks = mutableMapOf<Network, Int>()
+        val pending = mutableMapOf<Network, Job>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        probeScope = scope
+        fun measure(network: Network) {
+            if (network in pending) return
+            val profiles = (installed ?: settings).profiles
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                val paths = measurePhysicalPaths(profiles) { profile ->
+                    PhysicalPathProbe(this@MigaVpnService, profile).measure(network)
+                }
+                pending.remove(network)
+                val currentRank = ranks[network] ?: return@launch
+                if (generation != session || network !in seen) return@launch
+                physicalPaths[network] = paths
+                safeConnectionEvent {
+                    controllers.forEach { (id, controller) ->
+                        controller.available(network, currentRank)
+                        if (controller.activeNetwork == network && transports[id]?.physicalPathChanged(paths[id]) == true)
+                            controller.failed(controller.token)
+                    }
+                }
+            }
+            pending[network] = job
+            job.start()
+        }
+        fun forget(network: Network) {
+            pending.remove(network)?.cancel()
+            ranks.remove(network)
+            physicalPaths.remove(network)
+            controllers.values.forEach { it.lost(network) }
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { if (generation == session) seen.add(network) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (generation == session && network in seen) safeConnectionEvent {
-                    controllers.values.forEach { it.available(network, rank(caps)) }
-                    directController?.available(network, rank(caps))
+                    val priority = rank(caps)
+                    directController?.available(network, priority)
+                    if (priority == null) forget(network) else {
+                        ranks[network] = priority
+                        pending.remove(network)?.cancel()
+                        measure(network)
+                    }
                 }
             }
             override fun onLost(network: Network) {
                 if (generation == session) {
                     seen.remove(network)
                     safeConnectionEvent {
-                        controllers.values.forEach { it.lost(network) }
+                        forget(network)
                         directController?.lost(network)
                     }
                 }
@@ -366,12 +379,11 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
             override fun run() {
                 if (generation != session) return
                 val now = SystemClock.elapsedRealtime()
-                legacyChoices.value = transports.filterValues { it.mayTryLegacy(now) }.keys.toSet()
                 safeConnectionEvent {
+                    ranks.keys.forEach(::measure)
                     controllers.forEach { (id, controller) ->
                         val transport = transports[id] ?: return@forEach
-                        val network = controller.activeNetwork
-                        if ((network != null && transport.physicalPathChanged(network)) || transport.checkDataPath(now)) {
+                        if (transport.checkDataPath(now)) {
                             controller.failed(controller.token)
                         }
                         VpnState.updateServerResponse(id, transports[id]?.dataPathNoResponse(now) == true)
@@ -381,6 +393,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
                 }
                 if (generation != session) return
                 engine?.let {
+                    VpnState.updateInputDrops(it.inputDrops)
                     VpnState.addUnknownOwnerDrops(it.unknownOwnerDrops)
                     VpnState.updateDirectCounters(it.directCounters)
                     VpnState.updateDnsCounters(it.dnsCounters)
@@ -389,7 +402,8 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
                 main.postDelayed(this, 5_000)
             }
         }.also { main.postDelayed(it, 5_000) }
-        publishSession(settings, System.currentTimeMillis())
+        installed = settings
+        VpnState.applied(settings.source)
     }
 
     private fun createEngine(settings: SessionSettings, uidProfiles: Map<Int, String?>,
@@ -427,15 +441,12 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     private fun rebindTransport(id: String, network: Network, token: Long, force: Boolean): Boolean {
         val transport = transports[id] ?: return false
         if (controllers[id]?.token != token) return false
-        // A successful rebind keeps the transport, but a dead reader would never come back.
-        // Refuse it so the controller closes the transport and starts a fresh reader instead.
         if (engine?.readerAlive(id, token) != true) return false
-        if (!force && !transport.physicalPathChanged(network)) return true
-        // A busy transport has no session yet but is still a live retry loop; tearing it down
-        // here would restart HELLO on every path change and bypass the refusal backoff.
+        val path = physicalPaths[network]?.get(id)
+        if (!force && !transport.physicalPathChanged(path)) return true
         if (!transport.sessionReady() && transport.refusal() == null) return false
         return try {
-            transport.rebind(network)
+            transport.rebind(network, path)
             true
         } catch (ex: Exception) {
             false
@@ -444,9 +455,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
 
     private fun openTransport(id: String, profile: ServerSession, network: Network,
                               session: Long, token: Long): Closeable {
-        // Binding to the Network carried by the controller callback fails silently once that
-        // network is replaced, so protected sockets follow the system default.
-        val transport = ProtocolV2Transport(this, network, profile, legacyAttempts.remove(id))
+        val transport = protocols.open(this, network, profile, physicalPaths[network]?.get(id))
         try {
             val server = ServerTransport(id, token, transport.lease(), transport, profile.serverIp)
             check(generation == session)
@@ -570,9 +579,11 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
     }
 
     private fun release(keepForeground: Boolean = false): String? {
-        legacyChoices.value = emptySet()
-        legacyAttempts.clear()
-        clearSession()
+        probeScope?.cancel()
+        probeScope = null
+        physicalPaths.clear()
+        installed = null
+        VpnState.applied(null)
         generation++
         captureGeneration++
         val problems = mutableListOf<String>()
@@ -634,7 +645,7 @@ internal class MigaVpnService : VpnService(), SessionInstaller {
         (this ushr 24).toByte(), (this ushr 16).toByte(), (this ushr 8).toByte(), toByte()))
 
     companion object {
-        internal val legacyChoices = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+        @Volatile
         internal var current: MigaVpnService? = null
             private set
         const val ACTION_STOP = "org.miga.android.STOP"

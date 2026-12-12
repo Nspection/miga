@@ -6,9 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- In-app updater hands a verified APK to the system PackageInstaller. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Local VPN rules also cover manually entered non-launcher packages and shared UIDs. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <queries>
@@ -46,6 +46,8 @@
         </activity>
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity"
             tools:remove="android:screenOrientation" />
+        <service android:name=".SshSessionService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <service android:name=".MigaVpnService" android:exported="true"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="specialUse">
@@ -56,6 +58,5 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
-        <receiver android:name=".update.UpdateInstallReceiver" android:exported="false" />
     </application>
 </manifest>

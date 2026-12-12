@@ -1,7 +1,9 @@
     static inline size_t benchmarkSubmitted = 0;
+    static inline size_t benchmarkSendCalls = 0;
 
     static BOOL BenchmarkSend(HANDLE, const VOID*, UINT length, UINT* sent, UINT64,
         const WINDIVERT_ADDRESS*, UINT addressLength, OVERLAPPED*) {
+        ++benchmarkSendCalls;
         benchmarkSubmitted += addressLength / sizeof(WINDIVERT_ADDRESS);
         if (sent) *sent = length;
         return TRUE;
@@ -38,12 +40,12 @@
             Write16(input.data() + 20, 443);
             Write16(input.data() + 22, 5011);
             if (tunnelled) {
-                const auto session = runtime->config->servers[0].transport->session->Snapshot();
+                const auto session = Native(runtime->config->servers[0].transport->session).Snapshot();
                 miga::v2::Bytes payload;
                 assert(miga::v2::EncryptData(session->keys.dataS2C, session->keys.prefixS2C, input.data(), input.size(), payload));
                 TunnelDatagram wrapper;
                 assert(wrapper.Build(payload.data(), payload.size(), htonl(0xc6336401), htonl(localIp), 20001, 60001, 1, 1500,
-                    [&](const uint8_t* data, size_t length, size_t count) {
+                    [&](const uint8_t* data, size_t length, size_t count, bool) {
                         assert(count == 1);
                         input.assign(data, data + length);
                         return true;
@@ -60,6 +62,7 @@
         std::vector<uint8_t> work(input.size());
         constexpr size_t groups = 768, batch = 64;
         benchmarkSubmitted = 0;
+        benchmarkSendCalls = 0;
         for (size_t i = 0; i < groups; ++i) {
             const auto start = Clock::now();
             runtime->tunnel.BeginBatch();
@@ -76,5 +79,6 @@
         std::sort(samples.begin(), samples.end());
         std::cout << (tcp ? "TCP " : "UDP ") << (tunnelled ? "tunnel" : "direct") << (inbound ? " inbound" : " outbound")
             << " bytes=" << packetSize << " resolver=" << resolverEnabled << " batch_p50_ns_per_packet=" << samples[samples.size()/2]
+            << " send_calls_per_batch=" << double(benchmarkSendCalls) / groups
             << " batch_p95_ns_per_packet=" << samples[samples.size()*95/100] << "\n";
     }

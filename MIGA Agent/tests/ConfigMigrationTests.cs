@@ -19,6 +19,23 @@ internal static class ConfigMigrationTests
             Check((await service.LoadAsync()).DnsResolverEnabled, "new configuration enables resolver");
             await File.WriteAllTextAsync(path, """{"protocol":2,"servers":[]}""");
             Check((await service.LoadAsync()).DnsResolverEnabled, "v2 configuration with missing option enables resolver");
+            var oldRoot = await service.ReadSnapshotAsync();
+            Check(oldRoot.RequiresMigration && (await File.ReadAllTextAsync(path)).Contains("\"protocol\""),
+                "reading a legacy file unexpectedly saved it");
+            Check(await service.TrySaveAsync(oldRoot.Config, oldRoot), "explicit migration save failed");
+            using (var migratedRoot = JsonDocument.Parse(await File.ReadAllTextAsync(path)))
+                Check(migratedRoot.RootElement.GetProperty("config_version").GetInt32() == 2 &&
+                    !migratedRoot.RootElement.TryGetProperty("protocol", out _), "old root was not renamed");
+            await File.WriteAllTextAsync(path, """
+                {"config_version":2,"servers":[{"protocol":"2.0","profile_id":"legacy","server_ip":"192.0.2.1"},
+                {"protocol":"2.1","profile_id":"challenge","server_ip":"192.0.2.2"},{"protocol":2,"profile_id":"auto","server_ip":"192.0.2.3"}]}
+                """);
+            var versions = await service.LoadAsync();
+            var expectedVersions = new[] { ServerProtocol.V20, ServerProtocol.V21, ServerProtocol.Auto };
+            Check(versions.Servers.Select(entry => entry.Protocol).SequenceEqual(expectedVersions), "protocol selection was not read");
+            await service.SaveAsync(versions);
+            Check((await service.LoadAsync()).Servers.Select(entry => entry.Protocol).SequenceEqual(expectedVersions),
+                "protocol selection was lost on save");
             await File.WriteAllTextAsync(path, """{"protocol":2,"dns_resolver_enabled":false,"servers":[]}""");
             Check(!(await service.LoadAsync()).DnsResolverEnabled, "v2 configuration preserves explicit false");
             await File.WriteAllTextAsync(path, legacy.Replace("1380", """1380,"dns_resolver_enabled":false"""));
@@ -26,7 +43,7 @@ internal static class ConfigMigrationTests
             Check(!(await service.LoadAsync()).DnsResolverEnabled, "explicit false survives reloading migrated configuration");
             await File.WriteAllTextAsync(path, legacy);
             var config = await service.LoadAsync();
-            Check(config.Protocol == 2 && config.LogLevel == "warning" && config.TunnelMaxMss == 1380, "global settings");
+            Check(config.ConfigVersion == 2 && config.LogLevel == "warning" && config.TunnelMaxMss == 1380, "global settings");
             Check(config.Servers.Count == 2 && config.Servers[1].ConnectionName == "Второй", "ordered servers");
             foreach (var entry in config.Servers)
             {
@@ -49,6 +66,8 @@ internal static class ConfigMigrationTests
                 Check(invalidIpRejected && await File.ReadAllTextAsync(path) == beforeInvalidSave, "invalid IPv4 does not overwrite config");
             }
             config.Servers[0].RedirectIps[0] = originalIp;
+            Check(await File.ReadAllTextAsync(path) == legacy, "reading did not preserve the source file");
+            await service.SaveAsync(config);
             var saved = await File.ReadAllTextAsync(path);
             Check(!saved.Contains("obsolete-secret") && !saved.Contains("encryption") && !saved.Contains("server_ports"), "legacy credentials removed");
             await service.LoadAsync();
@@ -61,60 +80,6 @@ internal static class ConfigMigrationTests
             Check(partial.Servers[0].RedirectProcesses.SequenceEqual(config.Servers[0].RedirectProcesses), "invitation keeps rules");
             Check(partial.DnsResolverEnabled, "legacy configuration with missing option enables resolver");
             Check(partial.RoutingMode == "split" && partial.FullRoutingProfileId == "", "legacy configuration defaults to split");
-            var routed = await service.LoadAsync();
-            routed.RoutingLists = new RoutingListsDocument
-            {
-                Enabled = true,
-                Seeded = true,
-                Lists =
-                {
-                    new RouteList
-                    {
-                        Id = "11111111-1111-4111-8111-111111111111", Name = "openai-work",
-                        Server = "vpn:new-profile", Enabled = true,
-                        Apps = { "chatgpt.exe" }, Ipv4 = { "8.8.9.7" }, Ipv6 = { "2001:db8::/32" }, Domains = { "openai.com" }
-                    }
-                },
-                Ordinary =
-                {
-                    new OrdinaryRules { Server = "vpn:new-profile", Apps = { "chatgpt.exe" }, Ipv4 = { "8.8.9.7" }, Domains = { "openai.com" } }
-                }
-            };
-            await service.SaveAsync(routed);
-            var reloaded = await service.LoadAsync();
-            Check(reloaded.RoutingLists is { Enabled: true, Seeded: true } &&
-                reloaded.RoutingLists.Lists.Count == 1 && reloaded.RoutingLists.Lists[0].Name == "openai-work" &&
-                reloaded.RoutingLists.Lists[0].Apps.SequenceEqual(new[] { "chatgpt.exe" }) &&
-                reloaded.RoutingLists.Lists[0].Ipv6.SequenceEqual(new[] { "2001:db8::/32" }),
-                "routing_lists round-trips");
-            var withoutLists = await service.LoadAsync();
-            withoutLists.RoutingLists = null;
-            await service.SaveAsync(withoutLists);
-            Check(!(await File.ReadAllTextAsync(path)).Contains("routing_lists"),
-                "a config without lists keeps no routing_lists key");
-            string prefix = "{\"protocol\":2,\"servers\":[{\"protocol\":2,\"profile_id\":\"p1\",\"server_ip\":\"192.0.2.1\"}],\"routing_lists\":";
-            bool Rejects(string json)
-            {
-                try { ClientConfigCodec.Decode(json, out _); return false; }
-                catch (InvalidDataException) { return true; }
-            }
-            Check(Rejects(prefix + "\"broken\"}"), "routing_lists must be an object");
-            Check(Rejects(prefix + "{\"version\":1,\"enabled\":\"true\",\"seeded\":true,\"lists\":[],\"ordinary\":[]}}"),
-                "routing_lists.enabled must be a boolean");
-            Check(Rejects(prefix + "{\"version\":2,\"enabled\":true,\"seeded\":true,\"lists\":[],\"ordinary\":[]}}"),
-                "routing_lists version must be 1");
-            Check(Rejects(prefix + "{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[],\"ordinary\":[],\"unknown\":1}}"),
-                "unknown routing_lists fields are rejected");
-            Check(Rejects(prefix + "{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[{\"id\":\"bad\",\"name\":\"x\",\"enabled\":false,\"apps\":[],\"ipv4\":[],\"ipv6\":[],\"domains\":[]}],\"ordinary\":[]}}"),
-                "list id must be a canonical UUID");
-            Check(Rejects(prefix + "{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"x\",\"server\":\"other:p1\",\"enabled\":true,\"apps\":[],\"ipv4\":[],\"ipv6\":[],\"domains\":[]}],\"ordinary\":[]}}"),
-                "list.server must be a vpn: key");
-            Check(Rejects("{\"protocol\":2,\"servers\":[{\"protocol\":2,\"profile_id\":\"p1\",\"server_ip\":\"192.0.2.1\"},{\"protocol\":2,\"profile_id\":\"p1\",\"server_ip\":\"192.0.2.2\"}],\"routing_lists\":{\"version\":1,\"enabled\":true,\"seeded\":true,\"lists\":[],\"ordinary\":[]}}"),
-                "duplicate profile ids are rejected in lists mode");
-            Check(!Rejects(prefix + "{\"version\":1,\"enabled\":false,\"seeded\":false,\"lists\":[],\"ordinary\":[]}}"),
-                "a valid disabled routing_lists document decodes");
-            Check(ClientConfigCodec.Decode("{\"protocol\":2,\"servers\":[],\"unknown\":1}", out _).Servers.Count == 0,
-                "an unknown root key is still ignored");
             config.Servers[1].RequiresInvitation = false;
             config.Servers[1].ProfileId = "second-profile";
             config.DnsResolverEnabled = true;
@@ -155,7 +120,11 @@ internal static class ConfigMigrationTests
                 Check(migrated && single.Servers.Count == 1 && single.Servers[0].RequiresInvitation, "single server migration");
             }
             foreach (string invalid in new[] {
-                "{}", "{", legacy.Replace("\"log_level\"", "\"protocol\":3,\"log_level\""),
+                "{}", "{",
+                """{"config_version":2,"protocol":1,"servers":[]}""",
+                """{"config_version":2,"servers":[{"protocol":"2.2","profile_id":"unknown","server_ip":"192.0.2.1"}]}""",
+                """{"config_version":2,"servers":[{"protocol":2.1,"profile_id":"decimal","server_ip":"192.0.2.1"}]}""",
+                legacy.Replace("\"log_level\"", "\"protocol\":3,\"log_level\""),
                 legacy.Replace("\"log_level\"", "\"protocol\":\"1\",\"log_level\""),
                 legacy.Replace("1380", "1380,\"dns_resolver_enabled\":\"true\""),
                 legacy.Replace("1380", "null"), legacy.Replace("1380", "0"),
@@ -179,8 +148,10 @@ internal static class ConfigMigrationTests
             await File.WriteAllTextAsync(path, legacy);
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
+                var lockedSnapshot = await service.ReadSnapshotAsync();
+                Check(lockedSnapshot.RequiresMigration, "read-only load must still work while writes are blocked");
                 bool failed = false;
-                try { await service.LoadAsync(); } catch (IOException) { failed = true; }
+                try { await service.TrySaveAsync(lockedSnapshot.Config, lockedSnapshot); } catch (IOException) { failed = true; }
                 Check(failed, "locked destination must fail safely");
             }
             Check(await File.ReadAllTextAsync(path) == legacy && Directory.GetFiles(directory).Length == 1, "failed replacement preserves original and cleans temporary file");

@@ -2,27 +2,24 @@ using System.IO;
 
 namespace MIGA_Agent.Services;
 
-internal sealed record MigaIncomingData(UserPackage? Package, AdminGrantInvitation? AdminInvitation)
+internal static class MigaIncomingData
 {
     internal static string Normalize(string payload) => payload.TrimStart('\uFEFF').Trim();
 
-    internal static MigaIncomingData Decode(string payload)
-    {
-        string text = Normalize(payload);
-        if (AdminGrantInvitation.HasPrefix(text))
-            return new(null, AdminGrantInvitation.Parse(text));
-        return new(UserPackageCodec.Decode(UserPackageCodec.Utf8.GetBytes(text)), null);
-    }
+    internal static UserPackage Decode(string payload) =>
+        UserPackageCodec.Decode(UserPackageCodec.Utf8.GetBytes(Normalize(payload)));
+
+    internal static SharedServer DecodeInvitation(string payload) =>
+        Decode(payload).Servers is [{ Invitation: not null } source] ? source :
+            throw new InvalidDataException("Выберите файл с одним приглашением MIGA.");
 
     internal static string ValidateQr(string payload)
     {
         string text = Normalize(payload);
-        if (AdminGrantInvitation.HasPrefix(text))
-            AdminGrantInvitation.Parse(text);
-        else if (text.StartsWith("miga2:", StringComparison.Ordinal))
-            Models.ProtocolV2Invitation.Parse(text);
+        if (Models.ProtocolCatalog.Current.Recognizes(text))
+            Models.ProtocolInvitation.Parse(text);
         else
-            throw new InvalidDataException("QR-код не содержит VPN- или административное приглашение MIGA.");
+            throw new InvalidDataException("QR-код не содержит VPN-приглашение MIGA.");
         return text;
     }
 }

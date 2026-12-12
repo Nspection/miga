@@ -29,18 +29,15 @@ Bytes CopyOptions(const uint8_t* packet, size_t header) {
     return out;
 }
 }
-bool FragmentInner(const uint8_t* p, size_t length, std::vector<Bytes>& fragments, Bytes& icmp, size_t maximum) {
+bool FragmentInner(const uint8_t* p, size_t length, std::vector<Bytes>& fragments, Bytes& icmp) {
     fragments.clear();
     icmp.clear();
     if (!p || length < 20 || length > 65535 || (p[0] >> 4) != 4 || Get16(p + 2) != length) return false;
-    // A tagged datagram costs a few bytes on the wire, so callers pass a smaller inner limit; the
-    // fragment size, the threshold and the reported MTU all have to use the same value.
-    if (maximum < 20 || maximum > MaxInner) return false;
     const size_t header = size_t(p[0] & 15) * 4;
     if (header < 20 || header > length || (p[9] != 6 && p[9] != 17)) return false;
     const auto flags = Get16(p + 6);
     if ((flags & 0x8000) || ((flags & 0x4000) && (flags & 0x3fff))) return false;
-    if (length <= maximum) { fragments.emplace_back(p, p + length); return true; }
+    if (length <= MaxInner) { fragments.emplace_back(p, p + length); return true; }
     if (flags & 0x4000) {
         const auto source = Get32(p + 12), destination = Get32(p + 16);
         const bool forbidden = !source || (source >> 24) == 127 || (source >> 28) >= 14 || source == 0xffffffff || (destination >> 28) >= 14 || destination == 0xffffffff || (flags & 0x1fff);
@@ -49,23 +46,20 @@ bool FragmentInner(const uint8_t* p, size_t length, std::vector<Bytes>& fragment
         icmp.assign(28 + quote, uint8_t(0));
         icmp[0] = 0x45; Set16(icmp.data() + 2, uint16_t(icmp.size())); icmp[8] = 64; icmp[9] = 1;
         std::copy_n(p + 16, 4, icmp.data() + 12); std::copy_n(p + 12, 4, icmp.data() + 16);
-        icmp[20] = 3; icmp[21] = 4; Set16(icmp.data() + 26, uint16_t(maximum)); std::copy_n(p, quote, icmp.data() + 28);
+        icmp[20] = 3; icmp[21] = 4; Set16(icmp.data() + 26, uint16_t(MaxInner)); std::copy_n(p, quote, icmp.data() + 28);
         Checksum(icmp.data(), 20, 10);
         Checksum(icmp.data() + 20, icmp.size() - 20, 2);
         return true;
     }
     auto copied = CopyOptions(p, header);
-    // The first fragment is based on the full header (options included), so the limit must leave
-    // room for it; otherwise the loop would add zero-length fragments and never advance.
-    if (copied.empty() || maximum <= header + 7) return false;
+    if (copied.empty()) return false;
     size_t at = 0;
     const auto payload = length - header;
     while (at < payload) {
         const auto& base = at == 0 ? Bytes(p, p + header) : copied;
         const auto remaining = payload - at;
-        const auto capacity = maximum - base.size();
+        const auto capacity = MaxInner - base.size();
         const auto size = remaining > capacity ? capacity & ~size_t(7) : remaining;
-        if (size == 0) { fragments.clear(); return false; }
         Bytes fragment = base;
         fragment.insert(fragment.end(), p + header + at, p + header + at + size);
         const auto offset = size_t(flags & 0x1fff) * 8 + at; if (offset / 8 > 8191) {fragments.clear(); return false;}
@@ -76,8 +70,8 @@ bool FragmentInner(const uint8_t* p, size_t length, std::vector<Bytes>& fragment
     }
     return true;
 }
-Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, Bytes& complete, const std::string& context,
-                                           std::chrono::steady_clock::time_point now) {
+Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, Bytes& complete,
+    const std::string& context, std::chrono::steady_clock::time_point* receivedAt) {
     complete.clear();
     if (context.size() > 64) return Result::Rejected;
     if (!p || length < 20 || length > 65535 || (p[0] >> 4) != 4 || Get16(p + 2) != length) return Result::Rejected;
@@ -92,9 +86,9 @@ Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, By
     if ((fragment & 0xc000) || (p[9] != 6 && p[9] != 17)) return Result::Rejected;
     const auto start = size_t(fragment & 0x1fff) * 8, size = length - header;
     if (!size || ((fragment & 0x2000) && size % 8) || start + size > 65515) return Result::Rejected;
-    constexpr auto lifetime = std::chrono::seconds(30);
+    const auto now = std::chrono::steady_clock::now();
     size_t budget = 128;
-    while (budget-- && !expiry_.empty() && now - expiry_.front().second > lifetime) {
+    while (budget-- && !expiry_.empty() && now - expiry_.front().second > std::chrono::seconds(30)) {
         const auto expired = std::move(expiry_.front());
         expiry_.pop_front();
         const auto found = entries_.find(expired.first);
@@ -109,22 +103,17 @@ Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, By
     key.push_back(char(p[9]));
     key.append(reinterpret_cast<const char*>(p + 4), 2);
     auto found = entries_.find(key);
-    // The bounded sweep may not have reached this datagram after an idle period.
-    if (found != entries_.end() && now - found->second.created > lifetime) {
-        bytes_ -= found->second.payload.size() * 2 + found->second.header.size();
-        expiry_.erase(found->second.expiry);
-        entries_.erase(found);
-        found = entries_.end();
-    }
     if (found == entries_.end()) {
         if (entries_.size() >= 1024 || bytes_ >= 4 * 1024 * 1024) return Result::Rejected;
         found = entries_.emplace(key, Entry{}).first;
         found->second.created = now;
+        found->second.firstReceived = receivedAt ? *receivedAt : now;
         expiry_.emplace_back(key, now);
         found->second.expiry = std::prev(expiry_.end());
     }
     auto& entry = found->second;
     if (entry.invalid) return Result::Rejected;
+    if (receivedAt) entry.firstReceived = (std::min)(entry.firstReceived, *receivedAt);
     const auto end = start + size;
     const auto growth = end > entry.payload.size() ? (end - entry.payload.size()) * 2 : 0;
     const auto headerGrowth = !start && entry.header.empty() ? header : 0;
@@ -158,6 +147,7 @@ Ipv4Reassembler::Result Ipv4Reassembler::Add(const uint8_t* p, size_t length, By
     Set16(complete.data() + 6, 0);
     Checksum(complete.data(), entry.header.size(), 10);
     bytes_ -= entry.payload.size() * 2 + entry.header.size();
+    if (receivedAt) *receivedAt = entry.firstReceived;
     expiry_.erase(entry.expiry);
     entries_.erase(found);
     return Result::Complete;

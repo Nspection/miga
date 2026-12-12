@@ -1,24 +1,20 @@
 [CmdletBinding()]
 param(
     [string]$MsiPath,
+    [string]$PublishedMsiPath,
     [string]$ReportDirectory,
     [Parameter(Mandatory)][string]$PayloadDir,
     [string]$BuildOutputRoot,
-    [string]$RuntimeVersion = '10.0.16',
-    # MIGA-1 evidence: verify the MSI contract tables (property/seed/CA/upgrades) on a
-    # package built with a synthetic payload, without payload hash/version assertions.
-    [switch]$ContractMode,
-    # B7 upgrade contract: a second package of another version; component identities for
-    # the update-source components must be stable so RemoveExistingProducts migrates them.
-    [string]$BaselineMsiPath,
-    # MIGA-1: set for a personalized first-install package (the site origin injected into
-    # the Property table before the Authenticode signing step, if any).
-    [string]$ExpectedUpdateSource
+    [string]$RuntimeVersion = '10.0.14'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-if (!$MsiPath) { $MsiPath = Join-Path $repo 'Build\MigaInstaller.Wix\bin\Release\ru-RU\MIGA-1.3.35-x64.msi' }
+if (!$MsiPath) {
+    $packages = @(Get-ChildItem (Join-Path $repo 'Build\MigaInstaller.Wix\bin\Release\ru-RU') -Filter 'MIGA-*-x64.msi' -File)
+    if ($packages.Count -ne 1) { throw 'Specify -MsiPath to select the package to verify.' }
+    $MsiPath = $packages[0].FullName
+}
 if (!$ReportDirectory) { $ReportDirectory = Join-Path $repo 'Artifacts\msi-verification' }
 New-Item -ItemType Directory -Path $ReportDirectory -Force | Out-Null
 $wix = Join-Path $env:USERPROFILE '.nuget\packages\wixtoolset.sdk\7.0.0\tools\net472\x64\wix.exe'
@@ -52,6 +48,17 @@ foreach ($feature in $xml.SelectNodes('//*[local-name()="Feature"]')) {
     }
 }
 if ($features.Count -ne 2 -or $features.Client -ne 1 -or $features.Common -ne 1) { throw 'Unexpected installation features.' }
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$database = $installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@([IO.Path]::GetFullPath($MsiPath),0))
+function Query([string]$Sql, [int]$Count) {
+    $view = $database.OpenView($Sql)
+    [void]$view.Execute()
+    while ($record = $view.Fetch()) {
+        $values = @(for ($index=1; $index -le $Count; $index++) { $record.GetType().InvokeMember('StringData','GetProperty',$null,$record,$index) })
+        ,$values
+    }
+}
+$productVersion = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''' 1)[0][0]
 $files = @()
 $targetPaths = @{}
 function RelativeDirectory([string]$Id) {
@@ -63,12 +70,6 @@ function RelativeDirectory([string]$Id) {
     if ($prefix) { return Join-Path $prefix ([string]$node.Name) }
     return [string]$node.Name
 }
-$files = @()
-$targetPaths = @{}
-$runtimeFiles = @()
-$service = $xml.SelectSingleNode('//*[local-name()="ServiceInstall" and @Name="MigaClient"]')
-$shortcuts = @($xml.SelectNodes('//*[local-name()="Shortcut"]'))
-if (!$ContractMode) {
 foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $name = [string]$file.Name
     $component = $file.ParentNode
@@ -80,14 +81,13 @@ foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $targetPaths[$relative] = [string]$component.Id
     $runtime = $relative.StartsWith('Runtime\', [StringComparison]::OrdinalIgnoreCase)
     if ($name -match '(?i)\.(log|pdb|p12|pem|key|dpapi)$' -or $name -in @('MIGA Agent.exe','MIGA Client.exe','MIGA Admin.exe') -or ($name -match '(?i)\.json$' -and (!$runtime -or $name -notin @('Microsoft.NETCore.App.deps.json', 'Microsoft.NETCore.App.runtimeconfig.json', 'Microsoft.WindowsDesktop.App.deps.json', 'Microsoft.WindowsDesktop.App.runtimeconfig.json')))) { throw "Forbidden payload: $relative" }
-    $serverAdmin = $relative.StartsWith('ServerAdmin\', [StringComparison]::OrdinalIgnoreCase)
-    $expectedFeature = if ($serverAdmin) { 'Client' } else { switch -Regex ($name) {
+    $expectedFeature = switch -Regex ($name) {
         '^(MIGA\.exe|miga_client\.exe|miga_diagnostics\.exe|WinDivert\.dll|WinDivert64\.sys)$' { 'Client'; break }
         '^(miga_server|install\.sh|install-v2\.sh|update-v2\.py|ServerVersion\.inc|prepare-dependencies\.sh)$' { 'Client'; break }
         default { 'Common' }
-    } }
+    }
     if ($componentFeatures[[string]$file.ParentNode.Id] -ne $expectedFeature) { throw "Wrong feature: $name" }
-    $input = if ($runtime -or $serverAdmin) { Join-Path $stage $relative } else { switch ($name) {
+    $input = if ($runtime) { Join-Path $stage $relative } else { switch ($name) {
         'MIGA.exe' { Join-Path $stage "Client\$name" }
         'miga_diagnostics.exe' { Join-Path $stage "Diagnostics\$name" }
         default { Join-Path $stage $name }
@@ -98,24 +98,9 @@ foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $version = $null
     if ($name -in @('MIGA.exe','miga_client.exe','miga_diagnostics.exe')) {
         $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($output).FileVersion
-        if ($version -ne ($(if ($name -eq 'MIGA.exe') { '1.3.5.0' } else { '1.3.0.0' }))) { throw "Unexpected version: $name $version" }
+        if ($version -ne "$productVersion.0") { throw "Unexpected version: $name $version" }
     }
     $files += [pscustomobject]@{ name=$name; path=$relative; feature=$expectedFeature; sha256=$hash; version=$version }
-}
-$adminDirectory = Join-Path $stage 'ServerAdmin'
-if (Test-Path -LiteralPath $adminDirectory) {
-    $expectedAdminFiles = @(Get-ChildItem -LiteralPath $adminDirectory -File | ForEach-Object { "ServerAdmin\$($_.Name)" })
-    $installedAdminFiles = @($files | Where-Object path -Like 'ServerAdmin\*' | ForEach-Object path)
-    if ($expectedAdminFiles.Count -ne $installedAdminFiles.Count -or (Compare-Object $expectedAdminFiles $installedAdminFiles)) {
-        throw 'Linux administration package content differs from staging.'
-    }
-    foreach ($name in @('miga_server', 'install.sh', 'install-v2.sh', 'update-v2.py', 'ServerVersion.inc', 'prepare-dependencies.sh')) {
-        $vpn = @($files | Where-Object path -EQ $name)
-        $admin = @($files | Where-Object path -EQ ("ServerAdmin\" + $name))
-        if ($vpn.Count -ne 1 -or $admin.Count -ne 1 -or $vpn[0].sha256 -ne $admin[0].sha256) {
-            throw "Linux administration and VPN payload differ: $name"
-        }
-    }
 }
 $runtimeFiles = @($files | Where-Object path -Like 'Runtime\*')
 if ($runtimeFiles.Count -ne @(Get-ChildItem -LiteralPath (Join-Path $stage Runtime) -Recurse -File -Force).Count -or 'ZXing-LICENSE.txt' -notin $files.name -or 'WinDivert-LICENSE.txt' -notin $files.name -or 'ServerVersion.inc' -notin $files.name) { throw 'Missing runtime files or package license.' }
@@ -123,7 +108,11 @@ foreach ($required in @('Runtime\LICENSE.txt', 'Runtime\ThirdPartyNotices.txt', 
     if (!$targetPaths.ContainsKey($required)) { throw "Missing private runtime file: $required" }
 }
 $shortcuts = @($xml.SelectNodes('//*[local-name()="Shortcut"]'))
-if ($shortcuts.Count -ne 1 -or $shortcuts[0].Name -ne 'MIGA' -or $shortcuts[0].Directory -ne 'ProgramMenuFolder') { throw 'Expected one MIGA shortcut in the Start menu.' }
+if ($shortcuts.Count -ne 2 -or @($shortcuts | Where-Object Name -ne 'MIGA').Count -ne 0 -or
+    @($shortcuts | Where-Object Directory -eq 'ProgramMenuFolder').Count -ne 1 -or
+    @($shortcuts | Where-Object Directory -eq 'DesktopFolder').Count -ne 1) {
+    throw 'Expected one MIGA shortcut in the Start menu and one on the desktop.'
+}
 foreach ($required in @('MIGA.exe','miga_client.exe','miga_diagnostics.exe','miga_server','install.sh','install-v2.sh','update-v2.py','ServerVersion.inc','prepare-dependencies.sh')) {
     if (!$targetPaths.ContainsKey($required)) { throw "Missing unified payload: $required" }
 }
@@ -134,8 +123,7 @@ if ($clientDeps -notmatch 'SSH.NET' -or $clientDeps -notmatch 'System.ServicePro
 $sdkVersion = (& dotnet --version).Trim()
 $dotnetRoot = Split-Path (Get-Command dotnet).Source -Parent
 $hostModel = [Reflection.Assembly]::LoadFrom((Join-Path $dotnetRoot "sdk\$sdkVersion\Microsoft.NET.HostModel.dll"))
-$searchType = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions')
-$searchOptions = [System.Activator]::CreateInstance([System.Type]$searchType, $true)
+$searchOptions = [Activator]::CreateInstance($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions'))
 $searchOptions.Location = [Enum]::Parse($hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter+DotNetSearchOptions+SearchLocation'), 'AppRelative')
 $searchOptions.AppRelativeDotNet = 'Runtime'
 $searchBytes = $hostModel.GetType('Microsoft.NET.HostModel.AppHost.HostWriter').GetMethod('GetSearchOptionBytes', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @($searchOptions))
@@ -154,141 +142,50 @@ foreach ($application in @(@('MIGA', 'MIGA Agent', 'Client'), @('miga_diagnostic
     $searchOffset = [MigaBundleSearch]::Find($bytes, $searchBytes)
     if ($searchOffset -lt 0 -or $searchOffset -gt 1048576 -or [MigaBundleSearch]::Find($bytes, $configBytes) -lt 0) { throw "Embedded FDD/private-only config mismatch: $name" }
 }
-}
-$installer = New-Object -ComObject WindowsInstaller.Installer
-$database = $installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@([IO.Path]::GetFullPath($MsiPath),0))
-function Query([string]$Sql, [int]$Count) {
-    $view = $database.OpenView($Sql)
-    [void]$view.Execute()
-    while ($record = $view.Fetch()) {
-        $values = @(for ($index=1; $index -le $Count; $index++) { $record.GetType().InvokeMember('StringData','GetProperty',$null,$record,$index) })
-        ,$values
+$dialogs = @(Query 'SELECT `Dialog` FROM `Dialog`' 1 | ForEach-Object { $_[0] })
+if ('CustomizeDlg' -in $dialogs -or 'InstallDirDlg' -notin $dialogs) { throw 'Expected directory selection without component selection.' }
+$installDirectory = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''WIXUI_INSTALLDIR''' 1)
+if ($installDirectory.Count -ne 1 -or $installDirectory[0][0] -ne 'INSTALLFOLDER') { throw 'The wizard targets the wrong installation directory.' }
+$dialogTransitions = @(Query 'SELECT `Dialog_`,`Control_`,`Argument`,`Ordering` FROM `ControlEvent` WHERE `Event` = ''NewDialog''' 4)
+foreach ($transition in @(@('LicenseAgreementDlg', 'Next', 'InstallDirDlg'), @('InstallDirDlg', 'Next', 'MigaReadyDlg'), @('MigaReadyDlg', 'Back', 'InstallDirDlg'))) {
+    $selected = $dialogTransitions | Where-Object { $_[0] -eq $transition[0] -and $_[1] -eq $transition[1] } |
+        Sort-Object { [int]$_[3] } -Descending | Select-Object -First 1
+    if (!$selected -or $selected[2] -ne $transition[2]) {
+        throw "Wrong dialog transition from $($transition[0]) via $($transition[1])."
     }
+}
+$checkbox = @(Query 'SELECT `Type`,`Property` FROM `Control` WHERE `Dialog_` = ''MigaReadyDlg'' AND `Control` = ''DesktopShortcut''' 2)
+$defaultDesktop = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''CREATEDESKTOPSHORTCUT'' OR `Property` = ''MigaDesktopShortcutChecked''' 1)
+$secure = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''SecureCustomProperties''' 1)
+if ($checkbox.Count -ne 1 -or $checkbox[0][0] -ne 'CheckBox' -or $checkbox[0][1] -ne 'MigaDesktopShortcutChecked' -or
+    $defaultDesktop.Count -ne 2 -or ($defaultDesktop | Where-Object { $_[0] -ne '1' }) -or
+    'CREATEDESKTOPSHORTCUT' -notin ($secure[0][0] -split ';')) {
+    throw 'Desktop shortcut must be selected by default and its choice passed to elevated installation.'
+}
+$desktopChoice = @(Query 'SELECT `Argument`,`Condition`,`Ordering` FROM `ControlEvent` WHERE `Dialog_` = ''MigaReadyDlg'' AND `Control_` = ''Install'' AND `Event` = ''[CREATEDESKTOPSHORTCUT]''' 3)
+if ($desktopChoice.Count -ne 2 -or
+    !($desktopChoice | Where-Object { $_[0] -eq '1' -and $_[1] -eq 'MigaDesktopShortcutChecked' -and $_[2] -eq '1' }) -or
+    !($desktopChoice | Where-Object { $_[0] -eq '0' -and $_[1] -eq 'NOT MigaDesktopShortcutChecked' -and $_[2] -eq '2' })) {
+    throw 'The Install button must pass both checkbox states to the installation sequence.'
+}
+$shortcutRows = @(Query 'SELECT `Shortcut`,`Component_`,`Target` FROM `Shortcut`' 3)
+$desktop = @($shortcutRows | Where-Object { $_[0] -eq 'MigaDesktopShortcut' })
+$startMenu = @($shortcutRows | Where-Object { $_[0] -eq 'MigaStartMenuShortcut' })
+$desktopCondition = @(Query 'SELECT `Condition` FROM `Component` WHERE `Component` = ''DesktopShortcut''' 1)
+if ($desktop.Count -ne 1 -or $desktop[0][1] -ne 'DesktopShortcut' -or $desktop[0][2] -ne '[#ClientGuiExe]' -or
+    $startMenu.Count -ne 1 -or $startMenu[0][1] -ne 'ClientGui' -or
+    $desktopCondition.Count -ne 1 -or $desktopCondition[0][0] -ne 'NOT Installed AND CREATEDESKTOPSHORTCUT = "1"') {
+    throw 'Desktop shortcut must be optional independently of the Start menu shortcut.'
+}
+$previousDesktop = @(Query 'SELECT `Component_`,`FileName`,`DirProperty`,`InstallMode` FROM `RemoveFile` WHERE `FileKey` = ''PreviousDesktopShortcut''' 4)
+$cleanupCondition = @(Query 'SELECT `Condition` FROM `Component` WHERE `Component` = ''RemovePreviousDesktopShortcut''' 1)
+if ($previousDesktop.Count -ne 1 -or $previousDesktop[0][0] -ne 'RemovePreviousDesktopShortcut' -or
+    $previousDesktop[0][1] -ne 'MIGA.lnk' -or $previousDesktop[0][2] -ne 'DesktopFolder' -or $previousDesktop[0][3] -ne '1' -or
+    $cleanupCondition.Count -ne 1 -or $cleanupCondition[0][0] -ne 'NOT Installed AND WIX_UPGRADE_DETECTED AND CREATEDESKTOPSHORTCUT <> "1"') {
+    throw 'An upgrade with the checkbox cleared must remove the previous desktop shortcut.'
 }
 $level = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''INSTALLLEVEL''' 1)
 if ($level[0][0] -ne '1') { throw 'INSTALLLEVEL is not 1.' }
-
-# ---------------------------------------------------------------------------------------
-# MIGA-1 (D3/D5): update-source seed contract.
-#  * the shared/official MSI must NOT bake a site origin (the property row is absent);
-#  * a personalized first-install MSI carries MIGA_UPDATE_SOURCE in the Property table and
-#    no other place (the seed component references the property, not a literal value);
-#  * the seed is a tracked HKLM component in the Common feature (removed by uninstall);
-#  * ValidateUpdateSource is an immediate binary action executed before InstallValidate
-#    and runs only when MIGA_UPDATE_SOURCE is provided (fail-closed installation).
-# ---------------------------------------------------------------------------------------
-$updateSourceRows = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''MIGA_UPDATE_SOURCE''' 1)
-$seedRows = @(Query 'SELECT `Name`, `Value`, `Component_` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed''' 3)
-$seedOrigin = @($seedRows | Where-Object { $_[0] -eq 'Origin' })
-$seedKind = @($seedRows | Where-Object { $_[0] -eq 'Kind' })
-$seedSource = @($seedRows | Where-Object { $_[0] -eq 'Source' })
-if ($seedOrigin.Count -ne 1 -or $seedOrigin[0][1] -ne '[MIGA_UPDATE_SOURCE]') {
-    throw 'Update-source seed must reference the MIGA_UPDATE_SOURCE property.'
-}
-if ($seedKind.Count -ne 1 -or $seedKind[0][1] -ne 'site') {
-    throw 'Update-source seed must record Kind=site (review finding B1).'
-}
-if ($seedSource.Count -ne 1 -or $seedSource[0][1] -ne 'installer') {
-    throw 'Update-source seed must record Source=installer.'
-}
-if ($componentFeatures[[string]$seedOrigin[0][2]] -ne 'Client') {
-    throw 'Update-source seed component must belong to the Client feature.'
-}
-$removeKeys = @(Query 'SELECT `Root`, `Key`, `Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSource'' AND `Name` = ''-''' 3)
-if ($removeKeys.Count -ne 1 -or $removeKeys[0][0] -ne '2' -or ($removeKeys[0][2] -ne '-' -and -not [string]::IsNullOrEmpty($removeKeys[0][2]))) {
-    throw 'Uninstall must remove the saved update source choice (HKLM, removeOnUninstall).'
-}
-$validateAction = @(Query 'SELECT `Type`,`Source`,`Target` FROM `CustomAction` WHERE `Action` = ''ValidateUpdateSource''' 3)
-if ($validateAction.Count -ne 1 -or $validateAction[0][0] -ne '1' -or $validateAction[0][1] -ne 'MigaUpdateCA' -or
-    $validateAction[0][2] -ne 'ValidateUpdateSource') {
-    throw 'Missing ValidateUpdateSource immediate custom action.'
-}
-# B7: the cleanup must be active during an upgrade (no component condition), otherwise the
-# old product's RemoveRegistryKey row would delete the saved choice during RemoveExistingProducts.
-$cleanupComponent = @(Query 'SELECT `Condition` FROM `Component` WHERE `Component` = ''UpdateSourceChoiceCleanup''' 1)
-if ($cleanupComponent.Count -ne 1 -or -not [string]::IsNullOrEmpty($cleanupComponent[0][0])) {
-    throw 'UpdateSourceChoiceCleanup must not be conditioned: a major upgrade must migrate the component, not delete the saved choice (B7).'
-}
-$seedComponent = @(Query 'SELECT `Condition` FROM `Component` WHERE `Component` = ''UpdateSourceSeed''' 1)
-if ($seedComponent.Count -ne 1 -or $seedComponent[0][0] -ne 'MIGA_UPDATE_SOURCE') {
-    throw 'UpdateSourceSeed must stay conditional on MIGA_UPDATE_SOURCE.'
-}
-$seedForce = @(Query 'SELECT `Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSourceSeed'' AND `Name` = ''*''' 1)
-if ($seedForce.Count -ne 1) {
-    throw 'Update-source seed must keep ForceCreateOnInstall/ForceDeleteOnUninstall semantics.'
-}
-$sequenceActions = @{}
-foreach ($row in @(Query 'SELECT `Action`,`Sequence` FROM `InstallExecuteSequence`' 2)) {
-    $sequenceActions[[string]$row[0]] = [int]$row[1]
-}
-if (!$sequenceActions.ContainsKey('RemoveExistingProducts') -or
-    !$sequenceActions.ContainsKey('InstallExecute') -or
-    $sequenceActions['RemoveExistingProducts'] -lt $sequenceActions['InstallExecute']) {
-    throw 'RemoveExistingProducts must run after InstallExecute for the upgrade contract.'
-}
-$upgradeContract = [ordered]@{
-    cleanup_component_unconditioned = $true
-    cleanup_component_guid = $null
-    seed_component_guid = $null
-    remove_existing_products_after_install_execute = $true
-    baseline_msi = $BaselineMsiPath
-    component_identities_stable = $null
-}
-if ($BaselineMsiPath) {
-    if (!(Test-Path -LiteralPath $BaselineMsiPath)) { throw "Baseline MSI not found: $BaselineMsiPath" }
-    $installerBaseline = New-Object -ComObject WindowsInstaller.Installer
-    $baseline = $installerBaseline.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installerBaseline,
-        @([IO.Path]::GetFullPath($BaselineMsiPath), 0))
-    function BaselineQuery([string]$sql, [int]$count) {
-        $view = $baseline.OpenView($sql)
-        [void]$view.Execute()
-        $rows = @()
-        while ($record = $view.Fetch()) {
-            $rows += ,@(for ($index = 1; $index -le $count; $index++) {
-                    $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, $index)
-                })
-        }
-        return $rows
-    }
-    $currentIdentities = @{}
-    foreach ($row in @(Query 'SELECT `Component`,`ComponentId` FROM `Component`' 2)) {
-        $currentIdentities[[string]$row[0]] = [string]$row[1]
-    }
-    $baselineIdentities = @{}
-    foreach ($row in @(BaselineQuery 'SELECT `Component`,`ComponentId` FROM `Component`' 2)) {
-        $baselineIdentities[[string]$row[0]] = [string]$row[1]
-    }
-    foreach ($name in @('UpdateSourceChoiceCleanup', 'UpdateSourceSeed')) {
-        if (!$currentIdentities.ContainsKey($name) -or !$baselineIdentities.ContainsKey($name)) {
-            throw "Update-source component missing in the current or baseline package: $name"
-        }
-        if ($currentIdentities[$name] -ne $baselineIdentities[$name]) {
-            throw "Update-source component identity changed across versions ($name): REP would remove it instead of migrating."
-        }
-    }
-    $baselineCleanup = @(BaselineQuery 'SELECT `Condition` FROM `Component` WHERE `Component` = ''UpdateSourceChoiceCleanup''' 1)
-    if ($baselineCleanup.Count -ne 1 -or -not [string]::IsNullOrEmpty($baselineCleanup[0][0])) {
-        throw 'Baseline package already conditions the cleanup component (B7 regression in the baseline).'
-    }
-    $baselineCleanupRow = @(BaselineQuery 'SELECT `Name` FROM `Registry` WHERE `Key` = ''SOFTWARE\MIGA\Client\UpdateSource'' AND `Name` = ''-''' 1)
-    if ($baselineCleanupRow.Count -ne 1) { throw 'Baseline package lacks the uninstall removal row.' }
-    $upgradeContract.cleanup_component_guid = $currentIdentities['UpdateSourceChoiceCleanup']
-    $upgradeContract.seed_component_guid = $currentIdentities['UpdateSourceSeed']
-    $upgradeContract.component_identities_stable = $true
-}
-if ($PSBoundParameters.ContainsKey('ExpectedUpdateSource')) {
-    $expected = $ExpectedUpdateSource.Trim()
-    if (!$expected.StartsWith('https://', [StringComparison]::Ordinal)) {
-        throw 'ExpectedUpdateSource must be an https origin.'
-    }
-    if ($updateSourceRows.Count -ne 1 -or $updateSourceRows[0][0] -ne $expected) {
-        throw "Personalized MSI does not carry the expected site origin: $expected"
-    }
-}
-elseif ($updateSourceRows.Count -ne 0) {
-    throw 'The shared MSI must not bake a site update origin.'
-}
-
 $commonFeature = @(Query 'SELECT `Attributes` FROM `Feature` WHERE `Feature` = ''Common''' 1)
 if (($commonFeature[0][0] -band 16) -eq 0) { throw 'Common runtime feature can be removed separately.' }
 $applicationFeature = @(Query 'SELECT `Attributes` FROM `Feature` WHERE `Feature` = ''Client''' 1)
@@ -311,7 +208,9 @@ $openCommand = @($registry | Where-Object {
 if ($association.Count -ne 1 -or $openCommand.Count -ne 1) { throw 'Missing or malformed .miga file association.' }
 
 $upgrades = @(Query 'SELECT `VersionMin`,`VersionMax`,`Attributes`,`ActionProperty` FROM `Upgrade`' 4)
-$productVersion = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''' 1)[0][0]
+if ([IO.Path]::GetFileName($MsiPath) -ne "MIGA-$productVersion-x64.msi") {
+    throw "MSI name does not match ProductVersion $productVersion."
+}
 $productCode = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''ProductCode''' 1)[0][0]
 if (@(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''MSIRESTARTMANAGERCONTROL''' 1)[0][0] -ne 'DisableShutdown') {
     throw 'Restart Manager can stop the previous service before the rollback actions are registered.'
@@ -327,11 +226,6 @@ foreach ($row in (Query 'SELECT `Action`,`Sequence`,`Condition` FROM `InstallExe
 $remove = $sequence.RemoveExistingProducts
 if ($conditions.RemoveExistingProducts -ne 'WIX_UPGRADE_DETECTED AND NOT Installed') {
     throw 'Old product removal must be skipped on clean installation.'
-}
-if (!$sequence.ContainsKey('ValidateUpdateSource') -or
-    $sequence.ValidateUpdateSource -ge $sequence.InstallValidate -or
-    $conditions.ValidateUpdateSource -ne 'MIGA_UPDATE_SOURCE') {
-    throw 'ValidateUpdateSource must run before InstallValidate and only with MIGA_UPDATE_SOURCE.'
 }
 if (!($sequence.FindRelatedProducts -lt $sequence.SetREINSTALLMODE -and
       $sequence.SetREINSTALLMODE -lt $sequence.CostFinalize -and
@@ -372,32 +266,8 @@ $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
 if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaServiceState')) -ne $helperHash) {
     throw 'Packaged service-state helper does not match the build.'
 }
-# MIGA-1/MIGA-2 P3: the packed update custom action must match the built helper that contains
-# ValidateUpdateSource, otherwise the fail-closed origin check is not the reviewed code. The
-# check is fail-closed: a missing build output is an error, not a silent skip.
-$updateCa = Join-Path $BuildOutputRoot 'UpdateCA\bin\x64\Release\UpdateCA.dll'
-if (!(Test-Path -LiteralPath $updateCa)) {
-    throw "UpdateCA build output is missing ($updateCa): the update custom action cannot be verified."
-}
-$updateCaHash = (Get-FileHash -LiteralPath $updateCa -Algorithm SHA256).Hash
-$packedUpdateCaHash = Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')
-if ($packedUpdateCaHash -ne $updateCaHash) {
-    throw 'Packaged update custom action does not match the build.'
-}
-# P3: `update_source_validation` used to be a constant $true. It now reports the fact that was
-# actually verified: exactly one ValidateUpdateSource action, ordered before InstallValidate, and
-# the packed helper byte-identical to the reviewed build. Fail-closed: a missing sequence key is
-# an error, not $null coerced to 0 by the -lt comparison.
-$validationVerified = ($validateAction.Count -eq 1) -and
-    $sequenceActions.ContainsKey('ValidateUpdateSource') -and
-    $sequenceActions.ContainsKey('InstallValidate') -and
-    ([int]$sequenceActions['ValidateUpdateSource'] -lt [int]$sequenceActions['InstallValidate']) -and
-    ($packedUpdateCaHash -eq $updateCaHash)
-if (!$validationVerified) {
-    throw 'The update-source validation contract is not verified.'
-}
 $result = [pscustomobject]@{
-    msi=[IO.Path]::GetFullPath($MsiPath)
+    msi=[IO.Path]::GetFullPath($(if ($PublishedMsiPath) { $PublishedMsiPath } else { $MsiPath }))
     product_version=$productVersion
     product_code=$productCode
     sha256=(Get-FileHash -LiteralPath $MsiPath -Algorithm SHA256).Hash
@@ -406,6 +276,7 @@ $result = [pscustomobject]@{
     verified_file_count=$files.Count
     files=$files
     shortcut_count=$shortcuts.Count
+    shortcut_directories=@($shortcuts | ForEach-Object Directory | Sort-Object)
     miga_file_association=$true
     unified_gui_contains_client_and_ssh=$true
     upgrade_reuses_service_directory=$true
@@ -416,18 +287,10 @@ $result = [pscustomobject]@{
     same_version_upgrade_inclusive=$true
     upgrade_service_transaction_sequence_verified=$true
     service_state_helper_sha256=$helperHash
-    contract_mode=[bool]$ContractMode
-    update_source_validation=$validationVerified
-    update_source_seed_kind=[string]$seedKind[0][1]
-    update_source_choice_removed_on_uninstall=$true
-    update_source_cleanup_unconditioned=$true
-    update_source_upgrade_contract=$upgradeContract
-    update_source_property_baked=[bool]$updateSourceRows.Count
-    update_source_seed_component=[string]$seedOrigin[0][1]
-    update_source_custom_action_sha256=$updateCaHash
-    personalized_update_source=$ExpectedUpdateSource
     remove_existing_products_sequence=$remove
     client_service_component_guid=[string]$service.ParentNode.Guid
+    wizard_skips_component_selection=$true
+    wizard_install_directory='INSTALLFOLDER'
     installation_executed=$false
 }
 $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ReportDirectory 'verification.json') -Encoding utf8

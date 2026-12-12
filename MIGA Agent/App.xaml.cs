@@ -1,13 +1,13 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using System;
 using System.IO;
 using System.Security.Principal;
 using System.Windows;
 using MIGA_Agent.Services;
-using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Views;
+using MIGA_Agent.Views.Dialogs;
 
 namespace MIGA_Agent
 {
@@ -24,6 +24,7 @@ namespace MIGA_Agent
         protected override async void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            ThemePreference.Initialize(this);
             using var identity = WindowsIdentity.GetCurrent();
             instance = new Mutex(false, @"Local\MIGA.Client.Gui.v2-" + identity.User?.Value);
             try { ownsInstance = instance.WaitOne(0); } catch (AbandonedMutexException) { ownsInstance = true; }
@@ -34,12 +35,12 @@ namespace MIGA_Agent
                 {
                     string? invitation = await ReadActivationAsync(e.Args);
                     if (invitation != null) await ClientFileActivation.ForwardAsync(invitation);
-                    else MessageBox.Show("MIGA уже открыт.", "MIGA");
+                    else MessageDialog.ShowMessage(null, "MIGA уже открыт.", "MIGA");
                 }
                 catch
                 {
-                    MessageBox.Show("Не удалось передать приглашение в открытое окно MIGA. Откройте файл из этого окна.",
-                        "MIGA", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageDialog.ShowMessage(null,
+                        "Не удалось передать приглашение в открытое окно MIGA. Откройте файл из этого окна.", "MIGA");
                 }
                 Shutdown();
                 return;
@@ -54,11 +55,6 @@ namespace MIGA_Agent
             var model = Services.GetRequiredService<MainViewModel>();
             await model.Initialization;
             if (activationStopping.IsCancellationRequested) return;
-
-            // Prove a previous update by version and hashes, then restore the service.
-            // Recovery can complete after the CA relaunch; do not declare success or
-            // delete the marker before it writes its result.
-            _ = ReportUpdateRecoveryAsync();
 
             async Task OpenInvitationAsync(string invitation)
             {
@@ -89,43 +85,8 @@ namespace MIGA_Agent
                 _ = ClientFileActivation.ListenAsync(OpenInvitationAsync, activationStopping.Token);
         }
 
-        private async Task ReportUpdateRecoveryAsync()
-        {
-            try
-            {
-                var options = Services.GetRequiredService<UpdateCoordinator>().Options;
-                PostLaunchReport? report = null;
-                var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
-                while (!activationStopping.IsCancellationRequested)
-                {
-                    report = UpdateRecovery.EvaluateAndApply(options);
-                    if (report != null) break;
-                    if (!UpdateRecovery.IsRecoveryPending(options) || DateTimeOffset.UtcNow >= deadline) break;
-                    await Task.Delay(2000).ConfigureAwait(false);
-                }
-                if (report == null && UpdateRecovery.IsRecoveryPending(options))
-                    report = UpdateRecovery.EvaluateAndApply(options);
-                if (report == null) return;
-                var kind = report.Outcome switch
-                {
-                    PostLaunchOutcome.Failed => NotificationKind.Error,
-                    PostLaunchOutcome.RebootRequired => NotificationKind.Warning,
-                    PostLaunchOutcome.Cancelled => NotificationKind.Warning,
-                    PostLaunchOutcome.Busy => NotificationKind.Warning,
-                    _ => NotificationKind.Success
-                };
-                await Dispatcher.InvokeAsync(() =>
-                    Services.GetRequiredService<NotificationCenter>().Show(report.Title, report.Message, kind));
-            }
-            catch (Exception error)
-            {
-                UpdateLog.Error("post-launch update check failed", error);
-            }
-        }
-
         private static async Task<string?> ReadActivationAsync(string[] args) => args switch
         {
-            ["--invitation-pipe", var id] => await InvitationHandoff.ReceiveAsync(id),
             [var path] => await ClientFileActivation.ReadFileAsync(path),
             _ => null
         };
@@ -142,7 +103,6 @@ namespace MIGA_Agent
 
                     services.AddSingleton<NotificationCenter>();
                     services.AddSingleton<IDialogService, DialogService>();
-                    services.AddSingleton(_ => new UpdateCoordinator(UpdateOptions.CreateDefault()));
 
                     // Регистрация ViewModel и окон
                     services.AddSingleton<MainViewModel>();

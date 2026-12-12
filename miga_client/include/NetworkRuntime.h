@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 class ConfigManager;
 class Logger;
@@ -14,6 +15,8 @@ public:
     void Stop();
     bool ReloadConfig(const std::string& path, std::string* revision = nullptr);
     bool IsRunning() const;
+    bool IsFullRouting() const;
+    void RememberNegotiatedProfiles(std::unordered_set<std::string>& remembered) const;
 private:
     friend struct NetworkRuntimeTests;
     struct Impl;

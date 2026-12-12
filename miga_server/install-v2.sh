@@ -7,17 +7,29 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
-    printf '%s\n' 'Usage: install.sh --protocol-v2 HOST OUTGOING_INTERFACE' >&2
+    printf '%s\n' 'Usage: install.sh --protocol-v2 HOST OUTGOING_INTERFACE [--install-receipt]' >&2
     exit 1
 fi
 host=$1
 interface=$2
 update_mode=${3:-}
+install_receipt=0
+if [ "$update_mode" = --install-receipt ]; then
+    install_receipt=1
+    update_mode=
+fi
 if [ -n "$update_mode" ] && [ "$update_mode" != --legacy-1.2.5 ] && [ "$update_mode" != --update-v2 ]; then exit 1; fi
-# The updater already holds this lock when invoking the install phase.
 if [ -z "$update_mode" ]; then
     exec 9>>/run/miga-update.lock
     flock -n 9
+fi
+if [ "$install_receipt" -eq 1 ]; then
+    for file in /etc/miga/config.json /var/lib/miga/identity /var/lib/miga/clients.sqlite3 /usr/local/miga_server /usr/local/bin/miga-server /etc/systemd/system/miga_server.service; do
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            printf '%s\n' 'installation_changed' >&2
+            exit 1
+        fi
+    done
 fi
 if [ -e /etc/miga/.miga-control-ports.journal ] || [ -L /etc/miga/.miga-control-ports.journal ]; then
     printf '%s\n' 'control_port_recovery_required' >&2
@@ -59,6 +71,16 @@ import sys
 host, interface, temporary, update_mode, source_dir = sys.argv[1:]
 if len(host) > 253 or not host or re.fullmatch(r'[A-Za-z0-9.-]+', host) is None:
     raise SystemExit('invalid_server_host')
+if not update_mode:
+    try:
+        numeric_host = ipaddress.IPv4Address(host)
+    except ipaddress.AddressValueError:
+        numeric_host = None
+    if numeric_host is not None:
+        addresses = json.loads(subprocess.check_output(['ip', '-j', '-4', 'addr', 'show']))
+        if not any(info.get('local') == str(numeric_host)
+                   for device in addresses for info in device.get('addr_info', [])):
+            raise SystemExit('server_ipv4_not_assigned')
 if re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', interface) is None:
     raise SystemExit('invalid_interface')
 path = Path('/etc/miga/config.json')
@@ -130,7 +152,7 @@ for table in ('/proc/net/udp', '/proc/net/udp6'):
 result = dict(current)
 result.update(protocol=2, host=host, interface=interface, virtual_subnet=str(subnet), control_ports=ports)
 result.setdefault('max_sessions', 64)
-result.setdefault('log_level', 'info')
+result.setdefault('log_level', 'none')
 result.setdefault('dns_server', '8.8.8.8')
 with open(temporary, 'w') as target:
     json.dump(result, target, indent=2)
@@ -318,7 +340,65 @@ systemctl daemon-reload
 systemctl enable miga_server.service
 systemctl start miga_server.service
 systemctl is-active --quiet miga_server.service
+if [ -z "$update_mode" ]; then
+    stage=service_readiness
+    pid=$(systemctl show --property=MainPID --value miga_server.service)
+    ready_samples=0
+    for ((attempt = 0; attempt < 12 && ready_samples < 2; ++attempt)); do
+        current=$(systemctl show --property=MainPID --value miga_server.service)
+        if [ "$pid" = 0 ] || [ "$current" != "$pid" ] || ! systemctl is-active --quiet miga_server.service; then
+            break
+        fi
+        if python3 - <<'PY'
+import json
+import socket
+
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
+        probe.settimeout(2)
+        probe.connect('/var/lib/miga/admin.sock')
+        probe.sendall(b'{"scope":"settings","operation":"get"}')
+        response = json.loads(probe.recv(65536))
+        ready = isinstance(response, dict) and type(response.get('max_sessions')) is int
+except (OSError, ValueError):
+    ready = False
+raise SystemExit(0 if ready else 1)
+PY
+        then
+            ((ready_samples += 1))
+        else
+            ready_samples=0
+        fi
+        if [ "$ready_samples" -lt 2 ]; then sleep 1; fi
+    done
+    [ "$ready_samples" -ge 2 ]
+fi
 stage=legacy_firewall
 remove_legacy_icmp_drop
+if [ "$install_receipt" -eq 1 ]; then
+    stage=install_receipt
+    python3 - "$host" <<'PY'
+import base64
+import json
+import os
+import stat
+import sys
+
+with open('/etc/miga/config.json') as config:
+    host = json.load(config)['host']
+if host != sys.argv[1]:
+    raise ValueError('installation_changed')
+with os.fdopen(os.open('/var/lib/miga/identity', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as identity:
+    info = os.fstat(identity.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or info.st_size != 96:
+        raise ValueError('installation_identity_unavailable')
+    identity.seek(32)
+    public = identity.read(32)
+if len(public) != 32:
+    raise ValueError('installation_identity_unavailable')
+key = base64.urlsafe_b64encode(public).decode('ascii').rstrip('=')
+print('miga_install_receipt=' + json.dumps(dict(host=host, key=key)))
+PY
+fi
 trap - ERR
 printf '%s\n' 'installation_complete protocol=2'

@@ -13,14 +13,16 @@ public static class ClientConfigCodec
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         CheckObject(root);
-        int version = root.TryGetProperty("protocol", out var protocol) ? ReadVersion(protocol) : 1;
-        migrated = version == 1;
+        bool hasVersion = root.TryGetProperty("config_version", out var configVersion);
+        bool hasLegacyVersion = root.TryGetProperty("protocol", out var protocol);
+        int version = hasVersion ? ReadVersion(configVersion) : hasLegacyVersion ? ReadVersion(protocol) : 1;
+        if (hasVersion && hasLegacyVersion && version != ReadVersion(protocol)) throw Invalid();
+        migrated = hasLegacyVersion || !hasVersion || version == 1;
         var config = new ClientConfig
         {
             LogLevel = ReadString(root, "log_level", "none"),
             DnsResolverEnabled = ReadBoolean(root, "dns_resolver_enabled", true),
             RoutingMode = ReadString(root, "routing_mode", "split"),
-            KeepSplitAfterLastProfile = ReadBoolean(root, "keep_split_after_last_profile", false),
             FullRoutingProfileId = ReadString(root, "full_routing_profile_id", ""),
             PrimaryProfileId = ReadString(root, "primary_profile_id", ""),
             TunnelMaxMss = root.TryGetProperty("tunnel_max_mss", out var mss) && mss.ValueKind == JsonValueKind.Number && mss.TryGetInt32(out var value)
@@ -31,16 +33,12 @@ public static class ClientConfigCodec
             CheckObject(routing);
             config.PendingPackageRouting = new() { Primary = ReadString(routing, "primary", ""), Split = ReadBoolean(routing, "split", true) };
         }
-        if (root.TryGetProperty("routing_lists", out var routingLists))
-        {
-            config.RoutingLists = ReadRoutingLists(routingLists);
-        }
         if (root.TryGetProperty("servers", out var servers))
         {
             if (servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() > 1000) throw Invalid();
             foreach (var server in servers.EnumerateArray()) config.Servers.Add(ReadServer(server, version));
         }
-        else if (migrated) config.Servers.Add(ReadServer(root, version));
+        else if (version == 1) config.Servers.Add(ReadServer(root, version));
         else throw Invalid();
         Validate(config);
         return config;
@@ -49,9 +47,10 @@ public static class ClientConfigCodec
     private static ServerEntry ReadServer(JsonElement element, int version)
     {
         CheckObject(element);
-        int transport = element.TryGetProperty("protocol", out var protocol) ? ReadVersion(protocol) : 1;
-        if (transport != version) throw Invalid();
         bool legacy = version == 1;
+        bool hasProtocol = element.TryGetProperty("protocol", out var protocol);
+        if (legacy ? hasProtocol && ReadVersion(protocol) != 1 : !hasProtocol) throw Invalid();
+        var transport = legacy ? ServerProtocol.Auto : protocol.Deserialize<ServerProtocol>();
         bool pending = legacy;
         if (!legacy)
         {
@@ -60,16 +59,20 @@ public static class ClientConfigCodec
         }
         else
         {
-            if (element.TryGetProperty("profile_id", out _) || element.TryGetProperty("requires_invitation", out _)) throw Invalid();
+            if (element.TryGetProperty("profile_id", out _) || element.TryGetProperty("credential_id", out _) ||
+                element.TryGetProperty("requires_invitation", out _)) throw Invalid();
             if (!element.TryGetProperty("server_ports", out var ports) || ports.ValueKind != JsonValueKind.Object ||
                 !element.TryGetProperty("encryption", out var encryption) || encryption.ValueKind != JsonValueKind.Object) throw Invalid();
         }
         var result = new ServerEntry
         {
+            Protocol = transport,
             Enabled = ReadBoolean(element, "enabled", true),
+            HiddenFromRoutes = !legacy && ReadBoolean(element, "hidden_from_routes", false),
             ServerIp = ReadString(element, "server_ip", ""),
             ConnectionName = ReadString(element, "connection_name", ""),
             ProfileId = legacy || !element.TryGetProperty("profile_id", out _) ? null : ReadString(element, "profile_id", ""),
+            CredentialId = !legacy && element.TryGetProperty("credential_id", out _) ? ReadString(element, "credential_id", "") : null,
             RequiresInvitation = pending,
             SharedId = !legacy && element.TryGetProperty("shared_id", out _) ? ReadString(element, "shared_id", "") : null,
             PackageImportSources = !legacy && element.TryGetProperty("package_import_sources", out _)
@@ -85,7 +88,7 @@ public static class ClientConfigCodec
 
     public static void Validate(ClientConfig config)
     {
-        if (config.Protocol != 2 || config.LogLevel is not ("none" or "error" or "warning" or "info" or "debug") ||
+        if (config.ConfigVersion != 2 || config.LogLevel is not ("none" or "error" or "warning" or "info" or "debug") ||
             config.TunnelMaxMss is < 1 or > 65535 || config.Servers == null || config.Servers.Count > 1000) throw Invalid();
         if (config.RoutingMode is not ("split" or "full") || config.FullRoutingProfileId == null ||
             (config.RoutingMode == "split" && config.FullRoutingProfileId.Length != 0)) throw Invalid();
@@ -93,27 +96,30 @@ public static class ClientConfigCodec
         var importSources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var server in config.Servers)
         {
-            if (server == null || server.Protocol != 2 || string.IsNullOrWhiteSpace(server.ServerIp) ||
+            if (server == null || !ProtocolCatalog.Current.Supports(server.Protocol) ||
+                string.IsNullOrWhiteSpace(server.ServerIp) ||
                 server.ServerIp.Length > 253 || server.ConnectionName == null || server.ControlPorts == null ||
                 server.ControlPorts.Start is < 1 or > 65535 || server.ControlPorts.End < server.ControlPorts.Start ||
                 server.ControlPorts.End > 65535) throw Invalid();
+            if (server.HiddenFromRoutes && server.Enabled) throw Invalid();
             if (server.SharedId is { } sharedId && (!Guid.TryParseExact(sharedId, "D", out var uuid) ||
                 uuid.ToString("D") != sharedId || !sharedIds.Add(sharedId))) throw Invalid();
             if (server.PackageImportSources is { } sources && (sources.Count > MaxRuleCount ||
                 sources.Any(id => !Guid.TryParseExact(id, "D", out var sourceId) || sourceId.ToString("D") != id || !importSources.Add(id)))) throw Invalid();
             if (server.RequiresInvitation)
             {
-                if (!string.IsNullOrEmpty(server.ProfileId)) throw Invalid();
+                if (!string.IsNullOrEmpty(server.ProfileId) || server.CredentialId != null) throw Invalid();
             }
             else if (string.IsNullOrEmpty(server.ProfileId) || server.ProfileId.Length > 128 ||
                 server.ProfileId.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))) throw Invalid();
+            if (server.CredentialId is { } credential &&
+                (credential.Length != 32 || credential.Any(c => !char.IsAsciiHexDigitLower(c)))) throw Invalid();
             if (server.RedirectIps != null && server.RedirectIps.Any(value => value == null || !IsValidIpRule(value)))
                 throw new InvalidDataException("Правило IP должно содержать IPv4-адрес или диапазон IPv4 от меньшего адреса к большему.");
             foreach (var rules in new[] { server.RedirectProcesses, server.RedirectIps, server.RedirectDomains })
                 if (rules == null || rules.Count > MaxRuleCount || rules.Any(string.IsNullOrWhiteSpace)) throw Invalid();
         }
         if (config.PendingPackageRouting is { } pending && !sharedIds.Contains(pending.Primary)) throw Invalid();
-        if (config.RoutingLists != null) RoutingListsCompiler.Validate(config, config.RoutingLists);
         if (config.PrimaryProfileId == null || (config.PrimaryProfileId.Length > 0 &&
             !config.Servers.Any(server => server.Enabled && !server.RequiresInvitation && server.ProfileId == config.PrimaryProfileId))) throw Invalid();
         if (config.RoutingMode == "full" && (config.FullRoutingProfileId.Length == 0 ||
@@ -140,91 +146,6 @@ public static class ClientConfigCodec
             address = (address << 8) | number;
         }
         return true;
-    }
-
-    private static RoutingListsDocument ReadRoutingLists(JsonElement element)
-    {
-        Fields(element, new[] { "version", "enabled", "seeded", "lists", "ordinary" });
-        int version = Integer(element, "version");
-        if (version != 1 || !TryBoolean(element, "enabled", out bool enabled) || !TryBoolean(element, "seeded", out bool seeded))
-            throw Invalid();
-        var lists = new List<RouteList>();
-        var listArray = element.GetProperty("lists");
-        if (listArray.ValueKind != JsonValueKind.Array || listArray.GetArrayLength() > RoutingListsCompiler.MaxLists) throw Invalid();
-        foreach (var row in listArray.EnumerateArray())
-        {
-            Fields(row, new[] { "id", "name", "enabled", "apps", "ipv4", "ipv6", "domains" }, "server");
-            if (!TryBoolean(row, "enabled", out bool listEnabled)) throw Invalid();
-            lists.Add(new RouteList
-            {
-                Id = Text(row, "id"),
-                Name = Text(row, "name"),
-                Server = row.TryGetProperty("server", out var server) && server.ValueKind != JsonValueKind.Null
-                    ? server.ValueKind == JsonValueKind.String ? server.GetString() : throw Invalid()
-                    : null,
-                Enabled = listEnabled,
-                Apps = ReadListRules(row, "apps"),
-                Ipv4 = ReadListRules(row, "ipv4"),
-                Ipv6 = ReadListRules(row, "ipv6"),
-                Domains = ReadListRules(row, "domains")
-            });
-        }
-        var ordinary = new List<OrdinaryRules>();
-        var ordinaryArray = element.GetProperty("ordinary");
-        if (ordinaryArray.ValueKind != JsonValueKind.Array || ordinaryArray.GetArrayLength() > 1000) throw Invalid();
-        foreach (var row in ordinaryArray.EnumerateArray())
-        {
-            Fields(row, new[] { "server", "apps", "ipv4", "domains" });
-            ordinary.Add(new OrdinaryRules
-            {
-                Server = Text(row, "server"),
-                Apps = ReadListRules(row, "apps"),
-                Ipv4 = ReadListRules(row, "ipv4"),
-                Domains = ReadListRules(row, "domains")
-            });
-        }
-        return new RoutingListsDocument
-        {
-            Version = version,
-            Enabled = enabled,
-            Seeded = seeded,
-            Lists = lists,
-            Ordinary = ordinary
-        };
-    }
-
-    private static bool TryBoolean(JsonElement element, string name, out bool value)
-    {
-        value = false;
-        if (!element.TryGetProperty(name, out var property) ||
-            property.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
-        value = property.GetBoolean();
-        return true;
-    }
-
-    private static int Integer(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number)
-            ? number : throw Invalid();
-
-    private static string Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()! : throw Invalid();
-
-    /// <summary>Строгая схема служебного объекта: неизвестные и повторные поля отвергаются.</summary>
-    private static void Fields(JsonElement element, string[] required, string? optional = null)
-    {
-        if (element.ValueKind != JsonValueKind.Object) throw Invalid();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject())
-            if ((!required.Contains(property.Name) && property.Name != optional) || !seen.Add(property.Name)) throw Invalid();
-        if (!required.All(seen.Contains)) throw Invalid();
-    }
-
-    private static List<string> ReadListRules(JsonElement element, string name)
-    {
-        if (!element.TryGetProperty(name, out var value)) throw Invalid();
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaxRuleCount) throw Invalid();
-        return value.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString()! : throw Invalid()).ToList();
     }
 
     private static int ReadVersion(JsonElement element) => element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var value) && value is 1 or 2 ? value : throw Invalid();

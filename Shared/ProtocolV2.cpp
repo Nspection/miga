@@ -9,6 +9,11 @@
 
 namespace miga::v2 {
 namespace {
+constexpr uint8_t KeepaliveMarker = 0x60;
+constexpr uint8_t ProbeRequestMarker = 0x71;
+constexpr uint8_t AdminRequestMarker = 0x73;
+constexpr uint8_t AdminReplyMarker = 0x74;
+constexpr uint8_t ProbeReplyMarker = 0x72;
 template <size_t N> void Append(Bytes &out, const std::array<uint8_t, N> &value) {
     out.insert(out.end(), value.begin(), value.end());
 }
@@ -47,11 +52,11 @@ Invitation::~Invitation() {
 SessionKeys::~SessionKeys() {
     sodium_memzero(dataC2S.data(), dataC2S.size());
     sodium_memzero(dataS2C.data(), dataS2C.size());
-    sodium_memzero(dataAuthC2S.data(), dataAuthC2S.size());
-    sodium_memzero(dataAuthS2C.data(), dataAuthS2C.size());
     sodium_memzero(controlC2S.data(), controlC2S.size());
     sodium_memzero(controlS2C.data(), controlS2C.size());
     sodium_memzero(resume.data(), resume.size());
+    sodium_memzero(adminC2S.data(), adminC2S.size());
+    sodium_memzero(adminS2C.data(), adminS2C.size());
 }
 OpenReply::~OpenReply() {
     sodium_memzero(secret.data(), secret.size());
@@ -121,7 +126,7 @@ bool ParseInvitation(const std::string &text, Invitation &invitation) {
             return true;
         };
         const auto j = nlohmann::json::parse(bytes.begin(), bytes.end(), callback);
-        if (duplicate || !j.is_object() || j.size() != 7)
+        if (duplicate || !j.is_object() || j.size() != (j.contains("protocol") ? 8u : 7u))
             return false;
         for (const auto* name : {"v", "host", "ports", "server_key", "server_secret", "client_id", "client_secret"})
             if (!j.contains(name))
@@ -129,6 +134,11 @@ bool ParseInvitation(const std::string &text, Invitation &invitation) {
         if (!j["v"].is_number_integer() || j["v"] != 2 || !j["host"].is_string())
             return false;
         Invitation next;
+        if (const auto protocol = j.find("protocol"); protocol != j.end()) {
+            if (*protocol == "2.0") next.controlVersion = ControlVersion::V20;
+            else if (*protocol == "2.1") next.controlVersion = ControlVersion::V21;
+            else return false;
+        }
         next.host = j["host"].get<std::string>();
         if (next.host.empty() || next.host.size() > 253 || next.host.front() == '.' || next.host.back() == '.' ||
             next.host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") != std::string::npos)
@@ -165,6 +175,7 @@ std::string FormatInvitation(const Invitation &i) {
                         {"server_secret", Base64(i.serverSecret.data(), 32)},
                         {"client_id", Base64(i.clientId.data(), 16)},
                         {"client_secret", Base64(i.clientSecret.data(), 32)}};
+    if (i.controlVersion) j["protocol"] = *i.controlVersion == ControlVersion::V20 ? "2.0" : "2.1";
     const auto text = j.dump();
     return "miga2:" + Base64(reinterpret_cast<const uint8_t *>(text.data()), text.size());
 }
@@ -176,12 +187,6 @@ Key Hmac(const Key &key, const uint8_t *data, size_t length) {
 Bytes HelloFingerprint(const Key &envelope, const Bytes &helloBody) {
     const auto digest = Hmac(envelope, helloBody.data(), helloBody.size());
     return Bytes(digest.begin(), digest.end());
-}
-std::array<uint8_t, DataTagSize> DataTag(const Key &key, const uint8_t *data, size_t length) {
-    const auto full = Hmac(key, data, length);
-    std::array<uint8_t, DataTagSize> out{};
-    std::copy_n(full.begin(), DataTagSize, out.begin());
-    return out;
 }
 Bytes Hkdf(const Key &secret, const std::string &label, const Bytes &context, size_t length) {
     if (length > 255 * 32)
@@ -234,36 +239,100 @@ SessionKeys DeriveSession(const Key &secret, const Key &hash, const Id &client, 
     keys.controlC2S = ExpandKey(secret, "miga-v2/control/c2s", context);
     keys.controlS2C = ExpandKey(secret, "miga-v2/control/s2c", context);
     keys.resume = ExpandKey(secret, "miga-v2/resume", context);
-    keys.dataAuthC2S = ExpandKey(secret, "miga-v2/data/auth/c2s", context);
-    keys.dataAuthS2C = ExpandKey(secret, "miga-v2/data/auth/s2c", context);
+    keys.adminC2S = ExpandKey(secret, "miga-v2/admin/c2s", context);
+    keys.adminS2C = ExpandKey(secret, "miga-v2/admin/s2c", context);
     auto prefix = Hkdf(secret, "miga-v2/prefix/c2s", context, 4);
     std::copy(prefix.begin(), prefix.end(), keys.prefixC2S.begin());
     prefix = Hkdf(secret, "miga-v2/prefix/s2c", context, 4);
     std::copy(prefix.begin(), prefix.end(), keys.prefixS2C.begin());
     return keys;
 }
+namespace {
+constexpr size_t HeaderSize = 22;
+constexpr size_t RequestOffset = 4;
+
+bool SupportsOperation(ControlVersion version, uint16_t operation) {
+    if (operation < uint16_t(Operation::Hello)) return false;
+    switch (version) {
+    case ControlVersion::V20: return operation <= uint16_t(Operation::DiagnosticReply);
+    case ControlVersion::V21: return operation <= uint16_t(Operation::ServiceBootstrapReply);
+    }
+    return false;
+}
+}
+namespace {
+constexpr std::array<uint8_t, 8> ProtocolOfferMarker{'M', 'I', 'G', 'A', 'V', 'E', 'R', 1};
+constexpr size_t MaxOfferedRevisions = 16;
+constexpr size_t MaxProtocolOffer = ProtocolOfferMarker.size() + 1 + 2 * MaxOfferedRevisions + Key{}.size();
+
+Key ProtocolOfferProof(const Message& reply, const Key& key, const Bytes& offer) {
+    Bytes input = offer;
+    Append(input, reply.request);
+    Put16(input, uint16_t(reply.version));
+    return Hmac(key, input.data(), input.size());
+}
+}
+Bytes EncodeProtocolOffer(const Message& reply, const Key& key, const std::vector<uint16_t>& revisions) {
+    if (reply.operation != Operation::HelloReply || revisions.empty() || revisions.size() > MaxOfferedRevisions)
+        return {};
+    Bytes offer(ProtocolOfferMarker.begin(), ProtocolOfferMarker.end());
+    offer.push_back(uint8_t(revisions.size()));
+    for (const auto version : revisions) Put16(offer, version);
+    Append(offer, ProtocolOfferProof(reply, key, offer));
+    return offer;
+}
+bool OffersProtocol(const Message& reply, const Key& key, uint16_t revision) {
+    const auto& bytes = reply.extension;
+    if (reply.operation != Operation::HelloReply || bytes.size() < ProtocolOfferMarker.size() + 1 ||
+        !std::equal(ProtocolOfferMarker.begin(), ProtocolOfferMarker.end(), bytes.begin()))
+        return false;
+    const size_t count = bytes[ProtocolOfferMarker.size()];
+    const size_t length = ProtocolOfferMarker.size() + 1 + 2 * count;
+    if (!count || count > MaxOfferedRevisions || bytes.size() < length + Key{}.size())
+        return false;
+    const auto proof = ProtocolOfferProof(reply, key, Bytes(bytes.begin(), bytes.begin() + length));
+    if (!VerifyBootstrapProof(proof, bytes.data() + length)) return false;
+    for (size_t offset = ProtocolOfferMarker.size() + 1; offset < length; offset += 2)
+        if (Get16(bytes.data() + offset) == revision) return true;
+    return false;
+}
 Bytes EncodeMessage(const Message &message) {
-    if (message.body.size() > MaxControl - 22)
+    if (message.body.size() > MaxControl - HeaderSize || message.extension.size() > MaxControl - HeaderSize - message.body.size() ||
+        !SupportsOperation(message.version, uint16_t(message.operation)))
         return {};
     Bytes out;
-    Put16(out, 2);
+    Put16(out, uint16_t(message.version));
     Put16(out, uint16_t(message.operation));
     Append(out, message.request);
     Put16(out, uint16_t(message.body.size()));
     out.insert(out.end(), message.body.begin(), message.body.end());
+    out.insert(out.end(), message.extension.begin(), message.extension.end());
     return out;
 }
 bool DecodeMessage(const Bytes &bytes, Message &message) {
-    if (bytes.size() < 22 || bytes.size() > MaxControl || Get16(bytes.data()) != 2 || Get16(bytes.data() + 2) < 1 ||
-        Get16(bytes.data() + 2) > uint16_t(Operation::ServiceBootstrapReply))
-        return false;
+    if (bytes.size() < HeaderSize || bytes.size() > MaxControl) return false;
+    const auto version = ControlVersion(Get16(bytes.data()));
+    const auto operation = Get16(bytes.data() + 2);
     const auto length = Get16(bytes.data() + 20);
-    if (length > bytes.size() - 22)
+    if (!SupportsOperation(version, operation) || length > bytes.size() - HeaderSize)
         return false;
-    message.operation = Operation(Get16(bytes.data() + 2));
-    std::copy_n(bytes.data() + 4, 16, message.request.begin());
-    message.body.assign(bytes.begin() + 22, bytes.begin() + 22 + length);
+    message.version = version;
+    message.operation = Operation(operation);
+    std::copy_n(bytes.data() + RequestOffset, message.request.size(), message.request.begin());
+    message.body.assign(bytes.begin() + HeaderSize, bytes.begin() + HeaderSize + length);
+    message.extension.clear();
+    if (message.operation == Operation::HelloReply) {
+        const auto offset = HeaderSize + length;
+        const auto available = bytes.size() - offset;
+        if (available >= ProtocolOfferMarker.size() + 1 &&
+            std::equal(ProtocolOfferMarker.begin(), ProtocolOfferMarker.end(), bytes.begin() + offset))
+            message.extension.assign(bytes.begin() + offset, bytes.begin() + offset + std::min(available, MaxProtocolOffer));
+    }
     return true;
+}
+bool HasControlRequest(const Bytes& bytes, const Id& request) {
+    return bytes.size() >= RequestOffset + request.size() &&
+        std::equal(request.begin(), request.end(), bytes.begin() + RequestOffset);
 }
 Bytes Seal(const Key &key, const Bytes &plaintext, size_t minimum, size_t maximum) {
     const auto needed = plaintext.size() + 40;
@@ -324,6 +393,8 @@ bool DecodeHello(const Bytes &b, Hello &h) {
 Key BootstrapProof(const Key& secret, Operation operation, const Key& serverKey, const Id& client, const Id& request, const Bytes& payload) {
     constexpr char domain[] = "MIGA-BOOT-1";
     Bytes bytes(domain, domain + sizeof(domain) - 1);
+    Put16(bytes, uint16_t(ControlVersion::V21));
+    Put16(bytes, ChallengeCapability);
     Put16(bytes, uint16_t(operation));
     Append(bytes, serverKey);
     Append(bytes, client);
@@ -455,7 +526,10 @@ Bytes SealControl(const Key &envelope, const Key &key, const Id &session, uint64
 bool UnsealControl(const Key &envelope, const Key &key, const uint8_t *data, size_t length, Id &session, uint64_t &counter,
                    Message &message) {
     Bytes outer;
-    if (!Unseal(envelope, data, length, outer) || outer.size() < 58)
+    return Unseal(envelope, data, length, outer) && UnsealControl(key, outer, session, counter, message);
+}
+bool UnsealControl(const Key &key, const Bytes &outer, Id &session, uint64_t &counter, Message &message) {
+    if (outer.size() < 58)
         return false;
     std::copy_n(outer.data(), 16, session.begin());
     const auto size = Get16(outer.data() + 16);
@@ -483,35 +557,28 @@ bool ReplayWindow::Accept(uint64_t counter) {
     bitmap |= uint64_t(1) << distance;
     return true;
 }
-bool ReceiveReplayWindow::Accept(const Id &session, uint64_t generation, uint64_t counter) {
-    // The first value of a generation has nothing to be compared with: it may be zero for an old
-    // server or any value after a key change, and rejecting it would break the whole direction.
-    if (!initialized || boundSession != session || boundGeneration != generation) {
-        initialized = true;
-        boundSession = session;
-        boundGeneration = generation;
-        highest = counter;
-        bitmap = 1;
-        return true;
-    }
-    if (counter > highest) {
-        const auto shift = counter - highest;
-        bitmap = shift >= 64 ? 1 : (bitmap << shift) | 1;
-        highest = counter;
-        return true;
-    }
-    const auto distance = highest - counter;
-    if (distance >= 64 || (bitmap & (uint64_t(1) << distance)))
-        return false;
-    bitmap |= uint64_t(1) << distance;
-    return true;
+DataRecordKind ClassifyDataRecord(uint8_t firstByte) {
+    if ((firstByte >> 4) == 4) return DataRecordKind::IPv4;
+    if ((firstByte & 0xf0) == KeepaliveMarker) return DataRecordKind::Keepalive;
+    if (firstByte == ProbeRequestMarker) return DataRecordKind::ProbeRequest;
+    if (firstByte == ProbeReplyMarker) return DataRecordKind::ProbeReply;
+    if (firstByte == AdminRequestMarker) return DataRecordKind::AdminRequest;
+    if (firstByte == AdminReplyMarker) return DataRecordKind::AdminReply;
+    return DataRecordKind::Unknown;
 }
 bool ValidateInner(const uint8_t *p, size_t available, size_t &length, bool &keepalive) {
     keepalive = false;
     length = 0;
     if (!p || !available)
         return false;
-    if ((p[0] >> 4) != 4) {
+    const auto kind = ClassifyDataRecord(p[0]);
+    if (kind == DataRecordKind::Unknown ||
+        (kind == DataRecordKind::Keepalive && available > MaxKeepalivePlaintext))
+        return false;
+    if ((kind == DataRecordKind::AdminRequest || kind == DataRecordKind::AdminReply) &&
+        (available + 8 <= AdminDatagramOverhead || available > MaxAdminDatagram - 8))
+        return false;
+    if (kind != DataRecordKind::IPv4) {
         keepalive = true;
         length = available;
         return true;
@@ -541,7 +608,7 @@ bool ValidateInner(const uint8_t *p, size_t available, size_t &length, bool &kee
     }
     return true;
 }
-size_t EncryptDataInto(const Key &key, const Prefix &prefix, const uint8_t *packet, size_t length, uint8_t *output, size_t capacity, size_t maximumPayload, const Key *auth, uint64_t *counter) {
+size_t EncryptDataInto(const Key &key, const Prefix &prefix, const uint8_t *packet, size_t length, uint8_t *output, size_t capacity, size_t maximumPayload) {
     size_t actual;
     bool keepalive;
     if (!output || length > MaxInner || !ValidateInner(packet, length, actual, keepalive) || actual != length)
@@ -552,20 +619,9 @@ size_t EncryptDataInto(const Key &key, const Prefix &prefix, const uint8_t *pack
         const auto low = std::min(ceiling, std::max(size_t(96), length + 8));
         padded = low + randombytes_uniform(uint32_t(ceiling - low + 1)) - 8;
     }
-    const auto trailer = auth ? DataTagSize : 0;
-    // A tagged datagram must still fit the UDP payload limit, otherwise sendto rejects it.
-    if (padded + 8 + trailer > 65507)
+    if (capacity < padded + 8)
         return 0;
-    if (capacity < padded + 8 + trailer)
-        return 0;
-    if (counter) {
-        // Monotonic instead of random: the peer keeps a replay window over these values, and the
-        // MAC covers them, so a captured datagram cannot be replayed without a fresh counter.
-        const auto value = (*counter)++;
-        for (size_t i = 0; i < 8; ++i) output[i] = uint8_t(value >> (i * 8));
-    } else {
-        Random(output, 8);
-    }
+    Random(output, 8);
     std::array<uint8_t, 12> nonce{};
     std::copy(prefix.begin(), prefix.end(), nonce.begin());
     std::copy_n(output, 8, nonce.data() + 4);
@@ -581,48 +637,39 @@ size_t EncryptDataInto(const Key &key, const Prefix &prefix, const uint8_t *pack
             return 0;
         std::copy_n(padding.data() + offset, paddingLength, output + 8 + length);
     }
-    if (auth) {
-        const auto mac = DataTag(*auth, output, padded + 8);
-        std::copy(mac.begin(), mac.end(), output + padded + 8);
-        return padded + 8 + DataTagSize;
-    }
     return padded + 8;
 }
-bool EncryptData(const Key &key, const Prefix &prefix, const uint8_t *packet, size_t length, Bytes &output, size_t maximumPayload, const Key *auth, uint64_t *counter) {
+bool EncryptData(const Key &key, const Prefix &prefix, const uint8_t *packet, size_t length, Bytes &output, size_t maximumPayload) {
     if (length > MaxInner) {
         output.clear();
         return false;
     }
-    output.resize(std::max(length + 8, std::min(size_t(256), maximumPayload)) + (auth ? DataTagSize : 0));
-    const auto written = EncryptDataInto(key, prefix, packet, length, output.data(), output.size(), maximumPayload, auth, counter);
+    output.resize(std::max(length + 8, std::min(size_t(256), maximumPayload)));
+    const auto written = EncryptDataInto(key, prefix, packet, length, output.data(), output.size(), maximumPayload);
     output.resize(written);
     return written != 0;
 }
-bool EncryptKeepalive(const Key &key, const Prefix &prefix, Bytes &output, size_t maximumPayload, const Key *auth, uint64_t *counter) {
-    // The MAC is added on top of the payload budget, so it has to be reserved here too or the
-    // datagram would exceed the path budget the caller asked for.
-    const auto tagLen = auth ? DataTagSize : 0;
-    const auto budget = maximumPayload > tagLen ? maximumPayload - tagLen : 0;
-    const auto ceiling = std::min(size_t(256), budget);
+bool EncryptKeepalive(const Key &key, const Prefix &prefix, Bytes &output, size_t maximumPayload) {
+    const auto ceiling = std::min(MaxKeepalivePlaintext + 8, maximumPayload);
     if (ceiling < 9)
         return false;
     const auto low = std::min(size_t(96), ceiling);
     const auto size = low + randombytes_uniform(uint32_t(ceiling - low + 1));
     Bytes plaintext(size - 8);
     Random(plaintext.data(), plaintext.size());
-    plaintext[0] = uint8_t((plaintext[0] & 15) | 0x60);
-    return EncryptData(key, prefix, plaintext.data(), plaintext.size(), output, size, auth, counter);
+    plaintext[0] = uint8_t((plaintext[0] & 15) | KeepaliveMarker);
+    return EncryptData(key, prefix, plaintext.data(), plaintext.size(), output, size);
 }
-bool EncryptDataProbe(const Key& key, const Prefix& prefix, const Id& token, bool reply, Bytes& output, const Key* auth, uint64_t* counter) {
-    Bytes plaintext{static_cast<uint8_t>(reply ? 0x72 : 0x71)};
+bool EncryptDataProbe(const Key& key, const Prefix& prefix, const Id& token, bool reply, Bytes& output) {
+    Bytes plaintext{static_cast<uint8_t>(reply ? ProbeReplyMarker : ProbeRequestMarker)};
     plaintext.insert(plaintext.end(), token.begin(), token.end());
-    const auto mac = Hmac(key, plaintext.data(), plaintext.size());
-    plaintext.insert(plaintext.end(), mac.begin(), mac.end());
-    return EncryptData(key, prefix, plaintext.data(), plaintext.size(), output, plaintext.size() + 8, auth, counter);
+    const auto tag = Hmac(key, plaintext.data(), plaintext.size());
+    plaintext.insert(plaintext.end(), tag.begin(), tag.end());
+    return EncryptData(key, prefix, plaintext.data(), plaintext.size(), output, plaintext.size() + 8);
 }
 bool ReadDataProbe(const Key& key, const Bytes& plaintext, bool reply, Id& token) {
     const size_t header = 1 + token.size();
-    if (plaintext.size() != header + Key{}.size() || plaintext[0] != (reply ? 0x72 : 0x71))
+    if (plaintext.size() != header + Key{}.size() || plaintext[0] != (reply ? ProbeReplyMarker : ProbeRequestMarker))
         return false;
     const auto tag = Hmac(key, plaintext.data(), header);
     if (sodium_memcmp(tag.data(), plaintext.data() + header, tag.size()) != 0)
@@ -630,35 +677,73 @@ bool ReadDataProbe(const Key& key, const Bytes& plaintext, bool reply, Id& token
     std::copy_n(plaintext.data() + 1, token.size(), token.begin());
     return true;
 }
-bool DecryptData(const Key &key, const Prefix &prefix, const uint8_t *packet, size_t length, Bytes &output, bool *tagged, const Key *auth, uint64_t *counter) {
+bool EncryptAdminRecord(const SessionKeys& keys, bool reply, uint64_t generation, uint64_t sequence,
+                        const AdminRecord& record, Bytes& output, size_t maximumPayload) {
     output.clear();
-    if (tagged)
-        *tagged = false;
-    if (!packet || length < 9 || length > 65507)
+    const auto ceiling = (std::min)(maximumPayload, MaxAdminDatagram);
+    if (!generation || generation > GenerationMask || !sequence || record.operation == Id{} ||
+        (record.requestSequence != 0) != reply ||
+        (!reply && (record.replyBudget < MinAdminDatagram || record.replyBudget > MaxAdminDatagram)) ||
+        record.payload.empty() || ceiling <= AdminDatagramOverhead ||
+        record.payload.size() > ceiling - AdminDatagramOverhead)
         return false;
-    if (counter) {
-        uint64_t value = 0;
-        for (size_t i = 0; i < 8; ++i) value |= uint64_t(packet[i]) << (i * 8);
-        *counter = value;
-    }
-    size_t body = length;
-    bool hasTag = false;
-    // A tagged datagram ends with a MAC over its own body. Verify it first so the caller can
-    // authenticate a packet that arrived from a different client address than the last one.
-    if (auth && length >= 9 + DataTagSize) {
-        const auto mac = DataTag(*auth, packet, length - DataTagSize);
-        if (sodium_memcmp(mac.data(), packet + length - DataTagSize, DataTagSize) == 0) {
-            body = length - DataTagSize;
-            hasTag = true;
-        }
-    }
-    if (body < 9)
+
+    Bytes plaintext{static_cast<uint8_t>(reply ? AdminReplyMarker : AdminRequestMarker)};
+    Put64(plaintext, generation);
+    Put64(plaintext, sequence);
+    Append(plaintext, record.operation);
+    Put64(plaintext, record.requestSequence);
+    Put16(plaintext, reply ? 0 : record.replyBudget);
+    plaintext.resize(plaintext.size() + record.payload.size() + crypto_aead_chacha20poly1305_ietf_ABYTES);
+    std::array<uint8_t, crypto_aead_chacha20poly1305_ietf_NPUBBYTES> nonce{};
+    std::copy_n(plaintext.data() + 9, 8, nonce.data() + 4);
+    const auto& adminKey = reply ? keys.adminS2C : keys.adminC2S;
+    unsigned long long length = 0;
+    if (crypto_aead_chacha20poly1305_ietf_encrypt(
+            plaintext.data() + AdminRecordHeader, &length, record.payload.data(), record.payload.size(),
+            plaintext.data(), AdminRecordHeader, nullptr, nonce.data(), adminKey.data()) != 0 ||
+        length != plaintext.size() - AdminRecordHeader)
+        return false;
+    return EncryptData(reply ? keys.dataS2C : keys.dataC2S, reply ? keys.prefixS2C : keys.prefixC2S,
+                       plaintext.data(), plaintext.size(), output, plaintext.size() + 8) && output.size() <= ceiling;
+}
+bool ReadAdminRecord(const SessionKeys& keys, const Bytes& plaintext, bool reply, uint64_t generation,
+                     ReplayWindow& replay, AdminRecord& record) {
+    if (plaintext.size() + 8 <= AdminDatagramOverhead || plaintext.size() > MaxAdminDatagram - 8 ||
+        plaintext[0] != (reply ? AdminReplyMarker : AdminRequestMarker) || !generation ||
+        generation > GenerationMask || Get64(plaintext.data() + 1) != generation)
+        return false;
+    AdminRecord decoded;
+    decoded.sequence = Get64(plaintext.data() + 9);
+    std::copy_n(plaintext.data() + 17, decoded.operation.size(), decoded.operation.begin());
+    decoded.requestSequence = Get64(plaintext.data() + 17 + decoded.operation.size());
+    decoded.replyBudget = Get16(plaintext.data() + AdminRecordHeader - sizeof(uint16_t));
+    if (!decoded.sequence || decoded.operation == Id{} || (decoded.requestSequence != 0) != reply ||
+        (reply && decoded.replyBudget) ||
+        (!reply && (decoded.replyBudget < MinAdminDatagram || decoded.replyBudget > MaxAdminDatagram)))
+        return false;
+    std::array<uint8_t, crypto_aead_chacha20poly1305_ietf_NPUBBYTES> nonce{};
+    std::copy_n(plaintext.data() + 9, 8, nonce.data() + 4);
+    const auto& adminKey = reply ? keys.adminS2C : keys.adminC2S;
+    decoded.payload.resize(plaintext.size() + 8 - AdminDatagramOverhead);
+    unsigned long long length = 0;
+    if (crypto_aead_chacha20poly1305_ietf_decrypt(
+            decoded.payload.data(), &length, nullptr, plaintext.data() + AdminRecordHeader,
+            plaintext.size() - AdminRecordHeader, plaintext.data(), AdminRecordHeader, nonce.data(), adminKey.data()) != 0 ||
+        length != decoded.payload.size() || !replay.Accept(decoded.sequence))
+        return false;
+    record = std::move(decoded);
+    return true;
+}
+bool DecryptData(const Key &key, const Prefix &prefix, const uint8_t *packet, size_t length, Bytes &output) {
+    output.clear();
+    if (!packet || length < 9 || length > 65507)
         return false;
     std::array<uint8_t, 12> nonce{};
     std::copy(prefix.begin(), prefix.end(), nonce.begin());
     std::copy_n(packet, 8, nonce.data() + 4);
-    output.resize(body - 8);
-    if (crypto_stream_chacha20_ietf_xor_ic(output.data(), packet + 8, body - 8, nonce.data(), 0, key.data()) != 0)
+    output.resize(length - 8);
+    if (crypto_stream_chacha20_ietf_xor_ic(output.data(), packet + 8, length - 8, nonce.data(), 0, key.data()) != 0)
         return false;
     size_t actual;
     bool keepalive;
@@ -667,8 +752,6 @@ bool DecryptData(const Key &key, const Prefix &prefix, const uint8_t *packet, si
         return false;
     }
     output.resize(actual);
-    if (tagged)
-        *tagged = hasTag;
     return true;
 }
 bool TranslateAddress(uint8_t *packet, size_t length, uint32_t oldAddress, uint32_t newAddress, bool source) {

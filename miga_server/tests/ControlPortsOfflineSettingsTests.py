@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 def run(binary, root):
     repository = Path(__file__).resolve().parents[2]
-    spec = importlib.util.spec_from_file_location("control_ports", repository / "MIGA Admin" / "control-ports.py")
+    spec = importlib.util.spec_from_file_location("control_ports", repository / "MIGA Agent" / "Administration" / "control-ports.py")
     ports = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ports)
     ports.BINARY = binary
@@ -33,7 +33,6 @@ def run(binary, root):
     def change_limit():
         return subprocess.run(command, capture_output=True, text=True, check=False)
 
-    # A real stopped-server command initializes the local identity and invitation DB.
     assert change_limit().returncode == 0
     assert json.loads(ports.CONFIG.read_bytes())["max_sessions"] == 96
     original_write = ports.atomic_write
@@ -71,7 +70,6 @@ if __name__ == "__main__":
     binary = Path(os.environ["MIGA_TEST_SERVER_BINARY"]).resolve(strict=True)
     if len(sys.argv) == 2:
         root = Path(sys.argv[1])
-        # Fail before touching /run unless it is the bind mount created in our namespace.
         assert Path("/run/.miga-offline-test").samefile(root / "run" / ".miga-offline-test")
         run(binary, root)
     else:

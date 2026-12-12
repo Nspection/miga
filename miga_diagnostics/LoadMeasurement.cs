@@ -1,4 +1,4 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -171,14 +171,14 @@ public sealed partial class DiagnosticRunner
             if (direction == 0)
             {
                 stages.Add(("Приложение Windows отправило", sent.Snapshot()));
-                Add("Клиент MIGA перехватил", local, "captured"); Add("Клиент выбрал туннель", local, "selected");
-                Add("WinDivert подтвердил отправку", local, "wire_sent"); Add("Сервер MIGA принял", remote, "server_received");
+                Add("Локальная служба перехватила", local, "captured"); Add("Локальная служба выбрала туннель", local, "selected");
+                Add("WinDivert подтвердил отправку", local, "wire_sent"); Add("Служба приняла", remote, "server_received");
                 Add("Сервер записал в TUN", remote, "tun_written"); Add("Приложение сервера получило", remote, "app_received");
             }
             else
             {
                 Add("Приложение сервера отправило", remote, "app_sent"); Add("Сервер прочитал из TUN", remote, "tun_read");
-                Add("UDP-сокет подтвердил отправку", remote, "wire_sent"); Add("Клиент MIGA принял", local, "client_received");
+                Add("UDP-сокет подтвердил отправку", remote, "wire_sent"); Add("Локальная служба приняла", local, "client_received");
                 Add("WinDivert подтвердил reinject", local, "reinject"); stages.Add(("Приложение Windows получило", application));
             }
             var detail = FormatLoad(stages, rate, settings, elapsed);
@@ -193,8 +193,18 @@ public sealed partial class DiagnosticRunner
         {
             stopReceiver.Cancel();
             try { await receiveTask; } catch (SocketException) { }
-            try { await Control(new JsonObject { ["command"] = "load_stop" }); } catch { }
-            try { await Local(new JsonObject { ["command"] = "load_stop" }); } catch { }
+            try
+            {
+                var cleanup = await Control(new JsonObject { ["command"] = "load_stop" });
+                if (cleanup["ok"]?.GetValue<bool>() != true)
+                    Result("load_stop", "warning", $"Сервер не подтвердил очистку нагрузки. {Text(cleanup, "error")}");
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception error) { Result("load_stop", "warning", error.Message); }
+            finally
+            {
+                try { await Local(new JsonObject { ["command"] = "load_stop" }); } catch { }
+            }
         }
     }
 
@@ -215,8 +225,9 @@ public sealed partial class DiagnosticRunner
     public static string FormatLoad(IReadOnlyList<(string Name, JsonNode Data)> stages, int rate, LoadSettings settings, double elapsed)
     {
         var sent = stages[0].Data["unique"]!.GetValue<long>(); var last = stages[^1].Data["unique"]!.GetValue<long>();
-        var text = new StringBuilder($"Задано {rate} пак/с × {settings.Seconds} с, payload {settings.Bytes} байт. Фактическая отправка: {sent / Math.Max(elapsed, .001):F1} пак/с.\n");
-        text.AppendLine($"Скорость payload отправки/приёма: {sent * settings.Bytes * 8 / Math.Max(elapsed, .001) / 1000000:F3} / {last * settings.Bytes * 8 / Math.Max(elapsed, .001) / 1000000:F3} Мбит/с.");
+        var windowSeconds = Math.Max(settings.Seconds, elapsed);
+        var text = new StringBuilder($"Задано {rate} пак/с × {settings.Seconds} с, payload {settings.Bytes} байт. Фактическая отправка: {sent / windowSeconds:F1} пак/с.\n");
+        text.AppendLine($"Скорость payload отправки/приёма: {sent * settings.Bytes * 8 / windowSeconds / 1000000:F3} / {last * settings.Bytes * 8 / windowSeconds / 1000000:F3} Мбит/с.");
         text.AppendLine("Этап | Уникальные | Разница с предыдущим | % от отправленных | Ошибки | Дубликаты | Перестановки");
         long previous = sent;
         foreach (var (name, data) in stages)

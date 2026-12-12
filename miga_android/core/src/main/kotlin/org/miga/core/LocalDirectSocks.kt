@@ -208,15 +208,12 @@ class LocalDirectSocks(
         val lastActivity = AtomicLong(System.nanoTime())
         val destinations = mutableSetOf<InetSocketAddress>()
         fun expired() = (System.nanoTime() - lastActivity.get()) / 1_000_000 >= idleMillis
-        // Either socket may close between receive and send during teardown.
-        fun udpWorker(name: String, loop: () -> Unit) = launch(name) {
-            try { loop() } catch (_: IOException) { session.close() }
-        }
-        val outbound = udpWorker("miga-direct-udp-out") {
+        val outbound = launch("miga-direct-udp-out") {
             val bytes = ByteArray(2048)
             while (!expired()) {
                 val packet = DatagramPacket(bytes, bytes.size)
                 try { relay.receive(packet) } catch (_: SocketTimeoutException) { continue }
+                catch (_: SocketException) { return@launch }
                 val source = InetSocketAddress(packet.address, packet.port)
                 if (!packet.address.isLoopbackAddress || (peer.get() != null && peer.get() != source)) continue
                 if (packet.length < 10 || bytes[0].toInt() != 0 || bytes[1].toInt() != 0 ||
@@ -235,11 +232,12 @@ class LocalDirectSocks(
                 udpPackets.incrementAndGet()
             }
         }
-        val inbound = udpWorker("miga-direct-udp-return") {
+        val inbound = launch("miga-direct-udp-return") {
             val bytes = ByteArray(2048)
             while (!expired()) {
                 val packet = DatagramPacket(bytes, bytes.size)
                 try { remote.receive(packet) } catch (_: SocketTimeoutException) { continue }
+                catch (_: SocketException) { return@launch }
                 val target = peer.get() ?: continue
                 val address = packet.address.address
                 if (address.size != 4 || packet.length + 10 > bytes.size) continue

@@ -2,7 +2,6 @@
 $ErrorActionPreference = 'Stop'
 $work = New-MigaBuildWorkspace (Split-Path $PSScriptRoot -Parent)
 $previous = $env:MIGA_ANDROID_WORKSPACE
-$finished = $false
 try {
     $env:MIGA_ANDROID_WORKSPACE = $work
     & (Join-Path $PSScriptRoot 'gradlew.bat') --project-cache-dir (Join-Path $work 'cache') --no-daemon "-Pkotlin.project.persistent.dir=$work\kotlin" @args
@@ -25,14 +24,8 @@ try {
         }
         Write-Output $artifacts
     }
-    $finished = $true
 } finally {
     $env:MIGA_ANDROID_WORKSPACE = $previous
-    try {
-        Remove-MigaBuildWorkspace $work
-    } catch {
-        if ($finished -and $code -eq 0) { throw }
-        Write-Warning "Could not clean Gradle workspace: $($_.Exception.Message)"
-    }
+    Remove-MigaBuildWorkspace $work
 }
 exit $code

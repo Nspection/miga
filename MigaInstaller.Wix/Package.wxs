@@ -10,55 +10,30 @@
     </Upgrade>
     <Launch Condition="NOT WIX_DOWNGRADE_DETECTED" Message="Уже установлена более новая версия M.I.G.A." />
     <Binary Id="MigaServiceState" SourceFile="$(var.ServiceStateDll)" />
-    <Binary Id="MigaUpdateCA" SourceFile="$(var.UpdateCADll)" />
     <CustomAction Id="CaptureMigaServiceState" BinaryRef="MigaServiceState" DllEntry="CaptureServiceState" />
-    <!-- In-app update handshake: signal the GUI, wait for it to exit before
-         InstallValidate, then relaunch it in the interactive session. -->
-    <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
-    <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
-    <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
-    <!-- MIGA-1 (D5): an immediate, fail-closed validation of the injected site origin.
-         An invalid non-empty MIGA_UPDATE_SOURCE aborts the installation before any file
-         is validated or replaced; an empty value is the ordinary (official) package. -->
-    <CustomAction Id="ValidateUpdateSource" BinaryRef="MigaUpdateCA" DllEntry="ValidateUpdateSource" Return="check" />
     <CustomAction Id="RestoreOldMigaService" BinaryRef="MigaServiceState" DllEntry="RestoreServiceState"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopReplacementMigaService" BinaryRef="MigaServiceState" DllEntry="StopReplacementService"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="RestoreNewMigaService" BinaryRef="MigaServiceState" DllEntry="RestoreServiceState"
                   Execute="deferred" Impersonate="no" />
-    <!-- The service executable's file version is independent of the MSI version. -->
     <SetProperty Id="REINSTALLMODE" Value="amus" Before="CostFinalize" Sequence="execute"
                  Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
     <InstallExecuteSequence>
-      <!-- MIGA-1: validate the site origin before InstallValidate, i.e. fail-closed
-           before any file or service change when the property is provided. -->
-      <Custom Action="ValidateUpdateSource" Before="InstallValidate" Condition="MIGA_UPDATE_SOURCE" />
-      <!-- App-driven update: tell the old GUI to close and wait for its PID before
-           any file is validated/replaced. Manual installs pass no properties and
-           keep the previous behaviour. -->
-      <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
-      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
-      <!-- Restart Manager can stop the old process during InstallValidate. -->
       <Custom Action="CaptureMigaServiceState" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <!-- Bring the new GUI back in the user session after the transaction. -->
-      <Custom Action="UpdateRelaunch" After="InstallFinalize" Condition="MIGA_RELAUNCH = 1" />
-      <!-- On rollback, this runs last, after MSI has put the old service and its files back. -->
       <Custom Action="RestoreOldMigaService" After="InstallInitialize" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <!-- Flush the replacement files while the shared service is stopped. Old MSI removal
-           participates in the same transaction and preserves referenced components. -->
       <InstallExecute Sequence="6500" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <RemoveExistingProducts After="InstallExecute" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <!-- Restore service state only after the previous product's uninstall has completed. -->
       <Custom Action="StopReplacementMigaService" After="RemoveExistingProducts" Condition='MigaPriorServiceState = "running" AND WIX_UPGRADE_DETECTED AND NOT Installed' />
       <Custom Action="RestoreNewMigaService" After="StopReplacementMigaService" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
     </InstallExecuteSequence>
     <MediaTemplate EmbedCab="yes" />
     <Property Id="INSTALLLEVEL" Value="1" />
-    <!-- Keep file-in-use detection, but stop the service only inside the transaction. -->
+    <Property Id="CREATEDESKTOPSHORTCUT" Value="1" Secure="yes" />
+    <Property Id="MigaDesktopShortcutChecked" Value="1" />
+    <SetProperty Id="MigaDesktopShortcutChecked" Value="[MigaUnset]" Before="CostFinalize" Sequence="ui"
+                 Condition='CREATEDESKTOPSHORTCUT &lt;&gt; "1"' />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
-    <!-- The service reads config.json and client credentials beside its executable.
-         Reuse the installed service directory even when 1.3.1 used a custom path. -->
     <Property Id="INSTALLFOLDER" Secure="yes">
       <ComponentSearch Id="InstalledMigaServiceDirectory" Guid="{E4C5364D-39C7-591B-8569-B3624AA4F584}" Type="file" />
     </Property>
@@ -72,28 +47,47 @@
             Message="Требуется Windows 10 x64 версии 2004 или новее." />
     <Icon Id="MigaIcon.exe" SourceFile="..\MIGA Agent\Icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="MigaIcon.exe" />
-    <!-- MIGA-1 (D5): the site origin for the first update check of a personalized
-         first-install package. The value is EMPTY in the shared/official MSI; the trusted
-         packaging system injects it into the Property table BEFORE any Authenticode
-         signing (see pult-artifacts/miga-1-update-source/DEVELOPER-REPORT.md). -->
-    <Property Id="MIGA_UPDATE_SOURCE" Secure="yes" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="M.I.G.A.">
         <Directory Id="RUNTIMEFOLDER" Name="Runtime" />
-        <?ifdef HasServerAdminPackage ?>
-          <Directory Id="SERVERADMINFOLDER" Name="ServerAdmin" />
-        <?endif?>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
-    <ui:WixUI Id="WixUI_FeatureTree" />
+    <StandardDirectory Id="DesktopFolder" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <UI>
+      <DialogRef Id="CancelDlg" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="MigaReadyDlg"
+               Order="999" Condition="NOT Installed" />
+      <Dialog Id="MigaReadyDlg" Width="370" Height="270" Title="!(loc.VerifyReadyDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="290" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="!(loc.VerifyReadyDlgInstallTitle)" />
+        <Control Id="DesktopShortcut" Type="CheckBox" X="20" Y="65" Width="325" Height="18"
+                 Property="MigaDesktopShortcutChecked" CheckBoxValue="1" Text="Создать ярлык на рабочем столе" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Install" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" ElevationShield="yes"
+                 Text="&amp;Установить">
+          <Publish Property="CREATEDESKTOPSHORTCUT" Value="1" Order="1" Condition="MigaDesktopShortcutChecked" />
+          <Publish Property="CREATEDESKTOPSHORTCUT" Value="0" Order="2" Condition="NOT MigaDesktopShortcutChecked" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
     <WixVariable Id="WixUIBannerBmp" Value="TopBanner.png" />
     <WixVariable Id="WixUIDialogBmp" Value="DialogBackground.png" />
     <Feature Id="Common" Title="Общие компоненты" Level="1" Display="hidden" AllowAbsent="no">
       <ComponentGroupRef Id="CommonPayload" />
     </Feature>
-    <Feature Id="Client" Title="MIGA" Description="Туннель VPN, правила перенаправления и управление VPS по SSH." Level="1" AllowAbsent="no">
+    <Feature Id="Client" Title="MIGA" Description="Туннель VPN, правила перенаправления и управление серверами по SSH." Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="ClientPayload" />
       <ComponentGroupRef Id="ServerPayload" />
     </Feature>
@@ -121,39 +115,6 @@
       <Component Id="Diagnostics" Guid="*" Bitness="always64">
         <File Id="DiagnosticsExe" Source="$(var.PayloadDir)\Diagnostics\miga_diagnostics.exe" KeyPath="yes" />
       </Component>
-      <!-- MIGA-1 (D3/D5): the installer seed. It exists only in a personalized first-install
-           package (MIGA_UPDATE_SOURCE non-empty), is tracked by MSI (removed on uninstall),
-           survives an upgrade of this component and never overrides the user's saved
-           choice in HKLM\SOFTWARE\MIGA\Client\UpdateSource (choice > seed > official).
-           Kind=site is part of the contract: without it the client cannot tell a seed from
-           an explicit official choice (review finding B1). -->
-      <Component Id="UpdateSourceSeed" Guid="*" Bitness="always64"
-                 Condition="MIGA_UPDATE_SOURCE">
-        <RegistryKey Root="HKLM" Key="SOFTWARE\MIGA\Client\UpdateSourceSeed"
-                     ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes">
-          <RegistryValue Name="Kind" Type="string" Value="site" />
-          <RegistryValue Name="Origin" Type="string" Value="[MIGA_UPDATE_SOURCE]" KeyPath="yes" />
-          <RegistryValue Name="Source" Type="string" Value="installer" />
-        </RegistryKey>
-      </Component>
-      <!-- Designer §3.3 п.3: uninstall removes both the seed and the explicit saved choice.
-           The seed above is tracked; the choice is owned by the client, so an MSI
-           RemoveRegistryKey component deletes it on uninstall only (never on upgrade). -->
-      <!-- B7: NO component condition here. During a major upgrade the old product is removed
-           by RemoveExistingProducts AFTER InstallExecute; component conditions are not
-           evaluated when the old product's components are removed, so a package that does not
-           install this component would let the old RemoveRegistryKey row delete the user's
-           saved choice. Installing the same component (stable Guid/KeyPath) in the new product
-           makes REP migrate it instead of removing it; only a real uninstall then executes the
-           RemoveRegistryKey rows. -->
-      <Component Id="UpdateSourceChoiceCleanup" Guid="*" Bitness="always64">
-        <!-- A marker registry value provides the required component KeyPath; the
-             RemoveRegistryKey rows delete the client's saved choice on uninstall only. -->
-        <RegistryValue Root="HKLM" Key="SOFTWARE\MIGA\Client" Name="UpdateSourceCleanupMarker"
-                       Type="integer" Value="1" KeyPath="yes" />
-        <RemoveRegistryKey Root="HKLM" Key="SOFTWARE\MIGA\Client\UpdateSource"
-                           Action="removeOnUninstall" />
-      </Component>
       <Component Id="ClientGui" Guid="*" Bitness="always64">
         <File Id="ClientGuiExe" Source="$(var.ClientPublishDir)\MIGA.exe" KeyPath="yes">
           <Shortcut Id="MigaStartMenuShortcut" Directory="ProgramMenuFolder" Name="MIGA" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="MigaIcon.exe" />
@@ -164,11 +125,18 @@
           </Extension>
         </ProgId>
       </Component>
+      <Component Id="DesktopShortcut" Guid="*" Bitness="always64" Condition='NOT Installed AND CREATEDESKTOPSHORTCUT = "1"'>
+        <RegistryValue Root="HKLM" Key="Software\MIGA\Installer" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="MigaDesktopShortcut" Directory="DesktopFolder" Name="MIGA" WorkingDirectory="INSTALLFOLDER"
+                  Target="[#ClientGuiExe]" Icon="MigaIcon.exe" />
+      </Component>
+      <Component Id="RemovePreviousDesktopShortcut" Guid="*" Bitness="always64"
+                 Condition='NOT Installed AND WIX_UPGRADE_DETECTED AND CREATEDESKTOPSHORTCUT &lt;&gt; "1"'>
+        <RegistryValue Root="HKLM" Key="Software\MIGA\Installer" Name="DesktopShortcutDisabled" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFile Id="PreviousDesktopShortcut" Directory="DesktopFolder" Name="MIGA.lnk" On="install" />
+      </Component>
     </ComponentGroup>
     <ComponentGroup Id="ServerPayload" Directory="INSTALLFOLDER">
-      <?ifdef HasServerAdminPackage ?>
-        <Files Directory="SERVERADMINFOLDER" Include="$(var.PayloadDir)\ServerAdmin\*" />
-      <?endif?>
       <Files Include="$(var.PayloadDir)\miga_server;$(var.PayloadDir)\install.sh;$(var.PayloadDir)\install-v2.sh;$(var.PayloadDir)\update-v2.py;$(var.PayloadDir)\ServerVersion.inc;$(var.PayloadDir)\prepare-dependencies.sh" />
     </ComponentGroup>
   </Fragment>

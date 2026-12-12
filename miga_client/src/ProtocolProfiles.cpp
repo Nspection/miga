@@ -6,10 +6,11 @@
 #include <shlobj.h>
 #include <array>
 #include "ProtocolProfiles.h"
-#include "ProtocolPortUpdate.h"
+#include "ProtocolCatalog.h"
 #include "nlohmann/json.hpp"
 #include <filesystem>
 #include <fstream>
+#include <sodium.h>
 
 namespace {
 std::filesystem::path Root() {
@@ -66,7 +67,7 @@ bool WriteProfile(const std::filesystem::path& root, const std::string& text, co
     if (!CryptProtectData(&input, L"MIGA protocol profile v2", nullptr, nullptr, nullptr,
                           CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN, &output))
         return false;
-    miga::v2::Id random{};
+    miga::runtime::OperationId random{};
     miga::v2::Random(random.data(), random.size());
     const auto temporary = root / (miga::v2::Base64(random.data(), random.size()) + ".tmp");
     const auto path = root / (id + suffix);
@@ -92,11 +93,18 @@ bool WriteProfile(const std::filesystem::path& root, const std::string& text, co
 ProtocolProfiles::~ProtocolProfiles() {
     Stop();
 }
-void ProtocolProfiles::Start(Status status, Diagnostic diagnostic, Compatibility compatibility) {
+void ProtocolProfiles::Start(Status status, Diagnostic diagnostic, Compatibility compatibility, Admin admin,
+                             PortsUpdated portsUpdated, ControlEntryTarget controlEntryTarget, OnlinePortsTarget onlinePortsTarget,
+                             BoundAdmin boundAdmin) {
     Stop();
     status_ = std::move(status);
     diagnostic_ = std::move(diagnostic);
     compatibility_ = std::move(compatibility);
+    admin_ = std::move(admin);
+    boundAdmin_ = std::move(boundAdmin);
+    portsUpdated_ = std::move(portsUpdated);
+    controlEntryTarget_ = std::move(controlEntryTarget);
+    onlinePortsTarget_ = std::move(onlinePortsTarget);
     stopping_.store(false);
     thread_ = std::thread([this] { Serve(); });
 }
@@ -109,8 +117,8 @@ void ProtocolProfiles::Stop() {
     }
 }
 bool ProtocolProfiles::Save(const std::string &text, std::string &id) {
-    miga::v2::Invitation invitation;
-    if (!miga::v2::ParseInvitation(text, invitation))
+    miga::runtime::ProfileInfo invitation;
+    if (!miga::runtime::protocols.Parse(text, invitation))
         return false;
     auto root = Root();
     if (root.empty())
@@ -131,7 +139,7 @@ bool ProtocolProfiles::Save(const std::string &text, std::string &id) {
     };
     if (!RegularPath(parent.parent_path()) || !create(parent) || !create(root))
         return false;
-    miga::v2::Id random;
+    miga::runtime::OperationId random;
     miga::v2::Random(random.data(), random.size());
     const char *hex = "0123456789abcdef";
     for (auto byte : random) {
@@ -152,7 +160,8 @@ bool ProtocolProfiles::RemoveUnreferenced(const std::string& id) {
         if (!document.is_object() || !document.contains("servers") || !document["servers"].is_array()) return false;
         for (const auto& row : document["servers"]) {
             if (!row.is_object()) return false;
-            const auto ref = row.find("profile_id");
+            auto ref = row.find("credential_id");
+            if (ref == row.end()) ref = row.find("profile_id");
             if (ref != row.end() && (!ref->is_string() || *ref == id)) return false;
         }
     }
@@ -165,6 +174,8 @@ bool ProtocolProfiles::RemoveUnreferenced(const std::string& id) {
     if (!DeleteFileW(path.c_str())) return false;
     const auto policy = root / (id + ".login");
     if (RegularPath(policy) && TrustedOwner(policy)) DeleteFileW(policy.c_str());
+    const auto version = root / (id + ".version");
+    if (RegularPath(version) && TrustedOwner(version)) DeleteFileW(version.c_str());
     return true;
 }
 
@@ -226,14 +237,32 @@ ProtocolProfiles::LoginConfirmation ProtocolProfiles::LoadLoginConfirmation(cons
 bool ProtocolProfiles::SaveLoginConfirmation(const std::string& id, const miga::v2::Invitation& invitation, LoginConfirmation mode) {
     std::lock_guard guard(loginStorageMutex);
     miga::v2::Invitation stored;
-    if (mode == Confirmation::Blocked || !Load(id, stored) || LoginIdentity(stored) != LoginIdentity(invitation)) return false;
+    if ((mode != Confirmation::Challenge && mode != Confirmation::LegacyUtc) || !Load(id, stored) || LoginIdentity(stored) != LoginIdentity(invitation)) return false;
     const auto current = ReadConfirmation(id, invitation);
     if (current == mode) return true;
     if (mode == Confirmation::LegacyUtc && current != Confirmation::None) return false;
-    if (mode == Confirmation::None && current != Confirmation::LegacyUtc) return false;
-    const auto value = mode == Confirmation::Challenge ? "challenge" : mode == Confirmation::LegacyUtc ? "legacy" : "none";
+    const auto value = mode == Confirmation::Challenge ? "challenge" : "legacy";
     return WriteProfile(Root(), LoginIdentity(stored) + value, id, true, ".login");
 }
+bool ProtocolProfiles::HasNegotiatedV21(const std::string& id, const miga::v2::Invitation& invitation) {
+    std::string record;
+    return ReadProfile(id, ".version", record) && record == LoginIdentity(invitation) + "2.1";
+}
+
+bool ProtocolProfiles::RememberNegotiatedV21(const std::string& id) {
+    miga::v2::Invitation invitation;
+    return Load(id, invitation) && (HasNegotiatedV21(id, invitation) ||
+        WriteProfile(Root(), LoginIdentity(invitation) + "2.1", id, true, ".version"));
+}
+
+const miga::runtime::ProtocolProvider* miga::runtime::LoadProfile(const std::string& id, ProfileInfo& result, std::string* canonical) {
+    std::string plaintext;
+    if (!ReadProfile(id, ".dpapi", plaintext)) return nullptr;
+    const auto* provider = protocols.Parse(plaintext, result, canonical);
+    SecureZeroMemory(plaintext.data(), plaintext.size());
+    return provider;
+}
+
 bool ProtocolProfiles::Load(const std::string &id, miga::v2::Invitation &invitation) {
     std::string plaintext;
     if (!ReadProfile(id, ".dpapi", plaintext)) return false;
@@ -273,20 +302,77 @@ void ProtocolProfiles::Serve() {
                     if (Save(invitation, id))
                         response = {{"ok", true}, {"profile_id", id}};
                     SecureZeroMemory(invitation.data(), invitation.size());
-                } else if (operation == "update_ports") {
-                    const auto profile = request.value("profile_id", "");
-                    miga::v2::Invitation invitation;
-                    if (Load(profile, invitation) && miga::v2::ApplyControlPortUpdate(request.at("update"), invitation)) {
-                        auto text = miga::v2::FormatInvitation(invitation);
-                        if (WriteProfile(Root(), text, profile, true))
+                } else if (operation == "update_ports" || operation == "control_ports_target") {
+                    const auto credential = request.value("profile_id", "");
+                    const bool online = request.contains("session_profile_id");
+                    const auto session = request.value("session_profile_id", "");
+                    const bool bound = online && !session.empty() && ValidId(credential) && onlinePortsTarget_ &&
+                        onlinePortsTarget_(session, credential, request.value("host", ""));
+                    if (operation == "control_ports_target") {
+                        response = {{"ok", bound}};
+                    } else if (!online || bound) {
+                        miga::runtime::ProfileInfo current;
+                        const auto* provider = miga::runtime::LoadProfile(credential, current);
+                        std::string text;
+                        miga::runtime::ProfileEndpoint endpoint;
+                        if (provider && provider->updatePorts &&
+                            provider->updatePorts(credential, request.at("update"), bound, endpoint, text) &&
+                            WriteProfile(Root(), text, credential, true)) {
+                            if (portsUpdated_) portsUpdated_(credential, endpoint.portStart, endpoint.portEnd);
                             response = {{"ok", true}};
+                        }
                         SecureZeroMemory(text.data(), text.size());
                     }
                 } else if (operation == "export") {
                     const auto profile = request.value("profile_id", "");
-                    miga::v2::Invitation invitation;
-                    if (ValidId(profile) && Load(profile, invitation))
-                        response = {{"ok", true}, {"invitation", miga::v2::FormatInvitation(invitation)}};
+                    miga::runtime::ProfileInfo invitation;
+                    std::string text;
+                    if (ValidId(profile) && miga::runtime::LoadProfile(profile, invitation, &text))
+                        response = {{"ok", true}, {"invitation", std::move(text)}};
+                } else if (operation == "session_admin" || operation == "session_admin_bound") {
+                    const bool bound = operation == "session_admin_bound";
+                    const auto profile = request.value("profile_id", "");
+                    const auto operationId = request.value("operation_id", "");
+                    miga::runtime::OperationId id{};
+                    const auto& command = request.at("command");
+                    miga::runtime::Fingerprint fingerprint{};
+                    miga::runtime::OperationId client{};
+                    bool targetValid = true;
+                    if (bound) {
+                        const auto hashText = request.value("server_key_sha256", "");
+                        const auto clientText = request.value("client_id", "");
+                        targetValid = hashText.size() == fingerprint.size() * 2 && ValidId(clientText) &&
+                            sodium_hex2bin(fingerprint.data(), fingerprint.size(), hashText.data(), hashText.size(),
+                                           nullptr, nullptr, nullptr) == 0 &&
+                            sodium_hex2bin(client.data(), client.size(), clientText.data(), clientText.size(),
+                                           nullptr, nullptr, nullptr) == 0;
+                    }
+                    if (targetValid && ValidId(profile) && ValidId(operationId) && command.is_object() &&
+                        (bound ? bool(boundAdmin_) : bool(admin_)) &&
+                        sodium_hex2bin(id.data(), id.size(), operationId.data(), operationId.size(),
+                                       nullptr, nullptr, nullptr) == 0 && id != miga::runtime::OperationId{}) {
+                        const auto payload = command.dump();
+                        const miga::runtime::Buffer bytes(payload.begin(), payload.end());
+                        auto result = bound ? boundAdmin_(profile, id, bytes, fingerprint, client) : admin_(profile, id, bytes);
+                        response = {{"profile_id", profile}, {"result", nlohmann::json::parse(result)}};
+                        SecureZeroMemory(result.data(), result.size());
+                    } else {
+                        response = {{"ok", false}, {"error", "invalid_request"}};
+                    }
+                } else if (operation == "control_entry_target") {
+                    const auto profile = request.value("profile_id", "");
+                    const auto host = request.value("host", "");
+                    ULONG pid = 0;
+                    if (!controlEntryTarget_ || !GetNamedPipeClientProcessId(pipe, &pid) || host.empty() ||
+                        host.size() > 254 ||
+                        (!profile.empty() && !ValidId(profile))) {
+                        response = {{"ok", false}, {"error", "control_entry_target_unavailable"}};
+                    } else {
+                        auto ipv4 = controlEntryTarget_(pid, host, profile);
+                        response = ipv4.empty() ?
+                            nlohmann::json{{"ok", false}, {"error", "control_entry_target_unavailable"}} :
+                            nlohmann::json{{"ok", true}, {"ipv4", std::move(ipv4)}};
+                    }
                 } else if (operation == "diagnostics") {
                     const auto profile = request.value("profile_id", "");
                     const auto result = ValidId(profile) && diagnostic_ ? diagnostic_(profile) : std::string();
@@ -298,6 +384,10 @@ void ProtocolProfiles::Serve() {
                     {
                         response = {{"ok", true}, {"state", detail.state},
                             {"login_action", compatibility_ ? compatibility_(profile, "") : std::string()}};
+                        if (!detail.protocol.empty()) {
+                            response["protocol"] = detail.protocol;
+                            response["session_admin_ready"] = detail.adminReady;
+                        }
                         if (!detail.reason.empty())
                         {
                             response["reason"] = detail.reason;
@@ -306,7 +396,7 @@ void ProtocolProfiles::Serve() {
                     }
                     else
                         response = {{"ok", false}, {"error", "profile_not_configured"}};
-                } else if (operation == "try_legacy" || operation == "reset_challenge") {
+                } else if (operation == "try_legacy") {
                     const auto profile = request.value("profile_id", "");
                     response = {{"ok", ValidId(profile) && compatibility_ && compatibility_(profile, operation) == "accepted"}};
                 }
@@ -316,9 +406,12 @@ void ProtocolProfiles::Serve() {
             auto text = response.dump() + "\n";
             WriteFile(pipe, text.data(), static_cast<DWORD>(text.size()), &count, nullptr);
             SecureZeroMemory(text.data(), text.size());
-            if (response.contains("invitation") && response["invitation"].is_string()) {
-                auto& invitationText = response["invitation"].get_ref<std::string&>();
-                SecureZeroMemory(invitationText.data(), invitationText.size());
+            auto& privateResult = response.contains("result") ? response["result"] : response;
+            for (const auto* field : {"invitation", "versioned_invitation"}) {
+                if (privateResult.contains(field) && privateResult[field].is_string()) {
+                    auto& invitationText = privateResult[field].get_ref<std::string&>();
+                    SecureZeroMemory(invitationText.data(), invitationText.size());
+                }
             }
             response.clear();
         }

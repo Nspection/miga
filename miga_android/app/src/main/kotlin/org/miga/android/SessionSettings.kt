@@ -1,6 +1,5 @@
 package org.miga.android
 
-import org.miga.core.PublicRoutes
 import org.miga.core.StaticIpv4Rule
 import org.miga.core.DomainRule
 import java.util.Base64
@@ -27,7 +26,6 @@ class SessionSettings(
     domainRules: List<DomainRule> = emptyList(),
     val strictFullMode: Boolean = false,
     val source: SavedSettings? = null,
-    val routingLists: RoutingLists? = null,
 ) {
     private val profileSnapshot = profiles.toMap()
     private val assignmentSnapshot = assignments.toMap()
@@ -41,7 +39,12 @@ class SessionSettings(
     internal fun withoutUnusedProfile(id: String): SessionSettings {
         require(id !in profileSnapshot)
         return SessionSettings(profileSnapshot, assignmentSnapshot, dnsProfileId, captureMode,
-            rulesSnapshot, domainsSnapshot, strictFullMode, source?.withoutProfile(id), routingLists)
+            rulesSnapshot, domainsSnapshot, strictFullMode, source?.withoutProfile(id))
+    }
+    internal fun withControlPorts(id: String, profile: ServerSession, saved: SavedSettings): SessionSettings {
+        require(id in profileSnapshot)
+        return SessionSettings(profileSnapshot + (id to profile), assignmentSnapshot, dnsProfileId, captureMode,
+            rulesSnapshot, domainsSnapshot, strictFullMode, saved)
     }
     // Compatibility accessors for the single-profile validator and its regression tests.
     private val first: ServerSession get() = profiles.values.first()
@@ -58,6 +61,7 @@ class ServerSession(
     val lastPort: Int,
     val invitation: String,
     val loginKey: String = "",
+    val protocol: String? = null,
 )
 
 object PendingSession {
@@ -79,8 +83,6 @@ object SessionValidator {
     fun endpoint(address: String, first: String, last: String): Triple<String, Int, Int> {
         val octets = address.trim().split('.')
         require(octets.size == 4 && octets.all { it.isNotEmpty() && it.length <= 3 && it.all(Char::isDigit) && it.toIntOrNull() in 0..255 }) { "Enter a numeric IPv4 server address" }
-        val ip = octets.fold(0) { result, part -> (result shl 8) or part.toInt() }
-        require(PublicRoutes.isPublic(ip)) { "Server must have a public IPv4 address" }
         val start = first.toIntOrNull()
         val end = last.toIntOrNull()
         require(start != null && end != null && start in 1..65535 && end in start..65535) { "Enter a valid UDP port range" }
@@ -88,16 +90,15 @@ object SessionValidator {
     }
 
     fun server(profile: ServerProfile, secret: InvitationSecret): ServerSession {
-        require(!profile.requiresInvitation) { "Введите новое приглашение miga2 для сервера ${profile.name}" }
+        require(!profile.requiresInvitation) { "Введите новое приглашение MIGA для сервера ${profile.name}" }
         val (address, first, last) = endpoint(profile.address, profile.firstPort.toString(), profile.lastPort.toString())
         val invitation = parseServerQr(secret.invitation)
         require(invitation.address == address && invitation.firstPort == first && invitation.lastPort == last) { "Invitation endpoint mismatch" }
         val ip = address.split('.').fold(0) { result, part -> (result shl 8) or part.toInt() }
-        return ServerSession(address, ip, first, last, secret.invitation, loginKey(profile.id, invitation))
+        return ServerSession(address, ip, first, last, secret.invitation, loginKey(profile.id, invitation), invitation.protocol)
     }
 }
 
-/** Eligibility requires the exact existing local identity, credentials and transport endpoint. */
 internal fun sameSimpleModeTransport(previous: SessionSettings, next: SessionSettings): Boolean {
     if (setOf(previous.captureMode, next.captureMode) !=
         setOf(CaptureMode.FULL_PUBLIC_IPV4, CaptureMode.ASSIGNED_APPS)) return false

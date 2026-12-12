@@ -1,12 +1,22 @@
 #include <ws2tcpip.h>
 #include <iterator>
+#include <filesystem>
 #include <sodium/crypto_hash_sha256.h>
 #include <sodium/utils.h>
 #include "ConfigManager.h"
-#include "ProtocolProfiles.h"
-#include "runtime/ProcessName.h"
+#include "ProtocolCatalog.h"
 
 using namespace std;
+
+namespace {
+std::string ConfigRevision(const std::string& bytes) {
+    unsigned char hash[crypto_hash_sha256_BYTES];
+    char hex[sizeof(hash) * 2 + 1];
+    crypto_hash_sha256(hash, reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
+    sodium_bin2hex(hex, sizeof(hex), hash, sizeof(hash));
+    return hex;
+}
+}
 
 bool ServerConfig::IsDomainRedirect(std::string domain) const {
     transform(domain.begin(), domain.end(), domain.begin(), ::tolower);
@@ -28,16 +38,18 @@ bool ServerConfig::IsDomainRedirect(std::string domain) const {
     return false;
 }
 
-ConfigManager::ConfigManager(Logger* logger, std::function<bool(const std::string&, miga::v2::Invitation&)> loadProfile)
+ConfigManager::ConfigManager(Logger* logger, std::function<bool(const std::string&, miga::runtime::ProfileEndpoint&)> loadProfile)
     : m_Logger(logger)
-    , loadProfile_(loadProfile ? std::move(loadProfile) : ProtocolProfiles::Load)
+    , loadProfile_(std::move(loadProfile))
     , m_LogLevel(LOGGER_LEVEL_NONE) {
 }
 
 bool ConfigManager::ParseProcessRules(const json& config, ServerConfig& server) {
     if (config.contains("redirect_processes") && config["redirect_processes"].is_array()) {
         for (const auto& procJson : config["redirect_processes"]) {
-            auto procName = miga::runtime::LowerProcessName(procJson.get<string>());
+            string procName = procJson.get<string>();
+            for (auto& character : procName)
+                if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
             server.processRules.push_back(procName);
             m_Logger->log(LOGGER_LEVEL_INFO, "process_rule_loaded process=" + LogValue(procName));
         }
@@ -112,112 +124,30 @@ bool ConfigManager::ParseDomainRules(const json& config, ServerConfig& server) {
     return true;
 }
 
-namespace {
-
-// Normalized lookups for one server: exact names, wildcard suffixes and the set of dotted
-// ancestors of every entry. Answers "does this server cover that name" and "does it have a
-// deeper entry" in O(labels), so the conflict scan stays linear in the number of rules.
-struct DomainRuleIndex {
-    unordered_set<string> exact;
-    unordered_set<string> wildcard;
-    unordered_set<string> ancestors;
-
-    explicit DomainRuleIndex(const ServerConfig& server) {
-        for (const auto& rule : server.domainRules) {
-            exact.insert(rule);
-            AddAncestors(rule);
-        }
-        for (const auto& suffix : server.wildcardDomainSuffixes) {
-            wildcard.insert(suffix);
-            AddAncestors(suffix);
-        }
-    }
-
-    bool Covers(const string& domain) const {
-        if (exact.count(domain) || wildcard.count(domain)) return true;
-        size_t position = domain.find('.');
-        while (position != string::npos) {
-            if (wildcard.count(domain.substr(position + 1))) return true;
-            position = domain.find('.', position + 1);
-        }
-        return false;
-    }
-
-    bool HasDeeper(const string& suffix) const { return ancestors.count(suffix) != 0; }
-
-private:
-    void AddAncestors(const string& domain) {
-        size_t position = domain.find('.');
-        while (position != string::npos) {
-            ancestors.insert(domain.substr(position + 1));
-            position = domain.find('.', position + 1);
-        }
-    }
-};
-
-bool RangesOverlap(const IPRule& left, const IPRule& right) {
-    size_t first = 0;
-    size_t second = 0;
-    while (first < left.ipRanges.size() && second < right.ipRanges.size()) {
-        if (left.ipRanges[first].endIP < right.ipRanges[second].startIP) {
-            ++first;
-            continue;
-        }
-        if (right.ipRanges[second].endIP < left.ipRanges[first].startIP) {
-            ++second;
-            continue;
-        }
-        return true;
-    }
-    return false;
-}
-
-} // namespace
-
-// Раздел 2.3: вызывается только при routing_lists.enabled == true. Процессы уже в нижнем
-// регистре (ParseProcessRules), диапазоны нормализованы (Normalize), домены — в нижнем регистре.
-static bool RoutingRulesConflict(const vector<ServerConfig>& servers) {
-    // Hash sets keep the process check linear: no O(R^2) scan per server pair.
-    vector<unordered_set<string>> processSets;
-    processSets.reserve(servers.size());
-    for (const auto& server : servers) {
-        processSets.emplace_back(server.processRules.begin(), server.processRules.end());
-    }
-    for (size_t i = 0; i < servers.size(); ++i) {
-        for (size_t j = i + 1; j < servers.size(); ++j) {
-            for (const auto& process : servers[i].processRules) {
-                if (processSets[j].count(process) != 0) {
-                    return true;
-                }
-            }
-            if (RangesOverlap(servers[i].staticIPRule, servers[j].staticIPRule)) {
-                return true;
-            }
-            const DomainRuleIndex covered(servers[j]);
-            for (const auto& domain : servers[i].domainRules) {
-                if (covered.Covers(domain)) return true;
-            }
-            for (const auto& suffix : servers[i].wildcardDomainSuffixes) {
-                if (covered.Covers(suffix) || covered.HasDeeper(suffix)) return true;
-            }
-        }
-    }
-    return false;
-}
-
 bool ConfigManager::ParseServer(const json& serverJson, ServerConfig& server) {
-    if (serverJson.value("protocol", 0) != 2 || serverJson.contains("encryption") || serverJson.contains("server_ports")) {
-        m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_protocol expected=2");
+    const auto protocol = serverJson.find("protocol");
+    if (serverJson.contains("encryption") || serverJson.contains("server_ports") || protocol == serverJson.end())
+        return false;
+    server.provider = miga::runtime::protocols.Find(*protocol);
+    if (!server.provider) {
+        m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_protocol");
         return false;
     }
+    if (protocol->is_string()) server.controlVersion = protocol->get<std::string>();
     if (serverJson.contains("requires_invitation") && !serverJson["requires_invitation"].is_boolean()) return false;
     if (serverJson.value("requires_invitation", false)) {
-        if (serverJson.contains("profile_id") && serverJson["profile_id"] != "") return false;
+        if ((serverJson.contains("profile_id") && serverJson["profile_id"] != "") ||
+            serverJson.contains("credential_id")) return false;
         return ParseProcessRules(serverJson, server) && ParseIPRules(serverJson, server) && ParseDomainRules(serverJson, server);
     }
     server.profileId = serverJson.value("profile_id", "");
-    miga::v2::Invitation invitation;
-    if (!miga::v2::Initialize() || !loadProfile_(server.profileId, invitation)) return false;
+    server.credentialId = serverJson.value("credential_id", server.profileId);
+    if (serverJson.contains("credential_id") && (server.profileId.empty() || server.credentialId.size() != 32 ||
+        server.credentialId.find_first_not_of("0123456789abcdef") != std::string::npos)) return false;
+    miga::runtime::ProfileInfo invitation;
+    if (loadProfile_) {
+        if (!loadProfile_(server.credentialId, invitation)) return false;
+    } else if (miga::runtime::LoadProfile(server.credentialId, invitation) != server.provider) return false;
     server.serverIP = invitation.host;
     server.portStart = invitation.portStart;
     server.portEnd = invitation.portEnd;
@@ -237,10 +167,15 @@ bool ConfigManager::Load(const string& configPath) {
 
         const string bytes{istreambuf_iterator<char>(configFile), istreambuf_iterator<char>()};
         auto config = json::parse(bytes);
-        unsigned char hash[crypto_hash_sha256_BYTES];
-        char hex[sizeof(hash) * 2 + 1];
-        crypto_hash_sha256(hash, reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
-        sodium_bin2hex(hex, sizeof(hex), hash, sizeof(hash));
+        const auto version = config.find("config_version");
+        const auto legacyVersion = config.find("protocol");
+        if ((version == config.end() && legacyVersion == config.end()) ||
+            (version != config.end() && (!version->is_number_integer() || *version != 2)) ||
+            (legacyVersion != config.end() && (!legacyVersion->is_number_integer() || *legacyVersion != 2))) {
+            m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_config_version expected=2");
+            return false;
+        }
+        auto revision = ConfigRevision(bytes);
 
         const auto dnsResolver = config.find("dns_resolver_enabled");
         if (dnsResolver != config.end() && !dnsResolver->is_boolean()) {
@@ -306,32 +241,6 @@ bool ConfigManager::Load(const string& configPath) {
             newServers.push_back(move(server));
         }
 
-        if (config.value("protocol", 0) != 2) {
-            m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_protocol expected=2");
-            return false;
-        }
-
-        // Новый корневой объект библиотеки списков. Проверка пересечений выполняется строго под
-        // routing_lists.enabled, чтобы обычные конфиги и существующие фикстуры грузились как раньше.
-        bool routingListsEnabled = false;
-        if (config.contains("routing_lists")) {
-            const auto& routingLists = config["routing_lists"];
-            if (!routingLists.is_object()) {
-                m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=routing_lists_shape");
-                return false;
-            }
-            const auto enabled = routingLists.find("enabled");
-            if (enabled == routingLists.end() || !enabled->is_boolean()) {
-                m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=routing_lists_shape");
-                return false;
-            }
-            routingListsEnabled = enabled->get<bool>();
-        }
-        if (routingListsEnabled && !invitationsPending && RoutingRulesConflict(newServers)) {
-            m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=routing_lists_conflict");
-            return false;
-        }
-
         const auto routingMode = config.value("routing_mode", std::string("split"));
         auto fullProfileId = config.value("full_routing_profile_id", std::string());
         if ((routingMode != "split" && routingMode != "full") ||
@@ -354,7 +263,7 @@ bool ConfigManager::Load(const string& configPath) {
         m_FullRoutingProfileId = std::move(fullProfileId);
         m_DnsResolverEnabled = dnsResolverEnabled && m_FullRoutingProfileId.empty() && !m_Servers.empty();
         m_ConfigPath = std::move(loadedPath);
-        m_Revision = hex;
+        m_Revision = std::move(revision);
 
         m_Logger->log(LOGGER_LEVEL_INFO, "config_loaded server_count=" +
             to_string(m_Servers.size()));
@@ -395,9 +304,10 @@ void IPRule::Normalize() {
     ipRanges.resize(count);
 }
 
-bool ServerConfig::SameTransport(const ServerConfig& other) const {
-    return profileId == other.profileId && serverIP == other.serverIP && portStart == other.portStart &&
-        portEnd == other.portEnd;
+bool ServerConfig::SameTransport(const ServerConfig& other, bool negotiatedVersionMatches) const {
+    return provider == other.provider && profileId == other.profileId && credentialId == other.credentialId &&
+        serverIP == other.serverIP && portStart == other.portStart &&
+        portEnd == other.portEnd && (negotiatedVersionMatches || controlVersion == other.controlVersion);
 }
 
 const std::vector<ServerConfig>& ConfigManager::GetServers() const { return m_Servers; }

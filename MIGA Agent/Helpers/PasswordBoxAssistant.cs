@@ -16,7 +16,11 @@ namespace MIGA_Agent.Helpers
 
         private static void OnBoundPasswordChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            if (d is not PasswordBox box || !GetBindPassword(box) || GetUpdatingPassword(box))
+            PasswordBox box = d as PasswordBox;
+
+            // only handle this event when the property is attached to a PasswordBox
+            // and when the BindPassword attached property has been set to true
+            if (d == null || !GetBindPassword(d))
             {
                 return;
             }
@@ -24,14 +28,14 @@ namespace MIGA_Agent.Helpers
             // avoid recursive updating by ignoring the box's changed event
             box.PasswordChanged -= HandlePasswordChanged;
 
-            try
+            string newPassword = (string)e.NewValue;
+
+            if (!GetUpdatingPassword(box))
             {
-                box.Password = e.NewValue as string ?? string.Empty;
+                box.Password = newPassword;
             }
-            finally
-            {
-                box.PasswordChanged += HandlePasswordChanged;
-            }
+
+            box.PasswordChanged += HandlePasswordChanged;
         }
 
         private static void OnBindPasswordChanged(DependencyObject dp, DependencyPropertyChangedEventArgs e)
@@ -39,7 +43,9 @@ namespace MIGA_Agent.Helpers
             // when the BindPassword attached property is set on a PasswordBox,
             // start listening to its PasswordChanged event
 
-            if (dp is not PasswordBox box)
+            PasswordBox box = dp as PasswordBox;
+
+            if (box == null)
             {
                 return;
             }
@@ -60,16 +66,13 @@ namespace MIGA_Agent.Helpers
 
         private static void HandlePasswordChanged(object sender, RoutedEventArgs e)
         {
-            if (sender is not PasswordBox box) return;
+            PasswordBox box = sender as PasswordBox;
+
+            // set a flag to indicate that we're updating the password
             SetUpdatingPassword(box, true);
-            try
-            {
-                SetBoundPassword(box, box.Password);
-            }
-            finally
-            {
-                SetUpdatingPassword(box, false);
-            }
+            // push the new password into the BoundPassword property
+            SetBoundPassword(box, box.Password);
+            SetUpdatingPassword(box, false);
         }
 
         public static void SetBindPassword(DependencyObject dp, bool value)

@@ -1,0 +1,522 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Navigation;
+using MIGA_Agent.Services;
+using MIGA_Agent.ViewModels;
+
+namespace MIGA_Agent;
+
+public sealed record VpsQuickProfile(string Label, string? ClientId, Action Open);
+
+public partial class AdminPanel : UserControl, IDisposable
+{
+    private readonly IDialogService dialogs;
+    private readonly AdminConfigService config;
+    private readonly ObservableCollection<ManagedServerViewModel> servers = new();
+    private readonly ObservableCollection<ServerAdministrationCard> cards = new();
+    private readonly Dictionary<string, ServerAdministrationCard> identityCards = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<ManagedServerViewModel, ServerAdministrationCard> sshCards = new();
+    private IReadOnlyList<AdminCardProfile> cardProfiles = [];
+    private HashSet<string> removedProfileIds = new(StringComparer.OrdinalIgnoreCase);
+    private Task? profileRefresh;
+    private bool profileRefreshPending;
+    private readonly Dictionary<ManagedServerViewModel, ManagedServerEntry> savedEntries = new();
+    private readonly SemaphoreSlim saveLock = new(1);
+    private int pendingWrites;
+    private readonly SshPasswordStore sshPasswords;
+    private readonly Func<string, Task<bool>> importInvitation;
+    private readonly Func<string, string, Task<bool>>? importNamedQuickProfile;
+    private readonly Func<ManagedServerEntry, Task<IReadOnlyList<VpsQuickProfile>?>>? findProfiles;
+    private readonly Func<ManagedServerEntry, IReadOnlySet<string>, Task>? syncLocalInvitations;
+    private FileStream? editorLock;
+    private bool ready;
+    private bool loading;
+    private Task? activation;
+
+    internal Func<ISshManager> CreateSshManager { get; set; } = static () => new SshManager();
+    internal Func<Window, string?>? PickAdministrativeInvitationFile { get; set; }
+
+    internal bool IsBusy => loading || pendingWrites != 0 || servers.Any(server => !server.IsNotBusy) || cards.Any(card => card.Busy);
+    internal bool ConfirmClosing() => !servers.Any(server => server.IsDirty) ||
+        dialogs.ShowYesNo("Закрыть приложение без сохранения правок в карточках SSH-серверов?", "Настройки SSH-серверов");
+    internal bool RecordsLoaded => ready;
+    internal async Task<bool> HasVerifiedManagementAsync(string endpoint, Func<Task<string?>> readVpnFingerprint)
+    {
+        await config.ReadExistingAsync();
+        return await AdminConfigService.MatchesManagementAsync(savedEntries.Values, endpoint, readVpnFingerprint, SshManager.MatchesPinnedIdentity);
+    }
+    private static ManagedServerEntry Entry(ManagedServerViewModel server) =>
+        new(server.ConnectionName, server.ServerIp, server.ServerSshUser, server.VerifiedManagement, server.SshCredentialId, server.AcceptedManagement, server.ManagementInspectionOnly);
+
+    public AdminPanel(IDialogService dialogs, Func<string, Task<bool>> importInvitation,
+        AdminConfigService? config = null,
+        Func<ManagedServerEntry, Task<IReadOnlyList<VpsQuickProfile>?>>? findProfiles = null,
+        Func<string, string, Task<bool>>? importNamedQuickProfile = null,
+        bool showProjectLink = true,
+        Func<ManagedServerEntry, IReadOnlySet<string>, Task>? syncLocalInvitations = null)
+    {
+        InitializeComponent();
+        VpsDetails.IsVisibleChanged += (_, _) => cardSelection++;
+        if (!showProjectLink)
+            ProjectLinkFooter.Visibility = Visibility.Collapsed;
+        this.dialogs = dialogs;
+        this.importInvitation = importInvitation;
+        this.findProfiles = findProfiles;
+        this.importNamedQuickProfile = importNamedQuickProfile;
+        this.syncLocalInvitations = syncLocalInvitations;
+        this.config = config ?? new AdminConfigService();
+        sshPasswords = new SshPasswordStore(Path.GetFullPath(this.config.FilePath) + ".ssh-passwords", SshManager.MatchesPinnedIdentity);
+        VpsTable.ItemsSource = cards;
+    }
+
+    internal async Task ActivateAsync(bool waitForProfiles = true)
+    {
+        if (!ready) await (activation ??= LoadPanelAsync());
+        if (!ready) return;
+        var refresh = RefreshQuickProfilesAsync();
+        if (waitForProfiles) await refresh;
+    }
+
+    private async Task LoadPanelAsync()
+    {
+        loading = true;
+        IsEnabled = false;
+        await Task.Yield();
+        try
+        {
+            editorLock = config.AcquireEditorLock();
+            await LoadAsync();
+            IsEnabled = true;
+            RefreshCards();
+        }
+        catch (IOException error) when ((error.HResult & 0xffff) == 32 && editorLock is null)
+        {
+            dialogs.ShowWarning("Список серверов открыт в другом окне. Закройте другое окно и снова откройте администрирование серверов.");
+        }
+        catch
+        {
+            editorLock?.Dispose();
+            editorLock = null;
+            dialogs.ShowError("Список серверов повреждён или недоступен. Файл сохранён без изменений.");
+        }
+        finally
+        {
+            activation = null;
+            loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        string legacy = Path.Combine(AppContext.BaseDirectory, "config.json");
+        var existing = await config.ReadDirectoryAsync();
+        if (existing != null) removedProfileIds.UnionWith(existing.RemovedProfileIds);
+        foreach (var entry in existing?.Servers ?? await config.LoadAsync(legacy))
+        {
+            var server = CreateServer(entry.SshCredentialId);
+            server.ConnectionName = entry.Name;
+            server.ServerIp = entry.Host;
+            server.ServerSshUser = entry.User;
+            server.LoadManagementBinding(entry);
+            server.MarkClean();
+            TrackServer(server);
+            savedEntries.Add(server, entry);
+        }
+        ready = true;
+    }
+
+    private ManagedServerViewModel CreateServer(Guid? credentialId = null)
+    {
+        var server = new ManagedServerViewModel(dialogs, CreateSshManager(), importInvitation);
+        server.IsCardCurrent = () => VpsDetails.Content is ServerAdministrationCard card && ReferenceEquals(card.Ssh, server) && VpsDetails.IsVisible;
+        if (CardPinCheck != null) server.VerifyCardPin = CardPinCheck;
+        server.ConfigureSshPasswords(sshPasswords, credentialId);
+        server.SaveHiddenAdminInvitation = (invitation, name, replaceObsolete) =>
+            AdminModel?.SaveHiddenAdminInvitationAsync(invitation, name, replaceObsolete) ?? Task.FromResult(false);
+        server.ConfigureQuickDevice(config.FilePath, findProfiles is null ? null : () => findProfiles(Entry(server)), importNamedQuickProfile);
+        if (syncLocalInvitations is { } sync)
+            server.SyncLocalInvitations = active => sync(Entry(server), active);
+        return server;
+    }
+
+    private void TrackServer(ManagedServerViewModel server)
+    {
+        server.PropertyChanged += ServerChanged;
+        servers.Add(server);
+    }
+
+    private async void ServerChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!ready || sender is not ManagedServerViewModel server) return;
+        if (e.PropertyName is nameof(ManagedServerViewModel.VerifiedManagement) or nameof(ManagedServerViewModel.AcceptedManagement) or
+            nameof(ManagedServerViewModel.ManagementInspectionOnly) or nameof(ManagedServerViewModel.ServerIp) or nameof(ManagedServerViewModel.ServerSshUser))
+            RefreshCards();
+        if (e.PropertyName == nameof(ManagedServerViewModel.VerifiedManagement))
+            _ = server.RefreshQuickProfilesAsync();
+        foreach (var card in cards.Where(card => ReferenceEquals(card.Ssh, server) || card.SshRecords.Contains(server)))
+            card.Notify();
+        if (e.PropertyName == nameof(ManagedServerViewModel.IsNotBusy) && server.IsNotBusy && !server.IsDirty &&
+            savedEntries.TryGetValue(server, out var previous) && previous != Entry(server))
+        {
+            if (!await SaveRecordAsync(server)) server.IsDirty = true;
+        }
+    }
+
+    internal Task RefreshQuickProfilesAsync()
+    {
+        if (!ready) return Task.CompletedTask;
+        profileRefreshPending = true;
+        return profileRefresh is { IsCompleted: false } ? profileRefresh : profileRefresh = RefreshProfilesAsync();
+    }
+
+    private async Task RefreshProfilesAsync()
+    {
+        await Task.Yield();
+        while (profileRefreshPending)
+        {
+            profileRefreshPending = false;
+            var profiles = AdminModel is { } model && model.Initialization.IsCompletedSuccessfully
+                ? await model.ReadAdminCardProfilesAsync() : [];
+            if (profileRefreshPending) continue;
+            cardProfiles = profiles;
+            RefreshCards();
+            if (VpsDetails.Content is ServerAdministrationCard card && VpsDetails.IsVisible && !card.Busy)
+            {
+                if (card.HasIdentity) await RefreshCardStatusAsync(card);
+                else if (card.Ssh is { } server) await server.RefreshQuickProfilesAsync();
+            }
+        }
+    }
+
+    private void ProjectLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
+    {
+        e.Handled = true;
+        try
+        {
+            Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Win32Exception)
+        {
+            dialogs.ShowError("Не удалось открыть ссылку в браузере.", "GitHub");
+        }
+    }
+
+    private void VpsTable_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged) return;
+        double available = Math.Max(0, e.NewSize.Width - SystemParameters.VerticalScrollBarWidth - 12 - VpsActionsColumn.Width);
+        VpsUserColumn.Width = Math.Min(available, Math.Clamp(Math.Floor(available * 0.20), 96, 108));
+        double flexible = available - VpsUserColumn.Width;
+        VpsServerColumn.Width = Math.Floor(flexible * 0.34);
+        VpsSshColumn.Width = Math.Floor(flexible * 0.30);
+        VpsManagementColumn.Width = flexible - VpsServerColumn.Width - VpsSshColumn.Width;
+    }
+
+    private void ShowDetails(ServerAdministrationCard card)
+    {
+        if (VpsTable.Items.Contains(card)) VpsTable.SelectedItem = card;
+        SetDetailsCard(card);
+        VpsDetails.Visibility = BackToVpsHost.Visibility = Visibility.Visible;
+        AddVps.Visibility = VpsTable.Visibility = Visibility.Collapsed;
+        BackToVps.Focus();
+        if (card.HasIdentity) _ = RefreshCardStatusAsync(card);
+        else if (card.Ssh is { IsDraft: false } server) _ = server.RefreshQuickProfilesAsync();
+    }
+
+    private void BackToVps_Click(object sender, RoutedEventArgs e) => ShowVpsList();
+
+    private void ShowVpsList()
+    {
+        var server = VpsTable.SelectedItem;
+        if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true } draft })
+            sshCards.Remove(draft);
+        SetDetailsCard(null);
+        VpsDetails.Visibility = BackToVpsHost.Visibility = Visibility.Collapsed;
+        AddVps.Visibility = VpsTable.Visibility = Visibility.Visible;
+        if (server is null)
+        {
+            AddVps.Focus();
+            return;
+        }
+        VpsTable.ScrollIntoView(server);
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (VpsTable.IsVisible && ReferenceEquals(VpsTable.SelectedItem, server) &&
+                VpsTable.ItemContainerGenerator.ContainerFromItem(server) is ListViewItem row)
+                row.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void VpsTable_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        for (var hit = e.OriginalSource as DependencyObject; hit != null && !ReferenceEquals(hit, VpsTable);
+            hit = hit is Visual ? VisualTreeHelper.GetParent(hit) : (hit as FrameworkContentElement)?.Parent)
+        {
+            if (hit is ButtonBase) return;
+            if (hit is ListViewItem { Content: ServerAdministrationCard card })
+            {
+                e.Handled = true;
+                ShowDetails(card);
+                return;
+            }
+        }
+    }
+
+    private async void VpsRowSsh_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
+        ShowDetails(card);
+        if (card.Ssh is not { } server) return;
+        if (server.CanInstallFromSsh)
+        {
+            await server.DynamicDemoCommand.ExecuteAsync(null);
+            return;
+        }
+        if (server.IsSshConnected || card.HasIdentity) return;
+        if (server.ShowSavedSshPassword || !string.IsNullOrEmpty(server.ServerSshPassword))
+        {
+            await ToggleCardSshAsync(server);
+            return;
+        }
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (VpsDetails.IsVisible && ReferenceEquals(VpsDetails.Content, card))
+                FindPasswordBox(VpsDetails)?.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private static PasswordBox? FindPasswordBox(DependencyObject parent)
+    {
+        for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, index);
+            if (child is PasswordBox { Name: "VpsSshPassword" } password) return password;
+            if (FindPasswordBox(child) is { } descendant) return descendant;
+        }
+        return null;
+    }
+
+    private async void VpsRowMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ServerAdministrationCard card } row) return;
+        var server = card.Ssh;
+        if (server != null) await server.RefreshQuickProfilesAsync();
+        if (!cards.Contains(card) || !row.IsVisible) return;
+        var menu = new ContextMenu { PlacementTarget = row, Placement = PlacementMode.Bottom };
+        var edit = new MenuItem { Header = "Открыть управление" };
+        edit.Click += (_, _) => ShowDetails(card);
+        menu.Items.Add(edit);
+        if (server?.ShowConnectThisDevice == true && !card.HasIdentity)
+            menu.Items.Add(new MenuItem { Header = "Подключить это устройство", Command = server.ConnectThisDeviceCommand,
+                IsEnabled = server.IsNotBusy });
+        AddOpenInTunnel();
+        var remove = new MenuItem { Header = "Удалить сервер", IsEnabled = CanRemoveCard(card) };
+        remove.Click += async (_, _) => await RemoveCardAsync(card);
+        menu.Items.Add(remove);
+        row.ContextMenu = menu;
+        menu.IsOpen = true;
+
+        void AddOpenInTunnel()
+        {
+            var profiles = server?.QuickProfiles ?? [];
+            if (profiles.Count == 0) return;
+            var item = new MenuItem { Header = "Открыть в Туннеле" };
+            menu.Items.Add(item);
+            if (profiles.Count == 1)
+            {
+                item.Click += (_, _) => profiles[0].Open();
+                return;
+            }
+            foreach (var profile in profiles)
+            {
+                var pick = new MenuItem { Header = profile.Label };
+                pick.Click += (_, _) => profile.Open();
+                item.Items.Add(pick);
+            }
+        }
+    }
+
+    private void Add_Click(object sender, RoutedEventArgs e) => AddVpsServer();
+
+    internal void AddVpsServer()
+    {
+        if (!ready || !IsEnabled || VpsDetails.Content is ServerAdministrationCard { Ssh.IsDraft: true }) return;
+        var server = CreateServer();
+        server.IsDraft = true;
+        ShowDetails(GetSshCard(server));
+    }
+
+    private async void SaveServer_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ManagedServerViewModel server }) await ConfirmServerAsync(server);
+    }
+
+    private async void CardSsh_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ServerAdministrationCard { SshActionServer: { } server } })
+            await ToggleCardSshAsync(server);
+    }
+
+    private async Task ToggleCardSshAsync(ManagedServerViewModel server)
+    {
+        bool CanToggle() => GetSshCard(server) is { IsAvailable: true, ShowSshSession: true } card &&
+            ReferenceEquals(card.SshActionServer, server);
+        if (!CanToggle()) return;
+        if (!server.IsSshConnected && (server.IsDraft || server.IsDirty))
+        {
+            if (server.IsDraft && string.IsNullOrEmpty(server.ServerSshPassword))
+            {
+                dialogs.ShowWarning("Введите пароль SSH.");
+                return;
+            }
+            if (!await ConfirmServerAsync(server) || !CanToggle()) return;
+        }
+        await server.ToggleSshCommand.ExecuteAsync(null);
+        await RefreshSelectedAdminAccessAsync();
+    }
+
+    internal async Task<bool> ConfirmServerAsync(ManagedServerViewModel server)
+    {
+        if (string.IsNullOrWhiteSpace(server.ServerIp) || string.IsNullOrWhiteSpace(server.ServerSshUser))
+        {
+            dialogs.ShowWarning("Укажите адрес сервера и пользователя SSH.");
+            return false;
+        }
+        var previous = savedEntries.GetValueOrDefault(server);
+        bool endpointChanged = previous == null || !ManagedServerEntry.SameHost(previous.Host, server.ServerIp) ||
+            previous.User != server.ServerSshUser;
+        if (endpointChanged && savedEntries.Any(row => !ReferenceEquals(row.Key, server) &&
+            row.Value.User == server.ServerSshUser && ManagedServerEntry.SameHost(row.Value.Host, server.ServerIp)))
+        {
+            dialogs.ShowWarning("Сервер с таким адресом и пользователем SSH уже есть в списке.");
+            return false;
+        }
+        if (!await SaveRecordAsync(server)) return false;
+        if (server.IsDraft)
+        {
+            TrackServer(server);
+            server.IsDraft = false;
+            RefreshCards();
+            VpsTable.SelectedItem = GetSshCard(server);
+        }
+        return true;
+    }
+
+    private async Task<bool> SaveRecordAsync(ManagedServerViewModel server)
+    {
+        pendingWrites++;
+        IsEnabled = false;
+        await saveLock.WaitAsync();
+        Guid? createdPassword = null;
+        try
+        {
+            var previous = savedEntries.GetValueOrDefault(server);
+            if (previous is null && !server.IsDraft) return false;
+            var entry = Entry(server);
+            if (previous != entry)
+            {
+                var next = servers.Select(row => row == server ? entry : savedEntries[row]).ToList();
+                if (previous is null) next.Add(entry);
+                if (entry.SshCredentialId is { } id && server.PendingSshPassword is { } password)
+                {
+                    sshPasswords.Save(id, password);
+                    createdPassword = id;
+                }
+                await config.SaveAsync(next, removedProfileIds);
+                createdPassword = null;
+                savedEntries[server] = entry;
+                if (previous?.SshCredentialId is { } oldId && oldId != entry.SshCredentialId)
+                    RemoveUnusedPassword(oldId);
+            }
+            server.AcceptSavedSshPassword();
+            server.MarkClean();
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            dialogs.ShowError("Не удалось сохранить список серверов.");
+            return false;
+        }
+        finally
+        {
+            if (createdPassword is { } id) RemoveUnusedPassword(id);
+            saveLock.Release();
+            if (--pendingWrites == 0) IsEnabled = true;
+        }
+    }
+
+    private void RemoveUnusedPassword(Guid id)
+    {
+        try { sshPasswords.Remove(id); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            dialogs.ShowWarning("Не удалось удалить старый пароль SSH из локального хранилища.");
+        }
+    }
+
+    private bool CanRemoveCard(ServerAdministrationCard card) => ready && cards.Contains(card) &&
+        !card.Busy && !card.HasPending && card.SshRecords.All(server => server.IsNotBusy);
+
+    internal async Task RemoveCardAsync(ServerAdministrationCard card)
+    {
+        if (!CanRemoveCard(card) || !dialogs.ShowYesNo($"Удалить сервер «{card.DisplayName}»?\n\n" +
+            "Записи SSH и приглашения только для администрирования будут удалены с устройства. Приглашения для маршрутизации и правила сохранятся.",
+            "Удалить сервер")) return;
+        pendingWrites++;
+        IsEnabled = false;
+        await saveLock.WaitAsync();
+        try
+        {
+            if (!CanRemoveCard(card)) return;
+            var records = card.SshRecords.ToHashSet();
+            var remaining = servers.Where(server => !records.Contains(server)).Select(server => savedEntries[server]);
+            var removed = new HashSet<string>(removedProfileIds, StringComparer.OrdinalIgnoreCase);
+            removed.UnionWith(card.Profiles.Select(profile => profile.Id));
+            if (AdminModel is { } model)
+            {
+                var deleted = await model.RemoveAdministrationInvitationsAsync(card.Profiles);
+                removed.ExceptWith(deleted);
+                cardProfiles = cardProfiles.Where(profile => !deleted.Contains(profile.Id)).ToArray();
+            }
+            await config.SaveAsync(remaining, removed);
+            removedProfileIds = removed;
+            foreach (var server in records)
+            {
+                server.PropertyChanged -= ServerChanged;
+                server.DisconnectSsh();
+                servers.Remove(server);
+                sshCards.Remove(server);
+                if (savedEntries.Remove(server, out var entry) && entry.SshCredentialId is { } id)
+                    RemoveUnusedPassword(id);
+            }
+            await RefreshQuickProfilesAsync();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            dialogs.ShowError("Не удалось сохранить список серверов.");
+        }
+        finally
+        {
+            saveLock.Release();
+            if (--pendingWrites == 0) IsEnabled = true;
+        }
+    }
+
+    public void Dispose()
+    {
+        directSessionsDisposed = true;
+        foreach (var card in identityCards.Values)
+            if (card.DirectSession is not null) card.SetDirectSession(null);
+        foreach (var server in servers) server.DisconnectSsh();
+        editorLock?.Dispose();
+        editorLock = null;
+    }
+}

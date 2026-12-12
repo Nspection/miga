@@ -12,7 +12,7 @@ internal sealed class MigaQrScanWindow : Window
     private string? payload;
     private CancellationTokenSource? scan;
 
-    internal MigaQrScanWindow(Window owner, bool startCamera = false)
+    internal MigaQrScanWindow(Window owner)
     {
         Owner = owner;
         Title = "Считать QR-код";
@@ -25,13 +25,13 @@ internal sealed class MigaQrScanWindow : Window
         var body = new StackPanel { Margin = new Thickness(18) };
         body.Children.Add(new TextBlock
         {
-            Text = "Наведите камеру на VPN- или административное приглашение MIGA либо откройте изображение QR-кода.",
+            Text = "Наведите камеру на QR-код VPN-приглашения MIGA либо откройте изображение QR-кода.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10)
         });
         var image = new Image { Height = 235, Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
         body.Children.Add(image);
-        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 6) };
-        body.Children.Add(status);
+        Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var notifications = NotificationHost.Attach(this);
         var buttons = new WrapPanel();
         body.Children.Add(buttons);
         Button Add(string caption)
@@ -55,7 +55,8 @@ internal sealed class MigaQrScanWindow : Window
             scan = cancellation;
             camera.IsEnabled = false;
             file.IsEnabled = false;
-            status.Text = "Наведите камеру на QR-код MIGA.";
+            var progress = notifications.ShowProgress("Сканирование QR-кода");
+            notifications.UpdateProgress(progress, "Сканирование QR-кода", "Наведите камеру на QR-код MIGA.");
             try
             {
                 string value = await QrCamera.ScanAsync(frame =>
@@ -66,10 +67,11 @@ internal sealed class MigaQrScanWindow : Window
                 if (!cancellation.IsCancellationRequested) Finish(value);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            catch (IOException error) { status.Text = error.Message; }
-            catch (Exception) { status.Text = "Камера недоступна. Откройте изображение QR-кода."; }
+            catch (IOException error) { notifications.Show("Сканирование QR-кода", error.Message, NotificationKind.Error); }
+            catch (Exception) { notifications.Show("Сканирование QR-кода", "Камера недоступна. Откройте изображение QR-кода.", NotificationKind.Error); }
             finally
             {
+                notifications.Dismiss(progress);
                 scan = null;
                 image.Source = null;
                 image.Visibility = Visibility.Collapsed;
@@ -77,7 +79,6 @@ internal sealed class MigaQrScanWindow : Window
             }
         }
         camera.Click += async (_, _) => await ScanAsync();
-        if (startCamera) Loaded += async (_, _) => await ScanAsync();
         file.Click += async (_, _) =>
         {
             var picker = new OpenFileDialog
@@ -94,12 +95,12 @@ internal sealed class MigaQrScanWindow : Window
             }
             catch (Exception error)
             {
-                status.Text = error is InvalidDataException ? error.Message : "Не удалось прочитать изображение QR-кода.";
+                notifications.Show("Сканирование QR-кода", error is InvalidDataException ? error.Message :
+                    "Не удалось прочитать изображение QR-кода.", NotificationKind.Error);
             }
             finally { camera.IsEnabled = file.IsEnabled = true; }
         };
         Closing += (_, _) => scan?.Cancel();
-        Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
     internal static string ReadInvitationImage(string path) => MigaIncomingData.ValidateQr(InvitationQrReader.ReadText(path));

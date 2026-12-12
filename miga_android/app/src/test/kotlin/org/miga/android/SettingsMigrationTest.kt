@@ -86,20 +86,11 @@ class SettingsMigrationTest {
         var writes = 0
         var failBefore = false
         var failAfter = false
-        var routing: String? = null
-        override suspend fun read() = StoredSettings(value, preferences, routing)
+        override suspend fun read() = StoredSettings(value, preferences)
         var preferences = FullPreferences()
         override suspend fun write(document: String, full: FullPreferences) {
             if (failBefore) error("write failed")
             this.value = document
-            preferences = full
-            writes++
-            if (failAfter) error("acknowledgement failed")
-        }
-        override suspend fun writeBoth(document: String, full: FullPreferences, routing: String?) {
-            if (failBefore) error("write failed")
-            this.value = document
-            this.routing = routing
             preferences = full
             writes++
             if (failAfter) error("acknowledgement failed")
@@ -121,7 +112,8 @@ class SettingsMigrationTest {
     @Test fun schemaSixOpensInSplitModeWithWorkingProfilesAndAllRules() = runBlocking {
         val store = Store(document(6))
         val saved = SettingsRepository(store, Secrets()) { false }.load()
-        assertEquals(6, saved.schemaVersion)
+        assertEquals(8, saved.schemaVersion)
+        assertTrue(saved.profiles.all { it.enabled })
         assertEquals(CaptureMode.PUBLIC_IPV4_RULES, saved.captureMode)
         assertFalse(saved.full.strict)
         assertNull(saved.full.profileId)
@@ -138,7 +130,7 @@ class SettingsMigrationTest {
             val secrets = Secrets()
             val repository = SettingsRepository(store, secrets) { false }
             val saved = repository.load()
-            assertEquals(6, saved.schemaVersion)
+            assertEquals(8, saved.schemaVersion)
             assertEquals(listOf(first, second), saved.profiles.map { it.id })
             assertEquals(listOf("First", "Second"), saved.profiles.map { it.name })
             assertEquals(first, saved.activeProfileId)

@@ -191,8 +191,6 @@ void WINAPI ServiceManager::ServiceMain(DWORD, LPWSTR*) {
         std::lock_guard lock(serviceStatusMutex);
         if (!PublishStatus(SERVICE_START_PENDING)) return;
     }
-    // Best effort, one attempt, deliberately outside serviceStatusMutex: repair recovery
-    // settings for installs created before recovery support or after a lost configuration.
     if (!ConfigureRecovery()) {
         if (g_Client) g_Client->GetLogger().log(LOGGER_LEVEL_WARNING,
             "service_recovery_config_failed win32_error=" + std::to_string(GetLastError()));
@@ -215,11 +213,9 @@ void WINAPI ServiceManager::ServiceMain(DWORD, LPWSTR*) {
         }
     }
     FlushDnsCache();
+    g_Client->GetLogger().stopAsync();
     std::lock_guard lock(serviceStatusMutex);
-    // Do not publish SERVICE_STOPPED for a fatal result. SCM treats a service process
-    // that exits without this status as failed and runs the bounded recovery actions.
-    // A normal STOP keeps result == ERROR_SUCCESS and stays stopped.
-    if (result == ERROR_SUCCESS) PublishStatus(SERVICE_STOPPED, result);
+    PublishStatus(SERVICE_STOPPED, result);
 }
 
 DWORD WINAPI ServiceManager::ServiceCtrlHandler(DWORD control, DWORD, LPVOID, LPVOID) {
@@ -243,7 +239,6 @@ DWORD WINAPI ServiceManager::ServiceCtrlHandler(DWORD control, DWORD, LPVOID, LP
         return NO_ERROR;
 
     case SERVICE_CONTROL_INTERROGATE:
-        SetServiceStatus(m_StatusHandle, &m_Status);
         return NO_ERROR;
 
     default:

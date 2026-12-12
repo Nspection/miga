@@ -1,7 +1,10 @@
+#include <winsock2.h>
 #include "MigaClient.h"
 #include "ServiceManager.h"
 #include "ProtocolProfiles.h"
+#include "ProtocolCatalog.h"
 #include <string_view>
+#include <iostream>
 
 using namespace std;
 
@@ -26,10 +29,16 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--qr-camera")
         return ReadQrCamera();
 
+    if (argc == 5 && std::string_view(argv[1]) == "--profile-admin-session") {
+        miga::runtime::ProfileInfo info;
+        const auto* provider = miga::runtime::LoadProfile(argv[2], info);
+        return provider && provider->admin ? provider->admin(argv[2], argv[3], argv[4]) : 1;
+    }
+
     if (argc == 3 && std::string_view(argv[1]) == "--export-profile") {
-        miga::v2::Invitation invitation;
-        if (!ProtocolProfiles::Load(argv[2], invitation)) return 1;
-        auto text = miga::v2::FormatInvitation(invitation);
+        miga::runtime::ProfileInfo invitation;
+        std::string text;
+        if (!miga::runtime::LoadProfile(argv[2], invitation, &text)) return 1;
         std::cout << text << '\n';
         SecureZeroMemory(text.data(), text.size());
         return 0;
@@ -41,15 +50,16 @@ int main(int argc, char* argv[]) {
         char input[4098]{};
         if (!std::cin.getline(input, sizeof(input))) return 1;
         std::string invitation(input);
-        miga::v2::Invitation requested;
-        if (!miga::v2::ParseInvitation(invitation, requested)) return 1;
+        miga::runtime::ProfileInfo requested;
+        const auto* provider = miga::runtime::protocols.Parse(invitation, requested);
+        if (!provider) return 1;
 
         char profile[34]{};
         std::string id;
         for (int count = 0; count < 1000 && std::cin.getline(profile, sizeof(profile)); ++count) {
-            miga::v2::Invitation existing;
-            if (id.empty() && ProtocolProfiles::Load(profile, existing) && existing.clientId == requested.clientId &&
-                existing.serverKey == requested.serverKey) id = profile;
+            miga::runtime::ProfileInfo existing;
+            if (id.empty() && miga::runtime::LoadProfile(profile, existing) == provider &&
+                existing.identity == requested.identity) id = profile;
         }
         if (id.empty() && !ProtocolProfiles::Save(invitation, id)) return 1;
         std::cout << id << '\n';

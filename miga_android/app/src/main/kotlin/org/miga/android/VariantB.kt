@@ -1,12 +1,10 @@
 package org.miga.android
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -14,34 +12,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-internal val variantLight = lightColorScheme(
-    background = Color(0xFFF8FCFB), surface = Color(0xFFF8FCFB), surfaceVariant = Color(0xFFEDF5F3),
-    primary = Color(0xFF0A625A), onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEEE9), onPrimaryContainer = Color(0xFF162D2B),
-    secondary = Color(0xFF0A625A), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDBEEE9), onSecondaryContainer = Color(0xFF162D2B),
-    onBackground = Color(0xFF162D2B), onSurface = Color(0xFF162D2B), onSurfaceVariant = Color(0xFF3F5C58),
-    outline = Color(0xFF567771), outlineVariant = Color(0xFFA9C4BF), surfaceTint = Color.Transparent,
-    surfaceContainer = Color(0xFFEDF5F3), surfaceContainerHigh = Color(0xFFEDF5F3),
-    error = Color(0xFFA62222),
-)
-
-internal val variantDark = darkColorScheme(
-    background = Color(0xFF101515), surface = Color(0xFF101515), surfaceVariant = Color(0xFF192122),
-    primary = Color(0xFF8DE3DC), onPrimary = Color(0xFF102C2A),
-    primaryContainer = Color(0xFF193434), onPrimaryContainer = Color(0xFFD5F5F1),
-    secondary = Color(0xFF8DE3DC), onSecondary = Color(0xFF102C2A),
-    secondaryContainer = Color(0xFF193434), onSecondaryContainer = Color(0xFFD5F5F1),
-    onBackground = Color(0xFFF6F4F7), onSurface = Color(0xFFF6F4F7), onSurfaceVariant = Color(0xFFBDCCCC),
-    outline = Color(0xFF7C9595), outlineVariant = Color(0xFF354647), surfaceTint = Color.Transparent,
-    surfaceContainer = Color(0xFF192122), surfaceContainerHigh = Color(0xFF192122),
-    error = Color(0xFFFFB4AE),
-)
+internal fun ColorScheme.withMigaBrand(dark: Boolean): ColorScheme {
+    val accent = if (dark) Color(0xFF008CFF) else Color(0xFF1674C5)
+    val onAccent = if (dark) Color.Black else Color.White
+    return copy(
+        primary = accent,
+        onPrimary = onAccent,
+        secondaryContainer = if (dark) accent else Color(0xFFADD4F3),
+        onSecondaryContainer = if (dark) onAccent else onSurface,
+        surfaceVariant = if (dark) surfaceContainer else surfaceVariant,
+    )
+}
 
 @Composable
 internal fun VariantPrimaryButton(label: String, onClick: () -> Unit,
@@ -50,7 +37,7 @@ internal fun VariantPrimaryButton(label: String, onClick: () -> Unit,
     OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, if (enabled) colors.primary else colors.outlineVariant),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.primaryContainer, contentColor = colors.onSurface)) {
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)) {
         Text(label, textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
     }
 }
@@ -72,19 +59,16 @@ internal fun VariantRow(
     enabled: Boolean = true,
     destructive: Boolean = false,
     labelStyle: TextStyle? = null,
-    showDot: Boolean = false,
+    leadingIcon: Int? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val click = if (onClick == null) Modifier else Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
     Row(Modifier.fillMaxWidth().then(click).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        // DESIGNER A-T23 / D11: an 8 dp dot marks an available update; the text still carries
-        // the state, so the dot is never the only signal.
-        if (showDot) {
-            Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
-        }
         if (symbol != null && LocalDensity.current.fontScale < 1.75f) Text(symbol, color = colors.primary, style = MaterialTheme.typography.titleLarge)
+        if (leadingIcon != null) Icon(painterResource(leadingIcon), contentDescription = null,
+            tint = if (enabled) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             val tint = when {
                 !enabled -> colors.onSurface.copy(alpha = .48f)

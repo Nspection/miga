@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'">
+<title>MIGA-5 · Windows и Android</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10141a;color:#fafafa;font:14px/1.43 "Segoe UI",sans-serif;color-scheme:dark;--blue:#008fff;--ink:#62bbff;overflow-wrap:anywhere}
+button,input,select{font:inherit;color:inherit;background:#2e2e2e;border:1px solid #393939;border-radius:5px;padding:7px 12px;max-width:100%}button{cursor:pointer;font-weight:600}button:hover:enabled{filter:brightness(1.16);border-color:#8d9096}button:active:enabled{transform:translateY(1px)}button:disabled{cursor:default;color:#969696;background:#282828;border-color:transparent}
+:focus-visible{outline:2px solid #ffd268;outline-offset:2px}svg{height:1.3em;width:1.3em;vertical-align:middle;flex:none}
+header,.row,nav,.tabs,.action,.top,.slot,.tool{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header{background:#171d26;border-bottom:1px solid #303946;padding:11px max(14px,calc((100% - 1000px)/2));font-size:13px}
+header b{letter-spacing:.8px}header button,header select{background:#232c39;border-color:#354051}header button[aria-pressed=true]{color:#b2deff;background:#143d62;border-color:#377ab2}
+.tool{gap:4px}.grow{flex:1}.sub,small,p{color:#c1c4c9}p{margin:7px 0 14px}small{font-size:12px;display:block}
+main{margin:auto;min-height:calc(100dvh - 64px);display:grid;place-items:center;padding:14px 0}
+#app{background:#212121;width:min(1000px,100%);height:clamp(530px,calc(100dvh - 100px),570px);border:1px solid #414141;box-shadow:0 20px 54px #0007;display:grid;grid-template:31px 1fr /170px minmax(0,1fr);font-size:13px}
+.title{grid-column:span 2;background:#030303;display:flex;align-items:center;padding:0 10px;gap:6px}.logo{background:linear-gradient(150deg,#15ffb0,#006acf);background-clip:text;color:transparent;font:bold 18px Arial}
+aside,section,.home,.panel{display:flex;flex-direction:column;min-height:0}aside{background:#1d1d1d;padding:15px 8px;text-align:center}
+nav{flex-direction:column;align-items:stretch;gap:5px}nav button,.tabs button,.link,.plain{background:none;border-color:transparent}nav button{height:39px;text-align:left;padding:5px;display:flex;gap:6px;align-items:center}
+nav button[aria-current],.primary,.orb.on{background:var(--blue);color:#06121c;border-color:transparent}
+.link{color:var(--ink);padding:4px 0;font-weight:500}.apply{font-size:12px;padding:6px;margin:3px}
+section{padding:24px;overflow:auto;scrollbar-width:thin}section>*{flex-shrink:0}h1,h2,h3{line-height:1.3;margin:0}h1{font-size:22px}h2{font-size:17px;margin:0 0 10px}h3{font-size:15px;margin:0 0 5px}.top{margin-bottom:14px}
+.tabs{gap:14px;margin-bottom:7px}.tabs button{padding:5px 8px;font-weight:500;border-radius:0;border-bottom:3px solid transparent}.tabs button[aria-pressed=true]{border-bottom-color:var(--blue)}
+.panel{flex:1 0 auto;border:1px solid #adadad;border-radius:7px;padding:16px;gap:14px}.grid{display:grid;align-items:center;grid-template-columns:66px 1.4fr 1fr 1fr 1fr 42px;padding:7px 10px;gap:8px;border-bottom:1px solid #393939}.grid.head{background:#2b2b2b;padding-block:4px;font-size:12px}.grid>:first-child{text-align:center;margin:auto}input[type=radio],input[type=checkbox]{accent-color:var(--blue);width:17px;height:17px;vertical-align:middle}
+.home{align-items:center;justify-content:center;flex:1 0 auto;gap:14px}.orb{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;width:208px;aspect-ratio:1;border:2px solid var(--blue);border-radius:50%;font-size:19px;font-weight:500}.orb svg{width:28px;height:28px}.slot{flex-wrap:nowrap;text-align:left;background:#272727;border:1px solid #4a4a4a;width:min(100%,330px);padding:10px 13px;border-radius:9px}.slot svg{color:var(--blue);width:21px;height:21px}.switch{width:min(100%,330px);display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:400;text-align:left}.switch:after{content:'';width:40px;height:24px;border-radius:18px;background:radial-gradient(circle at 12px,#111 8px,transparent 9px) #999;flex:none}.switch[aria-checked=true]:after{background:radial-gradient(circle at 28px,#111 8px,transparent 9px) var(--blue)}
+.action{margin-top:14px;justify-content:flex-end}.card{background:#292929;padding:14px;border:1px solid #414141;border-radius:8px;margin-bottom:12px}.line{padding:11px 0;border-bottom:1px solid #474747}.good{color:#82d7ad}.warn{color:#ffce86}.bad{color:#ff9e9e}.note{background:#1a3246;border-left:3px solid var(--blue);padding:10px 12px;margin:10px 0}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px;margin-bottom:12px}label>select,label>input:not([type=checkbox]){width:100%;display:block;margin-top:5px;background:#191919;border-color:#595959}progress{width:100%;accent-color:var(--blue)}
+dialog{color:inherit;background:#242424;border:1px solid #555;border-radius:12px;padding:22px;width:min(460px,94vw);box-shadow:0 16px 70px #0009}dialog::backdrop{background:#0009}dialog li{margin-bottom:9px}dialog ol{padding-left:20px}#notice{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#e4f2ff;color:#112536;padding:10px 16px;border-radius:8px;box-shadow:0 4px 12px #0007;width:max-content;max-width:94%;pointer-events:none}#notice:empty{display:none}
+#app.phone{display:flex;flex-direction:column;width:min(392px,100%);height:clamp(620px,calc(100dvh - 96px),840px);background:#131313;border-radius:24px;font:14px/1.42 Roboto,"Segoe UI",sans-serif;color:#e2e2e2}
+.phone section{flex:1;padding:10px 15px}.phone .top{min-height:44px;border-bottom:1px solid #494949;padding-bottom:4px;margin-bottom:8px}.phone h1{font-size:21px}.phone button,.phone input,.phone select,.mobile dialog button,.mobile header button,.mobile header select{min-height:48px}.phone button{border-radius:24px;font-weight:500}.phone .panel{padding:0;gap:12px;border:none}.phone .slot{background:#202020;width:100%;border-radius:14px;min-height:65px;font-size:16px}.phone small{font-size:14px}.phone .home{gap:8px}.phone .orb{width:57%;border-radius:50%;margin-bottom:7px}.phone .tabs{gap:0;border-bottom:1px solid #444}.phone .tabs button{padding:4px;flex:1;color:var(--ink);border-radius:0}.phone .switch{width:100%}.phone footer{border-top:1px solid #484848;padding:8px 6px 5px}.phone .apply{width:92%;margin:0 4% 8px;font-size:14px}.phone nav{display:grid;gap:3px;grid-template-columns:repeat(4,1fr)}.phone nav button{height:auto;min-height:56px;flex-direction:column;justify-content:center;gap:3px;text-align:center;font-size:12px;padding:3px 0;border-radius:10px;color:#ccc}.phone nav button[aria-current]{color:#04090e;font-weight:bold}.phone nav svg{width:18px;height:18px}.phone footer:after{content:'';display:block;width:36%;height:4px;background:#888;border-radius:4px;margin:10px auto 0}
+@media(max-width:854px){#app:not(.phone){display:flex;flex-direction:column;height:auto;min-height:80dvh}.title{height:30px}aside{padding:6px}aside nav{flex-direction:row;justify-content:center}aside small,aside .link{display:none}section{padding:12px}.grid{display:flex;flex-wrap:wrap}.grid.head{display:none}.grid>:first-child{margin:0}main{padding:5px 0}header{gap:6px}.phone nav button{font-size:11px}}
+@media(max-width:700px){
+ header{justify-content:space-between;padding:3px 5px;gap:3px;font-size:12px}
+ header>button,header .tool button{padding:3px 5px;min-height:48px}
+ header>.sub,header>.grow{display:none}
+ header>.tool{margin-left:auto}
+ header>label{min-height:48px;display:flex;align-items:center}
+ header:before{content:"";order:1;width:100%;height:0}
+ header>button,header>label{order:2}
+ header b:after{content:" · демо";font-weight:400}
+ main{min-height:0;padding:0}
+ #app.phone{height:calc(100dvh - 109px);min-height:350px;border-radius:0}
+ .phone .home{gap:3px}.phone .orb{width:min(57%,max(145px,calc(100dvh - 504px)));font-size:16px}
+ .phone .top{margin-bottom:3px}
+ #notice{bottom:145px}
+}
+</style>
+<header><b>MIGA-5</b><span class="sub">Демо · без сети</span><div class="tool" id="platform"></div><span class="grow"></span><button data-a="empty">Без серверов</button><button data-a="reset">Сначала</button><label title="Ошибка следующей операции"><input type="checkbox" id="fail"> Сбой</label><button data-a="help">Сценарии</button></header>
+<main><div id="app"></div></main><dialog aria-labelledby="dlgTitle"></dialog><div role="status" id="notice"></div>
+<script>
+'use strict'
+const $=s=>document.querySelector(s), app=$('#app'), dlg=$('dialog')
+const names=['Туннель','Серверы','Маршрутизация','Импорт / Экспорт','Настройки']
+const paths=['M12 2v10M5.5 5.5a9 9 0 1 0 13 0','M2 3h20v7H2zM2 14h20v7H2zM5 6.5h2M5 17.5h2','M2 10h6v5H2zM16 2h6v6h-6zM16 16h6v6h-6zM8 12.5h4l4-7.5M12 12.5l4 6.5','M20 6H4l4-4M4 18h16l-4 4M4 6v4M20 18v-4','M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0']
+const icon=i=>`<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[i]}"/></svg>`
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
+const b=(a,t,c='',attr='')=>`<button class="${c}" data-a="${a}" ${attr}>${t}</button>`
+const toggle=(a,t,v)=>b(a,t,'plain switch',`role="switch" aria-checked="${v}"`)
+const tabs=(key,opts)=>`<div class="tabs">${opts.map((o,i)=>b(key+i,o,'',`aria-pressed="${s[key]===i}"`)).join('')}</div>`
+const field=(k,t,options)=>`<label>${t}<select id="${k}">${options.map((o,i)=>`<option value="${i}" ${s[k]===i?'selected':''}>${o}</option>`).join('')}</select></label>`
+let phone=innerWidth<700,s,timer,toast
+const base=()=>({active:0,mode:0,split:true,ordinary:[[],['office.example'],[]]})
+const init=m=>({page:m?0:1,admin:0,io:0,kind:1,role:0,servers:['Север','Запад'],connected:true,live:base(),draft:base(),src:1,channel:0,url:'https://mirror.example',site:true,logs:['Публикация 1.3.41-qa проверена'],format:0,via:0,last:'Ещё не проверяли',ver:'1.3.41-qa',status:'',busy:'',update:'',sync:'',diag:'',err:false})
+let states=[init(false),init(true)]
+const dirty=()=>JSON.stringify(s.live)!==JSON.stringify(s.draft)
+const lists=()=>[[phone?'Почта':'mail.exe'],['docs.example','meet.example'],['192.0.2.0/24']]
+const srv=i=>esc(s.servers[i]||'Нет сервера')
+function say(t){clearTimeout(toast);$('#notice').textContent=t;toast=setTimeout(()=>$('#notice').textContent='',3400)}
+function modal(title,body,a,t){dlg.innerHTML=`<h2 id="dlgTitle">${title}</h2>${body}<div class="action">${b('close',a?'Отмена':'Закрыть')}${a?b(a,t,'primary'):''}</div>`;if(!dlg.open)dlg.showModal()}
+function render(top=false){
+ s=states[+phone];document.body.className=phone?'mobile':''
+ const y=top?0:$('section')?.scrollTop||0, focus=document.activeElement.dataset.a
+ $('#platform').innerHTML=['Windows','Android'].map((n,i)=>b('os'+i,n,'',`aria-pressed="${i===+phone}"`)).join('')
+ const nav=`<nav aria-label="Разделы">${names.slice(0,phone?4:5).map((n,i)=>b('page'+i,icon(i)+(phone&&i===2?'Маршруты':n),'',s.page===i?'aria-current="page"':'')).join('')}</nav>`
+ const apply=b('apply',s.busy==='apply'?'Применяем…':'Применить изменения','apply primary',!dirty()||s.busy?'disabled':'')
+ app.className=phone?'phone':''
+ app.innerHTML=(phone?'':`<div class="title"><span class="logo">M</span>MIGA<span class="grow"></span><span aria-hidden="true">─　　 □　　 ×</span></div><aside>${nav}<div class="grow"></div><small>Версия ${s.ver}</small>${b('about','GitHub','link')}${apply}</aside>`)+
+ `<section><div class="top">${phone&&s.page===4?b('page0','←','plain','aria-label="Назад"'):''}<h1>${phone&&!s.page?'MIGA':names[s.page]}</h1><span class="grow"></span>${phone&&!s.page?b('page4',icon(4),'plain','aria-label="Настройки"'):''}</div>${s.err?'<div class="note warn">Служба не подтвердила изменения. Работает прежняя конфигурация. Повторите применение.</div>':''}${[home,servers,routes,transfer,settings][s.page]()}</section>`+(phone?`<footer>${(s.page===0||s.page===2||dirty())?apply:''}${nav}</footer>`:'')
+ $('section').scrollTop=y
+ if(focus&&!dlg.open)document.querySelector('[data-a="'+focus+'"]')?.focus({preventScroll:true})
+}
+function home(){
+ return `<div class="home">${b(s.servers.length?'power':'add',icon(0)+(!s.servers.length?'Добавить сервер':s.connected?'Отключиться':'Подключиться'),'orb '+(s.connected?'on':''))}
+ <span class="sub">${s.connected?'Подключено · '+(s.live.split?'Трафик по правилам':'Весь трафик'):'Отключено'}</span>
+ ${b('page1',icon(1)+`<span>${srv(s.live.active)}<small>Основной сервер</small></span>`,'slot')}
+ ${toggle('split','Раздельное туннелирование',s.draft.split)}
+ ${b('page2','Выбрать, что направить через VPN','link')}${dirty()?'<span class="warn">Есть неприменённые изменения</span>':''}</div>`
+}
+function servers(){
+ const add=b('add','Добавить сервер')
+ return tabs('admin',['Мои серверы','Администрирование'])+`<div class="panel">${s.admin?admin():`
+ ${phone?'':'<div>'+add+'</div><div class="grid head"><span>Активный</span><span>Название</span><span>IP-адрес</span><span>Состояние</span></div>'}
+ ${s.servers.map((n,i)=>{let ip='192.0.2.'+(10+i),state=s.live.active===i&&s.connected?'Подключено':'Отключено'
+ return phone?b('detail'+i,icon(1)+`<span class="grow">${srv(i)}<small>${ip} · ${state}</small></span>›`,'slot'):`<div class="grid"><input type="radio" name="active" data-a="pick${i}" aria-label="Выбрать ${srv(i)}" ${s.draft.active===i?'checked':''}><b>${srv(i)}</b><span>${ip}</span><span class="${state==='Подключено'?'good':''}">${state}</span>${b('share'+i,'Поделиться')}${b('detail'+i,'⋯','',`aria-label="Сведения о сервере ${srv(i)}"`)}</div>`}).join('')}
+ ${s.servers.length?'':`<div class="home"><h2>Нет серверов</h2>${b('page3','Импортировать приглашение','link')}${b('reset','Вернуть демо-данные')}</div>`}${phone?add:''}`}</div>`
+}
+
+function progress(k,t){return s.busy===k?`<div role="status">${t}<progress></progress>${b('cancel','Отменить')}</div>`:''}
+const locked=()=>s.busy?'disabled':''
+function admin(){
+ if(!s.servers.length)return b('add','Добавить сервер')
+ return `<div class="fields">${field('role','Доступ к серверу · демо',['Владелец · SSH','Администратор · UDP 2.1','По приглашению · VPN','Диагностика · UDP 2.1'])}</div>
+ ${s.role===2?'<div>Приглашение даёт только подключение к VPN. Управление сервером недоступно.</div>':`<div class="row"><b>${srv(0)} · Linux</b> <span class="sub">${s.role?'По приглашению':'SSH · ключ хоста проверен'}</span></div>
+ <div class="row">${s.role!==3?b('invites','Приглашения')+b('sessions','Сеансы'):''}${b('probe','Проверка','',locked())}</div>${progress('diag','Проверяем сервер…')}${s.diag}`}
+ <div class="card"><h2>Сайт загрузки и зеркало</h2>
+ ${s.role?'<p>Управление сайтом доступно владельцу через SSH. Приглашение не даёт этих прав.</p>':`<div class="row"><span class="${s.site?'good':'sub'}">${s.site?'Включён':'Отключён'}</span> mirror.example · QA</div>
+ <p>${s.logs[0]}</p>${progress('sync','Проверяем подпись публикации…')}${s.sync}
+ <div class="row">${b('sync','Синхронизировать','primary',s.site?locked():'disabled')}${b('log','Журнал')}${b('site',s.site?'Отключить сайт':'Включить сайт','',locked())}</div>`}
+ </div>`
+}
+const mode=d=>!d.split?'Весь трафик':d.mode?'Обычные правила':'Правила из списков'
+function routes(){
+ const d=s.draft,lib=d.mode?d.ordinary:lists()
+ if(!s.servers.length)return b('add','Добавить сервер')
+ return `<div class="fields">${field('target','Сервер',s.servers).replace('value="'+d.active+'"','value="'+d.active+'" selected')}${field('mode','Источник правил',['Сохранённые списки','Обычные правила'])}</div>
+ <div class="row">${toggle('split','Раздельное туннелирование',d.split)}${dirty()?b('undo','Отменить изменения','link'):''}</div>
+ <div class="note">Сейчас действует · ${srv(s.live.active)} · ${mode(s.live)}${dirty()?`<div class="warn">Черновик · ${srv(d.active)} · ${mode(d)}</div>`:''}</div>
+ <p>${!d.split?'В полном режиме правила приостановлены. Включите раздельный режим, чтобы вернуть их.':d.mode?'Списки сохранены отдельно. Вы можете вернуться к ним в поле «Источник правил».':'Списки перенесены без изменений. Резервная копия сохранена. Для редактирования переключитесь на обычные правила.'}</p>
+ ${tabs('kind',['Приложения','Домены','IP'].map((n,i)=>n+' ('+lib[i].length+')'))}
+ <div class="panel">${lib[s.kind].map((n,i)=>`<div class="row line"><b class="grow">${esc(n)}</b>${d.mode?b('del'+i,'Удалить','',d.split?'':'disabled'):'Список «Работа»'} → ${srv(d.active)}</div>`).join('')||'<p>Нет правил</p>'}
+ ${d.mode&&d.split?`<div class="row"><input class="grow" id="rule" aria-label="Новое правило" placeholder="${['Приложение','Домен','IP-адрес'][s.kind]}">${b('rule','Добавить правило')}</div>`:''}</div>`
+}
+const source=()=>s.src===0?'Официальный источник':s.src===1?'https://mirror.example':esc(s.url)
+const pkg=()=>phone?'APK · код 31':'MSI x64'
+const candidate=()=>s.channel?'1.4.0':'1.4.0-qa'
+function settings(){
+ return `<div class="card"><h2>Обновления</h2><p>Установлено · ${phone?'Android':'Windows MSI'} ${s.ver}${phone?' · код '+(s.ver==='1.3.41-qa'?30:31):''}</p>
+ <div class="fields">${field('src','Источник',['Официальный','Сайт владельца','Вручную'])}${field('channel','Канал',['QA','Стабильный'])}</div>
+ ${s.src===2?`<label>Адрес HTTPS<input type="url" id="url" value="${esc(s.url)}"></label><small>Ручной адрес имеет приоритет. Ключи проверки остаются прежними.</small>`:source()}
+ <p>Последняя проверка · ${s.last}</p>${progress('update','Получаем и проверяем манифест…')}${progress('install','Проверяем пакет и устанавливаем…')}
+ ${s.update==='ready'?`<p class="good">Доступна ${candidate()} · ${pkg()} · подпись проверена</p>${b('install','Установить','primary',locked())} ${b('cancel','Позже')}`:s.busy?'':s.update+b('update',s.update.includes('bad')?'Повторить':'Проверить обновления','primary')}
+ </div><div class="card"><h2>Диагностика</h2><p>${phone?'VPN':'Локальная служба · работает'} · ${s.connected?'Подключено':'Отключено'}</p>
+ ${b('probe','Проверить туннель и трафик','',locked())}${progress('diag','Проверяем туннель…')}${s.diag}</div>
+ <h2>Тема · Тёмная</h2>${b('about','О приложении','link')}`
+}
+function transfer(){
+ return tabs('io',['Импорт','Экспорт'])+`<div class="panel">
+ ${s.io?`<div class="fields">${field('format','Получатель',['Новая версия · miga-user v2','Старая версия · miga-user v1'])}${field('via','Способ',['Файл .miga','QR-код','Текст'])}</div>
+ <h2>${srv(s.share??s.live.active)}</h2><p>Только доступ к VPN. Данные SSH и права управления исключены.</p>
+ <div class="note">${s.format?'Совместимый формат v1. Новые поля v2 будут исключены. ':''}Передаются только действующие маршруты. Состав и порядок списков, выключенные записи и черновики останутся здесь.</div>
+ <div class="grow"></div><div>${b('export','Экспортировать','primary',s.servers.length?'':'disabled')}</div>`:
+ `<div class="row">${b('file','Выбрать файл…')}${b('qr','QR-код')}${b('text','Вставить текст')}</div>
+ ${s.preview?`<div class="card"><h2>Маяк · ${s.preview}</h2>Доступ к VPN · 192.0.2.33<p>Добавится один сервер. Локальные списки, правила и права останутся прежними.</p>${b('discard','Отменить выбор','link')}</div>`:''}
+ <div class="grow"></div><div>${b('import','Импортировать','primary',s.preview?'':'disabled')}</div>`}</div>`
+}
+function run(k,ok,fail){
+ if(s.busy)return
+ const broken=$('#fail').checked;$('#fail').checked=false;s.busy=k;render()
+ timer=setTimeout(()=>{s.busy='';broken?fail():ok();render()},1700)
+}
+function cancel(){
+ clearTimeout(timer)
+ if(s.busy==='sync')s.sync='<p>Ожидание отменено. Проверьте журнал перед повтором.</p>'
+ if(s.busy==='diag')s.diag='<p>Проверка отменена</p>'
+ if(['update','install'].includes(s.busy)||!s.busy)s.update='<p>Отменено. Версия сохранена.</p>'
+ s.busy=''
+}
+document.addEventListener('input',e=>{
+ if(e.target.id==='url'){s.url=e.target.value;s.update='';$('#app .card [data-a="install"]')?.setAttribute('disabled','');if(!s.busy&&$('#app .card [data-a="cancel"]')){render();$('#url').focus()}}
+})
+document.addEventListener('change',e=>{
+ const k=e.target.id
+ if(!['mode','target','role','src','channel','format','via'].includes(k))return
+ const v=+e.target.value
+ if(k==='mode'||k==='target'){s.draft[k==='mode'?'mode':'active']=v;s.err=false}
+ else{s[k]=v;if(['src','channel'].includes(k))s.update='';if(k==='role')s.diag=''}
+ render();$('#'+k)?.focus()
+})
+function help(){
+ modal('Как пройти демо',`<ol>
+ <li>Windows → Настройки. На Android откройте Туннель → шестерёнка. Выберите источник и нажмите «Проверить обновления».</li>
+ <li>Включите «Сбой» перед проверкой, установкой, синхронизацией или применением. Дождитесь ошибки и повторите. При ожидании можно отменить проверку.</li>
+ <li>Серверы → Администрирование → Доступ. Сравните SSH и приглашение. Под владельцем синхронизируйте зеркало, откройте журнал и отключите сайт.</li>
+ <li>Маршрутизация → Обычные правила. Добавьте домен, примените и верните списки. Проверьте полный режим.</li>
+ <li>«Без серверов» → Импорт / Экспорт → Выбрать файл → Импортировать. Проверьте экспорт для старой версии. «Сначала» вернёт исходный пример.</li>
+ </ol><p>Автономная имитация. Версии для установки условны. Данные хранятся в памяти вкладки отдельно для каждой платформы. Вводите только примеры.</p>
+ <small>Ориентиры для реализации · Windows 1000 × 570, минимум 855 × 530 DIP. Android 392 × 840 и 320 × 640 dp, касание от 48 dp. Tab, Enter, Esc, видимый фокус, контраст текста от 4,5 ∶ 1. Статусы дублируются текстом.</small>`)
+}
+
+document.addEventListener('click',e=>{
+ const a=e.target.closest('[data-a]')?.dataset.a
+ if(!a)return;$("#notice").textContent=""
+ if(a==='help')return help()
+ if(a==='close')return dlg.close()
+ if(s.busy&&a!=='cancel'){e.preventDefault();return say('Дождитесь завершения операции')}
+ const n=Number(a.match(/[0-9]+$/)?.[0]),k=a.replace(/[0-9]+$/,'')
+ if(dlg.open&&a!=='save')dlg.close()
+ let top=false
+ if(k==='os'){phone=!!n;top=true}
+ else if(k==='page'){s.page=n;top=true;if(n===1)s.admin=0;if(n===3)s.share=null}
+ else if(['admin','kind','io'].includes(k)){s[k]=n;s.diag=''}
+ else switch(k){
+ case 'about':return modal('MIGA · '+s.ver,'<p>Оригинал · GitHub / exzod-ik/miga<br>Дополнения · Nspection/miga<br>Лицензия MIT</p>Интерфейс 1.4.0 · 159ad56. Демо MIGA-5 работает автономно.')
+ case 'empty':case 'reset':
+ s=states[+phone]=init(phone);if(a==='empty'){s.servers=[];s.connected=false;s.page=1}
+ $('#fail').checked=false;top=true;break
+ case 'power':s.connected=!s.connected;break
+ case 'split':s.draft.split=!s.draft.split;s.err=false;break
+ case 'undo':s.draft=structuredClone(s.live);s.err=false;break
+ case 'pick':s.draft.active=n;break
+ case 'detail':return modal(srv(n),`<p>192.0.2.${10+n} · VPN</p>${b('share'+n,'Поделиться')}`,'pick'+n,'Сделать основным')
+ case 'share':s.share=n;s.page=3;s.io=1;top=true;break
+ case 'add':return modal('Добавить сервер','<label>Название демо-сервера<input id="newname" maxlength="32" value="Восток"></label><p>Тестовое приглашение · только VPN</p><div role="alert" class="bad" id="validation"></div>','save','Добавить')
+ case 'save':{
+ let v=$('#newname').value.trim()
+ if(!v||s.servers.includes(v))return $('#validation').textContent='Укажите уникальное название'
+ dlg.close();s.servers.push(v);s.page=1;s.admin=0;break}
+ case 'invites':return modal('Приглашения','<p>Гость · только VPN · 1 подключение</p>Оператор · диагностика UDP 2.1')
+ case 'sessions':return modal('Сеансы',s.connected?srv(s.live.active)+' · 1 активный сеанс':'Активных сеансов нет')
+ case 'site':return modal(s.site?'Отключить сайт?':'Включить сайт?','<p>Туннель продолжит работать. Изменится доступность загрузок на mirror.example.</p>','flip',s.site?'Отключить':'Включить')
+ case 'flip':s.site=!s.site;s.logs.unshift(s.site?'Сайт включён':'Сайт отключён');s.sync='';break
+ case 'log':return modal('Журнал сайта',s.logs.map(l=>'<div class="line">'+l+'</div>').join(''))
+ case 'sync':case 'retry':
+ s.sync='';return run('sync',()=>{s.logs.unshift('Зеркало синхронизировано · 1.4.0-qa');s.sync='<p class="good">Публикация проверена</p>'},()=>{s.logs.unshift('Ошибка 503 · сохранена предыдущая публикация');s.sync=b('retry','Повторить','link')})
+ case 'probe':s.diag='';return run('diag',()=>s.diag='<p class="good">'+(s.page===1?'Сервер доступен':s.connected?'DNS и трафик через туннель проверены':'VPN отключён. Подключитесь для проверки трафика.')+'</p>',()=>s.diag='<p class="bad">Нет ответа. Запустите проверку снова.</p>')
+ case 'rule':{
+ let input=$('#rule'),v=input.value.trim(),arr=s.draft.ordinary[s.kind]
+ if(!v||arr.includes(v)||(s.kind===1&&!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v))||(s.kind===2&&!(v.split('.').length===4&&v.split('.').every(o=>/^\d{1,3}$/.test(o)&&+o<256)))){input.focus();return say('Проверьте формат и отсутствие дубликатов')}
+ arr.push(v);break}
+ case 'del':return modal('Удалить правило?',esc(s.draft.ordinary[s.kind][n]),'remove'+n,'Удалить')
+ case 'remove':s.draft.ordinary[s.kind].splice(n,1);break
+ case 'apply':return modal('Применить изменения?',`<p>${srv(s.live.active)} · ${mode(s.live)} → ${srv(s.draft.active)} · ${mode(s.draft)}</p>Списки и обычные правила сохраняются отдельно.${s.connected?' При переключении возможно переподключение.':''}`,'commit','Применить')
+ case 'commit':s.err=false;return run('apply',()=>{s.live=structuredClone(s.draft);say('Служба подтвердила применение правил')},()=>{s.err=true;$('section').scrollTop=0})
+ case 'file':case 'qr':case 'text':return modal('Импорт из примера',`<p>${a==='file'?'Маяк.miga':a==='qr'?'QR-код · демонстрация сканирования':'Текст · демо-приглашение'}</p>${b('bad','Повреждённый пример')} ${b('preview1','Открыть v1')}`,'preview2','Открыть v2')
+ case 'bad':s.preview='';say('Документ повреждён. Изменений нет.');break
+ case 'preview':s.preview='miga-user v'+n;break
+ case 'discard':s.preview='';break
+ case 'import':if(s.servers.includes('Маяк'))return say('Сервер уже есть. Изменений нет.');s.servers.push('Маяк');s.preview='';s.page=1;s.admin=0;say('Добавлен сервер «Маяк»');break
+ case 'export':return modal('Передать доступ?',`<p>${srv(s.share??s.live.active)} · miga-user v${s.format?1:2} · ${['.miga','QR-код','Текст'][s.via]}</p>Библиотека списков не войдёт в пакет.${s.format?' Новые поля v2 будут пропущены.':''} Получатель сможет подключаться к VPN.`,'done','Подтвердить')
+ case 'done':return modal('Демо-пакет подготовлен',['Маяк.miga · пример файла','QR-код · пример без данных доступа','Текст · пример без данных доступа'][s.via]+'. Передача не выполнялась.')
+ case 'cancel':cancel();break
+ case 'update':
+ if(s.src===2){try{const u=new URL(s.url);if(u.username||u.password||u.protocol!=='https:'||u.search||u.hash||u.pathname!=='/')throw Error()}catch{return say('Введите адрес HTTPS без логина, пути и параметров')}}
+ s.update='';return run('update',()=>{s.last=source()+' · '+(s.channel?'Стабильный':'QA');s.update=s.ver.startsWith('1.4')?'<p>Установлена актуальная версия этой линии.</p>':'ready'},()=>{s.last=source()+' · ошибка 503';s.update='<p class="bad">Нет ответа от источника. Версия сохранена.</p>'})
+ case 'install':return modal('Установить '+candidate()+'?',`<p>${source()} · ${pkg()}</p>${phone?'Потребуется подтверждение Android.':'Служба перезапустится.'} VPN может прерваться. Профили, списки и черновики сохранятся.`,'confirm','Подтвердить')
+ case 'confirm':s.update='';return run('install',()=>{s.ver=candidate();s.update='<p class="good">Установка подтверждена. Данные сохранены.</p>'},()=>s.update='<p class="bad">Не удалось установить пакет. Предыдущая версия восстановлена.</p>')
+ }
+ render(top)
+})
+const observer=new MutationObserver(()=>{if(s.busy)app.querySelectorAll('button:not([data-a="cancel"]),select,input').forEach(el=>el.disabled=true)})
+observer.observe(app,{childList:true})
+render()
+</script></html>

@@ -5,10 +5,12 @@ import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -39,8 +41,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val modeChangeFrom = mutableStateOf<SavedSettings?>(null)
-
     private var externalFile = mutableStateOf<android.net.Uri?>(null)
 
     private fun receiveFile(intent: Intent?) {
@@ -53,12 +53,6 @@ class MainActivity : ComponentActivity() {
         externalFile.value = uri?.takeIf { it.scheme == "content" }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // Returns from the "install unknown apps" settings screen: continue with the verified file.
-        model.update.onResumed()
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -68,12 +62,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         receiveFile(intent)
+        enableEdgeToEdge()
+        val systemBars = WindowCompat.getInsetsController(window, window.decorView)
         setContent {
             MigaApp(model, appsState.value, DirectSupport.available(this),
                 onStart = { prepareStart() }, onStop = ::stopRequested,
-                onDeleteConnection = ::deleteConnection, onReconfigure = ::reconfigure, applying = applying.value, applyError = applyError.value,
-                modeChangeFrom = modeChangeFrom.value,
+                onDeleteConnection = { id, _ -> model.deleteConnection(id) }, onApply = ::applySettings,
+                onExit = ::finish, applying = applying.value, applyError = applyError.value,
                 onRoutesVisible = ::routesVisible,
+                onThemeApplied = { dark ->
+                    systemBars.isAppearanceLightStatusBars = !dark
+                    systemBars.isAppearanceLightNavigationBars = !dark
+                },
                 externalFile = externalFile.value,
                 onFileConsumed = { externalFile.value = null; setIntent(Intent(Intent.ACTION_MAIN)) })
         }
@@ -114,117 +114,64 @@ class MainActivity : ComponentActivity() {
             .distinctBy { it.first }.sortedBy { it.second.lowercase() }
     }
 
-    private suspend fun prepareSnapshot(source: SavedSettings): SessionSettings {
+    private suspend fun prepareSnapshot(source: SavedSettings, committed: Boolean = false): SessionSettings {
         val installed = withContext(Dispatchers.IO) {
             if (source.full.enabled || source.assignments.isEmpty()) emptySet()
             else packageManager.getInstalledApplications(0).mapTo(HashSet()) { it.packageName }
         }
-        return model.snapshot(installed, source)
+        return model.snapshot(installed, source, committed)
     }
 
-    private suspend fun prepareConfirmedSnapshot(source: SavedSettings, lists: RoutingLists?): SessionSettings {
-        val installed = withContext(Dispatchers.IO) {
-            if (source.full.enabled || source.assignments.isEmpty()) emptySet()
-            else packageManager.getInstalledApplications(0).mapTo(HashSet()) { it.packageName }
-        }
-        return model.snapshotConfirmed(installed, source, lists)
-    }
-
-    private fun deleteConnection(id: String, warned: Boolean) {
+    private fun applySettings(exit: Boolean) {
         if (applying.value) return
+        applyError.value = ""
         applying.value = true
         lifecycleScope.launch {
             try {
-                val inUse = MigaVpnService.current?.usesProfile(id) == true
-                check(inUse == warned) { "Состояние VPN изменилось. Повторите удаление." }
-                if (inUse) {
-                    stopRequested()
-                    val status = kotlinx.coroutines.withTimeoutOrNull(15000) {
-                        VpnState.status.first { !editsLocked(it.phase) }
-                    }
-                    check(status?.phase == Phase.STOPPED) { "Остановка VPN не подтверждена" }
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    model.applyEdits { next -> updateVpn(next) }
                 }
-                model.deleteConnection(id)
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { model.report(e) }
+                if (exit) finish()
+            } catch (ex: CancellationException) { throw ex }
+            catch (ex: Exception) {
+                applyError.value = ex.message ?: "Не удалось применить настройки VPN"
+                model.report(ex)
+            }
             finally { applying.value = false }
         }
     }
 
-    // Null mode applies the draft. Changing mode or primary uses the last confirmed rules.
-    private fun reconfigure(mode: FullPreferences?) {
-        if (applying.value) return
-        val saved = model.settings.value ?: return
-        val prior = VpnState.appliedState.value
-        if (prior == null) {
-            if (mode != null && !editsLocked(VpnState.status.value.phase)) {
-                applyError.value = ""
-                applying.value = true
-                lifecycleScope.launch {
-                    try {
-                        model.configureRouting(mode.profileId, mode.enabled)
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        applyError.value = ex.message ?: "Не удалось применить настройки VPN"
-                        model.report(ex)
-                    } finally {
-                        applying.value = false
-                    }
-                }
-            }
-            return
+    private suspend fun updateVpn(next: SavedSettings): (suspend () -> Unit)? {
+        val live = VpnState.applied.value
+        if (live == null) {
+            check(!editsLocked(VpnState.status.value.phase)) { "Дождитесь завершения операции VPN." }
+            return null
         }
-        applyError.value = ""
-        modeChangeFrom.value = if (mode == null) null else prior.settings
-        applying.value = true
-        lifecycleScope.launch {
-            try {
-                val source = if (mode == null) saved.copy(full = prior.settings.full)
-                    else saved.withRoutesFrom(prior.settings).copy(full = mode)
-                // Check missing apps, credentials and empty split routes before releasing a working TUN.
-                val next = if (mode == null) prepareSnapshot(source)
-                    else prepareConfirmedSnapshot(source, prior.lists)
-                val service = checkNotNull(MigaVpnService.current) { "Служба VPN недоступна" }
-                if (mode == null) {
-                    service.replace(prior.handle, next)
-                } else {
-                    // Persist the mode and, on a failed write, roll back through the regular
-                    // replace path while the service session is still the one we installed.
-                    withContext(kotlinx.coroutines.NonCancellable) {
-                        val outcome = ModeSwitchCoordinator(service)
-                            .switch(prior.handle, next, mode, prior, model::confirmMode)
-                        outcome.applyMessage()?.let { message ->
-                            applyError.value = message
-                            outcome.cause?.let(model::report)
-                        }
-                    }
-                }
-            } catch (ex: CancellationException) { throw ex }
-            catch (ex: SessionChangedException) {
-                // replace() verified the handle; nothing was installed or written.
-                applyError.value = if (VpnState.appliedState.value != null)
-                    "Сессия уже изменилась. Текущий туннель сохранён"
-                else "Сессия уже изменилась. Туннель не запущен, ничего не применено"
-            }
-            catch (ex: Exception) {
-                applyError.value = ex.message ?: "Не удалось применить настройки VPN"
-                if (mode != null) model.report(ex)
-            }
-            finally {
-                modeChangeFrom.value = null
-                applying.value = false
-            }
+        if (live.full == next.full && live.sameRoutes(next) &&
+            live.routeProfiles.map { it.copy(name = "") } == next.routeProfiles.map { it.copy(name = "") }) return null
+        if (next.enabledVpnProfiles.isEmpty()) {
+            stopRequested()
+            val stopped = kotlinx.coroutines.withTimeoutOrNull(15000) { VpnState.status.first { !editsLocked(it.phase) } }
+            check(stopped?.phase == Phase.STOPPED) { "Остановка VPN не подтверждена." }
+            return { prepareStart(allowDirty = true) }
         }
+        val prepared = prepareSnapshot(next)
+        val service = checkNotNull(MigaVpnService.current) { "Служба VPN недоступна." }
+        val previous = service.replace(live, prepared)
+        return { service.replace(next, previous) }
     }
 
-    private fun prepareStart() {
+    private fun prepareStart(allowDirty: Boolean = false) {
+        if (model.dirty.value && !allowDirty) {
+            model.report(IllegalStateException("Сначала примените изменения."))
+            return
+        }
         val id = model.startCoordinator.begin() ?: return
         VpnState.update(Phase.PREPARING, "Checking session settings")
         startJob = lifecycleScope.launch {
             try {
                 val settings = model.startCoordinator.prepare(id) {
-                    prepareSnapshot(requireNotNull(model.settings.value))
+                    prepareSnapshot(model.committedSettings(), committed = true)
                 } ?: return@launch
                 model.preparedSettings = settings
                 val request = VpnService.prepare(this@MainActivity)

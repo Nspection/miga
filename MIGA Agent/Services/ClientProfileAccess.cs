@@ -1,30 +1,49 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using MIGA_Agent.Models;
 
 namespace MIGA_Agent.Services;
 
-public sealed class ProfileNotPublishedException() : IOException("Профиль ещё не появился в работающей конфигурации службы.");
+public sealed class ProfileNotPublishedException() : IOException("Профиль ещё не появился в работающей конфигурации локальной службы.");
 
 public sealed record ProfileSessionStatus(string State, string? CompatibilityAction = null,
-    string? Reason = null, uint RetryAfterMs = 0);
+    string? Reason = null, uint RetryAfterMs = 0)
+{
+    internal string? Protocol { get; init; }
+    internal bool AdminReady { get; init; }
+}
 
 public interface IClientProfileAccess
 {
     Task<string> GetStatusAsync(string profileId);
     async Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => new(await GetStatusAsync(profileId));
     Task<bool> RequestCompatibilityAsync(string profileId, string action) => Task.FromResult(false);
+    Task<JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId, JsonElement command,
+        string expectedFingerprint, string expectedClientId) => throw new NotSupportedException();
     Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles);
     Task<string> ExportAccessAsync(string profileId) => throw new NotSupportedException();
     Task RemoveUnreferencedAccessAsync(string profileId) => throw new NotSupportedException();
+    Task UpdateControlPortsAsync(string profileId, JsonElement update) => throw new NotSupportedException();
+    Task CheckOnlineControlPortsTargetAsync(string profileId, string credentialId, string host) => throw new NotSupportedException();
+    Task UpdateOnlineControlPortsAsync(string profileId, string credentialId, string host, JsonElement update) => throw new NotSupportedException();
 }
 
 internal sealed class ClientProfileAccess(IClientConfigService config) : IClientProfileAccess
 {
-    public Task<string> GetStatusAsync(string profileId) => new ProtocolV2ProfileService().GetStatusAsync(profileId);
-    public Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => new ProtocolV2ProfileService().GetSessionStatusAsync(profileId);
-    public Task<bool> RequestCompatibilityAsync(string profileId, string action) => new ProtocolV2ProfileService().RequestCompatibilityAsync(profileId, action);
+    public Task<string> GetStatusAsync(string profileId) => new ProfileService().GetStatusAsync(profileId);
+    public Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => new ProfileService().GetSessionStatusAsync(profileId);
+    public Task<bool> RequestCompatibilityAsync(string profileId, string action) => new ProfileService().RequestCompatibilityAsync(profileId, action);
+    public Task<JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId, JsonElement command,
+        string expectedFingerprint, string expectedClientId) =>
+        new ProfileService().RunSessionAdminAsync(profileId, operationId, command, expectedFingerprint, expectedClientId);
+    public Task UpdateControlPortsAsync(string profileId, JsonElement update) =>
+        new ProfileService().UpdateControlPortsAsync(profileId, update);
+    public Task CheckOnlineControlPortsTargetAsync(string profileId, string credentialId, string host) =>
+        new ProfileService().CheckOnlineControlPortsTargetAsync(profileId, credentialId, host);
+    public Task UpdateOnlineControlPortsAsync(string profileId, string credentialId, string host, JsonElement update) =>
+        new ProfileService().UpdateOnlineControlPortsAsync(profileId, credentialId, host, update);
 
     public async Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles)
     {
@@ -38,7 +57,7 @@ internal sealed class ClientProfileAccess(IClientConfigService config) : IClient
         if (!IsProfileId(profileId)) throw new InvalidDataException("Неверная ссылка на VPN-профиль.");
         var invitation = await RunAsync(["--export-profile", profileId]) ??
             throw new IOException("Сохранённое VPN-приглашение недоступно.");
-        ProtocolV2Invitation.Parse(invitation);
+        ProtocolInvitation.Parse(invitation);
         return invitation;
     }
 
@@ -51,7 +70,7 @@ internal sealed class ClientProfileAccess(IClientConfigService config) : IClient
     private async Task<string?> RunAsync(string[] arguments, IEnumerable<string>? input = null)
     {
         string exe = Path.Combine(Path.GetDirectoryName(config.ConfigFilePath)!, "miga_client.exe");
-        if (!File.Exists(exe)) throw new IOException("Исполняемый файл службы MIGA Client не найден.");
+        if (!File.Exists(exe)) throw new IOException("Исполняемый файл локальной службы не найден.");
         var start = new ProcessStartInfo(exe)
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -83,9 +102,9 @@ internal sealed class ClientProfileAccess(IClientConfigService config) : IClient
         }
         catch (IOException error)
         {
-            throw new IOException("Не удалось выполнить операцию с VPN-профилем. Проверьте версию и права доступа к службе MIGA.", error);
+            throw new IOException("Не удалось выполнить операцию с VPN-профилем. Проверьте версию и права доступа к локальной службе.", error);
         }
-        throw new IOException("Не удалось выполнить операцию с VPN-профилем. Проверьте версию и права доступа к службе MIGA.");
+        throw new IOException("Не удалось выполнить операцию с VPN-профилем. Проверьте версию и права доступа к локальной службе.");
     }
 
     private static bool IsProfileId(string value) => value.Length == 32 && value.All(char.IsAsciiHexDigitLower);

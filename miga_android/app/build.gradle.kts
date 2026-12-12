@@ -12,12 +12,13 @@ val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PAS
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull == "true"
-val adminAssets = providers.gradleProperty("migaAdminAssets").map { file(it) }
+val endToEnd = providers.gradleProperty("migaE2e").orNull == "true"
+val serverAssets = providers.gradleProperty("migaServerAssets").map { file(it) }
+val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
+    from(rootProject.file("../MIGA Agent/Administration/server-lifecycle.py"))
+    into(layout.buildDirectory.dir("generated/lifecycleAssets"))
+}
 val releaseSigningValues = listOf(releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
-val updateSourceOrigin = providers.gradleProperty("migaUpdateSourceOrigin")
-    .orElse("https://45.90.16.221")
-val updateManifestUrl = providers.gradleProperty("migaUpdateManifestUrl")
-    .orElse("https://45.90.16.221/update/qa/manifest.json")
 val releaseSigningEnabled = releaseSigningValues.all { !it.isNullOrBlank() }
 check(releaseSigningValues.none { !it.isNullOrBlank() } || releaseSigningEnabled) {
     "Set all four MIGA_RELEASE_* environment variables to sign the release APK."
@@ -31,27 +32,24 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 29
-        versionName = providers.gradleProperty("migaVersionName").orNull ?: "1.3.40-qa"
-        testInstrumentationRunner = if (providers.gradleProperty("routingScaleTest").orNull == "true")
-            "org.miga.android.RoutingScaleInstrumentation" else "org.miga.android.NativeLoadInstrumentation"
-        buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
-            (providers.gradleProperty("migaUpdateLocalSource").orNull == "true").toString())
-        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
-        // MIGA-1 (D4/D5): the installer seed of the update source. The trusted packaging
-        // system overrides it with -PmigaUpdateSourceOrigin; the shared build keeps the
-        // official origin so a first check goes to the official v2 manifest.
-        buildConfigField("String", "UPDATE_SOURCE_ORIGIN", "\"${updateSourceOrigin.get()}\"")
+        versionCode = 21
+        versionName = "1.4.0"
+        testInstrumentationRunner = when {
+            endToEnd -> "org.miga.android.EndToEndInstrumentation"
+            providers.gradleProperty("routingScaleTest").orNull == "true" -> "org.miga.android.RoutingScaleInstrumentation"
+            else -> "org.miga.android.NativeLoadInstrumentation"
+        }
     }
     sourceSets.getByName("androidTest").kotlin.directories.add(layout.buildDirectory.dir("generated/directTests").get().asFile.absolutePath)
-    adminAssets.orNull?.let {
+    sourceSets.getByName("main").assets.directories.add(layout.buildDirectory.dir("generated/lifecycleAssets").get().asFile.absolutePath)
+    serverAssets.orNull?.let {
         sourceSets.getByName("main").assets.directories.add(it.absolutePath)
     }
     sourceSets.getByName("main").jniLibs.directories.apply {
         clear()
         add(protocolJniDir.asFile.absolutePath)
     }
-    buildFeatures { compose = true; buildConfig = true }
+    buildFeatures { compose = true }
     val releaseSigningConfig = if (releaseSigningEnabled) {
         signingConfigs.create("release") {
             storeFile = file(requireNotNull(releaseStorePath))
@@ -61,7 +59,10 @@ android {
         }
     } else null
     buildTypes {
-        getByName("debug") { versionNameSuffix = "-qa" }
+        getByName("debug") {
+            versionNameSuffix = "-qa"
+            if (endToEnd) applicationIdSuffix = ".e2e"
+        }
         getByName("release") {
             signingConfig = releaseSigningConfig
             if (qaRelease) versionNameSuffix = "-qa"
@@ -142,36 +143,61 @@ val verifyProtocolV2Libraries = tasks.register("verifyProtocolV2Libraries") {
         }
     }
 }
-// MIGA-1: unit tests run on the JVM and do not package native code. The native staleness
-// gate stays mandatory for every packaging/build task (assemble/bundle/install/...), but a
-// pure `:app:test*UnitTest` invocation must not be blocked by a missing NDK: the flag is
-// derived from the requested task names and cannot be passed from the command line, so a
-// release build can never skip the verification.
-val unitTestOnlyInvocation = gradle.startParameter.taskNames.isNotEmpty() &&
-    gradle.startParameter.taskNames.all { name ->
-        name.contains("UnitTest", ignoreCase = true) ||
-            name.endsWith(":test", ignoreCase = true) ||
-            name.equals("test", ignoreCase = true)
-    }
-if (!unitTestOnlyInvocation) {
-    tasks.named("preBuild") { dependsOn(verifyProtocolV2Libraries) }
+tasks.named("preBuild") { dependsOn(verifyProtocolV2Libraries, prepareLifecycle) }
+
+abstract class GenerateServerAssets : Exec() {
+    @get:OutputDirectory
+    abstract val assetsDirectory: DirectoryProperty
 }
 
-val verifyAdminReleaseAssets = tasks.register("verifyAdminReleaseAssets") {
-    inputs.files(adminAssets.map { root -> listOf(root.resolve("admin-server/server-bundle.dat"), root.resolve("admin-server/SHA256SUMS")) }
-        .orElse(emptyList()))
-    doLast {
-        val directory = checkNotNull(adminAssets.orNull) { "Pass -PmigaAdminAssets with the reviewed Linux administration archive." }
-        val bundle = directory.resolve("admin-server/server-bundle.dat")
-        val checksum = directory.resolve("admin-server/SHA256SUMS")
-        check(bundle.isFile && checksum.isFile) { "Missing Linux administration archive or checksum." }
-        val expected = checksum.readLines().singleOrNull()?.substringBefore("  ")
-        check(expected != null && Regex("[0-9a-f]{64}").matches(expected) && nativeDigest(bundle) == expected) {
-            "Linux administration archive checksum mismatch."
+if (!serverAssets.isPresent) {
+    val serverBinary = repositoryDir.resolve("Build/miga_server/bin/x64/Release/miga_server")
+    val bundleBuilder = repositoryDir.resolve("miga_server/build-vpn-install-bundle.py")
+    val bundleInputs = rootProject.fileTree("..") {
+        include("miga_server/ServerVersion.inc", "miga_server/install-v2.sh", "miga_server/install.sh")
+        include("miga_server/prepare-dependencies.sh", "miga_server/update-v2.py")
+        include("LICENSE.txt", "MigaInstaller.Wix/OpenSSL-LICENSE.txt")
+        include("dependencies/manifest.json", "dependencies/libsodium-*.tar.gz", "dependencies/noise-c-*.tar.gz")
+    }
+    val generateServerAssets = tasks.register<GenerateServerAssets>("generateServerAssets") {
+        inputs.files(serverBinary, bundleBuilder, bundleInputs)
+        doFirst {
+            check(serverBinary.isFile) {
+                "Missing Linux server ELF at $serverBinary. Build the Linux server in Release configuration first."
+            }
+            commandLine(
+                "python", "-B", bundleBuilder.absolutePath,
+                "--server", serverBinary.absolutePath,
+                "--server-sha256", nativeDigest(serverBinary),
+                "--assets-dir", assetsDirectory.get().asFile.absolutePath,
+            )
+        }
+    }
+    androidComponents.onVariants { variant ->
+        if (variant.buildType == "debug" || (variant.buildType == "release" && qaRelease)) {
+            variant.sources.assets?.addGeneratedSourceDirectory(generateServerAssets, GenerateServerAssets::assetsDirectory)
         }
     }
 }
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyAdminReleaseAssets) }
+
+val verifyServerReleaseAssets = tasks.register("verifyServerReleaseAssets") {
+    inputs.files(serverAssets.map { root -> listOf(root.resolve("vpn-server/server-bundle.dat"), root.resolve("vpn-server/SHA256SUMS")) }
+        .orElse(emptyList()))
+    doLast {
+        val directory = checkNotNull(serverAssets.orNull) { "Pass -PmigaServerAssets with the reviewed Linux VPN installation archive." }
+        val bundle = directory.resolve("vpn-server/server-bundle.dat")
+        val checksum = directory.resolve("vpn-server/SHA256SUMS")
+        check(bundle.isFile && checksum.isFile) { "Missing Linux VPN installation archive or checksum." }
+        val expected = checksum.readLines().singleOrNull()?.substringBefore("  ")
+        check(expected != null && Regex("[0-9a-f]{64}").matches(expected) && nativeDigest(bundle) == expected) {
+            "Linux VPN installation archive checksum mismatch."
+        }
+    }
+}
+tasks.matching {
+    (it.name == "preReleaseBuild" && (!qaRelease || serverAssets.isPresent)) ||
+        (it.name == "preDebugBuild" && serverAssets.isPresent)
+}.configureEach { dependsOn(verifyServerReleaseAssets) }
 
 val prepareDirectDeviceTests = tasks.register<Sync>("prepareDirectDeviceTests") {
     from("../core/src/test/kotlin") { include("**/LocalDirectSocks*Test.kt") }

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$RuntimeDirectory,
-    [string]$RuntimeVersion = '10.0.16',
+    [string]$RuntimeVersion = '10.0.14',
     [string]$ReportDirectory
 )
 $ErrorActionPreference = 'Stop'

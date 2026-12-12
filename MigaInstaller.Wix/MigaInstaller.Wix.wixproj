@@ -2,22 +2,20 @@
   <PropertyGroup>
     <OutputType>Package</OutputType>
     <DebugType>none</DebugType>
+    <SuppressIces>$(SuppressIces);ICE43;ICE57</SuppressIces>
     <InstallerPlatform>x64</InstallerPlatform>
     <Cultures>ru-RU</Cultures>
-    <ProductVersion Condition="'$(ProductVersion)' == ''">1.3.35</ProductVersion>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.4.0</ProductVersion>
     <OutputName>MIGA-$(ProductVersion)-x64</OutputName>
     <PayloadDir Condition="'$(PayloadDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MigaInstaller.Wix\payload</PayloadDir>
     <ClientPublishDir Condition="'$(ClientPublishDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MIGA Agent\publish</ClientPublishDir>
-    <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.16</DotNetRuntimeVersion>
+    <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.14</DotNetRuntimeVersion>
     <ServiceStateDll Condition="'$(ServiceStateDll)' == ''">$(MigaOutputRoot)ServiceState\bin\x64\Release\ServiceState.dll</ServiceStateDll>
-    <UpdateCADll Condition="'$(UpdateCADll)' == ''">$(MigaOutputRoot)UpdateCA\bin\x64\Release\UpdateCA.dll</UpdateCADll>
-    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll);UpdateCADll=$(UpdateCADll)</DefineConstants>
-    <DefineConstants Condition="'$(HasServerAdminPackage)' == 'True'">$(DefineConstants);HasServerAdminPackage=1</DefineConstants>
+    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll)</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <None Include="build.ps1" />
     <None Include="prepare-runtime.ps1" />
-    <None Include="stage-admin-package.ps1" />
     <None Include="License.rtf" />
     <None Include="logo.png" />
     <None Include="TopBanner.png" />
@@ -25,16 +23,9 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="WixToolset.UI.wixext" Version="7.0.0" />
-    <!-- The CA test package is a separate stand-alone harness; it must not be
-         compiled into the product MSI (it references a test-only FakeMigaExe). -->
-    <Compile Remove="tests\**\*.wxs" />
-    <!-- The pilot MSP project has its own entry section (Patch) and is built by
-         patch\build-pilot-msp.ps1, never as part of the product package. -->
-    <Compile Remove="patch\**\*.wxs" />
   </ItemGroup>
   <Target Name="CheckPayload" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('$(ServiceStateDll)')" Text="Installer service-state helper missing. Run build.ps1." />
-    <Error Condition="!Exists('$(UpdateCADll)')" Text="Installer update custom action missing. Run build.ps1 (or MSBuild UpdateCA.vcxproj)." />
     <Error Condition="!Exists('$(PayloadDir)\miga_client.exe') Or !Exists('$(PayloadDir)\miga_server')" Text="Payload missing. Run build.ps1 in MigaInstaller.Wix first." />
     <Error Condition="!Exists('$(PayloadDir)\Diagnostics\miga_diagnostics.exe') Or Exists('$(PayloadDir)\Diagnostics\miga_diagnostics.dll') Or Exists('$(PayloadDir)\Diagnostics\coreclr.dll')" Text="Diagnostics single-file publication missing. Run build.ps1." />
     <Error Condition="!Exists('$(ClientPublishDir)\MIGA.exe')" Text="MIGA publication missing. Publish the Client before building the installer." />
@@ -44,5 +35,3 @@
     <Error Condition="!Exists('$(PayloadDir)\Runtime\host\fxr\$(DotNetRuntimeVersion)\hostfxr.dll') Or !Exists('$(PayloadDir)\Runtime\shared\Microsoft.NETCore.App\$(DotNetRuntimeVersion)\coreclr.dll') Or !Exists('$(PayloadDir)\Runtime\shared\Microsoft.WindowsDesktop.App\$(DotNetRuntimeVersion)\PresentationFramework.dll')" Text="Private Core/Desktop runtime missing. Run build.ps1." />
   </Target>
 </Project>
-
-

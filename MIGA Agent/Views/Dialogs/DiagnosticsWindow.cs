@@ -1,4 +1,5 @@
 using MIGA_Agent.Services;
+using MIGA_Agent.ViewModels;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Security;
@@ -12,9 +13,8 @@ namespace MIGA_Agent.Views.Dialogs;
 
 public sealed class DiagnosticsWindow : Window
 {
-    private readonly string server;
-    private readonly string profileId;
     private readonly Action updateMode;
+    private readonly ComboBox serverBox = new() {DisplayMemberPath = nameof(ServerTabViewModel.SelectionLabel)};
     private readonly ComboBox mode = new() {ItemsSource = new[] {"Через выбранный сервер", "По правилам перенаправления"}, SelectedIndex = 0};
     private readonly TextBox pid = new() {Text = "", Width = 100, HorizontalAlignment = HorizontalAlignment.Left};
     private readonly TextBox loadSeconds = new() {Text = "60", Width = 100, HorizontalAlignment = HorizontalAlignment.Left};
@@ -26,9 +26,10 @@ public sealed class DiagnosticsWindow : Window
     private readonly Grid measurementSettings = new();
     private readonly TabControl pages = new();
     private readonly TabItem resultsPage = new() {Header = "Результаты"};
+    private readonly TextBlock resultServer = new() {FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+        Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 4)};
     private readonly TextBlock resultHint = new() {Text = "Здесь появятся результаты после запуска проверки.", TextWrapping = TextWrapping.Wrap};
-    private readonly TextBlock measurementStatus = new() {TextWrapping = TextWrapping.Wrap};
-    private readonly TextBlock current = new() {Text = "Готово к запуску", TextWrapping = TextWrapping.Wrap};
+    private readonly NotificationCenter notifications;
     private readonly StackPanel observations = new();
     private readonly List<(string key, CheckBox check)> steps = [];
     private readonly Button start = new() {Content = "Запустить", Padding = new Thickness(16, 6, 16, 6), Margin = new Thickness(0, 0, 8, 0)};
@@ -40,13 +41,18 @@ public sealed class DiagnosticsWindow : Window
     private SslStream? tls;
     private StreamReader? controlReader;
     private StreamWriter? controlWriter;
-    public DiagnosticsWindow(string server, string? profileId)
+    internal DiagnosticsWindow(IEnumerable<ServerTabViewModel> servers, ServerTabViewModel initialServer)
     {
-        this.server = server;
-        this.profileId = profileId ?? "";
-        Title = $"Диагностика MIGA — {server}";
+        Title = $"Диагностика MIGA — {initialServer.ServerIp}";
+        serverBox.ItemsSource = servers;
+        serverBox.SelectedItem = initialServer;
+        serverBox.SelectionChanged += (_, _) =>
+        {
+            if (serverBox.SelectedItem is ServerTabViewModel selected)
+                Title = $"Диагностика MIGA — {selected.ServerIp}";
+        };
         Width = 720; Height = 450; MinWidth = 640; MinHeight = 440;
-        Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Icon.ico"));
+        Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/MIGA;component/Icon.ico"));
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new DockPanel {Margin = new Thickness(16, 12, 16, 12)};
@@ -54,15 +60,22 @@ public sealed class DiagnosticsWindow : Window
         var context = new Grid {Margin = new Thickness(0, 0, 0, 10)};
         context.ColumnDefinitions.Add(new ColumnDefinition());
         context.ColumnDefinitions.Add(new ColumnDefinition());
+        context.RowDefinitions.Add(new RowDefinition {Height = GridLength.Auto});
+        context.RowDefinitions.Add(new RowDefinition {Height = GridLength.Auto});
         var modePanel = new StackPanel {Margin = new Thickness(0, 0, 16, 0)};
         AddField(modePanel, "Режим проверки", mode);
         var modeDescription = new TextBlock {TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)};
         modePanel.Children.Add(modeDescription);
         context.Children.Add(modePanel);
-        var pidPanel = new StackPanel();
+        var serverPanel = new StackPanel();
+        AddField(serverPanel, "Сервер", serverBox);
+        Grid.SetColumn(serverPanel, 1);
+        context.Children.Add(serverPanel);
+        var pidPanel = new StackPanel {Margin = new Thickness(0, 6, 0, 0)};
         AddField(pidPanel, "PID приложения (необязательно)", pid);
         pid.ToolTip = "PID указан на вкладке «Подробности» Диспетчера задач.";
         pidPanel.Children.Add(new TextBlock {Text = "Для наблюдения за перехватом и маршрутом создайте сетевую активность в указанном приложении.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)});
+        Grid.SetRow(pidPanel, 1);
         Grid.SetColumn(pidPanel, 1);
         context.Children.Add(pidPanel);
         checks.Children.Add(context);
@@ -142,6 +155,7 @@ public sealed class DiagnosticsWindow : Window
         measurementSettings.Children.Add(timing);
 
         var resultPanel = new StackPanel();
+        resultPanel.Children.Add(resultServer);
         resultPanel.Children.Add(resultHint);
         resultPanel.Children.Add(observations);
         resultsPage.Content = PageBody(resultPanel);
@@ -160,26 +174,11 @@ public sealed class DiagnosticsWindow : Window
         buttons.Children.Add(copy);
         DockPanel.SetDock(buttons, Dock.Left);
         footer.Children.Add(buttons);
-        var progress = new StackPanel();
-        progress.Children.Add(current);
-        progress.Children.Add(measurementStatus);
-        var measurementStatusStyle = new Style(typeof(TextBlock));
-        var emptyStatus = new Trigger {Property = TextBlock.TextProperty, Value = ""};
-        emptyStatus.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed));
-        measurementStatusStyle.Triggers.Add(emptyStatus);
-        measurementStatus.Style = measurementStatusStyle;
-        footer.Children.Add(new ScrollViewer
-        {
-            Content = progress,
-            MaxHeight = 54,
-            Margin = new Thickness(14, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(footer);
         root.Children.Add(pages);
         Content = root;
+        notifications = NotificationHost.Attach(this);
         start.Click += async (_, _) => await Run();
         stop.Click += (_, _) => Cancel();
         Closed += (_, _) => Cancel();
@@ -244,31 +243,45 @@ public sealed class DiagnosticsWindow : Window
 
     private async Task Run()
     {
+        if (serverBox.SelectedItem is not ServerTabViewModel selectedServer || cancellation != null) return;
+        string server = selectedServer.ServerIp;
+        string profileId = selectedServer.ProfileId ?? "";
+        string label = selectedServer.SelectionLabel;
         var selected = steps.Where(x => x.check.IsEnabled && x.check.IsChecked == true).Select(x => x.key)
             .OrderBy(step => step != "direct_ping").ToArray();
         if (selected.Length == 0) return;
         int target = 0;
         if (selected.Any(step => step != "direct_ping") && mode.SelectedIndex == 1 &&
             !string.IsNullOrWhiteSpace(pid.Text) && (!int.TryParse(pid.Text, out target) || target < 0))
-        {MessageBox.Show(this, "Проверьте PID.", Title); return;}
+        {
+            MessageDialog.ShowMessage(this, "Проверьте PID.", Title);
+            return;
+        }
         int seconds = 60, bytes = 64, repeats = 1, pingDuration = 60, directPingDuration = 10;
         if ((selected.Contains("load") && (!int.TryParse(loadSeconds.Text, out seconds) || seconds is < 1 or > 300 ||
             !int.TryParse(loadBytes.Text, out bytes) || bytes is < 32 or > 1200 ||
             !int.TryParse(loadRepeats.Text, out repeats) || repeats is < 1 or > 5)) ||
             (selected.Contains("ping") && !selected.Contains("load") && (!int.TryParse(pingSeconds.Text, out pingDuration) || pingDuration is < 1 or > 3600)) ||
             (selected.Contains("direct_ping") && (!int.TryParse(directPingSeconds.Text, out directPingDuration) || directPingDuration is < 1 or > 3600))) {
-            MessageBox.Show(this, "Проверьте параметры нагрузки и UDP-пинга.", Title); return;
+            MessageDialog.ShowMessage(this, "Проверьте параметры нагрузки и UDP-пинга.", Title);
+            return;
         }
         var speed = selected.Contains("speed");
-        if (speed && MessageBox.Show(this, "M-Lab публикует результаты измерений и собирает видимый выходной IP-адрес. Тест создаёт интенсивный трафик одного TCP-потока в каждом направлении. Продолжить?", "Скорость M-Lab NDT7", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return;
-        mode.IsEnabled = false; pid.IsEnabled = false;
+        if (speed && !MessageDialog.Confirm(this,
+            "M-Lab публикует результаты измерений и собирает видимый выходной IP-адрес. Тест создаёт интенсивный трафик одного TCP-потока в каждом направлении. Продолжить?",
+            "Скорость M-Lab NDT7")) return;
+        serverBox.IsEnabled = false; mode.IsEnabled = false; pid.IsEnabled = false;
         cancellation = new CancellationTokenSource(); start.IsEnabled = false; stop.IsEnabled = true;
         foreach (var item in steps) item.check.IsEnabled = false;
-        measurementSettings.IsEnabled = false; measurementStatus.Text = "";
+        measurementSettings.IsEnabled = false;
         observations.Children.Clear(); report.Clear(); report.AppendLine($"MIGA diagnostics {DateTimeOffset.Now:O}; server={server}");
+        resultServer.Text = label;
+        resultServer.Visibility = Visibility.Visible;
         resultHint.Text = "Результаты появятся по мере завершения проверок.";
         resultHint.Visibility = Visibility.Visible;
         pages.SelectedItem = resultsPage;
+        const string title = "Проверка туннеля и трафика";
+        var notification = notifications.ShowProgress(title);
         try
         {
             var executable = Path.Combine(AppContext.BaseDirectory, "miga_diagnostics.exe");
@@ -288,17 +301,17 @@ public sealed class DiagnosticsWindow : Window
                 {
                     case "progress":
                         var step = message["step"]!.GetValue<string>();
-                        current.Text = $"Шаг {Array.IndexOf(selected, step) + 1} из {selected.Length} · {StepName(step)}";
+                        notifications.UpdateProgress(notification, title, $"Шаг {Array.IndexOf(selected, step) + 1} из {selected.Length} · {StepName(step)}");
                         break;
                     case "result":
                         AddResult(message["step"]!.GetValue<string>(), message["status"]!.GetValue<string>(), message["detail"]!.GetValue<string>());
                         if (message["series"] is JsonArray series) AddPingGraph(series);
                         break;
-                    case "load_progress": current.Text = message["detail"]!.GetValue<string>(); break;
-                    case "ping_progress": measurementStatus.Text = message["detail"]!.GetValue<string>(); break;
+                    case "load_progress":
+                    case "ping_progress": notifications.UpdateProgress(notification, title, message["detail"]!.GetValue<string>()); break;
                     case "control":
                         JsonObject response;
-                        try {response = await Control(message["request"]!.AsObject(), cancellation.Token);}
+                        try {response = await Control(message["request"]!.AsObject(), profileId, cancellation.Token);}
                         catch (Exception error) {CloseControl(); response = new JsonObject {["ok"] = false, ["error"] = error.Message};}
                         await helper.StandardInput.WriteLineAsync(new JsonObject {["id"] = message["id"]!.DeepClone(), ["response"] = response}.ToJsonString()); break;
                 }
@@ -306,16 +319,25 @@ public sealed class DiagnosticsWindow : Window
             await helper.WaitForExitAsync(cancellation.Token);
             var errors = await stderr;
             if (errors.Length > 0) AddResult("process", "info", errors);
-            current.Text = helper.ExitCode == 0 ? "Сеанс завершён" : "Сеанс завершён с ошибкой";
+            notifications.CompleteProgress(notification, title, helper.ExitCode == 0 ? "Сеанс завершён" : "Сеанс завершён с ошибкой", helper.ExitCode != 0);
         }
-        catch (OperationCanceledException) {current.Text = "Сеанс остановлен"; AddResult("session", "cancelled", "Сохранён частичный отчёт. Временный маршрут снят при закрытии диагностического процесса.");}
-        catch (Exception error) {current.Text = "Ошибка сеанса"; AddResult("session", "failed", error.Message);}
+        catch (OperationCanceledException)
+        {
+            notifications.Dismiss(notification);
+            notifications.Show(title, "Сеанс остановлен", NotificationKind.Information);
+            AddResult("session", "cancelled", "Сохранён частичный отчёт. Временный маршрут снят при закрытии диагностического процесса.");
+        }
+        catch (Exception error)
+        {
+            notifications.CompleteProgress(notification, title, error.Message, isError: true);
+            AddResult("session", "failed", error.Message);
+        }
         finally
         {
             StopHelper();
             helper?.Dispose(); helper = null; CloseControl(); cancellation.Dispose(); cancellation = null;
             start.IsEnabled = true; stop.IsEnabled = false; measurementSettings.IsEnabled = true;
-            mode.IsEnabled = true; pid.IsEnabled = true;
+            serverBox.IsEnabled = true; mode.IsEnabled = true; pid.IsEnabled = true;
             updateMode();
         }
     }
@@ -344,13 +366,13 @@ public sealed class DiagnosticsWindow : Window
         observations.Children.Add(new Expander {Header = "UDP RTT во времени: синий — ответы, красный — нет ответа", IsExpanded = true, Content = canvas});
     }
 
-    private async Task<JsonObject> Control(JsonObject request, CancellationToken cancellation)
+    private async Task<JsonObject> Control(JsonObject request, string profileId, CancellationToken cancellation)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation); timeout.CancelAfter(TimeSpan.FromSeconds(15));
         if (tls == null)
         {
             if (string.IsNullOrEmpty(profileId)) throw new IOException("Добавьте приглашение для серверных проверок. Локальные проверки доступны.");
-            var parameters = await new ProtocolV2ProfileService().OpenDiagnosticsAsync(profileId, timeout.Token);
+            var parameters = await new ProfileService().OpenDiagnosticsAsync(profileId, timeout.Token);
             var host = parameters["host"]!.GetValue<string>();
             var fingerprint = parameters["fingerprint"]!.GetValue<string>();
             tcp = new TcpClient(AddressFamily.InterNetwork);
