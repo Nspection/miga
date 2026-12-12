@@ -69,7 +69,7 @@ internal static class UnifiedServersTests
                 while (panel.IsBusy)
                 {
                     if (timer.Elapsed >= TimeSpan.FromSeconds(15))
-                        throw new TimeoutException($"Admin panel still busy after {action}");
+                        throw new System.TimeoutException($"Admin panel still busy after {action}");
                     await Task.Delay(20);
                 }
             }
