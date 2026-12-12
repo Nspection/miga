@@ -1,0 +1,11 @@
+attempt=1 exit=0
+Agent invitation: valid hostname + 9 rejection cases passed
+Windows migration: rules, invitation states, atomic persistence and 16 rejection cases passed
+Diagnostic certificate pin: matching, substitution, malformed and short fingerprint cases passed
+Invitation QR: synthetic miga2 payload generates PNG successfully
+Admin autosave: debounce, immutable snapshot, serialized revisions, flush, error retry and trailing-dot host match passed
+Admin migration: independent list, one-time import, no password/profile/rules, corrupt preservation passed
+QR image: full synthetic invitation encode/decode roundtrip passed
+Invitation handoff: bounded input rejection and real same-user/session named pipe between isolated process aliases passed
+MSI identity: SKIPPED (no built MIGA MSI in Build)
+Updater core: 87 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)

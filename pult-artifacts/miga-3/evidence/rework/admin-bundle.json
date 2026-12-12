@@ -1,0 +1,32 @@
+{
+  "bundle_sha256": "047aee46bf96bdc7a0dfc23b22b2db55cddc77d0a1b00fc437b0b90f1cc88df6",
+  "linux_build_environment": "Debian 11 glibc 2.31 GCC 12.3.0 static OpenSSL 3.5.9; gcc@sha256:5e1768ffd3230192358cfbde63443750f8f78f160a449d25007de9828c41976d; ELF build source 748f11aa493b091edfcc7370e05a6d3b957799c2; C++ inputs unchanged",
+  "linux_elf_sha256": "45725601641fc87718238e073b9669ed297864a5f243b6037ca45a68b454e95b",
+  "verified_sha256sums": {
+    "ADMIN_GRANT_PROTOCOL.md": "50d1e6cd4ce2a5493ee65d1f1e721d22394f9e29098e01f3d26c8de48485a1dc",
+    "LICENSE.txt": "002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1",
+    "Noise-C-LICENSE.txt": "f2c0cc36aa63c383fd1669b63eff210ee8cabb304dd818a9f442d93906eff587",
+    "OpenSSL-LICENSE.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "ServerVersion.inc": "5f7b65162f1b6fcb5aca90c0a5494c6319f6858777c4111921cbf96aedee57bc",
+    "admin_grants.py": "b8a9131d3209fcc1259691df885d1e28b310e7c46a5b792507b707760712c7b2",
+    "admin_host_ops.py": "ef0571e6eec4c93db8b25cfc904cb3e0ed55e64e8f26ce4f08c2a551c92994d0",
+    "admin_https.py": "a3301b0c47d84ef06b7f8c60a3e3007d26102fabac0bde3df042e9c5ba7f3699",
+    "admin_proof.py": "771438051bae3901c37822dc8bbc63c95042e0e01a8ce4017c1ecd63e06327ec",
+    "admin_rpc.py": "76fe3a68373e090f16dc8051f1e429e6fd6d3adcb116e4cb78aab8888a8b73d9",
+    "admin_vpn_ops.py": "b1ff682ba78e10fc9b60bc001ef71ec390be571a08a5f8afec57eba421e1f639",
+    "control-ports.py": "232b81d5431776a3b9aa8dda3ddec15e8a571dda22aaa373651d04e39edf817c",
+    "install-admin.sh": "4c1684afdf22ae8b19c9e21a1494bcaafa83b4f1b5f0fb9b7bd9937a11ba5e92",
+    "install-v2.sh": "3900732f51a71e70b606dfb68b5919c72bba124135997021b58d5536616b09a5",
+    "install.sh": "bedc74d2a55e0694123259248c6edec09dd2423c098348bce4a47638811707fe",
+    "libsodium-LICENSE.txt": "508a76d186356c0dd807a670ef510964f8724557024796a2c426c6c0e19ab683",
+    "miga-mirror.py": "5c3ddc3799ea8a32d855510b8eb10d0c83a2a052d4f8f83383086da2ddb120a2",
+    "miga-site.py": "ebe73a7df43407a57609b9c10ba6f86cc8ef511c6c53bdbc8687e19415703a13",
+    "miga-site.service": "3c1b49d24826824ad469ee4cdf4e47ad4504f82badc1917ef11a63c33cf9b76f",
+    "miga_manifest_verify.py": "14ad9f8a6b32a3e13a30377f904108e93c9702a9b82f30b265c033ce029cc25c",
+    "miga_server": "45725601641fc87718238e073b9669ed297864a5f243b6037ca45a68b454e95b",
+    "miga_site_page.py": "df9eafce05bdfdc7eeeccfd48010a5c8d6da3075de1be138a2c451f77e7e390c",
+    "prepare-dependencies.sh": "4e1c8573461dffe7789efbf82ecf82667eb69184c44a52678f39d12f8ee9ece5",
+    "server-lifecycle.py": "f7e3af472467dd92c38e4727447d54305afaebbf6152dfe63fbdb5c0cf4573dd",
+    "update-v2.py": "f3393a111ba17bbe6248095fcf5999c5ad046eaa1e4d41cedca90a187bcd4bc8"
+  }
+}

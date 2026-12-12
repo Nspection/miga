@@ -1,0 +1,19 @@
+{
+  "root": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand",
+  "origin": "https://localhost:18443",
+  "channel": "qa",
+  "release": "1.3.40",
+  "sequence_v2": 42,
+  "sequence_v1": 41,
+  "v2_manifest": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\site\\update\\qa\\v2\\manifest.json",
+  "v2_manifest_sha256": "41dfc1a7cef9daaf25b512e4559fe2cca6a87911383fd7ebf3e446d315af1017",
+  "v1_manifest": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\site\\update\\qa\\manifest.json",
+  "site_bundle": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\site\\site-bundle.json",
+  "site_bundle_sha256": "f0dd693abbb497b62893943d2a2f2800af602ec2e50ca984baae6c1546c630a5",
+  "page": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\site\\miga\\index.html",
+  "keyring": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\keys\\stand-keyring.json",
+  "test_key": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\keys\\stand-key.json",
+  "serve_command": "python \"C:\\Users\\buglo\\.codex\\worktrees\\miga-3\\miga\\tools\\update-publish\\serve.py\" --root \"C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\site\" --cert \"C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\tls\\cert.pem\" --key \"C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-rework-0f136fa\\scratch\\evidence-stand\\tls\\key.pem\" --port 18443 --bind 127.0.0.1",
+  "verify_ok": true,
+  "note": "TEST keys and synthetic packages only. Production keys and published artifacts are never created here."
+}

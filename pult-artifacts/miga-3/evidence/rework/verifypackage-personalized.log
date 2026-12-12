@@ -1,0 +1,10 @@
+
+msi                               : C:\Users\buglo\.codex\visualizations\2026\12\12\01a26943-fea6-7c82-959c-a0294f3cbcd
+                                    a\miga-3-rework-0f136fa\scratch\msi-evidence\personalized.msi
+sha256                            : CE08E289132647279D47357F134D7E02294E0FA8D4783804202AC27CFBC8A226
+size                              : 2310144
+verified_file_count               : 0
+shortcut_count                    : 1
+same_version_upgrade_inclusive    : True
+remove_existing_products_sequence : 6501
+client_service_component_guid     : {E4C5364D-39C7-591B-8569-B3624AA4F584}

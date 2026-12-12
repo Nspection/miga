@@ -1,0 +1,10 @@
+
+msi                               : C:\Users\buglo\.codex\visualizations\2026\12\12\01a26943-fea6-7c82-959c-a0294f3cbcd
+                                    a\miga-3-rework-0f136fa\scratch\msi-evidence\out-upgrade\ru-RU\MIGA-1.3.41-x64.msi
+sha256                            : DEDC6EFD3564FE04D96C3A99F520191F3FD074FFCA9A0972E469D6E557FBBB32
+size                              : 2310144
+verified_file_count               : 0
+shortcut_count                    : 1
+same_version_upgrade_inclusive    : True
+remove_existing_products_sequence : 6501
+client_service_component_guid     : {E4C5364D-39C7-591B-8569-B3624AA4F584}

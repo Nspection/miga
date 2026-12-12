@@ -1,0 +1,8 @@
+{
+    "original_pid":  760,
+    "restarted_pid":  4020,
+    "network":  "Guest offline; Windows transport checked separately by compiled regression.",
+    "phase":  "persisted display fixture",
+    "source_changed":  false,
+    "retained_status":  503
+}

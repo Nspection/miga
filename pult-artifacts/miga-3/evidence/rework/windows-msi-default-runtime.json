@@ -1,0 +1,27 @@
+{
+  "product_version": "1.3.40",
+  "product_code": "{09C88D57-12B4-45BB-ACEB-0357FB856F8C}",
+  "sha256": "CC0F9615B9E60FCBD2D5A16CA43A31351C2B0D959BB00C8924FF5E90CB2A336D",
+  "size": 79154043,
+  "verified_file_count": 506,
+  "common_runtime_file_count": 479,
+  "application_bundles_use_private_runtime_only": true,
+  "same_version_upgrade_inclusive": true,
+  "upgrade_service_transaction_sequence_verified": true,
+  "installation_executed": false,
+  "update_source_seed_kind": "site",
+  "build_uses_default_dotnet_runtime_version": true,
+  "private_system_text_json": [
+    {
+      "name": "System.Text.Json.dll",
+      "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.16\\System.Text.Json.dll",
+      "feature": "Common",
+      "sha256": "E80AFB8C02BE74BED4BF51616FD1E796E516823D77CC58261F8727C06624D675",
+      "version": null
+    }
+  ],
+  "official_windows_x64_runtime_downloads_sha512": {
+    "dotnet-runtime-10.0.16-win-x64.zip": "49d59abed15d08c1369a9b8b4441dc472ef95a915d38c0c1090d0b2d6b5fa9e430cf4e6a410629afeab54dac4b3b0d102ebcdc07ae3930f5954dcf8fe0c30858",
+    "windowsdesktop-runtime-10.0.16-win-x64.zip": "081637c3a6da892d79d44b7590bbfb5d773788999b91b56dc3a944bc292f5c52a158861b3d71f685037702604aec89e48b2d938407d44b582eb80513de361a76"
+  }
+}
