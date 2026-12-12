@@ -19,7 +19,7 @@ import javax.crypto.SecretKey
 private val Context.updateDataStore by preferencesDataStore(name = "miga_update")
 
 /**
- * Persistent update state: DataStore Preferences plus two no-backup witness files
+ * Persistent update state: DataStore Preferences plus two no-backup witness files per channel
  * (sequence and revocation) authenticated with an Android Keystore HMAC key.
  *
  * Two independent counters (ARCH-A-REVOCATION.md §3): the artifact `sequence` is written
@@ -27,8 +27,9 @@ private val Context.updateDataStore by preferencesDataStore(name = "miga_update"
  * right after the manifest was authenticated and never decreases.
  */
 internal class UpdateStateStore(private val context: Context) {
-    private val sequenceWitness = SequenceWitness(context)
-    private val revocationWitness = RevocationWitness(context)
+    private val storage = WitnessStorage(File(context.noBackupFilesDir, "update"), { secretKey() }) { Log.w(TAG, it) }
+    private val sequenceWitness = SequenceWitness(storage)
+    private val revocationWitness = RevocationWitness(storage)
 
     suspend fun readState(channel: String): StoredUpdateState {
         val preferences = context.updateDataStore.data.first()
@@ -194,16 +195,33 @@ internal class UpdateStateStore(private val context: Context) {
     private fun splitSet(value: String?): Set<String> =
         value.orEmpty().split('\n').filter { it.isNotBlank() }.toSet()
 
-    private abstract class Witness(private val context: Context, fileName: String) {
-        protected val file = File(File(context.noBackupFilesDir, "update"), fileName)
+    internal class WitnessStorage(
+        val directory: File,
+        val key: () -> SecretKey?,
+        val warn: (String) -> Unit,
+    )
 
-        protected fun readTree(): JObject? {
+    internal abstract class Witness(
+        protected val storage: WitnessStorage,
+        private val qaName: String,
+        private val stableName: String,
+    ) {
+        // Only QA existed before channel separation. Keep its original files in place.
+        private fun file(channel: String) = File(storage.directory, when (channel) {
+            "qa" -> qaName
+            "stable" -> stableName
+            else -> updateFailure(UpdateCodes.STATE, "unknown update channel")
+        })
+
+        protected fun readTree(channel: String): JObject? {
+            val file = file(channel)
             if (!file.isFile) return null
             val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
             return runCatching { CanonicalJson.parse(text, UpdateCodes.STATE) as? JObject }.getOrNull()
         }
 
-        protected fun writeTree(values: Map<String, JsonValue>) {
+        protected fun writeTree(channel: String, values: Map<String, JsonValue>) {
+            val file = file(channel)
             val ordered = linkedMapOf<String, JsonValue>()
             ordered.putAll(values.toSortedMap())
             val bytes = CanonicalJson.write(JObject(ordered))
@@ -217,7 +235,7 @@ internal class UpdateStateStore(private val context: Context) {
         }
 
         protected fun hmac(value: String): String? {
-            val key = secretKey() ?: return null
+            val key = storage.key() ?: return null
             val mac = Mac.getInstance("HmacSHA256").apply { init(key) }
             return mac.doFinal(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
         }
@@ -226,27 +244,13 @@ internal class UpdateStateStore(private val context: Context) {
             if (stored == null || computed == null) return false
             return MessageDigest.isEqual(stored.toByteArray(), computed.toByteArray())
         }
-
-        private fun secretKey(): SecretKey? = try {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            (store.getKey(ALIAS, null) as? SecretKey) ?: run {
-                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
-                generator.init(
-                    KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY).build(),
-                )
-                generator.generateKey()
-            }
-        } catch (exception: Exception) {
-            Log.w(TAG, "update witness key is unavailable", exception)
-            null
-        }
     }
 
-    private class SequenceWitness(context: Context) : Witness(context, "state.bin") {
+    internal class SequenceWitness(storage: WitnessStorage) : Witness(storage, "state.bin", "state-stable.bin") {
         data class Record(val sequence: Long, val manifestSha256: String?, val keyId: String?)
 
         fun read(channel: String): Record? {
-            val json = readTree() ?: return null
+            val json = readTree(channel) ?: return null
             val storedChannel = (json.values["channel"] as? JString)?.value ?: return null
             if (storedChannel != channel) return null
             val sequence = (json.values["sequence"] as? JNumber)?.value ?: return null
@@ -254,7 +258,7 @@ internal class UpdateStateStore(private val context: Context) {
             val manifestSha256 = (json.values["manifest_sha256"] as? JString)?.value ?: return null
             val expected = (json.values["hmac"] as? JString)?.value ?: return null
             if (!matches(expected, hmac("$channel\n$sequence\n$keyId\n$manifestSha256"))) {
-                Log.w(TAG, "update witness HMAC mismatch")
+                storage.warn("update witness HMAC mismatch")
                 return null
             }
             return Record(sequence, manifestSha256, keyId)
@@ -262,7 +266,7 @@ internal class UpdateStateStore(private val context: Context) {
 
         fun write(channel: String, sequence: Long, keyId: String, manifestSha256: String) {
             val digest = hmac("$channel\n$sequence\n$keyId\n$manifestSha256") ?: return
-            writeTree(linkedMapOf(
+            writeTree(channel, linkedMapOf(
                 "channel" to JString(channel),
                 "hmac" to JString(digest),
                 "key_id" to JString(keyId),
@@ -272,7 +276,8 @@ internal class UpdateStateStore(private val context: Context) {
         }
     }
 
-    private class RevocationWitness(context: Context) : Witness(context, "revocation.bin") {
+    internal class RevocationWitness(storage: WitnessStorage) :
+        Witness(storage, "revocation.bin", "revocation-stable.bin") {
         data class Record(
             val revocationSequence: Long,
             val revokedKeys: Set<String>,
@@ -281,7 +286,7 @@ internal class UpdateStateStore(private val context: Context) {
         )
 
         fun read(channel: String): Record? {
-            val json = readTree() ?: return null
+            val json = readTree(channel) ?: return null
             val storedChannel = (json.values["channel"] as? JString)?.value ?: return null
             if (storedChannel != channel) return null
             val sequence = (json.values["revocation_sequence"] as? JNumber)?.value ?: return null
@@ -292,7 +297,7 @@ internal class UpdateStateStore(private val context: Context) {
             val pause = (json.values["pause_sequence"] as? JNumber)?.value ?: 0L
             val expected = (json.values["hmac"] as? JString)?.value ?: return null
             if (!matches(expected, hmac(payload(channel, sequence, keys, releases, pause)))) {
-                Log.w(TAG, "revocation witness HMAC mismatch")
+                storage.warn("revocation witness HMAC mismatch")
                 return null
             }
             return Record(sequence, keys, releases, pause)
@@ -302,7 +307,7 @@ internal class UpdateStateStore(private val context: Context) {
             val digest = hmac(
                 payload(channel, state.revocationSequence, state.revokedKeys, state.revokedReleases, state.pauseSequence),
             ) ?: return
-            writeTree(linkedMapOf(
+            writeTree(channel, linkedMapOf(
                 "channel" to JString(channel),
                 "hmac" to JString(digest),
                 "pause_sequence" to JNumber(state.pauseSequence),
@@ -325,5 +330,19 @@ internal class UpdateStateStore(private val context: Context) {
     private companion object {
         const val TAG = "MigaUpdateState"
         const val ALIAS = "miga_update_sequence_hmac"
+
+        private fun secretKey(): SecretKey? = try {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (store.getKey(ALIAS, null) as? SecretKey) ?: run {
+                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
+                generator.init(
+                    KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY).build(),
+                )
+                generator.generateKey()
+            }
+        } catch (exception: Exception) {
+            Log.w(TAG, "update witness key is unavailable", exception)
+            null
+        }
     }
 }
