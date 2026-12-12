@@ -407,6 +407,52 @@ class MirrorTestCase(unittest.TestCase):
         self.assertIn("1.3.30", result["removed"])
         self.assertTrue((releases / RELEASE).is_dir())
 
+    def test_sync_recovers_after_process_exit_before_manifest_commit(self):
+        self.deploy()
+        upstream = "https://upstream.example.org"
+        args = self.arguments((mirror.op_sync, dict(origin=ORIGIN, upstream=upstream)))
+        relative = "update/%s/v2/manifest.json" % CHANNEL
+        published = self.site_root / relative
+        files = dict(self.release["staging"])
+        payload = dict(self.release["payload"], sequence=SEQUENCE + 1)
+        intended = envelope(payload, KEY_ID, self.release["private"])
+        files[relative] = intended
+
+        def download(url, destination, limit):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(files[url[len(upstream) + 1:]])
+
+        original = mirror.write_atomic
+
+        def interrupt(path, *params):
+            if path == published:
+                os._exit(77)  # No exception handling or finally blocks.
+            original(path, *params)
+
+        with mock.patch.object(mirror, "_download", download), mock.patch.object(tempfile, "tempdir", str(self.root)):
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    with mock.patch.object(mirror, "write_atomic", interrupt):
+                        mirror.op_sync(args)
+                finally:
+                    os._exit(1)
+            self.assertEqual(77, os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+            state = mirror.load_state(self.state_dir)
+            self.assertEqual(SEQUENCE + 1, state["sequence"])
+            self.assertEqual(self.release["manifest"], published.read_bytes())
+            files[relative] = self.release["manifest"]
+            with self.assertRaises(mirror.MirrorError) as raised:
+                mirror.op_sync(args)
+            self.assertEqual("published_manifest_mismatch", raised.exception.code)
+            files[relative] = intended
+            self.assertTrue(mirror.op_sync(args)["recovered"])
+            self.assertEqual(intended, published.read_bytes())
+            self.assertEqual(state["manifest_sha256"], mirror.sha256_file(published))
+            self.assertEqual(state, mirror.load_state(self.state_dir))
+            self.assertEqual(page.render(state).encode("utf-8"), (self.site_root / "miga/index.html").read_bytes())
+            self.assertTrue(mirror.op_sync(args)["up_to_date"])
+
     def test_sync_failures_are_visible_in_existing_journal(self):
         args = ["--state-dir", str(self.state_dir), "sync", "--origin", ORIGIN,
                 "--upstream", ORIGIN, "--channel", CHANNEL]

@@ -916,6 +916,26 @@ def op_sync(arguments) -> dict:
             manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
             previous = load_state(arguments.state_dir)
             if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
+                # SIGKILL can leave page and state committed before the final
+                # manifest rename. Complete only that exact signed publication.
+                published = arguments.site_root / "update" / channel / "v2" / "manifest.json"
+                if not previous.get("enabled"):
+                    published = published.with_suffix(".json.disabled")
+                expected = previous.get("manifest_sha256")
+                if not published.is_file() or sha256_file(published) != expected:
+                    if (manifest["sequence"] != previous["sequence"]
+                            or manifest["manifest_sha256"] != expected
+                            or previous.get("channel") != channel):
+                        raise MirrorError("published_manifest_mismatch")
+                    for platform in ("windows", "android", "msp"):
+                        path = manifest[platform + "_path"]
+                        if path:
+                            verify_artifact(arguments.site_root / path.lstrip("/"),
+                                            manifest[platform + "_size"], manifest[platform + "_sha256"])
+                    write_atomic(published, manifest_bytes)
+                    journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
+                    return {"ok": True, "recovered": True, "release": previous.get("release"),
+                            "sequence": previous["sequence"]}
                 journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
                 return {"ok": True, "up_to_date": True, "release": previous.get("release"),
                         "sequence": previous.get("sequence")}
