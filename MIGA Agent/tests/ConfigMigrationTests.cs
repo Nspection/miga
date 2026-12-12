@@ -23,7 +23,16 @@ internal static class ConfigMigrationTests
             var oldRoot = await service.ReadSnapshotAsync();
             Check(oldRoot.RequiresMigration && (await File.ReadAllTextAsync(path)).Contains("\"protocol\""),
                 "reading a legacy file unexpectedly saved it");
+            var originalBytes = await File.ReadAllBytesAsync(path);
             Check(await service.TrySaveAsync(oldRoot.Config, oldRoot), "explicit migration save failed");
+            var backup = path + ".pre-1.4-" + oldRoot.Revision + ".bak";
+            Check((await File.ReadAllBytesAsync(backup)).SequenceEqual(originalBytes), "migration lost original bytes");
+            var written = await service.ReadSnapshotAsync();
+            Check(await service.TryRestoreAsync(oldRoot, written) == oldRoot.Revision &&
+                (await File.ReadAllBytesAsync(path)).SequenceEqual(originalBytes), "rollback changed protocol=2");
+            Check(await service.TryRestoreAsync(oldRoot, written) == null, "stale rollback accepted");
+            Check(await service.TrySaveAsync(oldRoot.Config, oldRoot) &&
+                (await File.ReadAllBytesAsync(backup)).SequenceEqual(originalBytes), "retry modified backup");
             using (var migratedRoot = JsonDocument.Parse(await File.ReadAllTextAsync(path)))
                 Check(migratedRoot.RootElement.GetProperty("config_version").GetInt32() == 2 &&
                     !migratedRoot.RootElement.TryGetProperty("protocol", out _), "old root was not renamed");
@@ -147,6 +156,7 @@ internal static class ConfigMigrationTests
                 rejected++;
             }
             await File.WriteAllTextAsync(path, legacy);
+            var filesBeforeFailure = Directory.GetFiles(directory).Order().ToArray();
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 var lockedSnapshot = await service.ReadSnapshotAsync();
@@ -155,7 +165,7 @@ internal static class ConfigMigrationTests
                 try { await service.TrySaveAsync(lockedSnapshot.Config, lockedSnapshot); } catch (IOException) { failed = true; }
                 Check(failed, "locked destination must fail safely");
             }
-            Check(await File.ReadAllTextAsync(path) == legacy && Directory.GetFiles(directory).Length == 1, "failed replacement preserves original and cleans temporary file");
+            Check(await File.ReadAllTextAsync(path) == legacy && Directory.GetFiles(directory).Order().SequenceEqual(filesBeforeFailure), "failed replacement preserves original and cleans temporary file");
             Console.WriteLine($"Windows migration: rules, invitation states, atomic persistence and {rejected} rejection cases passed");
         }
         finally { Directory.Delete(directory, true); }

@@ -256,7 +256,7 @@ public partial class MainViewModel
                 {
                     if (changed)
                     {
-                        var priorRevision = await _configService.TrySaveWithRevisionAsync(previous.Config, written) ??
+                        var priorRevision = await _configService.TryRestoreAsync(previous, written) ??
                             throw new IOException("Не удалось восстановить действующую конфигурацию. Правки остались в открытом окне.");
                         if (reconnect || stopWithoutRoute && _localState == ServiceControllerStatus.Stopped)
                             _exchangeNeedsReload = !await RestartTunnelAsync(priorRevision);

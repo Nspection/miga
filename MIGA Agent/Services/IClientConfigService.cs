@@ -6,7 +6,10 @@ using System.Threading.Tasks;
 
 namespace MIGA_Agent.Services
 {
-    public sealed record ClientConfigSnapshot(ClientConfig Config, string? Revision, bool RequiresMigration);
+    public sealed record ClientConfigSnapshot(ClientConfig Config, string? Revision, bool RequiresMigration)
+    {
+        internal byte[]? OriginalBytes { get; init; }
+    }
 
     public interface IClientConfigService
     {
@@ -26,6 +29,8 @@ namespace MIGA_Agent.Services
         Task SaveAsync(ClientConfig config);
 
         Task<ClientConfigSnapshot> ReadSnapshotAsync();
+        Task<string?> TryRestoreAsync(ClientConfigSnapshot original, ClientConfigSnapshot written) =>
+            TrySaveWithRevisionAsync(original.Config, written);
         Task<bool> TrySaveAsync(ClientConfig config, ClientConfigSnapshot expected);
         Task<string?> TrySaveWithRevisionAsync(ClientConfig config, ClientConfigSnapshot expected);
     }

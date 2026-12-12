@@ -108,7 +108,7 @@ namespace MIGA_Agent.Services
             try
             {
                 var config = ClientConfigCodec.Decode(reader.ReadToEnd(), out bool migrated);
-                return new(config, Revision(data), migrated);
+                return new(config, Revision(data), migrated) { OriginalBytes = data };
             }
             catch (JsonException ex)
             {
@@ -130,6 +130,19 @@ namespace MIGA_Agent.Services
             ClientConfigCodec.Validate(config);
             byte[] data = JsonSerializer.SerializeToUtf8Bytes(config, SerializerOptions);
 
+            return await WriteBytesAsync(path, data, expected);
+        }
+
+        public Task<string?> TryRestoreAsync(ClientConfigSnapshot original, ClientConfigSnapshot written)
+        {
+            if (original.OriginalBytes is not { } bytes)
+                return TrySaveWithRevisionAsync(original.Config, written);
+            if (Revision(bytes) != original.Revision) throw new InvalidDataException("Повреждён снимок конфигурации.");
+            return WriteBytesAsync(Path.GetFullPath(ConfigFilePath), bytes, written);
+        }
+
+        private static async Task<string?> WriteBytesAsync(string path, byte[] data, ClientConfigSnapshot? expected)
+        {
             await WriteGate.WaitAsync();
             try
             {
@@ -157,11 +170,29 @@ namespace MIGA_Agent.Services
                 {
                     using var writeLock = new FileStream(path + ".write-lock", FileMode.OpenOrCreate,
                         FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
-                    string? revision = expected == null ? null : Revision(await ReadConfigBytesAsync(path));
-                    if (expected != null && revision != expected.Revision) return false;
-                    bool exists = expected == null ? File.Exists(path) : revision != null;
-                    if (exists) File.Replace(temporary, path, destinationBackupFileName: null, ignoreMetadataErrors: false);
-                    else File.Move(temporary, path);
+                    var current = await ReadSnapshotAsync(path);
+                    if (expected != null && current.Revision != expected.Revision) return false;
+                    if (current.Revision == null)
+                    {
+                        File.Move(temporary, path);
+                        return true;
+                    }
+
+                    // ReplaceFile keeps the original file in the same protected directory.
+                    // Re-applying the same migration must never overwrite a prior backup.
+                    string? backup = null;
+                    if (current.RequiresMigration)
+                    {
+                        backup = path + ".pre-1.4-" + current.Revision + ".bak";
+                        if (File.Exists(backup))
+                        {
+                            if ((File.GetAttributes(backup) & FileAttributes.ReparsePoint) != 0 ||
+                                Revision(await ReadConfigBytesAsync(backup)) != current.Revision)
+                                throw new IOException("Не удалось проверить резервную копию конфигурации.");
+                            backup = null;
+                        }
+                    }
+                    File.Replace(temporary, path, backup, ignoreMetadataErrors: false);
                     return true;
                 }
                 catch (IOException error) when (error.HResult is unchecked((int)0x80070020)
