@@ -19,6 +19,8 @@ public partial class RoutingEditor : UserControl
     private RuleRow[] _visible = [];
     private bool _loading;
     private bool _editingList;
+    private readonly Dictionary<(string Profile, RedirectKind Kind), (bool Editing, string Text)> _drafts = [];
+    private (string Profile, RedirectKind Kind)? _inputContext;
     private string? _requestedProfile;
     internal NotificationCenter Notifications { get; set; } = new();
 
@@ -41,6 +43,8 @@ public partial class RoutingEditor : UserControl
     private void Editor_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_model != null) _model.PropertyChanged -= ModelChanged;
+        _drafts.Clear();
+        _inputContext = null;
         _model = e.NewValue as MainViewModel;
         if (_model != null) _model.PropertyChanged += ModelChanged;
         RefreshServers();
@@ -99,8 +103,22 @@ public partial class RoutingEditor : UserControl
     private void ResetInput()
     {
         FindRuleBox.Clear();
-        SetListEditing(false);
         EditorStatus.Text = "";
+    }
+
+    private void SwitchDraft(ServerTabViewModel? server, bool library)
+    {
+        (string, RedirectKind)? next = server == null || library ? null :
+            (MainViewModel.RuleProfileKey(server.ToServerEntry(includeRules: false)), _kind);
+        if (_inputContext == next) return;
+
+        if (_inputContext is { } previous && (_editingList || AddRuleBox.Text.Length != 0))
+            _drafts[previous] = (_editingList, AddRuleBox.Text);
+        _inputContext = next;
+        if (next is { } key && _drafts.Remove(key, out var draft))
+            SetListEditing(draft.Editing, draft.Text);
+        else
+            SetListEditing(false);
     }
 
     private void RefreshRules()
@@ -113,6 +131,7 @@ public partial class RoutingEditor : UserControl
         EditorFields.IsEnabled = server != null;
         bool library = _model?.UsingRoutingLibrary == true;
         _sources = library && server != null ? _model!.RuleSources(server, _kind) : null;
+        SwitchDraft(server, library);
         ComposerPanel.Visibility = ListMenuButton.Visibility = library ? Visibility.Collapsed : Visibility.Visible;
         Grid.SetColumnSpan(RulePanel, library ? 2 : 1);
         EditorStatus.Text = server is null ? "Добавьте сервер на вкладке «Мои серверы»." : "";
@@ -328,7 +347,7 @@ public partial class RoutingEditor : UserControl
     private sealed class RuleRow(RedirectItemViewModel item, IEnumerable<string>? sources)
     {
         public bool Editable => sources == null;
-        public string Label => sources == null ? item.Value : $"{item.Value}  ·  {string.Join(", ", sources)}";
+        public string Label => sources == null ? Item.Value : $"{Item.Value}  ·  {string.Join(", ", sources)}";
         public RedirectItemViewModel Item { get; } = item;
         public bool Selected { get; set; }
     }

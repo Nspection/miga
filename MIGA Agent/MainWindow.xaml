@@ -141,7 +141,7 @@
                                 <Setter TargetName="Power" Property="Data" Value="M 12,0 V 24 M 0,12 H 24"/>
                             </Trigger>
                             <DataTrigger Binding="{Binding HomeSessionConfirmed}" Value="True">
-                                <Setter TargetName="Circle" Property="Background" Value="{DynamicResource MigaBrandBrush}"/>
+                                <Setter TargetName="Circle" Property="Background" Value="{DynamicResource MigaPrimaryActionBrush}"/>
                                 <Setter Property="Foreground" Value="White"/>
                             </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -314,7 +314,7 @@
                                     <Style TargetType="Button" BasedOn="{StaticResource ShellActionStyle}">
                                         <Style.Triggers>
                                             <Trigger Property="IsEnabled" Value="True">
-                                                <Setter Property="Background" Value="#075EA8"/>
+                                                <Setter Property="Background" Value="{DynamicResource MigaPrimaryActionBrush}"/>
                                                 <Setter Property="Foreground" Value="White"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">

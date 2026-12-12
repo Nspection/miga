@@ -9,8 +9,8 @@
         <Style x:Key="PrimaryRuleAction" TargetType="Button" BasedOn="{StaticResource RuleAction}">
             <Style.Triggers>
                 <Trigger Property="IsEnabled" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource MigaBrandBrush}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorSelectedTextBrush}"/>
+                    <Setter Property="Background" Value="{DynamicResource MigaPrimaryActionBrush}"/>
+                    <Setter Property="Foreground" Value="White"/>
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -115,7 +115,7 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <CheckBox IsHitTestVisible="{Binding Editable}" Focusable="{Binding Editable}" IsChecked="{Binding Selected}" Click="RuleSelected_Click" Margin="6,0"
+                                <CheckBox IsEnabled="{Binding Editable}" IsChecked="{Binding Selected}" Click="RuleSelected_Click" Margin="6,0"
                                           AutomationProperties.Name="{Binding Label}">
                                     <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
                                 </CheckBox>

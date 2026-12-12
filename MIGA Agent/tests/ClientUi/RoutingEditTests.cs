@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.ServiceProcess;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -50,6 +51,29 @@ internal static class RoutingEditTests
             Check(Program.VisualDescendants(rules).OfType<TextBlock>().Any(text =>
                 text.Text.Contains("active.example") && text.Text.Contains("Работа")), "missing list origin");
             Capture(shell, "windows-routing-library.png");
+            var toggle = (CheckBox)editor.FindName("LibrarySwitch");
+            var input = (TextBox)editor.FindName("AddRuleBox");
+            var add = (Button)editor.FindName("AddButton");
+            ClickToggle(toggle, false);
+            input.Text = "draft.example";
+            await InBothThemesAsync(shell, async theme =>
+            {
+                ClickToggle(toggle, true);
+                await Layout(shell);
+                var row = Program.VisualDescendants(rules).OfType<CheckBox>().Single();
+                Check(model.UsingRoutingLibrary && !input.IsVisible && !row.IsEnabled &&
+                    !UIElementAutomationPeer.CreatePeerForElement(row)!.IsEnabled(), "library rule exposed as editable");
+                UnifiedServersTests.Capture(shell, $"windows-routing-library-{theme}.png");
+
+                ClickToggle(toggle, false);
+                await Layout(shell);
+                Check(input.IsVisible && input.Text == "draft.example" &&
+                    Program.VisualDescendants(rules).OfType<CheckBox>().Single().IsEnabled,
+                    "ordinary draft or rule editing lost after library round trip");
+                CheckPrimaryAction(add, add.Background);
+                UnifiedServersTests.Capture(shell, $"windows-routing-restored-{theme}.png");
+            });
+            ClickToggle(toggle, true);
             Click((RadioButton)shell.FindName("NavShare"));
             var page = (ConfigurationExchangePage)shell.FindName("SharePanel");
             ((TabControl)page.FindName("ExchangeTabs")).SelectedIndex = 1;
@@ -119,6 +143,15 @@ internal static class RoutingEditTests
             Check(apply.IsVisible && !apply.IsEnabled, "Apply must be visible and disabled without changes");
             Check(window.Title == "MIGA", "the title marked an unchanged configuration as edited");
             CheckToggle(switcher, true);
+            await InBothThemesAsync(window, theme =>
+            {
+                var disconnect = Program.VisualDescendants(window).OfType<Button>()
+                    .Single(button => button.IsVisible && Equals(button.Content, "Отключиться"));
+                var circle = (Border)disconnect.Template.FindName("Circle", disconnect);
+                CheckPrimaryAction(disconnect, circle.Background);
+                UnifiedServersTests.Capture(window, $"windows-disconnect-{theme}.png");
+                return Task.CompletedTask;
+            });
             Click((RadioButton)window.FindName("NavRoutes"));
             await Layout(window);
             var editor = (RoutingEditor)window.FindName("RoutesPanel");
@@ -131,6 +164,17 @@ internal static class RoutingEditTests
             var search = (TextBox)editor.FindName("FindRuleBox");
             var menuButton = (Button)editor.FindName("ListMenuButton");
             var header = (Border)editor.FindName("RuleListHeader");
+            input.Text = "first.exe";
+            source.SelectedIndex = 1;
+            Check(input.Text == "", "a draft crossed profile boundaries");
+            input.Text = "second.exe";
+            Click((RadioButton)editor.FindName("DomainTab"));
+            Check(input.Text == "", "a draft crossed category boundaries");
+            Click((RadioButton)editor.FindName("ApplicationTab"));
+            Check(input.Text == "second.exe", "category round trip lost a draft");
+            source.SelectedIndex = 0;
+            Check(input.Text == "first.exe", "profile round trip lost a draft");
+            input.Clear();
             foreach (string name in new[] { "DomainTab", "AddressTab", "ApplicationTab" })
             {
                 Click((RadioButton)editor.FindName(name));
@@ -311,6 +355,38 @@ internal static class RoutingEditTests
         var model = new MainViewModel(runtime, config, dialogs, new Profiles());
         await model.Initialization;
         return model;
+    }
+
+    private static async Task InBothThemesAsync(Window window, Func<string, Task> verify)
+    {
+        var resources = Application.Current.Resources.MergedDictionaries;
+        var initialResources = resources.ToArray();
+        var initialTheme = ThemePreference.Selected;
+        try
+        {
+            foreach (var theme in new[] { "Light", "Dark" })
+            {
+                ThemePreference.Apply(Application.Current, theme);
+                await Layout(window);
+                await verify(theme);
+            }
+        }
+        finally
+        {
+            ThemePreference.Apply(Application.Current, initialTheme);
+            resources.Clear();
+            foreach (var resource in initialResources) resources.Add(resource);
+            await Layout(window);
+        }
+    }
+
+    private static void CheckPrimaryAction(Button button, Brush background)
+    {
+        // White on #075EA8 has a contrast ratio above 6:1.
+        Check(button.IsVisible && button.IsEnabled &&
+            background is SolidColorBrush fill && fill.Color == Color.FromRgb(7, 94, 168) &&
+            button.Foreground is SolidColorBrush label && label.Color == Colors.White,
+            $"Unexpected primary action colors for {button.Content}");
     }
 
     private static void ClickToggle(ToggleButton toggle, bool value)
