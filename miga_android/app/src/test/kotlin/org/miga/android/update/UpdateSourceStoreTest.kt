@@ -15,6 +15,26 @@ import java.time.Instant
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
+    @Test fun checkRecordReadbackKeepsOnlyTheEffectiveOrigin() {
+        val a = "https://a.example.org"
+        val b = "https://b.example.org"
+        val checked = java.time.Instant.parse("2026-12-12T00:00:00Z")
+        val choice = UpdateSourceChoice(UpdateSourceKind.SITE, b, checked.plusSeconds(1).toString())
+        val old503 = UpdateLastCheckRecord(checked, UpdateLastCheckRecord.OUTCOME_FAILED,
+            UpdateCodes.SOURCE_UNREACHABLE, null, busyOrigin = a)
+        val legacy = UpdateLastCheckRecord(checked, UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, "1.3.40")
+        val bound = legacy.copy(origin = a)
+
+        assertEquals(old503, old503.forSource(a, null))
+        assertEquals(true, old503.forSource(a, null)?.isSourceBusy(a))
+        assertEquals(null, old503.forSource(b, choice))
+        assertEquals(legacy, legacy.forSource(a, null))
+        assertEquals(null, legacy.forSource(b, choice))
+        assertEquals(null, bound.forSource(b, choice))
+        assertEquals(bound, bound.forSource(a, null))
+    }
+
+
     @Test
     fun saved503IsSpecificToThatOriginAndKeepsTheSchedule() {
         val now = Instant.parse("2026-12-12T12:00:00Z")

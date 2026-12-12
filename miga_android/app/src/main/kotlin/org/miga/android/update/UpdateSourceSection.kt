@@ -61,12 +61,13 @@ internal fun UpdateSourcePanel(
     val scope = rememberCoroutineScope()
 
     suspend fun reload() {
-        source = coordinator.resolveSource()
-        lastCheck = coordinator.lastCheckRecord()
+        val snapshot = coordinator.sourceAndLastCheck()
+        source = snapshot.first
+        lastCheck = snapshot.second
     }
     // Re-read the source and the last result when entering and after each check.
     val state by coordinator.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.stage) { reload() }
+    LaunchedEffect(state.stage, state.checkOrigin) { reload() }
 
     val current = source
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -87,16 +88,20 @@ internal fun UpdateSourcePanel(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(lastCheckText(lastCheck), style = MaterialTheme.typography.bodySmall,
+        val sourceMatches = current != null &&
+            (state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } != false)
+        val displayedCheck = lastCheck.takeIf { sourceMatches }
+        Text(lastCheckText(displayedCheck), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val checkFailure = state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK
+        val checkFailure = state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK &&
+            current != null && state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } == true
         val resultText = when {
             (checkFailure && state.sourceBusy) ||
-                (current != null && lastCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
+                (current != null && displayedCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
             checkFailure && state.errorCode in manifestSignatureCodes -> UpdateSourceTexts.CHECK_SIGNATURE
-            else -> lastResultText(lastCheck)
+            else -> lastResultText(displayedCheck)
         }
-        val failed = checkFailure || lastCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED
+        val failed = checkFailure || displayedCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED
         Text(resultText, style = MaterialTheme.typography.bodyMedium,
             color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
         if (failed) {
@@ -123,8 +128,7 @@ internal fun UpdateSourcePanel(
                     scope.launch {
                         coordinator.saveOfficialSource()
                         onMessage("Официальный источник обновлений восстановлен.")
-                        source = coordinator.resolveSource()
-                        coordinator.check()
+                        reload()
                     }
                 }) { Text("Вернуть") }
             },
@@ -307,9 +311,7 @@ internal fun UpdateSourceScreen(
             Button(enabled = canSave, onClick = {
                 scope.launch {
                     coordinator.saveSiteSource(address.trim())
-                    // One check runs after the source is saved (no download).
                     onSaved()
-                    coordinator.check()
                 }
             }) { Text("Сохранить") }
             TextButton(onClick = onBack) { Text("Отмена") }

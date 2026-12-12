@@ -870,7 +870,10 @@ def op_sync(arguments) -> dict:
     keyring = load_keyring(arguments.keyring)
     manifest_url = upstream.rstrip("/") + "/update/%s/v2/manifest.json" % channel
     with MirrorLock(arguments.lock):
-        staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+        try:
+            staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+        except OSError as error:
+            raise MirrorError("staging_unavailable", "cannot create sync staging directory") from error
         try:
             manifest_file = staging / "manifest.json"
             _download(manifest_url, manifest_file, MAX_MANIFEST_BYTES)

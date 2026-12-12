@@ -30,6 +30,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -259,8 +260,27 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
     var siteReply by remember(profile) { mutableStateOf<JSONObject?>(null) }
     var siteMessage by remember(profile) { mutableStateOf("Проверяем состояние сайта…") }
     var siteBusy by remember(profile) { mutableStateOf(false) }
+    val syncJournal = remember(profile) { SiteSyncJournal(context, profile) }
+    val syncObserver = remember(profile, client, scope) {
+        SiteSyncObserver(scope) { command -> client.call("mirror_sync", command.body.encodeToByteArray(), command.id) }
+    }
+    var syncPending by remember(profile) { mutableStateOf<SiteSyncRequest?>(null) }
+    var syncJournalReady by remember(profile) { mutableStateOf(false) }
+    var syncNotice by remember(profile) { mutableStateOf<String?>(null) }
+    var syncJob by remember(profile) { mutableStateOf<Job?>(null) }
     var syncRunning by remember(profile) { mutableStateOf(false) }
     var syncWaiting by remember(profile) { mutableStateOf(false) }
+    LaunchedEffect(syncJournal) {
+        try {
+            syncPending = withContext(Dispatchers.IO) { syncJournal.read() }
+            syncJournalReady = true
+            if (syncPending != null) syncNotice = "Проверьте итог ранее начатой синхронизации."
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            syncNotice = "Не удалось прочитать сохранённую команду. Проверьте журнал VPS."
+        }
+    }
     val uriHandler = LocalUriHandler.current
     var serviceActive by remember { mutableStateOf<Boolean?>(null) }
     var serviceStateUnknown by remember { mutableStateOf(false) }
@@ -881,6 +901,7 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         "tls_identity_missing" -> "Для сайта нет сертификата и ключа. Загрузите сертификат на VPS и повторите."
                         "site_service_failed" -> "Не удалось запустить службу сайта. Проверьте журнал VPS."
                         "mirror_busy" -> "Другая операция с сайтом уже выполняется. Дождитесь её завершения."
+                        "staging_unavailable" -> "VPS не смог создать временный каталог для выпуска. Проверьте место на диске и права доступа."
                         "sequence_rolled_back" -> "На сайте уже опубликован более новый выпуск. Публикация не начата."
                         "nothing_to_enable" -> "Включать нечего: на VPS нет опубликованного выпуска."
                     else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
@@ -1049,41 +1070,67 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                 }
                             }
                         }) { Text("Проверить HTTPS") }
-                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                        val canSync = syncPending != null || !siteReply?.optString("origin").isNullOrBlank()
+                        OutlinedButton(enabled = canSync && syncJournalReady && !siteBusy && !busy && !syncRunning, onClick = {
                             syncRunning = true
-                            syncWaiting = true
-                            siteMessage = "Синхронизируем подписанный выпуск с официального сайта…"
-                            scope.launch {
+                            syncNotice = if (syncPending == null) {
+                                "Синхронизируем подписанный выпуск с официального сайта…"
+                            } else "Проверяем итог ранее начатой синхронизации…"
+                            val body = JSONObject().put("actor", profile.grant)
+                                .put("origin", siteReply?.optString("origin").orEmpty())
+                                .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
+                                .put("upstream", "https://45.90.16.221").toString()
+                            syncJob = scope.launch {
                                 try {
-                                    val reply = confirmedSiteReply(client.call("mirror_sync", JSONObject()
-                                        .put("actor", profile.grant)
-                                        .put("origin", siteReply?.optString("origin").orEmpty())
-                                        .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
-                                        .put("upstream", "https://45.90.16.221")) as JSONObject)
-                                    if (syncWaiting) {
-                                        siteMessage = if (reply.optBoolean("up_to_date")) {
-                                            "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
-                                        } else "Сайт обновлён: версия " + reply.optString("release") + "."
+                                    val command = withContext(Dispatchers.IO) { syncJournal.open { body } }
+                                    syncPending = command
+                                    syncWaiting = true
+                                    val result = syncObserver.waitForReceipt(command)
+                                    syncWaiting = false
+                                    when (result) {
+                                        is SiteSyncReceipt.Completed -> {
+                                            withContext(Dispatchers.IO) { syncJournal.finish(command) }
+                                            syncPending = null
+                                            syncNotice = null
+                                            siteMessage = if (result.reply.optBoolean("up_to_date")) {
+                                                "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                            } else "Сайт обновлён: версия " + result.reply.optString("release") + "."
+                                        }
+                                        is SiteSyncReceipt.Failed -> {
+                                            withContext(Dispatchers.IO) { syncJournal.finish(command) }
+                                            syncPending = null
+                                            syncNotice = null
+                                            siteMessage = siteFailureText(result.reason)
+                                        }
+                                        SiteSyncReceipt.AccessDenied -> {
+                                            markAccessRevoked()
+                                            syncNotice = "Доступ к проверке результата отозван."
+                                        }
+                                        SiteSyncReceipt.Unknown -> {
+                                            syncNotice = "VPS не подтвердил итог синхронизации. Проверьте журнал VPS."
+                                        }
+                                        else -> {
+                                            syncNotice = "Время ожидания истекло. Проверьте итог этой синхронизации или откройте журнал VPS."
+                                        }
                                     }
                                 } catch (error: CancellationException) {
                                     throw error
-                                } catch (error: AdminCommandFailure) {
-                                    if (error.reason == "access_denied") markAccessRevoked()
-                                    else if (syncWaiting) siteMessage = siteFailureText(error.reason)
                                 } catch (_: Exception) {
-                                    if (syncWaiting) siteMessage = "Результат синхронизации неизвестен. Проверьте журнал VPS."
+                                    syncNotice = "Не удалось обработать сохранённую команду. Проверьте журнал VPS."
                                 } finally {
                                     syncWaiting = false
                                     syncRunning = false
+                                    syncJob = null
                                 }
-                                siteRefresh(showStatus = false)
+                                if (syncPending == null) siteRefresh(showStatus = false)
                             }
-                        }) { Text("Обновить сайт") }
-                        if (syncWaiting) {
+                        }) { Text(if (syncPending == null) "Обновить сайт" else "Проверить итог синхронизации") }
+                        syncNotice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                        if (syncRunning) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
-                            TextButton(onClick = {
-                                syncWaiting = false
-                                siteMessage = "Ожидание отменено. VPS продолжает операцию. Итог будет в журнале."
+                            TextButton(enabled = syncWaiting, onClick = {
+                                syncJob?.cancel()
+                                syncNotice = "Ожидание отменено. Проверьте итог этой синхронизации или откройте журнал VPS."
                             }) { Text("Отменить ожидание") }
                         }
                         OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {

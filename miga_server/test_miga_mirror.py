@@ -390,6 +390,36 @@ class MirrorTestCase(unittest.TestCase):
             self.assertIn("sync_failed " + expected, journal)
             self.assertNotIn("hidden detail", journal)
 
+    def test_sync_staging_errors_leave_the_published_release_and_report_once(self):
+        import errno
+
+        self.deploy()
+        manifest = self.site_root / "update" / CHANNEL / "v2" / "manifest.json"
+        published = (manifest.read_bytes(), mirror.load_state(self.state_dir))
+        args = ["--state-dir", str(self.state_dir), "--site-root", str(self.site_root),
+                "--lock", str(self.root / "sync.lock"), "sync", "--origin", ORIGIN,
+                "--upstream", ORIGIN, "--channel", CHANNEL, "--keyring", str(self.keyring)]
+        for code in (errno.ENOSPC, errno.EACCES):
+            for journal_available in (True, False):
+                with self.subTest(code=code, journal_available=journal_available):
+                    before = mirror.journal_tail(self.state_dir, 20)
+                    journal = contextlib.nullcontext() if journal_available else mock.patch.object(
+                        mirror, "journal", side_effect=OSError(errno.EACCES, "journal denied"))
+                    with mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=OSError(code, "private path")), \
+                            mock.patch.object(mirror, "_download") as download, journal, \
+                            contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(mirror.main(args), 1)
+                        self.assertEqual(json.loads(output.getvalue()), {
+                            "ok": False, "error": "staging_unavailable",
+                            "detail": "cannot create sync staging directory",
+                        })
+                        download.assert_not_called()
+                    additions = mirror.journal_tail(self.state_dir, 20)[len(before):]
+                    self.assertEqual(len(additions), int(journal_available))
+                    if journal_available:
+                        self.assertTrue(additions[0].endswith(" sync_failed staging_unavailable"))
+                    self.assertEqual((manifest.read_bytes(), mirror.load_state(self.state_dir)), published)
+
     def test_status_reports_paths_and_journal(self):
         self.deploy()
         result = mirror.op_status(self.arguments((mirror.op_status, {})))

@@ -122,10 +122,11 @@ internal fun UpdateSection(
     val signatureCheckFailed = state.stage == UpdateStage.FAILED &&
         state.failurePhase == UpdateFailurePhase.CHECK && state.errorCode in manifestSignatureCodes
     var savedSourceBusy by remember(coordinator) { mutableStateOf(false) }
-    LaunchedEffect(coordinator, state.stage) {
+    LaunchedEffect(coordinator, state.stage, state.checkOrigin) {
         savedSourceBusy = state.stage == UpdateStage.IDLE && coordinator.lastCheckWasBusy()
     }
-    val sourceBusy = (state.stage == UpdateStage.FAILED && state.sourceBusy) ||
+    val sourceBusy = (state.stage == UpdateStage.FAILED && state.sourceBusy &&
+        state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, coordinator.CurrentSourceSnapshot.origin) } == true) ||
         (state.stage == UpdateStage.IDLE && savedSourceBusy)
     LaunchedEffect(state.errorCode, state.stage, state.failurePhase) {
         val code = state.errorCode ?: return@LaunchedEffect
