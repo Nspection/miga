@@ -1,4 +1,6 @@
 using System.IO;
+using System.Text.Json;
+using MIGA_Agent.Views.Dialogs;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -29,6 +31,7 @@ public partial class ConfigurationExchangePage : UserControl
     private ClientConfig? _exportConfig;
     private Task? _exportRefresh;
     private bool _updatingExport;
+    private byte[]? _exportBytes;
     internal NotificationCenter Notifications { get; set; } = new();
 
     public ConfigurationExchangePage() => InitializeComponent();
@@ -347,7 +350,28 @@ public partial class ConfigurationExchangePage : UserControl
         ExportSelectionActions.IsEnabled = _exportConfig != null;
         bool servers = SetGroupState(ExportAllServers, _serverChecks.Select(row => row.Check));
         bool routes = SetGroupState(ExportAllRoutes, RouteOptions());
-        SaveExport.IsEnabled = _exportConfig != null && (ExportSettings.IsChecked == true || servers || routes);
+        SaveExport.IsEnabled = false;
+        _exportBytes = null;
+        ExportSummary.Text = "";
+        if (_exportConfig == null || !(ExportSettings.IsChecked == true || servers || routes)) return;
+        try
+        {
+            var selected = _serverChecks.Where(row => row.Check.IsChecked == true).Select(row => row.Server).ToHashSet();
+            var rules = _routeChecks.Where(row => row.Check.IsChecked == true).Select(row => row.Route);
+            var data = UserPackageExchange.ExportSelection(_exportConfig, selected, rules,
+                ExportRoutingMode.IsChecked == true, ExportSettings.IsChecked == true, ThemePreference.Selected);
+            using var json = JsonDocument.Parse(data);
+            int version = json.RootElement.GetProperty("version").GetInt32();
+            ExportSummary.Text = version == 1 ? "miga-user v1 · Совместимо со старыми клиентами." :
+                "miga-user v2 · Для v1 снимите «Настройки программы». Выберите серверы для всех маршрутов и режима. Оставьте только публичные IPv4 и порты от 1024.";
+            if (_exportConfig.RoutingLists is { } library)
+                ExportSummary.Text += library.Enabled
+                    ? "\nИз списков передаются только выбранные правила. Библиотека списков и обычные правила останутся только на этом устройстве."
+                    : "\nПередаются только выбранные обычные правила. Библиотека списков и правила из неё останутся только на этом устройстве.";
+            _exportBytes = data;
+            SaveExport.IsEnabled = true;
+        }
+        catch (InvalidDataException error) { ExportSummary.Text = error.Message; }
     }
 
     private static bool SetGroupState(CheckBox group, IEnumerable<CheckBox> options)
@@ -361,17 +385,15 @@ public partial class ConfigurationExchangePage : UserControl
 
     private async void SaveExport_Click(object sender, RoutedEventArgs e)
     {
-        if (_exportConfig == null || Window.GetWindow(this) is not Window owner) return;
+        if (_exportBytes is not { } data || Window.GetWindow(this) is not Window owner) return;
+        if (_exportConfig?.RoutingLists != null &&
+            !MessageDialog.Confirm(owner, ExportSummary.Text + "\n\nПродолжить выгрузку?", "Экспорт .miga", defaultYes: false)) return;
         var picker = new SaveFileDialog { Title = "Выгрузить настройки", FileName = "miga-settings.miga", DefaultExt = ".miga", Filter = "Данные MIGA (*.miga)|*.miga" };
         if (picker.ShowDialog(owner) != true) return;
         SaveExport.IsEnabled = ExportSelectionActions.IsEnabled = false;
         _updatingExport = true;
         try
         {
-            var servers = _serverChecks.Where(row => row.Check.IsChecked == true).Select(row => row.Server).ToHashSet();
-            var routes = _routeChecks.Where(row => row.Check.IsChecked == true).Select(row => row.Route);
-            var data = UserPackageExchange.ExportSelection(_exportConfig, servers, routes,
-                ExportRoutingMode.IsChecked == true, ExportSettings.IsChecked == true, ThemePreference.Selected);
             await UserPackageExchange.SaveFileAsync(picker.FileName, data);
             Notifications.Show("Экспорт .miga", $"Сохранён файл «{Path.GetFileName(picker.FileName)}».", NotificationKind.Success);
         }

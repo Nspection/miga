@@ -11,6 +11,19 @@ public partial class MainViewModel
     public bool HasRoutingLibrary => _routingLibrary != null;
     public bool UsingRoutingLibrary => _routingLibrary?.Enabled == true;
     public bool CanEditOrdinaryRules => !UsingRoutingLibrary;
+    internal ILookup<string, string> RuleSources(ServerTabViewModel server, RedirectKind kind)
+    {
+        var lists = RoutingListsCompiler.Normalize(_routingLibrary!).Lists;
+        return lists.Where(list => list.Enabled && list.Server == "vpn:" + server.ProfileId)
+            .SelectMany(list => (kind switch
+            {
+                RedirectKind.Process => list.Apps,
+                RedirectKind.Domain => list.Domains,
+                _ => list.Ipv4
+            }).Select(value => (value, list.Name)))
+            .ToLookup(pair => pair.value, pair => pair.Name, StringComparer.OrdinalIgnoreCase);
+    }
+
     private void RestoreRoutingLibrary(ClientConfig config)
     {
         _keepSplitAfterLastProfile = config.KeepSplitAfterLastProfile;

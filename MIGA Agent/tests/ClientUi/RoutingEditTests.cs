@@ -25,7 +25,7 @@ internal static class RoutingEditTests
         await settings.SaveAsync(new ClientConfig
         {
             PrimaryProfileId = FirstId,
-            Servers = [new() { ProfileId = FirstId, ServerIp = "first.example.net", RedirectDomains = ["active.example"] }],
+            Servers = [new() { ProfileId = FirstId, ServerIp = "8.8.8.8", RedirectDomains = ["active.example"] }],
             RoutingLists = new()
             {
                 Enabled = true, Seeded = true,
@@ -37,6 +37,34 @@ internal static class RoutingEditTests
         var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings,
             DispatchProxy.Create<IDialogService, Dialogs>());
         Check(model.UsingRoutingLibrary && !model.CanEditOrdinaryRules, "legacy library was not loaded");
+        var shell = new MainWindow(model, new NotificationCenter(), DispatchProxy.Create<IDialogService, Dialogs>());
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            Click((RadioButton)editor.FindName("DomainTab"));
+            await Layout(shell);
+            var rules = (ListBox)editor.FindName("RuleList");
+            Check(Program.VisualDescendants(rules).OfType<TextBlock>().Any(text =>
+                text.Text.Contains("active.example") && text.Text.Contains("Работа")), "missing list origin");
+            Capture(shell, "windows-routing-library.png");
+            Click((RadioButton)shell.FindName("NavShare"));
+            var page = (ConfigurationExchangePage)shell.FindName("SharePanel");
+            ((TabControl)page.FindName("ExchangeTabs")).SelectedIndex = 1;
+            await page.RefreshAsync();
+            await Layout(shell);
+            var summary = (TextBlock)page.FindName("ExportSummary");
+            Check(summary.IsVisible && summary.Text.StartsWith("miga-user v2") && summary.Text.Contains("Для v1") &&
+                summary.Text.Contains("Библиотека списков и обычные правила"), "missing export compatibility warning");
+            Capture(shell, "windows-export-library-v2.png");
+            ((CheckBox)page.FindName("ExportSettings")).IsChecked = false;
+            await Layout(shell);
+            Check(summary.Text.StartsWith("miga-user v1"), "portable export did not switch to v1");
+            Capture(shell, "windows-export-library-v1.png");
+        }
+        finally { shell.Close(); }
         model.SwitchRoutingLibrary(false);
         Check(model.HasUnsavedChanges && model.CanEditOrdinaryRules &&
             (await settings.ReadSnapshotAsync()).Config.RoutingLists!.Enabled, "library draft leaked to disk");
@@ -51,7 +79,6 @@ internal static class RoutingEditTests
 
     internal static async Task RunAsync(string directory)
     {
-        await CheckRoutingLibraryAsync(directory);
         var empty = new ClientConfigService(Path.Combine(directory, "saved-empty-split.json"));
         await empty.SaveAsync(new ClientConfig { RoutingMode = "split", PrimaryProfileId = FirstId,
             Servers = [new() { ProfileId = FirstId, ServerIp = "first.example.net" }] });
@@ -80,6 +107,7 @@ internal static class RoutingEditTests
         listStyle.Setters.Add(new Setter(FrameworkElement.MaxHeightProperty, 200d));
         var compactLists = new ResourceDictionary { [typeof(ListBox)] = listStyle };
         resources.Add(compactLists);
+        await CheckRoutingLibraryAsync(directory);
         var window = new MainWindow(model, new NotificationCenter(), dialogs);
         try
         {
@@ -125,7 +153,7 @@ internal static class RoutingEditTests
             Check(input.Text == "original.exe" && Equals(add.Content, "Готово"), "editing did not load the current list into the adjacent editor");
             input.Text = "invalid/path.exe";
             Click(add);
-            Check(editor.Notifications.Items.Any(item => item.Message.Contains("Исправьте строки")) && input.Text == "invalid/path.exe", "invalid replacement was not kept in the editor");
+            Check(((TextBlock)editor.FindName("EditorStatus")).Text.Contains("Исправьте строки") && input.Text == "invalid/path.exe", "invalid replacement was not kept in the editor");
             input.Text = "original.exe\ndraft.exe";
             var confirmation = window.Dispatcher.InvokeAsync(() =>
             {
@@ -153,12 +181,16 @@ internal static class RoutingEditTests
             Click((RadioButton)editor.FindName("AddressTab"));
             input.Text = "garbage";
             Click(add);
-            Check(list.Items.Count == 1 && editor.Notifications.Items.Any(item => item.Message.Contains("Неверный ввод")), "invalid IP was not reported");
+            Check(list.Items.Count == 1 && ((TextBlock)editor.FindName("EditorStatus")).Text.Contains("Неверный ввод"), "invalid IP was not reported");
+            await Layout(window);
+            Capture(window, "windows-routing-invalid-ip.png");
             input.Text = "198.51.100.0/30;198.51.100.0–198.51.100.3";
             Click(add);
             Check(list.Items.Count == 2 && ((TextBlock)editor.FindName("RuleCount")).Text == "Правил 2" &&
                 Equals(((MenuItem)menuButton.ContextMenu.Items[1]).Header, "Удалить все…"), "CIDR and range dedup failed or delete all is missing");
             await Layout(window);
+            Check(!editor.Notifications.Items.Any() && ((TextBlock)editor.FindName("EditorStatus")).Text.Length > 0,
+                "routing feedback leaked into global notifications or disappeared");
             Capture(window, "windows-routing-ip.png");
             window.Width = 855;
             window.Height = 530;

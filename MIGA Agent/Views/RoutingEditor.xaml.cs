@@ -15,6 +15,7 @@ public partial class RoutingEditor : UserControl
     private MainViewModel? _model;
     private RedirectKind _kind;
     private IReadOnlyList<RedirectItemViewModel> _all = [];
+    private ILookup<string, string>? _sources;
     private RuleRow[] _visible = [];
     private bool _loading;
     private bool _editingList;
@@ -109,7 +110,11 @@ public partial class RoutingEditor : UserControl
         ApplicationTab.Content = $"Приложения ({server?.RedirectProcesses.Count ?? 0})";
         DomainTab.Content = $"Домены ({server?.RedirectDomains.Count ?? 0})";
         AddressTab.Content = $"IP ({server?.RedirectIps.Count ?? 0})";
-        EditorFields.IsEnabled = server != null && _model?.UsingRoutingLibrary != true;
+        EditorFields.IsEnabled = server != null;
+        bool library = _model?.UsingRoutingLibrary == true;
+        _sources = library && server != null ? _model!.RuleSources(server, _kind) : null;
+        ComposerPanel.Visibility = ListMenuButton.Visibility = library ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumnSpan(RulePanel, library ? 2 : 1);
         EditorStatus.Text = server is null ? "Добавьте сервер на вкладке «Мои серверы»." : "";
         RuleColumnTitle.Text = _kind switch
         {
@@ -130,7 +135,7 @@ public partial class RoutingEditor : UserControl
     {
         var selected = _visible.Where(row => row.Selected).Select(row => row.Item).ToHashSet();
         _visible = _all.Where(item => item.Value.Contains(FindRuleBox.Text.Trim(), StringComparison.OrdinalIgnoreCase))
-            .Select(item => new RuleRow(item) { Selected = selected.Contains(item) }).ToArray();
+            .Select(item => new RuleRow(item, _sources?[item.Value]) { Selected = selected.Contains(item) }).ToArray();
         RuleList.ItemsSource = _visible;
         RefreshControls();
     }
@@ -140,7 +145,7 @@ public partial class RoutingEditor : UserControl
         int selected = _visible.Count(row => row.Selected);
         bool filtered = !string.IsNullOrWhiteSpace(FindRuleBox.Text);
         SelectAllBox.IsChecked = selected == 0 ? false : selected == _visible.Length ? true : null;
-        SelectAllBox.IsEnabled = _visible.Length != 0;
+        SelectAllBox.IsEnabled = _sources == null && _visible.Length != 0;
         ListMenuButton.IsEnabled = !_editingList && _all.Count != 0;
         DeleteButton.IsEnabled = !_editingList && selected != 0;
         SelectionActions.Visibility = selected == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -255,8 +260,8 @@ public partial class RoutingEditor : UserControl
             "Удалить правила", defaultYes: false);
         int removed = _model!.DeleteServerRoutingRules(_kind, server, items, Confirm);
         if (removed == 0) return;
-        Notify($"Удалено правил: {removed}. Примените изменения для сохранения.", NotificationKind.Success);
         RefreshRules();
+        Notify($"Удалено правил: {removed}. Примените изменения для сохранения.", NotificationKind.Success);
     }
 
     private string CategoryName() => _kind switch
@@ -308,17 +313,22 @@ public partial class RoutingEditor : UserControl
         if (SelectedServer is not { } server) return;
         var picker = new RoutingAssignmentsWindow(_model!, _kind, server, transferOnly) { Owner = Window.GetWindow(this) };
         if (picker.ShowDialog() != true) return;
-        Notify(picker.Report, NotificationKind.Success);
         RefreshRules();
+        Notify(picker.Report, NotificationKind.Success);
     }
 
     private void Notify(string message, NotificationKind kind)
     {
-        if (!string.IsNullOrWhiteSpace(message)) Notifications.Show("Маршрутизация", message, kind);
+        EditorStatus.Text = message;
+        EditorStatus.SetResourceReference(ForegroundProperty, kind == NotificationKind.Warning
+            ? "SystemFillColorCriticalBrush" : "TextFillColorPrimaryBrush");
+        ((ScrollViewer)EditorStatus.Parent).ScrollToTop();
     }
 
-    private sealed class RuleRow(RedirectItemViewModel item)
+    private sealed class RuleRow(RedirectItemViewModel item, IEnumerable<string>? sources)
     {
+        public bool Editable => sources == null;
+        public string Label => sources == null ? item.Value : $"{item.Value}  ·  {string.Join(", ", sources)}";
         public RedirectItemViewModel Item { get; } = item;
         public bool Selected { get; set; }
     }

@@ -314,8 +314,8 @@
                                     <Style TargetType="Button" BasedOn="{StaticResource ShellActionStyle}">
                                         <Style.Triggers>
                                             <Trigger Property="IsEnabled" Value="True">
-                                                <Setter Property="Background" Value="{DynamicResource MigaBrandBrush}"/>
-                                                <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorSelectedTextBrush}"/>
+                                                <Setter Property="Background" Value="#075EA8"/>
+                                                <Setter Property="Foreground" Value="White"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">
                                                 <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
@@ -323,7 +323,7 @@
                                         </Style.Triggers>
                                     </Style>
                                 </Button.Style>
-                                <TextBlock Text="Применить изменения" TextWrapping="Wrap" TextAlignment="Center"/>
+                                <TextBlock Foreground="{Binding Foreground, ElementName=ApplyChangesButton}" Text="Применить изменения" TextWrapping="Wrap" TextAlignment="Center"/>
                             </Button>
                             <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <TextBlock x:Name="ApplyPreparedErrorText" Text="{Binding ApplyPreparedError}" Foreground="{DynamicResource SystemFillColorCriticalBrush}"

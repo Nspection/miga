@@ -267,9 +267,9 @@ internal static class UserPackageTests
                     selectedBrush.Color == (light ? Color.FromRgb(173, 212, 243) : brandBrush.Color) &&
                     Equals(navigation.Foreground, shell.FindResource(light ? "TextFillColorPrimaryBrush" : "TextOnAccentFillColorSelectedTextBrush")),
                     $"Unexpected active navigation colors in {theme} mode");
-                Assert(Equals(apply.Background, brandBrush) &&
-                    Equals(applyLabel.Foreground, shell.FindResource("TextOnAccentFillColorSelectedTextBrush")),
-                    $"Enabled Apply does not use the brand fill and accent text in {theme} mode");
+                Assert(apply.Background is SolidColorBrush fill && fill.Color == Color.FromRgb(7, 94, 168) &&
+                    applyLabel.Foreground is SolidColorBrush labelBrush && labelBrush.Color == Colors.White,
+                    $"Enabled Apply lost its high contrast colors in {theme} mode");
             }
             Assert(linkText.Parent is StackPanel footer && footer.Orientation == Orientation.Vertical &&
                 footer.Children.IndexOf(applyPanel) > footer.Children.IndexOf(linkText), "Apply must be below GitHub");

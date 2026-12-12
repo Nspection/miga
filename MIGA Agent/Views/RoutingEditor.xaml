@@ -54,7 +54,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="0.575*" MinWidth="225"/>
                 </Grid.ColumnDefinitions>
-                <Grid Margin="12">
+                <Grid x:Name="RulePanel" Margin="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
@@ -115,9 +115,9 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <CheckBox IsChecked="{Binding Selected}" Click="RuleSelected_Click" Margin="6,0"
-                                          AutomationProperties.Name="{Binding Item.Value}">
-                                    <TextBlock Text="{Binding Item.Value}" TextWrapping="Wrap"/>
+                                <CheckBox IsHitTestVisible="{Binding Editable}" Focusable="{Binding Editable}" IsChecked="{Binding Selected}" Click="RuleSelected_Click" Margin="6,0"
+                                          AutomationProperties.Name="{Binding Label}">
+                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
                                 </CheckBox>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -128,12 +128,13 @@
                             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
                         <DockPanel>
                             <TextBlock x:Name="RuleCount" Margin="0,0,12,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            <TextBlock x:Name="EditorStatus" TextWrapping="Wrap" MaxHeight="54"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+                            <ScrollViewer MaxHeight="84" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock x:Name="EditorStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                            </ScrollViewer>
                         </DockPanel>
                     </Border>
                 </Grid>
-                <Border Grid.Column="1" Padding="12" BorderThickness="1,0,0,0" CornerRadius="0,5,5,0"
+                <Border x:Name="ComposerPanel" Grid.Column="1" Padding="12" BorderThickness="1,0,0,0" CornerRadius="0,5,5,0"
                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                         Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
                     <Grid>
