@@ -63,6 +63,16 @@ internal static class UnifiedServersTests
             Click((RadioButton)window.FindName("ManagedServersTab"));
             var host = (ContentControl)window.FindName("ManagedServersPane");
             var panel = (AdminPanel)host.Content;
+            async Task WaitForAdminIdleAsync(string action)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                while (panel.IsBusy)
+                {
+                    if (timer.Elapsed >= TimeSpan.FromSeconds(15))
+                        throw new TimeoutException($"Admin panel still busy after {action}");
+                    await Task.Delay(20);
+                }
+            }
             var table = (ListView)panel.FindName("VpsTable");
             var details = (ContentControl)panel.FindName("VpsDetails");
             var back = (Hyperlink)panel.FindName("BackToVps");
@@ -200,12 +210,13 @@ internal static class UnifiedServersTests
             Check(!Descendants(details).OfType<Button>().Any(button => button.IsVisible && Equals(button.Content, "Сохранить сервер")),
                 "the draft exposes a separate save action");
             addAndConnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitForAdminIdleAsync("reject incomplete draft");
             Check(table.Items.Count == 2 && newServer.IsDraft, "an incomplete draft was added to the list");
             first.ConnectionName = "Несохранённая правка";
             newServer.ServerIp = "confirmed.example.org";
             newServer.ServerSshPassword = "synthetic";
             addAndConnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            for (int attempt = 0; panel.IsBusy && attempt < 100; attempt++) await Task.Delay(20);
+            await WaitForAdminIdleAsync("add and connect");
             Check(table.Items.Count == 3 && ReferenceEquals(((ServerAdministrationCard)table.Items[2]).Ssh, newServer) && !newServer.IsDraft, "confirmation did not add the server");
             Check(rejectedLogin.ConnectCalls == 1 && !newServer.IsSshConnected && newServer.SshRowStatus == "Не удалось подключиться по SSH",
                 "the draft did not attempt SSH or did not report the rejected login");
@@ -218,7 +229,7 @@ internal static class UnifiedServersTests
             await LayoutAsync(window);
             var save = Descendants(details).OfType<Button>().Single(button => button.IsVisible && Equals(button.Content, "Сохранить сервер"));
             save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            for (int attempt = 0; panel.IsBusy && attempt < 100; attempt++) await Task.Delay(20);
+            await WaitForAdminIdleAsync("save name");
             Check((await admin.LoadAsync())[2].Name == "Новое имя" && !newServer.IsDirty,
                 "saving the card did not immediately persist the changed name");
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
