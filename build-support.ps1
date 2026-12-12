@@ -29,11 +29,26 @@ function Remove-MigaBuildWorkspace([string]$Path) {
                 throw "Build directory is a link: $directory"
             }
         }
-        $link = Get-ChildItem -LiteralPath $resolved -Recurse -Force |
-            Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } | Select-Object -First 1
-        if ($link) { throw "Build workspace contains a link: $Path" }
+        $ioPath = $resolved
+        if ($env:OS -eq 'Windows_NT') {
+            # Windows PowerShell's FileSystem provider truncates some Gradle class paths.
+            # Use the extended-length Win32 path for both traversal and deletion.
+            $ioPath = if ($resolved.StartsWith('\\')) { '\\?\UNC\' + $resolved.Substring(2) }
+                      else { '\\?\' + $resolved }
+        }
         try {
-            Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+            $directories = [Collections.Generic.Stack[string]]::new()
+            $directories.Push($ioPath)
+            while ($directories.Count -gt 0) {
+                foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($directories.Pop())) {
+                    $attributes = [IO.File]::GetAttributes($entry)
+                    if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+                        throw "Build workspace contains a link: $Path"
+                    }
+                    if ($attributes -band [IO.FileAttributes]::Directory) { $directories.Push($entry) }
+                }
+            }
+            [IO.Directory]::Delete($ioPath, $true)
             return
         } catch [IO.IOException], [UnauthorizedAccessException] {
             if ($attempt -ge 4) { throw }
