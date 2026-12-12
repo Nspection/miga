@@ -1,35 +1,87 @@
+#Requires -Version 7.2
 # MIGA-1 evidence collector (developer stage).
 #
-# Runs every check that does not need the agreed external stands (test VPS / Windows VM /
-# AVD) and writes the raw output to pult-artifacts/miga-1-update-source/evidence/.
-# The local HTTPS stand uses TEST keys only; production keys are never read or written here.
-#
-# Usage:  pwsh -File pult-artifacts/miga-1-update-source/run-evidence.ps1
+# Output is local. Review logs for QA access details before publishing any evidence.
 [CmdletBinding()]
 param(
-    [string]$Scratch = ''
+    [Parameter(Mandatory)] [string]$Base,
+    [Parameter(Mandatory)] [string]$OutputDirectory,
+    [string]$ServerElf,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')] [string]$ServerElfSha256,
+    [string]$ServerBuildEnvironment
 )
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
-$repo = Split-Path (Split-Path (Split-Path $PSScriptRoot) -Parent) -Parent
-if (!(Test-Path (Join-Path $repo 'miga.slnx'))) { $repo = (Get-Location).Path }
-$evidence = Join-Path $PSScriptRoot 'evidence'
-New-Item -ItemType Directory -Force -Path $evidence | Out-Null
-if ([string]::IsNullOrWhiteSpace($Scratch)) { $Scratch = Join-Path (Split-Path $repo -Parent) '_scratch\MIGA-1' }
-New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
-$results = [ordered]@{}
-function Record([string]$name, [bool]$ok, [string]$log) {
-    $results[$name] = [ordered]@{ result = if ($ok) { 'PASS' } else { 'FAIL' }; log = $log }
-    Write-Host ("[{0}] {1} -> {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $name, $log)
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).ProviderPath
+$sha = (& git -C $repo rev-parse HEAD)
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the candidate commit.' }
+$tree = (& git -C $repo rev-parse 'HEAD^{tree}')
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the candidate tree.' }
+$baseSha = (& git -C $repo rev-parse --verify --end-of-options "$Base^{commit}")
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the base commit.' }
+& git -C $repo merge-base --is-ancestor $baseSha $sha
+if ($LASTEXITCODE -ne 0) { throw 'The base commit must be an ancestor of HEAD.' }
+$status = & git -C $repo status --porcelain --untracked-files=all
+if ($LASTEXITCODE -ne 0 -or $status) { throw 'Start evidence collection from a clean checkout.' }
+
+$bundleInputs = @($ServerElf, $ServerElfSha256, $ServerBuildEnvironment) | Where-Object { $_ }
+if (@($bundleInputs).Count -notin 0,3) {
+    throw 'Supply ServerElf, the independently recorded ServerElfSha256, and ServerBuildEnvironment together.'
 }
-function Invoke-Captured([string]$name, [string]$file, [scriptblock]$command) {
+if ($ServerElf) { $ServerElf = (Resolve-Path -LiteralPath $ServerElf).ProviderPath }
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory)
+if ((Test-Path -LiteralPath $outputPath) -or
+    $outputPath.StartsWith("$repo$([IO.Path]::DirectorySeparatorChar)", [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputDirectory must be a new path outside the checkout.'
+}
+$evidence = Join-Path $outputPath 'evidence'
+$Scratch = Join-Path $outputPath 'scratch'
+New-Item -ItemType Directory -Path $outputPath -ErrorAction Stop | Out-Null
+New-Item -ItemType Directory -Path $evidence, $Scratch | Out-Null
+$started = [DateTime]::UtcNow.ToString('o')
+@("commit=$sha", "tree=$tree", "base=$baseSha", "started_utc=$started") |
+    Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding utf8
+& git -C $repo log --reverse '--format=%H %s' "$baseSha..$sha" |
+    Set-Content -LiteralPath (Join-Path $evidence 'commits.txt') -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw 'Cannot record the candidate history.' }
+@(
+    "utc=$started"
+    "powershell=$($PSVersionTable.PSVersion)"
+    "os=$([Environment]::OSVersion.VersionString)"
+    "dotnet=$(& dotnet --version)"
+    "python=$(& python --version)"
+    "java=$((& java -version 2>&1 | ForEach-Object { $_.ToString() }) -join ' ')"
+) | Set-Content -LiteralPath (Join-Path $evidence 'tools.txt') -Encoding utf8
+$results = [ordered]@{}
+function Record([string]$name, [bool]$ok, [string]$log, [string]$status) {
+    if (!$status) { $status = if ($ok) { 'PASS' } else { 'FAIL' } }
+    $results[$name] = [ordered]@{ result = $status; log = $log }
+    Write-Host "[$status] $name -> $log"
+}
+function Invoke-Captured([string]$name, [string]$file, [string]$displayCommand, [scriptblock]$command,
+    [string]$directory = $repo) {
     $log = Join-Path $evidence $file
-    Push-Location $repo
+    $startTime = [DateTime]::UtcNow.ToString('o')
+    Push-Location $directory
     try {
         $output = & $command 2>&1 | Out-String
         $code = $LASTEXITCODE
-        if ($null -eq $code) { $code = 0 }
-        $output | Set-Content -LiteralPath $log -Encoding utf8
+        $counts = Select-String -InputObject $output -Pattern '(?m)^[ \t]*(\d+)[ \t]+(?:Warning\(s\)|Предупреждений)[ \t]*\r?\n[ \t]*(\d+)[ \t]+(?:Error\(s\)|Ошибок)[ \t]*\r?$'
+        @(
+            "command=$displayCommand"
+            "path=$directory"
+            "commit=$sha"
+            "tree=$tree"
+            "started_utc=$startTime"
+            if ($counts) {
+                "warnings=$($counts.Matches[0].Groups[1].Value) errors=$($counts.Matches[0].Groups[2].Value)"
+            } elseif ($name -like 'windows-*-build') {
+                'warnings=unavailable errors=unavailable'
+            }
+            $output.TrimEnd()
+            "exit $code"
+        ) | Set-Content -LiteralPath $log -Encoding utf8
         Record $name ($code -eq 0) ("evidence/" + $file)
     } finally {
         Pop-Location
@@ -38,19 +90,36 @@ function Invoke-Captured([string]$name, [string]$file, [scriptblock]$command) {
 
 # 1. Shared manifest library (.NET): schema 1 + schema 2, 82 cases, reproducible from a
 #    clean checkout because testdata/packages is materialized deterministically.
-Invoke-Captured 'tools-dotnet' 'tools-dotnet-tests.log' {
+Invoke-Captured 'tools-dotnet' 'tools-dotnet-tests.log' `
+    'dotnet run --project tools/update-manifest/tests/Miga.UpdateManifest.Tests/Miga.UpdateManifest.Tests.csproj -c Release' {
     dotnet run --project tools/update-manifest/tests/Miga.UpdateManifest.Tests/Miga.UpdateManifest.Tests.csproj -c Release
 }
 
 # 2. Python verifier (stdlib only): the same frozen vectors, ECDSA P-256 implemented in Python.
-Invoke-Captured 'tools-python-verifier' 'tools-python-verifier-tests.log' {
+Invoke-Captured 'tools-python-verifier' 'tools-python-verifier-tests.log' `
+    'python tools/update-manifest/python/test_miga_manifest_verify.py' {
     python tools/update-manifest/python/test_miga_manifest_verify.py
 }
 
 # 3. VPS mirror module: atomic publication, bundle verification, page, static HTTPS server.
-Invoke-Captured 'vps-mirror' 'vps-mirror-tests.log' {
+Invoke-Captured 'vps-mirror' 'vps-mirror-tests.log' `
+    'python miga_server/test_miga_mirror.py' {
     python miga_server/test_miga_mirror.py
 }
+
+# Explicit builds keep the build reports independently attributable to this checkout.
+Invoke-Captured 'windows-agent-build' 'windows-agent-build.log' `
+    'dotnet build "MIGA Agent/MIGA Agent.csproj" -c Release' {
+        dotnet build "MIGA Agent/MIGA Agent.csproj" -c Release
+    }
+Invoke-Captured 'windows-admin-build' 'windows-admin-build.log' `
+    'dotnet build "MIGA Admin/MIGA Admin.csproj" -c Release' {
+        dotnet build "MIGA Admin/MIGA Admin.csproj" -c Release
+    }
+Invoke-Captured 'windows-tests-build' 'windows-tests-build.log' `
+    'dotnet build "MIGA Agent/tests/InvitationTests.csproj" -c Release' {
+        dotnet build "MIGA Agent/tests/InvitationTests.csproj" -c Release
+    }
 
 # 4. Windows client: full standalone suite (invitations, migration, updater core incl. the new
 #    v2/source/scheduler cases). The inherited ConfigMigrationTests flake is retried once and
@@ -101,35 +170,10 @@ try {
 Record 'windows-named-lists-clientui' ($agentOk -and $clientUiBuildOk -and $clientUiOk) 'evidence/windows-clientui-tests.log'
 
 # 5. Android client: JVM unit tests (the native-staleness gate applies to packaging only).
-Push-Location (Join-Path $repo 'miga_android')
-try {
-    & .\gradlew.bat --offline :app:testDebugUnitTest --console=plain 2>&1 | Out-String |
-        Set-Content -LiteralPath (Join-Path $evidence 'android-unit-tests.log') -Encoding utf8
-    # The gradle wrapper always runs a workspace cleanup that can report a non-zero exit code
-    # even for a successful build; the PASS decision is taken from the test result files.
-    $gradleOk = $true
-    $run = Get-ChildItem (Join-Path $repo 'Build\.work') -Directory -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    $summary = 'no test result files'
-    if ($run) {
-        $files = Get-ChildItem -Recurse -Filter 'TEST-*.xml' -Path $run.FullName -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'testDebugUnitTest' }
-        $tests = 0; $failures = 0; $errors = 0; $skipped = 0
-        foreach ($file in $files) {
-            [xml]$xml = Get-Content $file.FullName
-            $tests += [int]$xml.testsuite.tests
-            $failures += [int]$xml.testsuite.failures
-            $errors += [int]$xml.testsuite.errors
-            $skipped += [int]$xml.testsuite.skipped
-        }
-        $summary = "suites=$($files.Count) tests=$tests failures=$failures errors=$errors skipped=$skipped run=$($run.Name)"
-        $gradleOk = $gradleOk -and $failures -eq 0 -and $errors -eq 0
-    }
-    $summary | Set-Content -LiteralPath (Join-Path $evidence 'android-unit-tests.txt') -Encoding utf8
-    Record 'android-unit-tests' $gradleOk 'evidence/android-unit-tests.txt'
-} finally {
-    Pop-Location
-}
+Invoke-Captured 'android-unit-tests' 'android-unit-tests.log' `
+    '.\\gradlew.bat --offline :app:testDebugUnitTest --console=plain' {
+        .\\gradlew.bat --offline :app:testDebugUnitTest --console=plain
+    } (Join-Path $repo 'miga_android')
 
 # 6. MSI: build the product package from a synthetic payload (the real payload needs the
 #    Linux server ELF and the single-file client publish; the package contract is identical)
@@ -229,7 +273,6 @@ if (Test-Path $msbuild) {
 
         # Official verifier: VerifyPackage.ps1 must actually run (review B2), contract mode.
         $verifyReport = Join-Path $Scratch 'verify-report'
-        Remove-Item -LiteralPath $verifyReport -Recurse -Force -ErrorAction SilentlyContinue
         & pwsh -NoProfile -File (Join-Path $repo 'MigaInstaller.Wix/tests/VerifyPackage.ps1') `
             -MsiPath $msi.FullName -PayloadDir $payload -BuildOutputRoot $builds `
             -ReportDirectory $verifyReport -ContractMode 2>&1 |
@@ -260,7 +303,6 @@ if (Test-Path $msbuild) {
         $upgradeContract = $null
         if ($upgradeMsi) {
             $upgradeReport = Join-Path $Scratch 'verify-report-upgrade'
-            Remove-Item -LiteralPath $upgradeReport -Recurse -Force -ErrorAction SilentlyContinue
             & pwsh -NoProfile -File (Join-Path $repo 'MigaInstaller.Wix/tests/VerifyPackage.ps1') `
                 -MsiPath $upgradeMsi.FullName -PayloadDir $payload -BuildOutputRoot $builds `
                 -ReportDirectory $upgradeReport -ContractMode -BaselineMsiPath $msi.FullName 2>&1 |
@@ -291,7 +333,6 @@ if (Test-Path $msbuild) {
         $personalizerOk = $LASTEXITCODE -eq 0
         Record 'msi-personalizer' $personalizerOk 'evidence/msi-personalizer.log'
         $personalizedReport = Join-Path $Scratch 'verify-report-personalized'
-        Remove-Item -LiteralPath $personalizedReport -Recurse -Force -ErrorAction SilentlyContinue
         & pwsh -NoProfile -File (Join-Path $repo 'MigaInstaller.Wix/tests/VerifyPackage.ps1') `
             -MsiPath $personalized -PayloadDir $payload -BuildOutputRoot $builds `
             -ReportDirectory $personalizedReport -ContractMode -ExpectedUpdateSource 'https://vps.example.com' 2>&1 |
@@ -310,7 +351,6 @@ if (Test-Path $msbuild) {
 
 # 7. Local signed stand with TEST keys: v1+v2 manifests, site-bundle, page, HTTPS fetch.
 $stand = Join-Path $Scratch 'evidence-stand'
-Remove-Item -LiteralPath $stand -Recurse -Force -ErrorAction SilentlyContinue
 $standOutput = & pwsh -NoProfile -File (Join-Path $repo 'tools/update-publish/stand-v2.ps1') -OutRoot $stand 2>&1
 $standOutput | Set-Content -LiteralPath (Join-Path $evidence 'local-stand.log') -Encoding utf8
 $standOk = $LASTEXITCODE -eq 0
@@ -328,61 +368,40 @@ $servedManifest = Join-Path $Scratch 'e2e-publisher-mirror\served-manifest.json'
 if (Test-Path $servedManifest) { Copy-Item $servedManifest (Join-Path $evidence 'served-manifest.json') -Force }
 Record 'publisher-mirror-e2e' $e2eOk 'evidence/publisher-mirror-e2e.log'
 
-# 8. Verified admin bundle contains the mirror files and their SHA256SUMS entries.
-$serverElf = 'D:\miga-dev\Build\miga_server-portable'
-if (!(Test-Path $serverElf)) { $serverElf = Join-Path (Split-Path $repo -Parent) 'miga-dev\Build\miga_server-portable' }
-$bundleEvidence = @{ note = 'bundle build needs a Linux miga_server ELF; using the previously built QA ELF for structure verification only' }
-if (Test-Path $serverElf) {
+# 8. Build only with the approved ELF and digest recorded by the release build.
+if ($ServerElf) {
     $bundleOut = Join-Path $Scratch 'evidence-bundle'
-    Remove-Item -LiteralPath $bundleOut -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $bundleOut | Out-Null
-    $hash = (Get-FileHash -LiteralPath $serverElf -Algorithm SHA256).Hash.ToLowerInvariant()
-    python miga_server/build-admin-bundle.py --server $serverElf --server-sha256 $hash --assets-dir $bundleOut 2>&1 |
-        Set-Content -LiteralPath (Join-Path $evidence 'admin-bundle-build.log') -Encoding utf8
-    $bundleOk = $LASTEXITCODE -eq 0
-    $extract = Join-Path $Scratch 'evidence-bundle-extract'
-    Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $extract | Out-Null
-    tar -xzf (Join-Path $bundleOut 'admin-server\server-bundle.dat') -C $extract
-    $checksums = Get-Content (Join-Path $extract 'SHA256SUMS')
-    $mirrorFiles = @('miga-mirror.py', 'miga-site.py', 'miga_site_page.py', 'miga-site.service', 'miga_manifest_verify.py')
-    $present = $mirrorFiles | Where-Object { $name = $_; ($checksums | Where-Object { $_ -match "  $([regex]::Escape($name))$" }) }
-    $bundleEvidence = [ordered]@{
-        linux_elf = $serverElf
-        linux_elf_sha256 = $hash
-        bundle = (Join-Path $bundleOut 'admin-server\server-bundle.dat')
-        bundle_sha256 = (Get-FileHash -LiteralPath (Join-Path $bundleOut 'admin-server\server-bundle.dat') -Algorithm SHA256).Hash.ToLowerInvariant()
-        mirror_files_in_sha256sums = @($present)
-        all_mirror_files_present = ($present.Count -eq $mirrorFiles.Count)
-        note = 'Structure/build verification only. A release bundle must be built from the release Linux server ELF.'
+    $bundle = Join-Path $bundleOut 'admin-server/server-bundle.dat'
+    $resultJson = Join-Path $evidence 'admin-bundle.json'
+    $bundleLog = Join-Path $evidence 'admin-bundle-build.log'
+    & python (Join-Path $repo 'miga_server/build-admin-bundle.py') --server $ServerElf `
+        --server-sha256 $ServerElfSha256 --assets-dir $bundleOut 2>&1 |
+        Set-Content -LiteralPath $bundleLog -Encoding utf8
+    $bundleCode = $LASTEXITCODE
+    if ($bundleCode -eq 0) {
+        & python (Join-Path $PSScriptRoot 'verify-admin-bundle.py') $bundle $ServerElfSha256 `
+            $ServerBuildEnvironment $resultJson 2>&1 | Add-Content -LiteralPath $bundleLog -Encoding utf8
+        $bundleCode = $LASTEXITCODE
     }
-    $bundleEvidence | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'admin-bundle.json') -Encoding utf8
-    Record 'admin-bundle' ($bundleOk -and $present.Count -eq $mirrorFiles.Count) 'evidence/admin-bundle.json'
+    Add-Content -LiteralPath $bundleLog -Value "exit $bundleCode"
+    Record 'admin-bundle' ($bundleCode -eq 0) $(if ($bundleCode -eq 0) {
+        'evidence/admin-bundle.json'
+    } else {
+        'evidence/admin-bundle-build.log'
+    })
 } else {
-    Record 'admin-bundle' $false 'no Linux server ELF available in this workstation'
+    Record 'admin-bundle' $false 'Approved Linux ELF, independently recorded SHA-256, and build environment are required.' 'BLOCKED'
 }
 
+$finalStatus = & git -C $repo status --porcelain --untracked-files=all
+if ($LASTEXITCODE -ne 0 -or $finalStatus -or (& git -C $repo rev-parse HEAD) -ne $sha) {
+    throw 'The checkout changed during verification. Do not use this run as evidence.'
+}
+'clean before and after the run' | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8
 $results | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'results.json') -Encoding utf8
-Write-Host ''
-Write-Host 'Evidence summary:'
-$results.GetEnumerator() | ForEach-Object { Write-Host ("  {0}: {1}" -f $_.Key, $_.Value.result) }
-
-# Candidate commit (full SHA of the branch HEAD).
-Push-Location $repo
-try {
-    $sha = (git rev-parse HEAD).Trim()
-    @(
-        "code-freeze commit (all code/build/test fixes): $sha",
-        "evidence and report are committed after this SHA in the same branch;",
-        "the exact candidate SHA is the branch HEAD reported in",
-        "pult-artifacts/miga-2/DEVELOPER-REPORT.md and to the orchestrator.",
-        "base: c0dd4ae908486b1c7dcf22e40849a2dbd2198743 (= master = origin/master)"
-    ) | Set-Content -LiteralPath (Join-Path $evidence 'candidate.txt') -Encoding ascii
-    git log --oneline b7fbc9b..HEAD | Set-Content -LiteralPath (Join-Path $evidence 'commits.txt') -Encoding utf8
-    $status = git status --porcelain
-    if ($status) { $status | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8 }
-    else { "# git status --porcelain produced no entries (clean worktree)" | Set-Content -LiteralPath (Join-Path $evidence 'worktree-status.txt') -Encoding utf8 }
-    Write-Host ("Candidate code-freeze SHA: " + $sha)
-} finally {
-    Pop-Location
-}
+Get-ChildItem -LiteralPath $evidence -File | Sort-Object Name | ForEach-Object {
+    "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+} | Set-Content -LiteralPath (Join-Path $evidence 'SHA256SUMS') -Encoding ascii
+if (@($results.Values | Where-Object result -eq 'FAIL').Count) { exit 1 }
+if (@($results.Values | Where-Object result -eq 'BLOCKED').Count) { exit 2 }
+exit 0

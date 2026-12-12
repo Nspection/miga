@@ -413,7 +413,8 @@ private fun versionComponents(value: String?): List<Int>? {
 /**
  * 24 h automatic check schedule (D8): due at process start and every 24 h while the app is
  * open; a manual check resets the timer; failures do not shorten the interval.
- */internal object UpdateCheckSchedule {
+ */
+internal object UpdateCheckSchedule {
     val INTERVAL_SECONDS: Long = 24 * 60 * 60
 
     fun isDue(lastCheck: UpdateLastCheckRecord?, now: Instant): Boolean {

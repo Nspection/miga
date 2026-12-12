@@ -6,7 +6,8 @@
 
 **Code-freeze SHA (все изменения кода/сборки/тестов, без evidence и этого отчёта):**
 `107b018d6f7b0d28a4aad4aeccdfd549f97ba0b9`
-**SHA кандидата (HEAD ветки после evidence + отчёта):** `ee91039d3f800fed3ba100952c4bcd8870c78bef` (кандидат; финальный HEAD ветки добавляет коммит с этим отчётом — полный SHA в ответе оркестратору)
+**Итоговый SHA MIGA-2, принятый и слитый в master:** `674c853c4e34f0c8cc6d05e3c81aba106325f6ed`.
+Коммит `ee91039d3f800fed3ba100952c4bcd8870c78bef` содержит результаты проверки дерева `107b018`.
 Полный список коммитов — §2 и `evidence/commits.txt`.
 
 Решения владельца и команды — `pult-artifacts/miga-2/DECISIONS.md`; визуальный эталон —
@@ -47,7 +48,7 @@
 
 ---
 
-## 2. Коммиты
+## 2. Коммиты MIGA-2 (13)
 
 | SHA | Коммит |
 |---|---|
@@ -59,12 +60,13 @@
 | `9d77ddd` | MIGA-2 docs: DESIGNER-UX 6.1/6.3/7.3/9.6/11; MIGA-1 report SHA and worktree claim |
 | `bd66ad0` | MIGA-2 design artifacts: approved mockup, design note and decisions |
 | `1867862` | MIGA-2 evidence: regenerate lost logs, add missing checks, honest results.json |
+| `af6b489` | MIGA-2 developer report: items 1-19, builds, evidence, compatibility and handoff |
 | `1ad7322` | MIGA-2 review round 2: D14 KEY_UNKNOWN/BASE64, semantic dot, fail-closed checks |
 | `107b018` | MIGA-2 docs: align 6.3/9.6 and D2 note with code; separate MIGA-1 evidence snapshots |
 | `ee91039` | MIGA-2 evidence (повторный прогон round 2): все логи, `results.json`, три build-лога, `candidate.txt` |
-| _(report)_ | MIGA-2 developer report (round 2) |
+| `674c853` | MIGA-2 developer report round 2: D14 blocking fix and review round results |
 
-`master` не менялся; коммиты обычные, без `--amend`.
+MIGA-2 слита в `master` fast-forward от `c0dd4ae` до `674c853`.
 
 ---
 
@@ -113,15 +115,12 @@ stale** (не соответствовали ни SHA, ни рабочей ко�
 `windows-tests-build.log` (шапка каждого содержит команду, путь рабочей копии и HEAD; все три —
 `Ошибок: 0`).
 
-`results.json` содержит только проверки, у которых есть существующий лог/JSON в `evidence/`.
+`results.json` для исторического прогона перечислял проверки со ссылками на лог/JSON в `evidence/`.
 `msi-synthetic-contract` в первом прогоне был `FAIL` (WiX без restore) и не переписан на PASS до
 успешного прогона: исправление — restore перед сборкой в `run-evidence.ps1`, затем полный
 повторный прогон; в round 2 все 15 записей — PASS.
 
-`candidate.txt` и `worktree-status.txt` — снимки кандидата MIGA-2, они перезаписываются каждым
-прогоном. Снимки MIGA-1 вынесены отдельно: `candidate-miga-1.txt` и
-`worktree-status-miga-1.txt` (восстановлены из коммита `bd66ad0`), на них ссылается отчёт
-MIGA-1.
+`candidate.txt` и `commits.txt` фиксируют принятую версию MIGA-2. `worktree-status.txt` относится к отдельному прогону на `107b018`. Прежние снимки MIGA-1 сохранены в `candidate-miga-1.txt` и `worktree-status-miga-1.txt`. Новые прогоны пишут в отдельный внешний каталог.
 
 P3-1: локальный HTTPS-стенд отдаёт байты, сохранённые в `evidence/served-manifest.json`; SHA-256
 файла совпадает с `manifest_sha256` подписанного манифеста (`publisher-mirror-e2e.json`,

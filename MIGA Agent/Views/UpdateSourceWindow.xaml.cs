@@ -23,7 +23,7 @@ namespace MIGA_Agent.Views
 
         public UpdateSourceWindow(UpdateCoordinator coordinator)
         {
-            // D2 (variant B): the action row is a fixed footer; the window fits the work area.
+            // D2: the fixed footer keeps Close visible when the height reaches the 320 DIP minimum.
             MaxHeight = UpdateWindowLayout.MaxHeight(SystemParameters.WorkArea.Height);
             InitializeComponent();
             this.coordinator = coordinator;

@@ -1,33 +1,13 @@
-107b018 MIGA-2 docs: align 6.3/9.6 and D2 note with code; separate MIGA-1 evidence snapshots
-1ad7322 MIGA-2 review round 2: D14 KEY_UNKNOWN/BASE64, semantic dot, fail-closed checks
-af6b489 MIGA-2 developer report: items 1-19, builds, evidence, compatibility and handoff
-1867862 MIGA-2 evidence: regenerate lost logs, add missing checks, honest results.json
-bd66ad0 MIGA-2 design artifacts: approved mockup, design note and decisions
-9d77ddd MIGA-2 docs: DESIGNER-UX 6.1/6.3/7.3/9.6/11; MIGA-1 report SHA and worktree claim
-d0f1917 MIGA-2 installer/tools: refresh stale v2 checksums, fail-closed VerifyPackage, publish clamp note
-1d990f8 MIGA-2 VPS: D19 page disclosure and previous release; site server and mirror hardening
-86d8212 MIGA-2 admin UIs: D17 Windows site window, D18/D20 Android site admin
-13bd257 MIGA-2 Android client: D11 dot, D12/D13 steps, D14 texts, D15 date, D16 inline, п.18 adoption
-169338f MIGA-2 Windows client: D1 build line, D2 fixed footer, D4 action row, D5 reboot entry, D9 steps
-c0dd4ae MIGA-1 review round 3 evidence: B7 upgrade contract and P2 §5 verified
-d9ae8fa MIGA-1 review B7: major upgrade keeps saved update source and installer seed
-22c3aa3 MIGA-1 evidence: candidate tag wording
-135c6e3 MIGA-1 review round 2 evidence: B1-B6 and P2 fixes verified end to end
-edf0e07 MIGA-1 review P2: source UI texts/state, single-flight, CA/verifier parity, admin confirmations
-fbfff42 MIGA-1 review B3-B6: runnable static site, publish --manage-service, site/ downloads, one sequence counter
-bafce1c MIGA-1 review B1/B2: seed Kind=site + real registry test; working VerifyPackage
-0c93c1f MIGA-1 report: clarify evidence snapshot vs candidate worktree state
-d5a11a8 MIGA-1 evidence: named-lists 1.3.35 ClientUi suite after merge
-eea6753 MIGA-1: developer report, evidence bundle and UI acceptance updates
-f6dc155 MIGA-1 admin UIs: Windows «Сайт загрузок…» window, Android admin SITE section
-c61ee69 MIGA-1 Android client: schema-2 manifest, stored source, daily check, updates pages
-bd934f7 MIGA-1 publisher/reference: v2 release tooling, site-bundle, personalizers, local stand
-fe14ce6 MIGA-1 VPS: miga-mirror + static HTTPS site, admin ops, verified bundle lists
-3cb49c6 MIGA-1 MSI: public MIGA_UPDATE_SOURCE, tracked seed component, fail-closed validation CA
-38f5928 MIGA-1 Windows client: stored update source, v2 manifest, daily check, source UI
-159190e tools: freeze schema-2 test vector bytes (no EOL conversion)
-91ae76e MIGA-1: v2 update manifest (payload schema 2, origin-relative path) + Python verifier
-e48280f Merge master fccfdfe (named routing lists fixes 1.3.35) into MIGA-1 update-source branch
-fccfdfe Prepare named routing lists fixes release 1.3.35
-5a08906 fix(named-lists): пустая библиотека и подпись полного режима по замечаниям второго ревью
-3cc1820 fix(named-lists): замечания ревью 1.3.34, деградация библиотеки, предупреждение v1-экспорта
+169338f25b9596fe1c83d72b99f0bd572cfd6c71 MIGA-2 Windows client: D1 build line, D2 fixed footer, D4 action row, D5 reboot entry, D9 steps
+13bd25709f631d29a38688f358c70a536452c23b MIGA-2 Android client: D11 dot, D12/D13 steps, D14 texts, D15 date, D16 inline, п.18 adoption
+86d821257872113edd34dcf56e2f201e0670bf96 MIGA-2 admin UIs: D17 Windows site window, D18/D20 Android site admin
+1d990f8f27d20cf596316bb314e0b2bd94f899a0 MIGA-2 VPS: D19 page disclosure and previous release; site server and mirror hardening
+d0f19179f2fb549764e8961b994ee629ea3be9ae MIGA-2 installer/tools: refresh stale v2 checksums, fail-closed VerifyPackage, publish clamp note
+9d77ddda2a4d8f61eefa59a28ccecbddb48a1e15 MIGA-2 docs: DESIGNER-UX 6.1/6.3/7.3/9.6/11; MIGA-1 report SHA and worktree claim
+bd66ad0d4471dbb6ac0e108f655e0926bd499093 MIGA-2 design artifacts: approved mockup, design note and decisions
+1867862699364becb9f1ae7dbaa42951e8c3680b MIGA-2 evidence: regenerate lost logs, add missing checks, honest results.json
+af6b489e29ba98d91725381ddc85ac28ea1313ff MIGA-2 developer report: items 1-19, builds, evidence, compatibility and handoff
+1ad7322c6d54e719d46a4c0d057eac42cffab091 MIGA-2 review round 2: D14 KEY_UNKNOWN/BASE64, semantic dot, fail-closed checks
+107b018d6f7b0d28a4aad4aeccdfd549f97ba0b9 MIGA-2 docs: align 6.3/9.6 and D2 note with code; separate MIGA-1 evidence snapshots
+ee91039d3f800fed3ba100952c4bcd8870c78bef MIGA-2 evidence round 2: refreshed logs for 107b018, build logs, results.json
+674c853c4e34f0c8cc6d05e3c81aba106325f6ed MIGA-2 developer report round 2: D14 blocking fix and review round results
