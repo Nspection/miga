@@ -1,16 +1,6 @@
 package org.miga.android
 
 import java.util.function.BooleanSupplier
-import org.json.JSONObject
-
-internal enum class SessionAdminDelivery(val code: Int) { NOT_SENT(1), SENT(2), REPLY(3) }
-
-internal fun sessionAdminReply(dispatch: Int, response: JSONObject?): JSONObject {
-    if (dispatch == SessionAdminDelivery.NOT_SENT.code)
-        throw AdministrationPreflightError(response?.optString("error")?.ifEmpty { null } ?: "admin_send_failed")
-    if (dispatch == SessionAdminDelivery.REPLY.code && response != null) return response
-    throw AdministrationError("operation_outcome_unknown")
-}
 
 internal object ProtocolV2Native {
     init { System.loadLibrary("miga-v2") }
