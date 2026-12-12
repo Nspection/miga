@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import base64
 import hashlib
 import json
@@ -14,7 +15,9 @@ SCRIPT = Path(__file__).resolve().parents[2] / "miga_android/app/src/main/assets
 
 class VpsAdminIssueLockTests(unittest.TestCase):
     def setUp(self):
-        lock = self.enterContext(tempfile.TemporaryDirectory())
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        lock = stack.enter_context(tempfile.TemporaryDirectory())
         self.root = Path(lock)
         self.flock = Mock()
         self.scope = {}
@@ -35,9 +38,9 @@ class VpsAdminIssueLockTests(unittest.TestCase):
             native = native_fstat(fd)
             return SimpleNamespace(st_mode=native.st_mode & ~0o077, st_size=native.st_size, st_uid=0)
 
-        self.enterContext(patch.object(os, "O_NOFOLLOW", getattr(os, "O_NOFOLLOW", 0), create=True))
-        self.enterContext(patch.object(os, "geteuid", return_value=0, create=True))
-        self.enterContext(patch.object(os, "fstat", fstat))
+        stack.enter_context(patch.object(os, "O_NOFOLLOW", getattr(os, "O_NOFOLLOW", 0), create=True))
+        stack.enter_context(patch.object(os, "geteuid", return_value=0, create=True))
+        stack.enter_context(patch.object(os, "fstat", fstat))
         self.run = Mock()
         self.capabilities = Mock()
         self.scope["subprocess"] = SimpleNamespace(run=self.run, check_output=self.capabilities, PIPE=-1)

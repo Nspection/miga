@@ -94,11 +94,23 @@ directory=$(cd -- "$(dirname -- "$0")" && pwd)
 case "${1:-}" in
     --install|--protocol-v2)
         shift
-        exec bash "$directory/install-v2.sh" "$@"
+        bash "$directory/install-v2.sh" "$@" || exit $?
+        if [ -f "$directory/install-admin.sh" ]; then
+            bash "$directory/install-admin.sh" --mirror-only
+        fi
         ;;
     --update)
         shift
-        exec python3 "$directory/update-v2.py" "$@"
+        python3 "$directory/update-v2.py" "$@" || exit $?
+        # Only SSH dispatch refreshes an existing HTTPS service. A grant RPC
+        # runs update-v2.py directly and must never restart its own cgroup.
+        if [ -f "$directory/install-admin.sh" ]; then
+            bash "$directory/install-admin.sh" --mirror-only
+            bash "$directory/install-admin.sh" --update-existing || {
+                echo 'vpn_updated_admin_update_failed' >&2
+                exit 1
+            }
+        fi
         ;;
     *)
         printf '%s\n' 'Usage: install.sh --install HOST OUTGOING_INTERFACE | --update HOST' >&2

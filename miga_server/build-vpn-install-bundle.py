@@ -14,8 +14,18 @@ SERVER = ROOT / "miga_server"
 DEPENDENCIES = ROOT / "dependencies"
 DISTRIBUTION_NAME = "miga-server-linux-x86_64.tar.gz"
 SERVER_FILES = (
-    "ServerVersion.inc", "install-v2.sh", "install.sh", "prepare-dependencies.sh", "update-v2.py",
+    "ADMIN_GRANT_PROTOCOL.md", "ServerVersion.inc", "admin_grants.py",
+    "admin_host_ops.py", "admin_https.py", "admin_proof.py", "admin_rpc.py",
+    "admin_vpn_ops.py", "install-admin.sh", "install-v2.sh", "install.sh",
+    "prepare-dependencies.sh", "update-v2.py",
+    # MIGA-1 (D6/D7): the download-site mirror, its page generator and the static HTTPS
+    # service unit. miga_manifest_verify.py is the shared stdlib-only verifier.
+    "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service",
 )
+# Files that live outside miga_server/ but must be part of the verified bundle.
+EXTRA_FILES = {
+    "miga_manifest_verify.py": ROOT / "tools" / "update-manifest" / "python" / "miga_manifest_verify.py",
+}
 
 
 def digest(data):
@@ -39,6 +49,9 @@ def dependency_license(dependency, member):
 
 def build(server):
     paths = {name: SERVER / name for name in SERVER_FILES}
+    paths.update(EXTRA_FILES)
+    paths.update({name: ROOT / "MIGA Agent" / "Administration" / name
+                  for name in ("control-ports.py", "server-lifecycle.py")})
     paths["LICENSE.txt"] = ROOT / "LICENSE.txt"
     paths["OpenSSL-LICENSE.txt"] = ROOT / "MigaInstaller.Wix" / "OpenSSL-LICENSE.txt"
     files = {name: canonical_text(path.read_bytes()) for name, path in paths.items()}

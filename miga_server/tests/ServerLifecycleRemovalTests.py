@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import tempfile
@@ -12,7 +13,9 @@ spec.loader.exec_module(lifecycle)
 
 class ServerLifecycleRemovalTests(unittest.TestCase):
     def setUp(self):
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.base = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.state = self.base / "state"
         self.systemd = self.base / "systemd"
         self.config = self.base / "config"
@@ -25,7 +28,7 @@ class ServerLifecycleRemovalTests(unittest.TestCase):
                      self.base / "miga_server", self.systemd / lifecycle.UNIT,
                      self.backup / "server"):
             name.write_text("fixture")
-        self.enterContext(patch.multiple(lifecycle,
+        stack.enter_context(patch.multiple(lifecycle,
             BINARY=str(self.base / "miga_server"), CLI=str(self.base / "cli"),
             CONFIG=str(self.config / "config.json"), STATE=str(self.state), SYSTEMD=str(self.systemd),
             SYSCTL=str(self.base / "sysctl"), JOURNAL=str(self.config / "journal"), RECEIPT=str(self.config / "receipt"),
