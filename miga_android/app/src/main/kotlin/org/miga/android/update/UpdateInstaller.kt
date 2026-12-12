@@ -53,17 +53,21 @@ internal class UpdateMarker(context: Context) {
         val sessionId: Int,
     )
 
-    fun writeCommitted(fromVersionCode: Long, toVersionCode: Long, toVersionName: String, vpnWasActive: Boolean) {
-        preferences.edit()
+    fun writeCommitted(
+        fromVersionCode: Long, toVersionCode: Long, toVersionName: String, vpnWasActive: Boolean, sessionId: Int,
+    ) {
+        val saved = preferences.edit()
             .putLong("from", fromVersionCode)
             .putLong("to", toVersionCode)
             .putString("to_name", toVersionName)
             .putBoolean("vpn", vpnWasActive)
             .putString("stage", STAGE_COMMITTED)
             .putInt("status", -1)
+            .putInt("session", sessionId)
             .remove("message")
             .putLong("at", System.currentTimeMillis())
             .commit()
+        if (!saved) updateFailure(UpdateCodes.STORAGE, "could not save the install marker")
     }
 
     fun writeResult(status: Int, message: String?) {
@@ -90,11 +94,6 @@ internal class UpdateMarker(context: Context) {
             at = preferences.getLong("at", 0),
             sessionId = preferences.getInt("session", 0),
         )
-    }
-
-    /** Binds the committed marker to the PackageInstaller session that was created. */
-    fun writeSession(sessionId: Int) {
-        preferences.edit().putInt("session", sessionId).commit()
     }
 
     fun clear() {
@@ -181,7 +180,7 @@ internal class UpdateInstaller(private val context: Context) {
         false
     }
 
-    suspend fun install(apk: File, beforeCommit: suspend () -> Unit = {}): Int = withContext(Dispatchers.IO) {
+    suspend fun install(apk: File, beforeCommit: suspend (Int) -> Unit): Int = withContext(Dispatchers.IO) {
         if (!canInstallPackages()) updateFailure(UpdateCodes.NOT_ALLOWED, "install permission is missing")
         val installer = context.packageManager.packageInstaller
         val parameters = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -199,8 +198,6 @@ internal class UpdateInstaller(private val context: Context) {
                     apk.inputStream().use { input -> input.copyTo(output) }
                     session.fsync(output)
                 }
-                // R3.1 path 4: revalidate immediately before the session is committed.
-                beforeCommit()
                 val callback = Intent(context, UpdateInstallReceiver::class.java)
                     .setAction(UpdateInstallReceiver.ACTION_RESULT)
                     .putExtra(UpdateInstallReceiver.EXTRA_SESSION, sessionId)
@@ -210,6 +207,8 @@ internal class UpdateInstaller(private val context: Context) {
                     callback,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE,
                 )
+                // Revalidate and persist the session before any result can be delivered.
+                beforeCommit(sessionId)
                 session.commit(pending.intentSender)
             }
         } catch (exception: UpdateException) {
@@ -240,13 +239,17 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         val sessionId = intent.getIntExtra(EXTRA_SESSION, -1).takeIf { it >= 0 }
         val marker = UpdateMarker(context)
-        // B4.1/B4.4: a callback from a session that is not the committed one is stale.
-        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            val committedSession = marker.read()?.sessionId ?: 0
-            if (committedSession != 0 && sessionId != null && sessionId != committedSession) {
-                android.util.Log.w(TAG, "ignoring stale install callback session=$sessionId committed=$committedSession")
-                return
-            }
+        val committed = marker.read()
+        // Earlier builds could write the marker before assigning a session ID.
+        if (committed?.stage != UpdateMarker.STAGE_COMMITTED || sessionId == null ||
+            (committed.sessionId != 0 && sessionId != committed.sessionId)
+        ) {
+            android.util.Log.w(TAG, "ignoring stale install callback session=$sessionId committed=${committed?.sessionId}")
+            return
+        }
+        fun failInstall(failureStatus: Int, detail: String?) {
+            marker.writeResult(failureStatus, detail)
+            UpdateInstallEvents.emit(InstallEvent.Failed(codeFor(failureStatus), detail, sessionId))
         }
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -254,12 +257,12 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 UpdateInstallEvents.emit(InstallEvent.UserActionRequired(sessionId))
                 val confirmation = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
                 if (confirmation == null) {
-                    UpdateInstallEvents.emit(InstallEvent.Failed(UpdateCodes.INSTALL, "installer dialog intent is missing", sessionId))
+                    failInstall(PackageInstaller.STATUS_FAILURE, "installer dialog intent is missing")
                 } else {
                     try {
                         context.startActivity(confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (exception: Exception) {
-                        UpdateInstallEvents.emit(InstallEvent.Failed(UpdateCodes.INSTALL, exception.message, sessionId))
+                        failInstall(PackageInstaller.STATUS_FAILURE, exception.message)
                     }
                 }
             }
@@ -270,10 +273,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 UpdatePending(context).clear()
                 UpdateInstallEvents.emit(InstallEvent.Succeeded(sessionId))
             }
-            else -> {
-                marker.writeResult(status, message)
-                UpdateInstallEvents.emit(InstallEvent.Failed(codeFor(status), message, sessionId))
-            }
+            else -> failInstall(status, message)
         }
     }
 
@@ -285,10 +285,10 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         internal fun codeFor(status: Int): String = when (status) {
             PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateCodes.CANCELLED
             PackageInstaller.STATUS_FAILURE_BLOCKED -> UpdateCodes.INSTALL_BUSY
-            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> UpdateCodes.APK_SIGNER
-            PackageInstaller.STATUS_FAILURE_INVALID -> UpdateCodes.APK_IDENTITY
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> UpdateCodes.INSTALL_INCOMPATIBLE
+            PackageInstaller.STATUS_FAILURE_INVALID -> UpdateCodes.INSTALL_INVALID
             PackageInstaller.STATUS_FAILURE_STORAGE -> UpdateCodes.STORAGE
-            PackageInstaller.STATUS_FAILURE_CONFLICT -> UpdateCodes.INSTALL_BUSY
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> UpdateCodes.INSTALL_CONFLICT
             else -> UpdateCodes.INSTALL
         }
     }

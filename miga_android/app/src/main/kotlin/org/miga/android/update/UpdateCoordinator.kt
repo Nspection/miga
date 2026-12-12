@@ -130,9 +130,12 @@ internal class UpdateCoordinator(
     fun startAutomaticChecks() {
         if (autoJob?.isActive == true) return
         autoJob = scope.launch {
+            initialization.join()
             while (isActive) {
                 val last = lastCheckRecord()
-                if (UpdateCheckSchedule.isDue(last, Instant.now())) check()
+                if (mutable.value.failurePhase != UpdateFailurePhase.INSTALL &&
+                    UpdateCheckSchedule.isDue(last, Instant.now())
+                ) check()
                 delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
             }
         }
@@ -231,13 +234,14 @@ internal class UpdateCoordinator(
         return record?.isSourceBusy(source.origin) == true
     }
 
+    private val initialization = scope.launch {
+        withContext(Dispatchers.IO) { refreshInstalled() }
+        replayMarker()
+        loadStoredRevocation()
+        loadPendingInstall()
+    }
+
     init {
-        scope.launch(Dispatchers.IO) {
-            refreshInstalled()
-            replayMarker()
-            loadStoredRevocation()
-            loadPendingInstall()
-        }
         scope.launch {
             UpdateInstallEvents.events.collect { event ->
                 // Results are applied only to the session that produced them.
@@ -276,23 +280,8 @@ internal class UpdateCoordinator(
                         marker.clear()
                     }
                     is InstallEvent.Failed -> {
-                        activeSessionId = null
-                        pending.clear()
-                        if (InstallInvalidation.shouldInvalidate(event.code)) {
-                            // A failed install invalidates the cached artifact so a stale APK is
-                            // never retried; an ordinary cancel keeps it retryable.
-                            invalidateInstall()
-                        }
-                        publish {
-                            it.copy(
-                                stage = UpdateStage.FAILED,
-                                busy = false,
-                                failurePhase = UpdateFailurePhase.INSTALL,
-                                errorCode = event.code,
-                                details = event.message,
-                            )
-                        }
-                        restoreTunnel()
+                        val vpnWasActive = marker.read()?.vpnWasActive ?: mutable.value.tunnelWasActive
+                        reportInstallFailure(event.code, event.message, vpnWasActive)
                     }
                 }
             }
@@ -305,11 +294,12 @@ internal class UpdateCoordinator(
 
     /** Checks the channel manifest of the effective source. A local stand manifest wins. */
     fun check() {
-        if (job?.isActive == true || queuedSourceCheck?.isActive == true) return
+        if (job?.isActive == true || queuedSourceCheck?.isActive == true || mutable.value.busy) return
         startCheck()
     }
 
     private fun startCheck(selected: UpdateSource? = null) {
+        clearFailedMarker()
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
                 sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null)
@@ -540,10 +530,15 @@ internal class UpdateCoordinator(
     }
 
     fun retry() {
-        if (verified != null && artifact != null) confirmDownload() else check()
+        if (job?.isActive == true || mutable.value.busy) return
+        if (verified != null && artifact != null) {
+            clearFailedMarker()
+            confirmDownload()
+        } else check()
     }
 
     fun dismiss() {
+        clearFailedMarker()
         if (verified != null) publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, errorCode = null, details = null) }
         else publish { it.copy(stage = UpdateStage.IDLE, busy = false, errorCode = null, details = null) }
     }
@@ -756,21 +751,28 @@ internal class UpdateCoordinator(
         val tunnelWasActive = tunnel?.isActive() == true
         try {
             pending.clear()
-            publish { it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive) }
-            marker.writeCommitted(
-                fromVersionCode = currentInstalled()?.versionCode ?: 0,
-                toVersionCode = release.release.versionCode,
-                toVersionName = release.release.versionName,
-                vpnWasActive = tunnelWasActive,
-            )
+            publish {
+                it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive,
+                    failurePhase = null, errorCode = null, details = null)
+            }
             if (tunnelWasActive) tunnel?.stop()
             // R3.1 path 4: the same revalidation runs again inside the session, immediately
             // before PackageInstaller.commit().
-            activeSessionId = installer.install(file) {
+            val sessionId = installer.install(file) { sessionId ->
                 revalidateBeforeInstall(file, RevalidationReason.BEFORE_COMMIT)
+                marker.writeCommitted(
+                    fromVersionCode = currentInstalled()?.versionCode ?: 0,
+                    toVersionCode = release.release.versionCode,
+                    toVersionName = release.release.versionName,
+                    vpnWasActive = tunnelWasActive,
+                    sessionId = sessionId,
+                )
             }
-            marker.writeSession(activeSessionId ?: 0)
-            publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
+            // A terminal callback can arrive before install() returns to the main thread.
+            if (mutable.value.stage in setOf(UpdateStage.INSTALLING, UpdateStage.WAITING_USER)) {
+                activeSessionId = sessionId
+                publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
+            }
         } catch (exception: UpdateException) {
             marker.clear()
             if (tunnelWasActive) tunnel?.start()
@@ -822,6 +824,24 @@ internal class UpdateCoordinator(
 
     private fun restoreTunnel() {
         if (mutable.value.tunnelWasActive) tunnel?.start()
+    }
+
+    private fun reportInstallFailure(code: String, details: String?, vpnWasActive: Boolean) {
+        activeSessionId = null
+        pending.clear()
+        if (InstallInvalidation.shouldInvalidate(code)) invalidateInstall()
+        publish {
+            it.copy(
+                stage = UpdateStage.FAILED, busy = false, failurePhase = UpdateFailurePhase.INSTALL,
+                errorCode = code, details = details, tunnelWasActive = vpnWasActive,
+                artifactReady = artifact != null, sourceBusy = false,
+            )
+        }
+        restoreTunnel()
+    }
+
+    private fun clearFailedMarker() {
+        if (marker.read()?.stage == UpdateMarker.STAGE_FAILED) marker.clear()
     }
 
     /**
@@ -918,17 +938,11 @@ internal class UpdateCoordinator(
                 marker.clear()
             }
             UpdateMarker.STAGE_FAILED -> {
-                publish {
-                    it.copy(
-                        stage = UpdateStage.FAILED,
-                        failurePhase = UpdateFailurePhase.INSTALL,
-                        errorCode = UpdateInstallReceiver.codeFor(stored.status),
-                        details = stored.message,
-                        tunnelWasActive = stored.vpnWasActive,
-                    )
+                if (installed != null && installed.versionCode >= stored.toVersionCode) {
+                    marker.clear()
+                } else if (mutable.value.failurePhase != UpdateFailurePhase.INSTALL) {
+                    reportInstallFailure(UpdateInstallReceiver.codeFor(stored.status), stored.message, stored.vpnWasActive)
                 }
-                marker.clear()
-                restoreTunnel()
             }
             UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
                 publish { it.copy(stage = UpdateStage.SUCCEEDED, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
