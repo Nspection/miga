@@ -58,7 +58,7 @@ namespace MIGA_Agent.Updater
         private readonly bool hardenAcl;
         private readonly bool useDpapi;
         private readonly bool useRegistry;
-        private readonly object gate = new();
+        private const string RegistryDocument = "ChannelsV1";
 
         public FileUpdateStateStore(UpdateOptions options, bool hardenAcl = true, bool useDpapi = true, bool useRegistry = true)
         {
@@ -73,29 +73,76 @@ namespace MIGA_Agent.Updater
 
         public UpdateSequenceState? Read(string channel)
         {
-            lock (gate)
+            using var gate = AcquireGate();
+            return ReadChannels().GetValueOrDefault(channel);
+        }
+
+        // Serialize the read/merge/replace across Agent instances and processes.
+        private FileStream AcquireGate()
+        {
+            var path = Path.Combine(root, "sequence.lock");
+            var start = Environment.TickCount64;
+            while (true)
             {
-                var sources = new List<UpdateSequenceState>();
-                var file = ReadJson(StatePath);
-                if (file != null) sources.Add(file);
-                var witness = ReadWitness();
-                if (witness != null) sources.Add(witness);
-                var registry = ReadRegistry(channel);
-                if (registry != null) sources.Add(registry);
-                if (sources.Count == 0) return null;
-                var best = sources.OrderByDescending(state => state.Sequence)
-                    .ThenByDescending(state => state.RevocationSequence).First();
-                if (sources.Any(state => state.Sequence != best.Sequence))
-                    UpdateLog.Warn($"UPD_STATE_DIVERGENCE channels={channel} sequences={string.Join(",", sources.Select(state => state.Sequence))}");
-                return best;
+                try
+                {
+                    return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException error) when ((error.HResult & 0xffff) == 32 && Environment.TickCount64 - start < 10000)
+                {
+                    System.Threading.Thread.Sleep(20);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    throw new UpdateFailure("UPD_IO", UpdateTexts.StateDivergence, "cannot lock update state", error);
+                }
             }
+        }
+
+        private Dictionary<string, UpdateSequenceState> ReadChannels()
+        {
+            var channels = new Dictionary<string, UpdateSequenceState>(StringComparer.Ordinal);
+            AddDocument(channels, ReadJson(StatePath));
+            AddDocument(channels, ReadWitness());
+            if (useRegistry) ReadRegistry(channels);
+            if (channels.Count == 0 && (File.Exists(StatePath) || (useDpapi && File.Exists(Path.Combine(root, WitnessFileName)))))
+                throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence, "no readable update state");
+            return channels;
+        }
+
+        private static void AddDocument(Dictionary<string, UpdateSequenceState> channels, StateDocument? document)
+        {
+            if (document?.Schema != 1 || document.Channels == null) return;
+            foreach (var (name, entry) in document.Channels)
+                if (entry != null) AddSource(channels, name, entry.ToState());
+        }
+
+        private static void AddSource(Dictionary<string, UpdateSequenceState> channels, string channel, UpdateSequenceState state)
+        {
+            if (channels.TryGetValue(channel, out var previous))
+            {
+                if (previous.Sequence != state.Sequence)
+                    UpdateLog.Warn($"UPD_STATE_DIVERGENCE channel={channel} sequences={previous.Sequence},{state.Sequence}");
+                if (previous.Sequence == state.Sequence && previous.ManifestSha256 != state.ManifestSha256)
+                    throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
+                        $"conflicting manifest hashes for {channel} sequence {state.Sequence}");
+                var best = previous.Sequence >= state.Sequence ? previous : state;
+                state = best with
+                {
+                    RevocationSequence = Math.Max(previous.RevocationSequence, state.RevocationSequence),
+                    RevokedKeys = Merge(previous.RevokedKeys, state.RevokedKeys),
+                    RevokedReleases = Merge(previous.RevokedReleases, state.RevokedReleases)
+                };
+            }
+            channels[channel] = state;
         }
 
         public void Record(string channel, UpdateSequenceState state)
         {
-            lock (gate)
+            using (AcquireGate())
             {
-                var current = Read(channel);
+                var channels = ReadChannels();
+                var current = channels.GetValueOrDefault(channel);
                 if (current != null)
                 {
                     var mergedKeys = Merge(current.RevokedKeys, state.RevokedKeys);
@@ -112,16 +159,18 @@ namespace MIGA_Agent.Updater
                         throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
                             $"revocation_sequence must not decrease: {state.RevocationSequence} < {current.RevocationSequence}");
                 }
-                WriteState(channel, state);
+                channels[channel] = state;
+                WriteState(channels);
             }
         }
 
         public void RecordRevocation(string channel, long revocationSequence,
             IReadOnlyList<string> revokedKeys, IReadOnlyList<string> revokedReleases)
         {
-            lock (gate)
+            using (AcquireGate())
             {
-                var current = Read(channel);
+                var channels = ReadChannels();
+                var current = channels.GetValueOrDefault(channel);
                 if (current != null && revocationSequence < current.RevocationSequence)
                     throw new UpdateFailure("UPD_STATE", UpdateTexts.StateDivergence,
                         $"revocation_sequence must not decrease: {revocationSequence} < {current.RevocationSequence}");
@@ -134,7 +183,8 @@ namespace MIGA_Agent.Updater
                     current?.CheckedAt ?? DateTimeOffset.UtcNow,
                     Merge(current?.RevokedKeys, revokedKeys),
                     Merge(current?.RevokedReleases, revokedReleases));
-                WriteState(channel, state);
+                channels[channel] = state;
+                WriteState(channels);
             }
         }
 
@@ -145,30 +195,25 @@ namespace MIGA_Agent.Updater
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToList();
 
-        private void WriteState(string channel, UpdateSequenceState state)
+        private void WriteState(Dictionary<string, UpdateSequenceState> channels)
         {
             var document = new StateDocument
             {
                 Schema = 1,
-                Channels = new Dictionary<string, ChannelState>(StringComparer.Ordinal)
-                {
-                    [channel] = ChannelState.From(state)
-                }
+                Channels = channels.ToDictionary(pair => pair.Key, pair => ChannelState.From(pair.Value), StringComparer.Ordinal)
             };
             var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Json);
             WriteAtomic(StatePath, bytes);
             WriteWitness(bytes);
-            if (useRegistry) WriteRegistry(channel, state);
+            if (useRegistry) WriteRegistry(bytes);
         }
 
-        private UpdateSequenceState? ReadJson(string path)
+        private StateDocument? ReadJson(string path)
         {
             try
             {
                 if (!File.Exists(path)) return null;
-                var document = JsonSerializer.Deserialize<StateDocument>(File.ReadAllBytes(path), Json);
-                var channel = document?.Channels?.Values.FirstOrDefault();
-                return channel?.ToState();
+                return JsonSerializer.Deserialize<StateDocument>(File.ReadAllBytes(path), Json);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
             {
@@ -177,7 +222,7 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        private UpdateSequenceState? ReadWitness()
+        private StateDocument? ReadWitness()
         {
             if (!useDpapi) return null;
             try
@@ -198,8 +243,7 @@ namespace MIGA_Agent.Updater
                     UpdateLog.Warn("state witness HMAC mismatch");
                     return null;
                 }
-                var document = JsonSerializer.Deserialize<StateDocument>(bytes, Json);
-                return document?.Channels?.Values.FirstOrDefault()?.ToState();
+                return JsonSerializer.Deserialize<StateDocument>(bytes, Json);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
                 or FormatException or CryptographicException or InvalidOperationException)
@@ -241,17 +285,20 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        private UpdateSequenceState? ReadRegistry(string channel)
+        private static void ReadRegistry(Dictionary<string, UpdateSequenceState> channels)
         {
-            if (!useRegistry) return null;
             try
             {
                 using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
                 using var key = baseKey.OpenSubKey(RegistryPath);
-                if (key?.GetValue("Channel") is not string savedChannel ||
-                    !string.Equals(savedChannel, channel, StringComparison.Ordinal)) return null;
-                var sequence = key.GetValue("Sequence") is long value ? value : 0;
-                if (sequence <= 0) return null;
+                if (key == null) return;
+                if (key.GetValue(RegistryDocument) is byte[] bytes)
+                {
+                    try { AddDocument(channels, JsonSerializer.Deserialize<StateDocument>(bytes, Json)); }
+                    catch (JsonException error) { UpdateLog.Warn("registry document read failed: " + error.Message); }
+                }
+                // Import the old single-channel mirror, including revocation-only records.
+                if (key.GetValue("Channel") is not string savedChannel || key.GetValue("Sequence") is not long sequence) return;
                 var revocation = key.GetValue("RevocationSequence") is long rev ? rev : 0;
                 var keyId = key.GetValue("KeyId") as string ?? "";
                 var manifest = key.GetValue("ManifestSha256") as string ?? "";
@@ -260,31 +307,24 @@ namespace MIGA_Agent.Updater
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 var revokedReleases = (key.GetValue("RevokedReleases") as string ?? "")
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                return new UpdateSequenceState(sequence, revocation, keyId, manifest,
-                    DateTimeOffset.TryParse(checkedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow, revoked, revokedReleases);
+                AddSource(channels, savedChannel, new UpdateSequenceState(sequence, revocation, keyId, manifest,
+                    DateTimeOffset.TryParse(checkedAt, out var parsed) ? parsed : DateTimeOffset.UtcNow, revoked, revokedReleases));
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
                 UpdateLog.Warn("registry sequence read failed: " + error.Message);
-                return null;
             }
         }
 
-        private void WriteRegistry(string channel, UpdateSequenceState state)
+        private static void WriteRegistry(byte[] bytes)
         {
             try
             {
                 using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
                 using var key = baseKey.CreateSubKey(RegistryPath);
                 if (key == null) return;
-                key.SetValue("Channel", channel, RegistryValueKind.String);
-                key.SetValue("Sequence", state.Sequence, RegistryValueKind.QWord);
-                key.SetValue("RevocationSequence", state.RevocationSequence, RegistryValueKind.QWord);
-                key.SetValue("RevokedKeys", string.Join('\n', state.RevokedKeys ?? new List<string>()), RegistryValueKind.String);
-                key.SetValue("RevokedReleases", string.Join('\n', state.RevokedReleases ?? new List<string>()), RegistryValueKind.String);
-                key.SetValue("KeyId", state.KeyId, RegistryValueKind.String);
-                key.SetValue("ManifestSha256", state.ManifestSha256, RegistryValueKind.String);
-                key.SetValue("CheckedAt", state.CheckedAt.ToUniversalTime().ToString("O"), RegistryValueKind.String);
+                // Replace all channels in one value so a crash cannot mix counters and hashes.
+                key.SetValue(RegistryDocument, bytes, RegistryValueKind.Binary);
                 HardenKey(key);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)

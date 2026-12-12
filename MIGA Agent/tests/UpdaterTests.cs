@@ -140,6 +140,9 @@ internal static class UpdaterTests
         catch (UpdateFailure failure) when (failure.WireCode == "UPD_STATE") { }
         cases++;
 
+        CheckChannelState(fixture);
+        cases++;
+
         // MSI identity is read from a real database without executing the package.
         var msi = Environment.GetEnvironmentVariable("MIGA_TEST_MSI")
                   ?? FindRepositoryFile(Path.Combine("Build", "MigaInstaller.Wix", "bin", "Release", "ru-RU", "MIGA-1.3.26-x64.msi"))
@@ -1704,6 +1707,86 @@ internal static class UpdaterTests
         }
     }
 
+    private static void CheckChannelState(Fixture fixture)
+    {
+        var root = fixture.NewRoot();
+        var qa = fixture.Options(root);
+        var stable = fixture.Options(root, channel: "stable");
+        FileUpdateStateStore Open() => new(qa, hardenAcl: false, useDpapi: true, useRegistry: false);
+        void Accept(UpdateOptions options, byte[] manifest)
+        {
+            var verifier = new UpdateVerifier(options, Open(), () => Now);
+            verifier.Record(verifier.Verify(manifest, fixture.Installed(options)));
+        }
+
+        var qa20 = fixture.Manifest(sequence: 20, revocationSequence: 7,
+            revokedKeys: ["old-qa"], revokedReleases: ["1.3.10"]);
+        var stable1 = fixture.Manifest(channel: "stable", sequence: 1, revocationSequence: 2,
+            revokedKeys: ["old-stable"], revokedReleases: ["1.3.11"]);
+        Accept(qa, qa20);
+        fixture.Equal(true, Open().Read("stable") == null, "new channel has no replay floor");
+        Accept(stable, stable1);
+        Accept(qa, qa20);
+
+        void CheckBoth()
+        {
+            var a = Open().Read("qa")!;
+            var b = Open().Read("stable")!;
+            fixture.Equal(20L, a.Sequence, "qa sequence");
+            fixture.Equal(1L, b.Sequence, "stable sequence");
+            fixture.Equal(7L, a.RevocationSequence, "qa revocation");
+            fixture.Equal(2L, b.RevocationSequence, "stable revocation");
+            fixture.Equal("old-qa", a.RevokedKeys!.Single(), "qa revoked key");
+            fixture.Equal("old-stable", b.RevokedKeys!.Single(), "stable revoked key");
+            fixture.Equal("1.3.10", a.RevokedReleases!.Single(), "qa revoked release");
+            fixture.Equal("1.3.11", b.RevokedReleases!.Single(), "stable revoked release");
+        }
+
+        var json = Open().StatePath;
+        var witness = Path.Combine(qa.UpdatesRoot, "sequence.witness");
+        File.WriteAllText(json, "{");
+        CheckBoth();
+        Accept(stable, stable1);
+        File.WriteAllText(witness, "damaged");
+        CheckBoth();
+        Accept(qa, qa20);
+        File.Delete(json);
+        CheckBoth();
+
+        fixture.ExpectWith(qa, fixture.Manifest(sequence: 19, revocationSequence: 7,
+            revokedKeys: ["old-qa"], revokedReleases: ["1.3.10"]), "UPD_SEQUENCE", Open());
+        Accept(stable, fixture.Manifest(channel: "stable", sequence: 2, revocationSequence: 2,
+            revokedKeys: ["old-stable"], revokedReleases: ["1.3.11"]));
+        fixture.ExpectWith(stable, stable1, "UPD_SEQUENCE", Open());
+        Accept(qa, qa20);
+        foreach (var channel in new[] { "qa", "stable" })
+        {
+            try
+            {
+                Open().RecordRevocation(channel, 1, [], []);
+                throw new Exception("revocation rollback accepted for " + channel);
+            }
+            catch (UpdateFailure failure) when (failure.WireCode == "UPD_STATE") { }
+        }
+
+        var legacy = fixture.Options(fixture.NewRoot());
+        var original = fixture.Store(legacy);
+        File.WriteAllText(original.StatePath, """
+            {"schema":1,"channels":{"qa":{"sequence":20,"revocation_sequence":3,
+            "key_id":"old","manifest_sha256":"abc","revoked_keys":["retired"]}}}
+            """);
+        fixture.Equal(true, original.Read("stable") == null, "legacy state belongs to qa only");
+        Parallel.Invoke(
+            () => fixture.Store(legacy).RecordRevocation("qa", 4, ["next"], []),
+            () => fixture.Store(legacy).Record("stable", new UpdateSequenceState(1, 0, KeyId, "def", Now)));
+        var migrated = fixture.Store(legacy);
+        fixture.Equal("abc", migrated.Read("qa")!.ManifestSha256, "legacy manifest retained");
+        fixture.Equal("next,retired", string.Join(",", migrated.Read("qa")!.RevokedKeys!), "legacy revocations retained");
+        fixture.Equal(1L, migrated.Read("stable")!.Sequence, "concurrent stable write retained");
+        using var document = JsonDocument.Parse(File.ReadAllBytes(original.StatePath));
+        fixture.Equal(1, document.RootElement.GetProperty("schema").GetInt32(), "schema retained");
+    }
+
     private sealed class Fixture : IDisposable
     {
         private const string KeyIdB = "stage1-client-test-2026b";
@@ -1771,11 +1854,12 @@ internal static class UpdaterTests
             DateTimeOffset? notAfter = null, bool windowsBlock = true,
             string packagePath = "/update/releases/1.3.36/MIGA-1.3.36-x64.msi",
             string signingKey = "a", long sequence = 42, bool revoked = false,
-            string[]? revokedKeys = null, string[]? revokedReleases = null, long revocationSequence = 0)
+            string[]? revokedKeys = null, string[]? revokedReleases = null, long revocationSequence = 0,
+            string channel = "qa")
         {
             var signerKeyId = signingKey == "b" ? KeyIdB : KeyIdA;
             var payload = Payload(productVersion, notBefore, notAfter, windowsBlock, packagePath,
-                signerKeyId, sequence, revoked, revokedKeys ?? [], revokedReleases ?? [], revocationSequence);
+                signerKeyId, sequence, revoked, revokedKeys ?? [], revokedReleases ?? [], revocationSequence) with { Channel = channel };
             var bytes = PayloadV2Codec.Write(payload);
             return EnvelopeCodec.Create(bytes,
                 [ManifestSigner.Sign(bytes, signerKeyId, signingKey == "b" ? keyB : keyA)]);
