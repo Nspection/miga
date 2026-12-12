@@ -11,7 +11,11 @@ namespace MIGA_Agent.Updater
     /// </summary>
     public sealed class UpdateOptions
     {
+#if MIGA_STABLE_UPDATES
+        public const string BuildChannel = "stable";
+#else
         public const string BuildChannel = "qa";
+#endif
 
         /// <summary>Official build origin (D1). The official v1 manifest path is untouched.</summary>
         public const string DefaultOfficialOrigin = "https://45.90.16.221";

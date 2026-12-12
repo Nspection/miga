@@ -11,7 +11,8 @@ param(
     [string]$WinDivertArchive,
     [string]$OutputDirectory,
     [string]$VerificationDirectory,
-    [switch]$Verify
+    [switch]$Verify,
+    [ValidateSet('qa','stable')][string]$UpdateChannel = 'stable'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -84,7 +85,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Protocol v2 static dependency build failed.' }
     $clientPublishDir = Join-Path $payload 'Client'
     $publishOptions = @('--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'false', '/p:PublishSingleFile=true', '/p:IncludeNativeLibrariesForSelfExtract=true', '/p:EnableCompressionInSingleFile=false', '/p:AppHostDotNetSearch=AppRelative', '/p:AppHostRelativeDotNet=Runtime', "/p:RuntimeFrameworkVersion=$DotNetRuntimeVersion")
-    & dotnet publish (Join-Path $repoRoot 'MIGA Agent\MIGA Agent.csproj') @publishOptions /p:PublishReadyToRun=true "/p:SolutionDir=$repoRoot\" --output $clientPublishDir
+    & dotnet publish (Join-Path $repoRoot 'MIGA Agent\MIGA Agent.csproj') @publishOptions "/p:MigaUpdateChannel=$UpdateChannel" /p:PublishReadyToRun=true "/p:SolutionDir=$repoRoot\" --output $clientPublishDir
     if ($LASTEXITCODE -ne 0) { throw 'Client publication failed.' }
     $diagnosticsPublishDir = Join-Path $payload 'Diagnostics'
     & dotnet publish (Join-Path $repoRoot 'miga_diagnostics\miga_diagnostics.csproj') @publishOptions --output $diagnosticsPublishDir

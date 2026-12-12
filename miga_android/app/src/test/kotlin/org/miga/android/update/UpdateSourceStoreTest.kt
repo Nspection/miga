@@ -85,13 +85,15 @@ class UpdateSourceStoreTest {
 
     @Test
     fun manifestPathIsFixedForEveryOrigin() {
+        val expected = if (org.miga.android.BuildConfig.VERSION_NAME.endsWith("-qa")) "qa" else "stable"
+        assertEquals(expected, UpdateDefaults.CHANNEL)
         val site = UpdateSource(UpdateSourceKind.SITE, "https://vps.example.com", UpdateSourcePriority.SEED)
-        assertEquals("https://vps.example.com/update/qa/v2/manifest.json", site.manifestUrl)
+        assertEquals("https://vps.example.com/update/$expected/v2/manifest.json", site.manifestUrl)
         assertEquals("vps.example.com", site.host)
         assertTrue(!site.isOfficial)
         val official = UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN,
             UpdateSourcePriority.SELECTED)
-        assertEquals("https://45.90.16.221/update/qa/v2/manifest.json", official.manifestUrl)
+        assertEquals("https://45.90.16.221/update/$expected/v2/manifest.json", official.manifestUrl)
         assertTrue(official.isOfficial)
     }
 

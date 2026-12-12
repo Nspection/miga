@@ -11,8 +11,10 @@ val releaseStorePath = providers.environmentVariable("MIGA_RELEASE_STORE_FILE").
 val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
-val qaRelease = providers.gradleProperty("migaQaRelease").orNull == "true"
 val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.0"
+val qaRelease = providers.gradleProperty("migaQaRelease").orNull?.toBooleanStrict()
+    ?: requestedVersion.endsWith("-qa")
+check(qaRelease || !requestedVersion.endsWith("-qa")) { "A QA version requires the QA update channel" }
 val endToEnd = providers.gradleProperty("migaE2e").orNull == "true"
 val serverAssets = providers.gradleProperty("migaServerAssets").map { file(it) }
 val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
@@ -70,10 +72,12 @@ android {
     } else null
     buildTypes {
         getByName("debug") {
+            buildConfigField("String", "UPDATE_CHANNEL", "\"qa\"")
             if (!requestedVersion.endsWith("-qa")) versionNameSuffix = "-qa"
             if (endToEnd) applicationIdSuffix = ".e2e"
         }
         getByName("release") {
+            buildConfigField("String", "UPDATE_CHANNEL", if (qaRelease) "\"qa\"" else "\"stable\"")
             signingConfig = releaseSigningConfig
             if (qaRelease && !requestedVersion.endsWith("-qa")) versionNameSuffix = "-qa"
             isMinifyEnabled = true

@@ -54,3 +54,16 @@ The publisher was exercised with a test key and the Stage 0 MSI/APK; the
 manifest was signed (`ES256-DER`) and `SHA256SUMS.txt` was produced. The
 Windows MSI version in that smoke test was not a real 1.3.36 build, so it is a
 pipeline test only, not an installable update package.
+
+## Choosing the v2 update channel
+
+Windows Release and the WiX installer default to `stable`. For QA use
+`MigaInstaller.Wix/build.ps1 -UpdateChannel qa` or build the client directly
+with `-p:MigaUpdateChannel=qa`. Debug defaults to `qa`.
+
+Android debug uses `qa`. Android release uses `stable` unless built with
+`-PmigaQaRelease=true` or a version ending in `-qa`. The APK personalization
+script keeps its historical QA default. Pass `-UpdateChannel stable` for a
+stable APK and provide the reviewed server assets. MSI personalization retains
+the channel of the supplied MSI. Changing the source host never changes
+the path `/update/<channel>/v2/manifest.json` or the expected signed channel.

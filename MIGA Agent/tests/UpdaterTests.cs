@@ -1088,6 +1088,16 @@ internal static class UpdaterTests
               resolved.Origin == "https://site-a.example", "seed is used without a saved choice");
         Check(resolved.ManifestUri.ToString() == "https://site-a.example/update/qa/v2/manifest.json",
             "manifest path is fixed per channel");
+        foreach (var channel in new[] { "stable", "qa" })
+        {
+            var configured = fixture.Options(fixture.NewRoot(), channel: channel);
+            var official = UpdateSourceResolver.Resolve(new InMemoryUpdateSourceStore(), configured);
+            var mirror = UpdateSourceResolver.Resolve(seedOnly, configured);
+            var path = $"/update/{channel}/v2/manifest.json";
+            Check(official.ManifestUri.ToString() == configured.OfficialOrigin + path &&
+                  mirror.ManifestUri.ToString() == "https://site-a.example" + path,
+                  $"official and seeded sources must stay on {channel}");
+        }
 
         var withChoice = new InMemoryUpdateSourceStore(selectionOrigin: "https://site-b.example",
             seedOrigin: "https://site-a.example");

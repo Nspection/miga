@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <MigaUpdateChannel Condition="'$(MigaUpdateChannel)' == '' and '$(Configuration)' == 'Release'">stable</MigaUpdateChannel>
+    <MigaUpdateChannel Condition="'$(MigaUpdateChannel)' == ''">qa</MigaUpdateChannel>
+    <DefineConstants Condition="'$(MigaUpdateChannel)' == 'stable'">$(DefineConstants);MIGA_STABLE_UPDATES</DefineConstants>
     <OutputType>WinExe</OutputType>
     <AssemblyName>MIGA</AssemblyName>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -61,5 +64,8 @@
       <DiagnosticsFiles Include="@(DiagnosticsAssembly);@(DiagnosticsAssembly->'%(RootDir)%(Directory)%(Filename).exe');@(DiagnosticsAssembly->'%(RootDir)%(Directory)%(Filename).deps.json');@(DiagnosticsAssembly->'%(RootDir)%(Directory)%(Filename).runtimeconfig.json')" />
     </ItemGroup>
     <Copy SourceFiles="@(DiagnosticsFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="ValidateMigaChannel" BeforeTargets="CoreCompile">
+    <Error Condition="'$(MigaUpdateChannel)' != 'qa' and '$(MigaUpdateChannel)' != 'stable'" Text="MigaUpdateChannel must be qa or stable." />
   </Target>
 </Project>

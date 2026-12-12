@@ -11,7 +11,8 @@ param(
     [Parameter(Mandatory)][string]$VersionName,
     [string]$RepoRoot = '',
     [Alias('AdminAssets')][string]$ServerAssets = '',
-    [string]$ApkSigner = ''
+    [string]$ApkSigner = '',
+    [ValidateSet('qa','stable')][string]$UpdateChannel = 'qa'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,7 @@ if (!(Test-Path -LiteralPath (Join-Path $android 'gradlew.bat'))) { throw 'miga_
 
 $arguments = @('--offline', ':app:assembleRelease',
     "-PmigaUpdateSourceOrigin=$origin", "-PmigaVersionCode=$VersionCode", "-PmigaVersionName=$VersionName",
-    '-PmigaQaRelease=true')
+    "-PmigaQaRelease=$(($UpdateChannel -eq 'qa').ToString().ToLowerInvariant())")
 if ($ServerAssets) {
     $assets = (Resolve-Path -LiteralPath $ServerAssets).Path
     if (!(Test-Path -LiteralPath (Join-Path $assets 'vpn-server/server-bundle.dat'))) {

@@ -291,8 +291,8 @@ internal object UpdateDefaults {
     const val OFFICIAL_ORIGIN = "https://45.90.16.221"
     @JvmField
     val SOURCE_ORIGIN: String = org.miga.android.BuildConfig.UPDATE_SOURCE_ORIGIN.ifBlank { OFFICIAL_ORIGIN }
-    const val CHANNEL = "qa"
-    const val MANIFEST_PATH = "/update/qa/v2/manifest.json"
+    const val CHANNEL = org.miga.android.BuildConfig.UPDATE_CHANNEL
+    const val MANIFEST_PATH = "/update/$CHANNEL/v2/manifest.json"
     const val PACKAGE_NAME = "org.miga.android"
     const val MAX_ARTIFACT_BYTES = 250L * 1024 * 1024
     const val MANIFEST_TIMEOUT_MS = 20_000
