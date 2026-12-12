@@ -1,0 +1,41 @@
+{
+  "emulator": "emulator-5570",
+  "android_sdk": "34",
+  "baseline_sha256": "011BB74CDABAD651F3F7FBD3AD3FB9FF0B12A7554EB187F61B6DC2055296693E",
+  "candidate_sha256": "599115AA99C45F54C14733A5ADF0715AD5B68C4EED7450A9A620DDD928EFC49F",
+  "signer_sha256": "db4dc29faf9e8468785d32a0ad345b711ddfa7a679218e357898d2223810f484",
+  "result": "PASS",
+  "uninstall_initial_vc30": {
+    "exit": 0,
+    "output": "Success"
+  },
+  "install_vc29": {
+    "exit": 0,
+    "output": "Performing Streamed Install\r\nSuccess"
+  },
+  "vc29_before": "    primaryCpuAbi=x86_64     secondaryCpuAbi=null     versionCode=29 minSdk=29 targetSdk=37     versionName=1.3.40-qa-qa",
+  "vc29_source_sha256": "9c54914eee7714f40d6f195cebccfdaf2840146f46d0f9079f2f45c25bc4ea16",
+  "vc29_adopted": true,
+  "upgrade_to_vc30": {
+    "exit": 0,
+    "output": "Performing Streamed Install\r\nSuccess"
+  },
+  "vc30_after": "    primaryCpuAbi=x86_64     secondaryCpuAbi=null     versionCode=30 minSdk=29 targetSdk=37     versionName=1.3.40-qa-qa",
+  "vc30_source_sha256": "9c54914eee7714f40d6f195cebccfdaf2840146f46d0f9079f2f45c25bc4ea16",
+  "stock_downgrade": {
+    "exit": 1,
+    "output": "Performing Streamed Install\r\nadb.exe: failed to install miga-3-baseline-vc29.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 29 is older than current 30]\r\n"
+  },
+  "vc30_after_stock_refusal": "    primaryCpuAbi=x86_64     secondaryCpuAbi=null     versionCode=30 minSdk=29 targetSdk=37     versionName=1.3.40-qa-qa",
+  "debug_downgrade": {
+    "exit": 0,
+    "output": "Performing Streamed Install\r\nSuccess"
+  },
+  "vc29_after_debug_downgrade": "    primaryCpuAbi=x86_64     secondaryCpuAbi=null     versionCode=29 minSdk=29 targetSdk=37     versionName=1.3.40-qa-qa",
+  "vc29_after_debug_source_sha256": "9c54914eee7714f40d6f195cebccfdaf2840146f46d0f9079f2f45c25bc4ea16",
+  "restored_vc30": {
+    "exit": 0,
+    "output": "Performing Streamed Install\r\nSuccess"
+  },
+  "final_version": "    primaryCpuAbi=x86_64     secondaryCpuAbi=null     versionCode=30 minSdk=29 targetSdk=37     versionName=1.3.40-qa-qa"
+}

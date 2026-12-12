@@ -1,0 +1,83 @@
+{
+    "os_build":  "26300",
+    "status":  "FINISHED",
+    "cases":  [
+                  {
+                      "test":  "clean 1.3.40 install and installer-seed adoption",
+                      "exit":  0,
+                      "installed":  {
+                                        "version":  "1.3.40",
+                                        "product_code":  "{B0D3711A-C742-410E-9460-EDDE535425DB}",
+                                        "service":  "Stopped"
+                                    },
+                      "app_started":  true,
+                      "private_json_hash":  "E80AFB8C02BE74BED4BF51616FD1E796E516823D77CC58261F8727C06624D675",
+                      "adopted":  false
+                  },
+                  {
+                      "test":  "clean 1.3.40 uninstall",
+                      "service_removed":  true,
+                      "source_removed":  true
+                  },
+                  {
+                      "test":  "1.3.35 to 1.3.40 then repeat",
+                      "baseline":  {
+                                       "version":  "1.3.35",
+                                       "product_code":  "{99291AA1-E89D-4F83-A3F6-AEFFC51878FC}",
+                                       "service":  "Stopped"
+                                   },
+                      "candidate":  {
+                                        "version":  "1.3.40",
+                                        "product_code":  "{B0D3711A-C742-410E-9460-EDDE535425DB}",
+                                        "service":  "Stopped"
+                                    },
+                      "exits":  [
+                                    0,
+                                    0,
+                                    0
+                                ],
+                      "repeat_service":  "Stopped",
+                      "config_same_path":  true,
+                      "config_bytes_preserved":  true,
+                      "selected_source_preserved":  true
+                  },
+                  {
+                      "test":  "1.3.35 migrated package uninstall",
+                      "service_removed":  true,
+                      "source_removed":  true
+                  },
+                  {
+                      "test":  "1.3.36 to 1.3.40 then repeat",
+                      "baseline":  {
+                                       "version":  "1.3.36",
+                                       "product_code":  "{67D04F73-92BE-4794-B7C6-690D86A603E3}",
+                                       "service":  "Stopped"
+                                   },
+                      "candidate":  {
+                                        "version":  "1.3.40",
+                                        "product_code":  "{B0D3711A-C742-410E-9460-EDDE535425DB}",
+                                        "service":  "Stopped"
+                                    },
+                      "exits":  [
+                                    0,
+                                    0,
+                                    0
+                                ],
+                      "repeat_service":  "Stopped",
+                      "config_same_path":  true,
+                      "config_bytes_preserved":  true,
+                      "selected_source_preserved":  true
+                  },
+                  {
+                      "test":  "1.3.36 migrated package uninstall",
+                      "service_removed":  true,
+                      "source_removed":  true
+                  }
+              ],
+    "initial":  "1.3.40",
+    "package_sha256":  {
+                           "base-1335.msi":  "E15208935606D629AF3995BAC9ED591C87DF39A4D43FE6C7F49696531435210A",
+                           "base-1336.msi":  "913B662034B8213DE26A4BC8858D08E8C812A4D78E5527B8577C81939DA075AE",
+                           "candidate.msi":  "88767F247DBF76E979D0EAFE7D0D78EBBE99FB5A0249D3FCB3D7CF2918EF035F"
+                       }
+}

@@ -1,0 +1,24 @@
+{
+  "package_type": "SYNTHETIC CONTRACT PACKAGE (not a release MSI: synthetic payload)",
+  "msi": "MIGA-1.3.40-x64.msi",
+  "sha256": "93bd976e1cfbd03a30cc14a9a38a65267597ff77b48f0039ae472b7d779308f9",
+  "size": 2310144,
+  "shared_msi_baked_update_source_rows": 0,
+  "seed_rows": [
+    "SOFTWARE\\MIGA\\Client\\UpdateSourceSeed | Origin | [MIGA_UPDATE_SOURCE] | UpdateSourceSeed",
+    "SOFTWARE\\MIGA\\Client\\UpdateSourceSeed | Kind | site | UpdateSourceSeed",
+    "SOFTWARE\\MIGA\\Client\\UpdateSourceSeed | Source | installer | UpdateSourceSeed",
+    "SOFTWARE\\MIGA\\Client\\UpdateSourceSeed | * |  | UpdateSourceSeed"
+  ],
+  "seed_kind": "site",
+  "choice_cleanup_rows": [
+    "2 | SOFTWARE\\MIGA\\Client\\UpdateSource | -"
+  ],
+  "validate_action": [
+    "1 | MigaUpdateCA | ValidateUpdateSource"
+  ],
+  "validate_action_sequence": 1396,
+  "install_validate_sequence": 1400,
+  "validate_action_condition": "MIGA_UPDATE_SOURCE",
+  "updateca_sha256": "192675471cabfbf5dc2dd57a4f9d8f8c5fce50067080ec629641f885c4262e6e"
+}

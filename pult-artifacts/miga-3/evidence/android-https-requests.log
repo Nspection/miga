@@ -1,0 +1,7 @@
+503 busy /update/qa/v2/manifest.json
+503 busy /update/qa/v2/manifest.json
+200 unknown /update/qa/v2/manifest.json
+200 signature /update/qa/v2/manifest.json
+404 missing /update/qa/v2/manifest.json
+410 gone /update/qa/v2/manifest.json
+410 gone /update/qa/v2/manifest.json

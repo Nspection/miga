@@ -1,0 +1,4 @@
+    primaryCpuAbi=x86_64
+    secondaryCpuAbi=null
+    versionCode=29 minSdk=29 targetSdk=37
+    versionName=1.3.40-qa-qa

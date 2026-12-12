@@ -1,0 +1,32 @@
+[
+  {
+    "case": "06-http503",
+    "correct_text": true,
+    "same_source": true
+  },
+  {
+    "case": "07-http503-retry",
+    "correct_text": true,
+    "same_source": true
+  },
+  {
+    "case": "08-unknown-key",
+    "correct_text": true,
+    "same_source": true
+  },
+  {
+    "case": "09-bad-signature",
+    "correct_text": true,
+    "same_source": true
+  },
+  {
+    "case": "10-http404",
+    "correct_text": true,
+    "same_source": true
+  },
+  {
+    "case": "11-http410",
+    "correct_text": true,
+    "same_source": true
+  }
+]

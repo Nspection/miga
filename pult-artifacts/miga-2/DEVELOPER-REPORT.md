@@ -8,7 +8,7 @@
 `107b018d6f7b0d28a4aad4aeccdfd549f97ba0b9`
 **Итоговый SHA MIGA-2, принятый и слитый в master:** `674c853c4e34f0c8cc6d05e3c81aba106325f6ed`.
 Коммит `ee91039d3f800fed3ba100952c4bcd8870c78bef` содержит результаты проверки дерева `107b018`.
-Полный список коммитов — §2 и `evidence/commits.txt`.
+Полный список коммитов — §2 и [evidence/commits.txt](../miga-1-update-source/evidence/commits.txt).
 
 Решения владельца и команды — `pult-artifacts/miga-2/DECISIONS.md`; визуальный эталон —
 `pult-artifacts/miga-2/design/index.html` (+ 29 снимков `design/shots/`), записка
@@ -87,6 +87,12 @@ MIGA-2 слита в `master` fast-forward от `c0dd4ae` до `674c853`.
 | Локальный стенд (TEST-ключи) | `tools/update-publish/stand-v2.ps1` | **PASS** (`evidence/local-stand.log`) |
 | publisher → mirror → HTTPS e2e | `test-publisher-mirror-e2e.ps1` | **PASS**, манифест байт-в-байт (`evidence/publisher-mirror-e2e.log`, `served-manifest.json`) |
 | Admin bundle | `miga_server/build-admin-bundle.py` + `tar` проверка `SHA256SUMS` | **PASS** (`evidence/admin-bundle.json`) |
+
+Три Windows build-лога пересняты на чистом принятом SHA `674c853`. Исторические
+снимки, UIA и замеры перечислены в [манифесте UI](ui-acceptance/MANIFEST.md).
+На 150 % системный `LogPixels=144`, окно 840×636 px. На 200 % нижние 14 px перекрыты
+панелью задач, кнопка «Закрыть» видна. Оценки высоты в §1 относятся к формуле и unit-тесту.
+[Верификация Linux admin bundle](../miga-3/evidence/admin-bundle.json) переснята при MIGA-3.
 
 Сборка и живой прогон разделены: ни одна установка на VM/устройство, ни один запрос к боевому
 VPS/DNS/сертификатам не выполнялись. Установка MSI/APK на стенд — этап приёмки, не этот.

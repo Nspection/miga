@@ -1,0 +1,4 @@
+748f11aa493b091edfcc7370e05a6d3b957799c2 MIGA-3: make build and acceptance evidence verifiable
+32c752774b083d5164b678b60ef779a8d7fb5fe8 MIGA-3: distinguish update failures and mirror waiting
+2b651b7951a0687cd117fa38efb8fe2fc94b7ca6 MIGA-3: clean extended-length Gradle workspaces on Windows
+09233f45645497f9413b072ca333147f1ab6ccf6 MIGA-3: isolate WiX evidence and preserve forced cleanup

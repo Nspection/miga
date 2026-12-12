@@ -1,0 +1,136 @@
+{
+    "prefix":  "D1D2D4-200",
+    "at":  "2026-12-12T02:02:06.8565455+03:00",
+    "dpi":  96,
+    "screen":  {
+                   "workcy":  313,
+                   "cx":  683,
+                   "cy":  384
+               },
+    "steps":  [
+
+              ],
+    "windows":  [
+                    {
+                        "check":  {
+                                      "y":  779,
+                                      "w":  380,
+                                      "h":  64,
+                                      "x":  653
+                                  },
+                        "change":  {
+                                       "y":  779,
+                                       "w":  240,
+                                       "h":  64,
+                                       "x":  87
+                                   },
+                        "changeOffscreen":  false,
+                        "rect":  {
+                                     "y":  0,
+                                     "w":  1120,
+                                     "h":  640,
+                                     "x":  0
+                                 },
+                        "kind":  "update",
+                        "build":  "Сборка приложения 1.3.5.0",
+                        "checkOffscreen":  false,
+                        "source":  "Официальный сайт MIGA",
+                        "lastResult":  "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.\nИсточник не изменён.",
+                        "scrollPanes":  [
+                                            {
+                                                "rect":  {
+                                                             "y":  58,
+                                                             "w":  1094,
+                                                             "h":  459,
+                                                             "x":  13
+                                                         },
+                                                "id":  "",
+                                                "scrollable":  true
+                                            }
+                                        ],
+                        "close":  {
+                                      "y":  539,
+                                      "w":  180,
+                                      "h":  64,
+                                      "x":  883
+                                  },
+                        "reset":  null,
+                        "channel":  "Канал QA (из сборки приложения)",
+                        "installed":  "Установлена версия 1.3.36",
+                        "closeOffscreen":  false,
+                        "title":  "Версия и обновления"
+                    },
+                    {
+                        "rect":  {
+                                     "y":  -234,
+                                     "w":  1710,
+                                     "h":  1060,
+                                     "x":  -317
+                                 },
+                        "result":  null,
+                        "title":  "MIGA",
+                        "inputError":  null,
+                        "saveEnabled":  false,
+                        "kind":  "source",
+                        "steps":  [
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Защищённое соединение (HTTPS): проверяем…",
+                                          "index":  1
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Манифест обновлений: ожидание",
+                                          "index":  2
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Подпись обновления: ожидание",
+                                          "index":  3
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Канал и время публикации: ожидание",
+                                          "index":  4
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Файл обновления: ожидание",
+                                          "index":  5
+                                      }
+                                  ],
+                        "resultOffscreen":  null
+                    },
+                    {
+                        "save":  {
+                                     "y":  539,
+                                     "w":  240,
+                                     "h":  64,
+                                     "x":  567
+                                 },
+                        "rect":  {
+                                     "y":  -234,
+                                     "w":  1710,
+                                     "h":  1060,
+                                     "x":  -317
+                                 },
+                        "saveOff":  false,
+                        "check":  {
+                                      "y":  539,
+                                      "w":  303,
+                                      "h":  64,
+                                      "x":  248
+                                  },
+                        "cancelOff":  false,
+                        "kind":  "source-actions",
+                        "checkOff":  false,
+                        "cancel":  {
+                                       "y":  539,
+                                       "w":  200,
+                                       "h":  64,
+                                       "x":  823
+                                   }
+                    }
+                ],
+    "error":  null
+}

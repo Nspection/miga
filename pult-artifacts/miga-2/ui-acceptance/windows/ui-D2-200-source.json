@@ -1,0 +1,95 @@
+{
+    "prefix":  "D2-200-source",
+    "at":  "2026-12-12T02:03:13.9584865+03:00",
+    "dpi":  96,
+    "screen":  {
+                   "workcy":  313,
+                   "cx":  683,
+                   "cy":  384
+               },
+    "steps":  [
+
+              ],
+    "windows":  [
+                    {
+                        "check":  {
+                                      "y":  779,
+                                      "w":  380,
+                                      "h":  64,
+                                      "x":  653
+                                  },
+                        "change":  {
+                                       "y":  779,
+                                       "w":  240,
+                                       "h":  64,
+                                       "x":  87
+                                   },
+                        "changeOffscreen":  false,
+                        "rect":  {
+                                     "y":  0,
+                                     "w":  1120,
+                                     "h":  640,
+                                     "x":  0
+                                 },
+                        "kind":  "update",
+                        "build":  "Сборка приложения 1.3.5.0",
+                        "checkOffscreen":  false,
+                        "source":  "Официальный сайт MIGA",
+                        "lastResult":  "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.\nИсточник не изменён.",
+                        "scrollPanes":  [
+                                            {
+                                                "rect":  {
+                                                             "y":  58,
+                                                             "w":  1094,
+                                                             "h":  459,
+                                                             "x":  13
+                                                         },
+                                                "id":  "",
+                                                "scrollable":  true
+                                            }
+                                        ],
+                        "close":  {
+                                      "y":  539,
+                                      "w":  180,
+                                      "h":  64,
+                                      "x":  883
+                                  },
+                        "reset":  null,
+                        "channel":  "Канал QA (из сборки приложения)",
+                        "installed":  "Установлена версия 1.3.36",
+                        "closeOffscreen":  false,
+                        "title":  "Версия и обновления"
+                    },
+                    {
+                        "save":  {
+                                     "y":  539,
+                                     "w":  240,
+                                     "h":  64,
+                                     "x":  567
+                                 },
+                        "rect":  {
+                                     "y":  0,
+                                     "w":  1040,
+                                     "h":  640,
+                                     "x":  40
+                                 },
+                        "saveOff":  false,
+                        "check":  {
+                                      "y":  539,
+                                      "w":  260,
+                                      "h":  64,
+                                      "x":  291
+                                  },
+                        "cancelOff":  false,
+                        "kind":  "source-actions",
+                        "checkOff":  false,
+                        "cancel":  {
+                                       "y":  539,
+                                       "w":  200,
+                                       "h":  64,
+                                       "x":  823
+                                   }
+                    }
+                ],
+    "error":  null
+}
