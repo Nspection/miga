@@ -141,7 +141,8 @@ internal static class UpdaterTests
         cases++;
 
         // MSI identity is read from a real database without executing the package.
-        var msi = FindRepositoryFile(Path.Combine("Build", "MigaInstaller.Wix", "bin", "Release", "ru-RU", "MIGA-1.3.26-x64.msi"))
+        var msi = Environment.GetEnvironmentVariable("MIGA_TEST_MSI")
+                  ?? FindRepositoryFile(Path.Combine("Build", "MigaInstaller.Wix", "bin", "Release", "ru-RU", "MIGA-1.3.26-x64.msi"))
                   ?? FindRepositoryFile(Path.Combine("Build", "MigaInstaller.Wix", "bin", "Release", "ru-RU", "MIGA-1.3.5-x64.msi"))
                   ?? FindRepositoryFile(Path.Combine("Build", "release-1334", "Windows", "MIGA-1.3.34-x64.msi"));
         if (msi != null)
