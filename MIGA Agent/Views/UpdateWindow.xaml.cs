@@ -22,7 +22,7 @@ namespace MIGA_Agent.Views
 
         public UpdateWindow(UpdateCoordinator coordinator, MainViewModel model)
         {
-            // D2 (variant B): the window never exceeds the work area; «Закрыть» is a fixed footer.
+            // D2: the fixed footer keeps Close visible when the height reaches the 320 DIP minimum.
             MaxHeight = UpdateWindowLayout.MaxHeight(SystemParameters.WorkArea.Height);
             InitializeComponent();
             this.coordinator = coordinator;
@@ -45,7 +45,7 @@ namespace MIGA_Agent.Views
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (installing) return;
-                RefreshHeader();
+                RefreshHeader(result);
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable when result.Candidate is { } value:
@@ -112,16 +112,16 @@ namespace MIGA_Agent.Views
             }
         }
 
-        private void RefreshHeader()
+        private void RefreshHeader(UpdateCheckResult? result = null)
         {
             var installed = coordinator.Installed;
             InstalledText.Text = UpdateTexts.InstalledVersion(installed.ReleaseVersion);
             BuildText.Text = UpdateTexts.BuildLine(InstalledRelease.ExeVersion());
-            RefreshSourceBlock();
+            RefreshSourceBlock(result);
         }
 
         /// <summary>D3/D8: shows the effective source, its origin priority and the last result.</summary>
-        private void RefreshSourceBlock()
+        private void RefreshSourceBlock(UpdateCheckResult? result)
         {
             var source = coordinator.ReloadSource();
             SourceNameText.Text = source.DisplayName;
@@ -132,7 +132,13 @@ namespace MIGA_Agent.Views
             ResetSourceButton.Visibility = source.IsOfficial ? Visibility.Collapsed : Visibility.Visible;
             var last = coordinator.LastCheck;
             CheckedText.Text = UpdateTexts.CheckedAt(last?.CheckedAt);
-            LastResultText.Text = coordinator.LastResultText();
+            var sourceBusy = result?.Failure is { UserText: UpdateTexts.SourceBusy };
+            LastResultText.Text = sourceBusy
+                ? $"{UpdateTexts.SourceBusy}\n{UpdateTexts.SourceNotChanged}"
+                : coordinator.LastResultText();
+            var checkLabel = sourceBusy ? UpdateTexts.SourceRetryButton : UpdateTexts.CheckNowButton;
+            CheckButton.Content = checkLabel;
+            AutomationProperties.SetName(CheckButton, checkLabel);
             var failed = last is { Outcome: UpdateLastCheck.OutcomeFailed };
             LastResultText.Foreground = failed
                 ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35))
@@ -188,7 +194,7 @@ namespace MIGA_Agent.Views
             try
             {
                 var result = await coordinator.CheckAsync(CancellationToken.None);
-                RefreshHeader();
+                RefreshHeader(result);
                 if (result.Status == UpdateCheckStatus.Busy)
                 {
                     ShowChecking();

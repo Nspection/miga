@@ -202,12 +202,12 @@ class UpdateSourceStoreTest {
         // source block must not fall back to the generic "check failed" text.
         fun failed(code: String) = UpdateLastCheckRecord(
             Instant.parse("2026-12-11T12:00:00Z"), UpdateLastCheckRecord.OUTCOME_FAILED, code, null)
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.KEY_UNKNOWN)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.BASE64)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.SIG_INVALID)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.ENVELOPE)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.CANONICAL)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.SCHEMA)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.KEY_UNKNOWN)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.BASE64)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.SIG_INVALID)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.ENVELOPE)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.CANONICAL)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.SCHEMA)))
         // Other failures keep their own texts.
         assertEquals(UpdateSourceTexts.UNREACHABLE, lastResultText(failed(UpdateCodes.SOURCE_UNREACHABLE)))
         assertEquals(UpdateSourceTexts.FAILED, lastResultText(failed("UPD_FETCH")))

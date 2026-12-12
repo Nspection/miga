@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.miga.android.BuildConfig
 import java.io.File
+import java.net.HttpURLConnection
 import java.time.Instant
 
 internal enum class UpdateStage {
@@ -42,6 +43,8 @@ internal enum class RevalidationReason {
     BEFORE_COMMIT,
 }
 
+internal enum class UpdateFailurePhase { CHECK, BEFORE_INSTALL, INSTALL }
+
 internal data class UpdateUiState(
     val stage: UpdateStage = UpdateStage.IDLE,
     val installedVersionName: String = "",
@@ -52,6 +55,8 @@ internal data class UpdateUiState(
     val total: Long = 0,
     val errorCode: String? = null,
     val details: String? = null,
+    val failurePhase: UpdateFailurePhase? = null,
+    val sourceBusy: Boolean = false,
     val checkedAt: Long = 0,
     val successVersionName: String? = null,
     val tunnelWasActive: Boolean = false,
@@ -225,6 +230,7 @@ internal class UpdateCoordinator(
                             it.copy(
                                 stage = UpdateStage.FAILED,
                                 busy = false,
+                                failurePhase = UpdateFailurePhase.INSTALL,
                                 errorCode = event.code,
                                 details = event.message,
                             )
@@ -244,7 +250,10 @@ internal class UpdateCoordinator(
     fun check() {
         if (job?.isActive == true) return
         job = scope.launch {
-            publish { it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null, successVersionName = null) }
+            publish {
+                it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
+                    sourceBusy = false, failurePhase = null, successVersionName = null)
+            }
             try {
                 val installed = installedApp()
                 val now = System.currentTimeMillis() / 1000
@@ -617,7 +626,8 @@ internal class UpdateCoordinator(
                     )
                 }
             }
-            else -> fail(exception.code, exception.message)
+            else -> fail(exception.code, exception.message, UpdateFailurePhase.CHECK,
+                sourceBusy = exception.httpStatus == HttpURLConnection.HTTP_UNAVAILABLE)
         }
     }
 
@@ -727,6 +737,7 @@ internal class UpdateCoordinator(
         publish {
             it.copy(
                 stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+                failurePhase = UpdateFailurePhase.BEFORE_INSTALL,
                 artifactReady = false, downloaded = 0, total = 0, release = null, releaseDate = 0,
                 localManifestName = null, localApkName = null,
             )
@@ -783,10 +794,19 @@ internal class UpdateCoordinator(
         pending.clear()
     }
 
-    private fun fail(code: String, details: String?) {
+    private fun fail(
+        code: String,
+        details: String?,
+        phase: UpdateFailurePhase? = null,
+        sourceBusy: Boolean = false,
+    ) {
         if (code == UpdateCodes.CANCELLED) restoreTunnel()
         val wasChecking = mutable.value.stage == UpdateStage.CHECKING
-        publish { it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details) }
+        publish {
+            it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+                failurePhase = phase ?: if (wasChecking) UpdateFailurePhase.CHECK else UpdateFailurePhase.BEFORE_INSTALL,
+                sourceBusy = sourceBusy)
+        }
         if (wasChecking) {
             // Display-only: the source is never changed by a failed check (D9/F-01).
             recordCheck(
@@ -824,6 +844,7 @@ internal class UpdateCoordinator(
                 publish {
                     it.copy(
                         stage = UpdateStage.FAILED,
+                        failurePhase = UpdateFailurePhase.INSTALL,
                         errorCode = UpdateInstallReceiver.codeFor(stored.status),
                         details = stored.message,
                         tunnelWasActive = stored.vpnWasActive,

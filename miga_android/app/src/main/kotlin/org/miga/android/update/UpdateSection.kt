@@ -96,7 +96,7 @@ internal object UpdateTexts {
             "Файл обновления не подходит для этого приложения. Установка не начата."
         UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.CANONICAL, UpdateCodes.SIG_INVALID,
         UpdateCodes.KEY_UNKNOWN, UpdateCodes.SCHEMA ->
-            "Подпись обновления не подтверждена. Установка не начата."
+            "Подпись данных об обновлении не подтверждена. Установка не началась."
         UpdateCodes.HASH, UpdateCodes.SIZE -> "Файл обновления повреждён. Установка не начата."
         UpdateCodes.EXPIRED, UpdateCodes.NOT_YET, UpdateCodes.CHANNEL, UpdateCodes.STATE ->
             "Файл обновления повреждён или данные об обновлении устарели. Установка не начата."
@@ -119,8 +119,12 @@ internal fun UpdateSection(
     LaunchedEffect(state.stage) {
         if (state.stage == UpdateStage.NEEDS_PERMISSION) showPermission = true
     }
-    LaunchedEffect(state.errorCode, state.stage) {
+    val signatureCheckFailed = state.stage == UpdateStage.FAILED &&
+        state.failurePhase == UpdateFailurePhase.CHECK && state.errorCode in manifestSignatureCodes
+    val sourceBusy = state.stage == UpdateStage.FAILED && state.sourceBusy
+    LaunchedEffect(state.errorCode, state.stage, state.failurePhase) {
         val code = state.errorCode ?: return@LaunchedEffect
+        if (signatureCheckFailed || sourceBusy) return@LaunchedEffect
         when (code) {
             UpdateCodes.APK_SIGNER -> showSigner = true
             UpdateCodes.PLATFORM -> Unit
@@ -150,7 +154,7 @@ internal fun UpdateSection(
                 Text(pausedWarning, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             VariantRow(
-                label = "Проверить сейчас",
+                label = if (sourceBusy) "Повторить" else "Проверить сейчас",
                 detail = when (state.stage) {
                     UpdateStage.CHECKING -> "Проверяем обновления…"
                     else -> if (state.installedVersionName.isEmpty()) null
@@ -235,18 +239,39 @@ internal fun UpdateSection(
                     TextButton(onClick = { coordinator.check() }) { Text("Проверить снова") }
                 }
                 UpdateStage.FAILED -> {
-                    if (state.errorCode == UpdateCodes.PLATFORM) {
-                        Text("Обновлений нет. Установлена последняя версия ${state.installedVersionName}.",
-                            style = MaterialTheme.typography.bodyMedium)
-                    } else if (state.errorCode == UpdateCodes.CANCELLED) {
-                        Text("Установка отменена. MIGA работает в прежней версии ${state.installedVersionName}.",
-                            style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { coordinator.retry() }) { Text("Повторить") }
-                        TextButton(onClick = { coordinator.dismiss() }) { Text("Позже") }
+                    when {
+                        signatureCheckFailed || sourceBusy -> Unit
+                        state.failurePhase == UpdateFailurePhase.BEFORE_INSTALL &&
+                            state.errorCode in manifestSignatureCodes -> {
+                            Text("Подготовка обновления остановлена", style = MaterialTheme.typography.bodyLarge)
+                            Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)
+                            VariantPrimaryButton("Проверить снова", onClick = { coordinator.check() })
+                        }
+                        state.failurePhase == UpdateFailurePhase.INSTALL &&
+                            state.errorCode in setOf(UpdateCodes.INSTALL, UpdateCodes.INSTALL_BUSY) -> {
+                            Text("Установка не завершилась", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (state.installedVersionName.isEmpty()) "MIGA осталась прежней версии."
+                                else "MIGA осталась прежней версии ${state.installedVersionName}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            VariantPrimaryButton("Повторить обновление", onClick = { coordinator.retry() })
+                        }
+                        else -> {
+                            if (state.errorCode == UpdateCodes.PLATFORM) {
+                                Text("Обновлений нет. Установлена последняя версия ${state.installedVersionName}.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            } else if (state.errorCode == UpdateCodes.CANCELLED) {
+                                Text("Установка отменена. MIGA работает в прежней версии ${state.installedVersionName}.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            } else {
+                                Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { coordinator.retry() }) { Text("Повторить") }
+                                TextButton(onClick = { coordinator.dismiss() }) { Text("Позже") }
+                            }
+                        }
                     }
                 }
                 else -> Unit

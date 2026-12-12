@@ -56,7 +56,9 @@ internal object UpdateNetwork {
             if (code == HttpURLConnection.HTTP_NOT_FOUND || code == HttpURLConnection.HTTP_GONE) {
                 updateFailure(UpdateCodes.NO_MANIFEST, "the site has no update manifest")
             }
-            if (code != HttpURLConnection.HTTP_OK) updateFailure(UpdateCodes.SOURCE_UNREACHABLE, "HTTP $code")
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw UpdateException(UpdateCodes.SOURCE_UNREACHABLE, "HTTP $code", httpStatus = code)
+            }
             val length = connection.contentLengthLong
             if (length > UpdateDefaults.MAX_RESPONSE_BYTES) {
                 updateFailure(UpdateCodes.ENVELOPE, "manifest response is too large")

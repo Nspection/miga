@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -244,6 +245,12 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
         }.getOrNull())
     }
     var section by rememberSaveable(profile.endpoint.installation) { mutableStateOf(initial) }
+    var siteReply by remember(profile) { mutableStateOf<JSONObject?>(null) }
+    var siteMessage by remember(profile) { mutableStateOf("Проверяем состояние сайта…") }
+    var siteBusy by remember(profile) { mutableStateOf(false) }
+    var syncRunning by remember(profile) { mutableStateOf(false) }
+    var syncWaiting by remember(profile) { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
     var serviceActive by remember { mutableStateOf<Boolean?>(null) }
     var serviceStateUnknown by remember { mutableStateOf(false) }
     var servicePresent by remember { mutableStateOf<Boolean?>(null) }
@@ -854,38 +861,28 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                 if (section == AdminSection.SITE) {
                 // MIGA-1: download-site mirror over the grant RPC. Files are never uploaded
                 // from the phone; only the signed release is pulled from the official channel.
-                var siteReply by remember { mutableStateOf<JSONObject?>(null) }
-                var siteMessage by remember { mutableStateOf("Проверяем состояние сайта…") }
-                var siteBusy by remember { mutableStateOf(false) }
                 var siteConfirm by remember { mutableStateOf<String?>(null) }
-                // D18: the journal opens in its own dialog and the sync reports progress/cancel.
                 var siteJournal by remember { mutableStateOf<List<String>?>(null) }
-                var syncRunning by remember { mutableStateOf(false) }
-                var syncCancelRequested by remember { mutableStateOf(false) }
-                var syncPercent by remember { mutableStateOf<Int?>(null) }
-                var syncPhase by remember { mutableStateOf("") }
                 val siteHttpsReady = siteReply?.optJSONObject("https")?.optString("state") in
                     setOf("working", "expiring")
-                fun siteFailure(reason: String?) {
-                    siteMessage = when (reason) {
+                fun siteFailureText(reason: String?): String = when (reason) {
                         "not_configured" -> "Сайт загрузок не настроен на этом VPS."
                         "tls_identity_missing" -> "Для сайта нет сертификата и ключа. Загрузите сертификат на VPS и повторите."
                         "site_service_failed" -> "Не удалось запустить службу сайта. Проверьте журнал VPS."
                         "mirror_busy" -> "Другая операция с сайтом уже выполняется. Дождитесь её завершения."
                         "sequence_rolled_back" -> "На сайте уже опубликован более новый выпуск. Публикация не начата."
                         "nothing_to_enable" -> "Включать нечего: на VPS нет опубликованного выпуска."
-                        else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
-                    }
-                    siteBusy = false
+                    else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
                 }
-                fun siteRefresh() {
+                fun siteRefresh(showStatus: Boolean = true) {
+                    if (busy || siteBusy || syncRunning) return
                     siteBusy = true
                     run("mirror_status") { value ->
                         try {
                             val answer = value as JSONObject
                             val reply = answer.optJSONObject("reply")
                             siteReply = reply
-                            siteMessage = if (reply == null || !reply.optBoolean("ok")) {
+                            if (showStatus) siteMessage = if (reply == null || !reply.optBoolean("ok")) {
                                 "Не удалось прочитать состояние сайта. Проверьте установку админ-комплекта MIGA на VPS."
                             } else if (!reply.optBoolean("configured")) {
                                 "Сайт загрузок не настроен на этом VPS."
@@ -899,28 +896,6 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                     }
                 }
                 LaunchedEffect(section) { if (section == AdminSection.SITE) siteRefresh() }
-                // D18: `mirror_sync` is a blocking RPC, so the percentage can only come from
-                // polling `mirror_status`; the server currently reports no `progress` object, so
-                // the UI stays indeterminate instead of inventing a number. Cancellation is a
-                // flag: the already running VPS operation is never interrupted (no RPC change).
-                fun syncPoll() {
-                    scope.launch {
-                        while (syncRunning) {
-                            try {
-                                val answer = client.call("mirror_status",
-                                    JSONObject().put("actor", profile.grant), adminOperationId()) as JSONObject
-                                val progress = answer.optJSONObject("reply")?.optJSONObject("progress")
-                                syncPercent = progress?.optInt("percent")?.takeIf { it in 0..100 }
-                                syncPhase = progress?.optString("phase").orEmpty()
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (_: Exception) {
-                                // Advisory polling: a busy/failed status never fails the sync.
-                            }
-                            delay(2000)
-                        }
-                    }
-                }
                 VariantPanel {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Состояние сайта", style = MaterialTheme.typography.titleMedium)
@@ -938,11 +913,35 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            val mode = when (reply.optString("mode")) {
+                                "push" -> "Публикация из папки (push)"
+                                "pull" -> "Синхронизация с официальным каналом (pull)"
+                                else -> "—"
+                            }
+                            Text("Режим публикации · $mode", style = MaterialTheme.typography.bodyMedium)
+                            Text("Публикация и отключение сайта не останавливают VPN.",
+                                style = MaterialTheme.typography.bodySmall)
                             val https = reply.optJSONObject("https")
                             Text(
                                 when (https?.optString("state")) {
                                     "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
-                                    "expiring" -> "Сертификат истекает в ближайшие дни. Обновите сертификат, иначе сайт перестанет работать."
+                                    "expiring" -> {
+                                        val days = https.optInt("days_left", -1)
+                                        val expiry = when {
+                                            days == 0 -> "сегодня"
+                                            days > 0 -> {
+                                                val unit = when {
+                                                    days % 100 in 11..14 -> "дней"
+                                                    days % 10 == 1 -> "день"
+                                                    days % 10 in 2..4 -> "дня"
+                                                    else -> "дней"
+                                                }
+                                                "через $days $unit"
+                                            }
+                                            else -> "в ближайшие дни"
+                                        }
+                                        "Сертификат истекает $expiry. Обновите сертификат, иначе сайт перестанет работать."
+                                    }
                                     "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
                                     "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
                                     "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
@@ -955,6 +954,16 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             val siteUrl = reply.optString("site_url")
                             val updateUrl = reply.optString("update_url")
                             if (siteUrl.isNotEmpty()) {
+                                val page = runCatching { java.net.URI(siteUrl) }.getOrNull()
+                                if (page?.scheme.equals("https", ignoreCase = true) && page?.host != null && page.userInfo == null) {
+                                    TextButton(onClick = {
+                                        try {
+                                            uriHandler.openUri(siteUrl)
+                                        } catch (_: IllegalArgumentException) {
+                                            siteMessage = "Не удалось открыть страницу."
+                                        }
+                                    }) { Text("Открыть страницу") }
+                                }
                                 Text("Адрес сайта", style = MaterialTheme.typography.bodySmall)
                                 Text(siteUrl, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
@@ -996,7 +1005,7 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             "Для публикации своей папки используйте Windows-админку.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = { siteRefresh() }) { Text("Проверить сайт") }
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = { siteRefresh() }) { Text("Проверить сайт") }
                         OutlinedButton(enabled = !siteBusy && !busy, onClick = {
                             siteBusy = true
                             run("mirror_check_https") { value ->
@@ -1016,66 +1025,50 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         }) { Text("Проверить HTTPS") }
                         OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
                             syncRunning = true
-                            syncCancelRequested = false
-                            syncPercent = null
-                            syncPhase = "Синхронизируем подписанный выпуск с официального сайта…"
-                            siteMessage = syncPhase
-                            syncPoll()
-                            siteBusy = true
-                            run("mirror_sync", JSONObject()
-                                .put("origin", siteReply?.optString("origin").orEmpty())
-                                .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
-                                .put("upstream", "https://45.90.16.221"),
-                                onFailure = { failure ->
-                                    syncRunning = false
-                                    siteBusy = false
-                                    siteFailure(failure.reason)
-                                    false
-                                }) { value ->
+                            syncWaiting = true
+                            siteMessage = "Синхронизируем подписанный выпуск с официального сайта…"
+                            scope.launch {
                                 try {
-                                    val answer = value as JSONObject
+                                    val answer = client.call("mirror_sync", JSONObject()
+                                        .put("actor", profile.grant)
+                                        .put("origin", siteReply?.optString("origin").orEmpty())
+                                        .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
+                                        .put("upstream", "https://45.90.16.221")) as JSONObject
                                     val reply = answer.optJSONObject("reply")
-                                    siteMessage = when {
-                                        syncCancelRequested ->
-                                            "Отмена запрошена, но VPS уже завершил операцию: состояние сайта обновлено."
-                                        reply?.optBoolean("up_to_date") == true ->
-                                            "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
-                                        else -> "Сайт обновлён: версия " +
-                                            (reply?.optString("release").orEmpty()) + ", канал QA."
+                                    if (answer.optString("state") == "succeeded" && reply?.optBoolean("ok") == true) {
+                                        if (syncWaiting) {
+                                            siteMessage = if (reply.optBoolean("up_to_date")) {
+                                                "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                            } else "Сайт обновлён: версия " + reply.optString("release") + "."
+                                        }
+                                    } else if (syncWaiting) {
+                                        siteMessage = siteFailureText(reply?.optString("error"))
                                     }
-                                    syncRunning = false
-                                    siteRefresh()
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: AdminCommandFailure) {
+                                    if (error.reason == "access_denied") markAccessRevoked()
+                                    else if (syncWaiting) siteMessage = siteFailureText(error.reason)
+                                } catch (_: Exception) {
+                                    if (syncWaiting) siteMessage = "Результат синхронизации неизвестен. Проверьте журнал VPS."
                                 } finally {
+                                    syncWaiting = false
                                     syncRunning = false
-                                    siteBusy = false
                                 }
+                                siteRefresh(showStatus = false)
                             }
                         }) { Text("Обновить сайт") }
-                        if (syncRunning) {
-                            // D18: percent only when the server really reports it (there is no
-                            // progress field today), otherwise an honest indeterminate bar.
-                            Text(syncPhase.ifEmpty { "Синхронизируем подписанный выпуск с официального сайта…" },
-                                style = MaterialTheme.typography.bodySmall)
-                            val percent = syncPercent
-                            if (percent != null) {
-                                LinearProgressIndicator(progress = { percent / 100f },
-                                    modifier = Modifier.fillMaxWidth())
-                                Text("$percent %", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
-                                Text("Точный процент недоступен: VPS не отдаёт прогресс синхронизации. Операция выполняется.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        if (syncWaiting) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
                             TextButton(onClick = {
-                                syncCancelRequested = true
-                                siteMessage = "Отмена запрошена. Текущая операция на VPS не прерывается и завершится."
-                            }) { Text("Отменить синхронизацию") }
+                                syncWaiting = false
+                                siteMessage = "Ожидание отменено. VPS продолжает операцию. Итог будет в журнале."
+                            }) { Text("Отменить ожидание") }
                         }
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
                             siteConfirm = "disable"
                         }) { Text("Отключить сайт…") }
-                        OutlinedButton(enabled = !siteBusy && !busy && siteHttpsReady, onClick = {
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning && siteHttpsReady, onClick = {
                             siteConfirm = "enable"
                         }) { Text("Включить сайт…") }
                     // DESIGNER §9.6: destructive admin actions ask for confirmation, give the
@@ -1100,7 +1093,8 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                     siteConfirm = null
                                     siteBusy = true
                                     run(operation, onFailure = { failure ->
-                                        siteFailure(failure.reason)
+                                        siteMessage = siteFailureText(failure.reason)
+                                        siteBusy = false
                                         false
                                     }) { _ ->
                                         try {

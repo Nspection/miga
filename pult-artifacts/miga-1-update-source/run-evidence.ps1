@@ -349,6 +349,11 @@ if (Test-Path $msbuild) {
     Record 'msi-synthetic-contract' $false 'MSVC/MSBuild not found'
 }
 
+Invoke-Captured 'tools-manifest-cli-build' 'tools-manifest-cli-build.log' `
+    'dotnet build tools/update-manifest/src/Miga.UpdateManifest.Cli -c Release' {
+        dotnet build tools/update-manifest/src/Miga.UpdateManifest.Cli -c Release
+    }
+
 # 7. Local signed stand with TEST keys: v1+v2 manifests, site-bundle, page, HTTPS fetch.
 $stand = Join-Path $Scratch 'evidence-stand'
 $standOutput = & pwsh -NoProfile -File (Join-Path $repo 'tools/update-publish/stand-v2.ps1') -OutRoot $stand 2>&1

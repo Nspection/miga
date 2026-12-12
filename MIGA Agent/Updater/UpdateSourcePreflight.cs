@@ -140,9 +140,11 @@ namespace MIGA_Agent.Updater
                     }
                     if (!response.IsSuccessStatusCode)
                     {
-                        Set(1, SourcePreflightStatus.Failed, UpdateTexts.PreflightUnreachable);
+                        var message = response.StatusCode == HttpStatusCode.ServiceUnavailable
+                            ? UpdateTexts.SourceBusy : UpdateTexts.PreflightUnreachable;
+                        Set(1, SourcePreflightStatus.Failed, message);
                         SkipFrom(2);
-                        return SourcePreflightResult.Failed(steps, UpdateTexts.PreflightUnreachable, retryable: true);
+                        return SourcePreflightResult.Failed(steps, message, retryable: true);
                     }
                     try
                     {

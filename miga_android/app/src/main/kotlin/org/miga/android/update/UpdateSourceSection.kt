@@ -90,10 +90,16 @@ internal fun UpdateSourcePanel(
         }
         Text(lastCheckText(lastCheck), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(lastResultText(lastCheck), style = MaterialTheme.typography.bodyMedium,
-            color = if (lastCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurface)
-        if (lastCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED) {
+        val checkFailure = state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK
+        val resultText = when {
+            checkFailure && state.sourceBusy -> UpdateSourceTexts.SOURCE_BUSY
+            checkFailure && state.errorCode in manifestSignatureCodes -> UpdateSourceTexts.CHECK_SIGNATURE
+            else -> lastResultText(lastCheck)
+        }
+        val failed = checkFailure || lastCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED
+        Text(resultText, style = MaterialTheme.typography.bodyMedium,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+        if (failed) {
             Text(UpdateSourceTexts.NOT_CHANGED, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -139,16 +145,6 @@ private fun lastCheckText(record: UpdateLastCheckRecord?): String {
     }
 }
 
-/**
- * D14 (04-UX §3.6): signature-family failures use the source text, never the install text.
- * `KEY_UNKNOWN`/`BASE64` belong here too — an unknown signing key or a broken base64 envelope
- * is a signature failure, not a generic network error (review round 2).
- */
-private val signatureCodes = setOf(
-    UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID,
-    UpdateCodes.CANONICAL, UpdateCodes.SCHEMA,
-)
-
 internal fun lastResultText(record: UpdateLastCheckRecord?): String = when (record?.outcome) {
     UpdateLastCheckRecord.OUTCOME_UP_TO_DATE -> "У вас последняя версия ${record.version ?: "MIGA"}."
     UpdateLastCheckRecord.OUTCOME_AVAILABLE -> "Доступна версия ${record.version ?: ""}."
@@ -161,7 +157,7 @@ internal fun lastResultText(record: UpdateLastCheckRecord?): String = when (reco
         UpdateCodes.CHANNEL -> UpdateSourceTexts.CHANNEL
         UpdateCodes.NOT_YET, UpdateCodes.EXPIRED -> UpdateSourceTexts.WINDOW
         UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED -> UpdateSourceTexts.REVOKED
-        else -> if (record.code in signatureCodes) UpdateSourceTexts.SIGNATURE else UpdateSourceTexts.FAILED
+        else -> if (record.code in manifestSignatureCodes) UpdateSourceTexts.CHECK_SIGNATURE else UpdateSourceTexts.FAILED
     }
     else -> ""
 }
@@ -356,8 +352,9 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
             return PreflightOutcome(steps, UpdateSourceTexts.NO_MANIFEST_STEP)
         }
         set(0, PreflightStatus.FAILED)
-        return PreflightOutcome(steps, when (failure.code) {
-            UpdateCodes.TLS -> UpdateSourceTexts.TLS
+        return PreflightOutcome(steps, when {
+            failure.code == UpdateCodes.TLS -> UpdateSourceTexts.TLS
+            failure.httpStatus == HttpURLConnection.HTTP_UNAVAILABLE -> UpdateSourceTexts.SOURCE_BUSY
             else -> UpdateSourceTexts.UNREACHABLE
         })
     }
@@ -370,8 +367,7 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
     val authentic = try {
         verifier.verifyAuthentic(bytes, Instant.now().epochSecond)
     } catch (failure: UpdateException) {
-        val signatureFailure = failure.code in setOf(UpdateCodes.ENVELOPE, UpdateCodes.BASE64,
-            UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID, UpdateCodes.CANONICAL, UpdateCodes.SCHEMA)
+        val signatureFailure = failure.code in manifestSignatureCodes
         set(2, if (signatureFailure) PreflightStatus.FAILED else PreflightStatus.DONE)
         if (!signatureFailure) set(3, PreflightStatus.FAILED)
         return PreflightOutcome(steps, if (signatureFailure) UpdateSourceTexts.SIGNATURE else when (failure.code) {

@@ -255,6 +255,8 @@ internal object UpdateSourceTexts {
     const val TLS = "Не удалось установить защищённое соединение с сайтом источника. Повторите позже."
     /** D14: the signature failure never sounds like an install failure in the source context. */
     const val SIGNATURE = "Подпись данных об обновлении не подтверждена. Источник не сохранён."
+    const val CHECK_SIGNATURE = "Подпись данных об обновлении не подтверждена."
+    const val SOURCE_BUSY = "Сайт обновлений временно перегружен. Повторите проверку позже."
     const val STALE = "Данные на сайте устарели: на нём выпуск старше уже проверенного."
     const val SEQUENCE_CONFLICT =
         "Манифест на сайте изменён без увеличения номера выпуска. Источник не сохранён."

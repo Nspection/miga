@@ -45,6 +45,11 @@ internal object UpdateCodes {
     const val NO_MANIFEST = "UPD_NO_MANIFEST"
 }
 
-internal class UpdateException(val code: String, message: String) : Exception(message)
+internal class UpdateException(val code: String, message: String, val httpStatus: Int? = null) : Exception(message)
+
+internal val manifestSignatureCodes = setOf(
+    UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID,
+    UpdateCodes.CANONICAL, UpdateCodes.SCHEMA,
+)
 
 internal fun updateFailure(code: String, message: String): Nothing = throw UpdateException(code, message)
