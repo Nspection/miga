@@ -93,6 +93,12 @@ internal class UpdateCoordinator(
     val state: StateFlow<UpdateUiState> = mutable.asStateFlow()
 
     var tunnel: TunnelControl? = null
+        set(value) {
+            field = value
+            if (value != null && restorePending) restoreTunnel()
+        }
+    private var restorePending = false
+    private val permissionReturn = PermissionReturn()
     private var job: Job? = null
     private var drainingDownload = false
     private var verified: VerifiedUpdate? = null
@@ -108,8 +114,8 @@ internal class UpdateCoordinator(
     private val pending = UpdatePending(context)
 
     init {
-        scope.launch(Dispatchers.IO) {
-            refreshInstalled()
+        scope.launch {
+            withContext(Dispatchers.IO) { refreshInstalled() }
             replayMarker()
             loadStoredRevocation()
             loadPendingInstall()
@@ -152,6 +158,7 @@ internal class UpdateCoordinator(
                         marker.clear()
                     }
                     is InstallEvent.Failed -> {
+                        val wasActive = marker.read()?.vpnWasActive ?: mutable.value.tunnelWasActive
                         activeSessionId = null
                         pending.clear()
                         if (InstallInvalidation.shouldInvalidate(event.code)) {
@@ -164,10 +171,11 @@ internal class UpdateCoordinator(
                                 stage = UpdateStage.FAILED,
                                 busy = false,
                                 errorCode = event.code,
+                                tunnelWasActive = wasActive,
                                 details = event.message,
                             )
                         }
-                        restoreTunnel()
+                        finishFailedInstall()
                     }
                 }
             }
@@ -319,6 +327,7 @@ internal class UpdateCoordinator(
 
     /** Called when the user returns from the "install unknown apps" settings screen. */
     fun onResumed() {
+        if (!permissionReturn.consume()) return
         if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
         if (!installer.canInstallPackages()) return
         val file = artifact ?: return
@@ -366,7 +375,9 @@ internal class UpdateCoordinator(
     }
 
     fun openInstallPermissionSettings() {
-        if (!installer.openInstallPermissionSettings()) fail(UpdateCodes.NOT_ALLOWED, null)
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
+        if (installer.openInstallPermissionSettings()) permissionReturn.arm()
+        else fail(UpdateCodes.NOT_ALLOWED, null)
     }
 
     fun cancelDownload() {
@@ -392,6 +403,7 @@ internal class UpdateCoordinator(
     }
 
     fun dismiss() {
+        clearPendingInstall()
         if (verified != null) publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, errorCode = null, details = null) }
         else publish { it.copy(stage = UpdateStage.IDLE, busy = false, errorCode = null, details = null) }
     }
@@ -506,6 +518,8 @@ internal class UpdateCoordinator(
             authentic.payload.revokedKeys.toSet(),
             authentic.payload.revokedReleases.toSet(),
         )
+        // A later applicability failure must not hide the newly persisted warning.
+        revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
     }
 
     private suspend fun handleCheckFailure(exception: UpdateException) {
@@ -562,6 +576,7 @@ internal class UpdateCoordinator(
 
     /** Drops the cached artifact, hand-off, session and pending continuation (not revocation). */
     private fun invalidateInstall() {
+        permissionReturn.consume()
         activeSessionId?.let { installer.abandon(it) }
         activeSessionId = null
         handoff.reset()
@@ -664,8 +679,17 @@ internal class UpdateCoordinator(
         }
     }
 
+    private fun finishFailedInstall() {
+        restorePending = mutable.value.tunnelWasActive
+        if (restorePending) restoreTunnel() else marker.clear()
+    }
+
     private fun restoreTunnel() {
-        if (mutable.value.tunnelWasActive) tunnel?.start()
+        val control = tunnel ?: return
+        restorePending = false
+        marker.clear()
+        publish { it.copy(tunnelWasActive = false) }
+        if (!control.isActive()) control.start()
     }
 
     /**
@@ -711,11 +735,11 @@ internal class UpdateCoordinator(
     }
 
     private fun clearPendingInstall() {
+        permissionReturn.consume()
         pending.clear()
     }
 
     private fun fail(code: String, details: String?) {
-        if (code == UpdateCodes.CANCELLED) restoreTunnel()
         publish { it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details) }
     }
 
@@ -751,8 +775,7 @@ internal class UpdateCoordinator(
                         tunnelWasActive = stored.vpnWasActive,
                     )
                 }
-                marker.clear()
-                restoreTunnel()
+                finishFailedInstall()
             }
             UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
                 publish { it.copy(stage = UpdateStage.SUCCEEDED, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }

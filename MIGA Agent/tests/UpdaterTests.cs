@@ -33,14 +33,14 @@ internal static class UpdaterTests
             Path.Combine(system, "WindowsPowerShell", "v1.0", "Modules"),
             Path.Combine(programFiles, "WindowsPowerShell", "Modules")));
 
-        // A valid manifest selects the full MSI for 1.3.35 Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р Р†Р вЂљРЎвЂєР РЋРЎвЂє 1.3.36.
+        // A valid manifest selects the full MSI for 1.3.35 -> 1.3.36.
         var candidate = fixture.Verify(fixture.Manifest());
         fixture.Equal("1.3.36", candidate.Windows.ProductVersion, "selected version");
         fixture.Equal("msi", candidate.Artifact.Kind, "artifact kind");
         fixture.Equal(42L, candidate.Payload.Sequence, "sequence");
         cases++;
 
-        // A tampered payload keeps the old signature Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В РІР‚в„ўР вЂ™Р’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р Р†Р вЂљРЎвЂєР РЋРЎвЂє UPD_SIG_INVALID.
+        // A tampered payload with the original signature must fail verification.
         var payloadBytes = fixture.PayloadBytes();
         var tamperedPayload = Encoding.UTF8.GetBytes(
             Encoding.UTF8.GetString(payloadBytes).Replace("\"1.3.36\"", "\"1.3.37\""));
@@ -99,6 +99,10 @@ internal static class UpdaterTests
             fixture.Manifest(), "UPD_APPLICABILITY");
         cases++;
         fixture.Expect(fixture.Manifest(windowsBlock: false), "UPD_PLATFORM");
+        fixture.Expect(fixture.Manifest(windowsBlock: false, revoked: true), "UPD_REVOKED");
+        fixture.Expect(fixture.Manifest(windowsBlock: false, revokedReleases: new[] { "1.3.35" },
+            revocationSequence: 1), "UPD_REVOKED_INSTALLED");
+        cases += 2;
         cases++;
         fixture.Expect(fixture.Manifest(packageUrl: "https://evil.example/MIGA.msi"), "UPD_URL");
         cases++;
@@ -172,6 +176,23 @@ internal static class UpdaterTests
         fixture.Equal("UPD_INSTALL_BUSY", UpdateInstaller.ClassifyExitCode(1618, "1.3.35").WireCode, "1618");
         fixture.Equal("UPD_INSTALL_NO_HANDSHAKE", UpdateInstaller.ClassifyExitCode(0, "1.3.35").WireCode, "0");
         fixture.Equal("UPD_INSTALL_REBOOT_REQUIRED", UpdateInstaller.ClassifyExitCode(3010, "1.3.35").WireCode, "3010");
+        fixture.Equal("UPD_INSTALL_REBOOT_REQUIRED", UpdateInstaller.ClassifyExitCode(1641, "1.3.35").WireCode, "1641");
+        cases++;
+
+        var backupOptions = fixture.Options(fixture.NewRoot());
+        using (var updater = new UpdateCoordinator(backupOptions, fixture.Store(backupOptions)))
+        {
+            var own = updater.BackupConfiguration("1.3.33", "1.3.34").Directory;
+            var foreign = Directory.CreateDirectory(Path.Combine(backupOptions.BackupRoot, "manual")).FullName;
+            var mixed = updater.BackupConfiguration("1.3.34", "1.3.35").Directory;
+            File.WriteAllText(Path.Combine(mixed, "notes.txt"), "keep");
+            foreach (var path in new[] { own, foreign, mixed })
+                Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-8));
+            updater.BackupConfiguration("1.3.35", "1.3.36");
+            if (Directory.Exists(own) || !Directory.Exists(foreign) || !File.Exists(Path.Combine(mixed, "notes.txt")))
+                throw new Exception("backup retention must affect only updater-owned directories");
+            cases++;
+        }
         // A real 1602/1618/3010 early exit must leave a marker whose outcome matches the code.
         fixture.Equal(UpdateOutcomes.Cancelled, UpdateOutcomes.ForEarlyExit(1602), "1602 marker outcome");
         fixture.Equal(UpdateOutcomes.Busy, UpdateOutcomes.ForEarlyExit(1618), "1618 marker outcome");
@@ -1328,7 +1349,7 @@ internal static class UpdaterTests
                 WindivertSha256: new string('d', 64),
                 MinOsBuild: 19041,
                 MinSupported: "1.3.30",
-                NotesRu: "Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВР В Р’В Р В Р вЂ№Р В Р’В Р РЋРІР‚СљР В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљРІР‚СњР В Р’В Р В Р вЂ№Р В Р’В Р Р†Р вЂљРЎв„ўР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В°Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В»Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВµР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’ВР В Р’В Р В Р вЂ№Р В Р’В Р В Р РЏ Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљРЎС›Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В±Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљРЎС›Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В»Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВµР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’Вµ Р В Р’В Р вЂ™Р’В Р В Р Р‹Р вЂ™Р’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’ВµР В Р’В Р В Р вЂ№Р В Р вЂ Р В РІР‚С™Р вЂ™Р’В¦Р В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В°Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В¦Р В Р’В Р вЂ™Р’В Р В Р Р‹Р Р†Р вЂљР’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В·Р В Р’В Р вЂ™Р’В Р В Р Р‹Р вЂ™Р’ВР В Р’В Р вЂ™Р’В Р В РІР‚в„ўР вЂ™Р’В°.",
+                NotesRu: "Исправления обновления.",
                 Msp: null);
             var effectiveNotAfter = notAfter ?? Now.AddDays(30);
             var generatedAt = Now.AddMinutes(-5);

@@ -311,6 +311,18 @@ void Fragments() {
     Require(FragmentInner(packet.data(), packet.size(), fragments, icmp) && fragments.size() == 2 && icmp.empty(), "max IPv4 fragmentation");
     for (const auto& fragment : fragments) Require(fragment.size() <= MaxInner && Sum(fragment.data(), 20) == 0, "fragment size/checksum");
     Ipv4Reassembler assembler;
+    const auto initialTime = std::chrono::steady_clock::now();
+    auto first = Udp(), last = Udp();
+    first.resize(28);
+    Set16(first, 2, 28);
+    Set16(first, 6, 0x2000);
+    Set16(last, 6, 1);
+    for (int i = 0; i < 129; ++i)
+        Require(assembler.Add(first.data(), first.size(), complete, std::to_string(i), initialTime)
+            == Ipv4Reassembler::Result::Waiting, "fragment expiry setup");
+    Require(assembler.Add(last.data(), last.size(), complete, "128", initialTime + std::chrono::seconds(31))
+        == Ipv4Reassembler::Result::Waiting, "expired fragment survived the sweep budget");
+    assembler.Clear();
     Require(assembler.Add(fragments[1].data(), fragments[1].size(), complete) == Ipv4Reassembler::Result::Waiting, "out of order final fragment");
     Require(assembler.Add(fragments[0].data(), fragments[0].size(), complete) == Ipv4Reassembler::Result::Complete && complete == packet, "fragment reassembly");
     Require(assembler.Add(fragments[0].data(), fragments[0].size(), complete) == Ipv4Reassembler::Result::Waiting, "overlap start");

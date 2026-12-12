@@ -150,6 +150,9 @@ namespace MIGA_Agent.Updater
             "И установленная, и предлагаемая версии отозваны. Обновление недоступно, обратитесь в поддержку.";
         public const string ContradictoryRevocation =
             "Данные обновления противоречивы: отзыв вместе с предложением релиза. Установка отменена.";
+        public const string InstalledRevoked =
+            "Установленная версия отозвана. Исправленная версия пока недоступна. Обратитесь в поддержку.";
+        public const string Paused = "Выпуск обновлений временно приостановлен.";
         public const string InstalledReleaseRevokedNote =
             "Установленная версия отозвана. Доступно исправленное обновление.";
         public const string RevokedSigningKey =

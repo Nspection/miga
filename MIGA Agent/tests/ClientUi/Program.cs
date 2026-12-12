@@ -124,6 +124,25 @@ internal static class Program
             throw new Exception("rule was not recovered after reopening");
 
         var first = reopened.Servers.Single();
+        var draftPath = config.ConfigFilePath + ".draft.json";
+        File.SetAttributes(draftPath, FileAttributes.ReadOnly);
+        try
+        {
+            first.RedirectProcesses.Add(new("keep-me.exe"));
+            if (await reopened.ConfirmClosingAsync() || !reopened.NeedsCloseConfirmation)
+                throw new Exception("closing accepted a failed draft write");
+        }
+        finally { File.SetAttributes(draftPath, FileAttributes.Normal); }
+        first.RedirectProcesses.RemoveAt(first.RedirectProcesses.Count - 1);
+        var external = await config.LoadAsync();
+        var originalName = external.Servers.Single().ConnectionName;
+        external.Servers.Single().ConnectionName = "External edit";
+        await config.SaveAsync(external);
+        if (await reopened.ConfirmClosingAsync() ||
+            (await config.LoadAsync()).Servers.Single().ConnectionName != "External edit")
+            throw new Exception("closing overwrote an external profile edit");
+        external.Servers.Single().ConnectionName = originalName;
+        await config.SaveAsync(external);
         reopened.AddServerCommand.Execute(null);
         var second = reopened.SelectedServer!;
         second.ConnectionName = first.ConnectionName;

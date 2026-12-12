@@ -9,12 +9,32 @@ function New-MigaBuildWorkspace([string]$RepositoryRoot) {
             throw "Build directory is a link: $directory"
         }
     }
+    # Normal builds clean up in finally. Recover only marked, abandoned runs.
+    $cutoff = [DateTime]::UtcNow.AddDays(-7)
+    foreach ($run in Get-ChildItem -LiteralPath $parent -Directory -Force) {
+        if ($run.Name -notmatch '^[a-f0-9]{32}$' -or $run.LastWriteTimeUtc -ge $cutoff -or
+            ($run.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        try {
+            $marker = Get-Item -LiteralPath (Join-Path $run.FullName '.miga-build-owner') -Force -ErrorAction SilentlyContinue
+            if (!$marker -or $marker.PSIsContainer -or $marker.Length -gt 64 -or
+                $marker.LastWriteTimeUtc -ge $cutoff -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            $owner = [IO.File]::ReadAllText($marker.FullName)
+            if ($owner -notmatch '^([1-9][0-9]{0,9}):([a-f0-9]{32})$' -or $Matches[2] -ne $run.Name) { continue }
+            if (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue) { continue }
+            if (Get-ChildItem -LiteralPath $run.FullName -Recurse -Force -ErrorAction Stop |
+                Where-Object { $_.LastWriteTimeUtc -ge $cutoff -or $_.Name -eq '.git' -or
+                    $_.Extension -in '.vdi','.vbox','.vmdk','.qcow2','.pfx','.jks','.keystore','.key' } |
+                Select-Object -First 1) { continue }
+            Remove-MigaBuildWorkspace $run.FullName -KeepParent
+        } catch { Write-Warning "Skipped old MIGA build $($run.Name): $_" }
+    }
     $path = Join-Path $parent ([guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($path)
+    [IO.File]::WriteAllText((Join-Path $path '.miga-build-owner'), "${PID}:$(Split-Path $path -Leaf)")
     return $path
 }
 
-function Remove-MigaBuildWorkspace([string]$Path) {
+function Remove-MigaBuildWorkspace([string]$Path, [switch]$KeepParent) {
     if (!(Test-Path -LiteralPath $Path)) { return }
     $resolved = (Resolve-Path -LiteralPath $Path).ProviderPath
     $parent = Split-Path $resolved -Parent
@@ -28,9 +48,11 @@ function Remove-MigaBuildWorkspace([string]$Path) {
             throw "Build directory is a link: $directory"
         }
     }
-    $link = Get-ChildItem -LiteralPath $resolved -Recurse -Force |
+    $link = Get-ChildItem -LiteralPath $resolved -Recurse -Force -ErrorAction Stop |
         Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } | Select-Object -First 1
     if ($link) { throw "Build workspace contains a link: $Path" }
-    Remove-Item -LiteralPath $resolved -Recurse -Force
-    try { [IO.Directory]::Delete($parent, $false) } catch [IO.IOException] {}
+    Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+    if (!$KeepParent) {
+        try { [IO.Directory]::Delete($parent, $false) } catch [IO.IOException] {}
+    }
 }

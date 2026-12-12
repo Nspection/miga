@@ -177,3 +177,11 @@ internal class UpdateHandoff {
         boundSha256 = null
     }
 }
+
+/** Only an explicit settings launch in this process can resume installation automatically. */
+internal class PermissionReturn {
+    private var waiting = false
+
+    fun arm() { waiting = true }
+    fun consume(): Boolean = waiting.also { waiting = false }
+}

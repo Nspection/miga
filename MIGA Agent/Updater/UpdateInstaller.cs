@@ -487,8 +487,8 @@ namespace MIGA_Agent.Updater
                 "another version is already installed (1638)"),
             1642 => new UpdateFailure("UPD_MSP_NOT_APPLICABLE", UpdateTexts.InstallFailed(),
                 "patch is not applicable (1642)"),
-            3010 => new UpdateFailure("UPD_INSTALL_REBOOT_REQUIRED", UpdateTexts.RebootRequired,
-                "installer completed with a pending reboot but without the handshake (3010)"),
+            3010 or 1641 => new UpdateFailure("UPD_INSTALL_REBOOT_REQUIRED", UpdateTexts.RebootRequired,
+                $"installer completed with a reboot but without the handshake ({code})"),
             _ => new UpdateFailure("UPD_INSTALL_FAILED", UpdateTexts.InstallFailed(), $"installer exit code {code}")
         };
 

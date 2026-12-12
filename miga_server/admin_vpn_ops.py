@@ -46,7 +46,7 @@ class VpnOperations:
             command += ["--id", body["client"]]
         if "name" in body:
             name, limit = body["name"], body["limit"]
-            if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 256:
+            if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name.encode("utf-8")) > 256:
                 raise RequestError("invalid_client_name")
             if type(limit) is not int or not 0 <= limit <= 2147483647:
                 raise RequestError("invalid_client_limit")
@@ -92,4 +92,6 @@ class VpnOperations:
         if result.returncode == 0 and "error" not in reply:
             return "succeeded", reply
         reason = reply.get("error")
+        if reason == "admin_response_unavailable":
+            return "unknown", {"error": reason}
         return "failed", {"error": reason if isinstance(reason, str) and reason in SAFE_ERRORS else "cli_failed"}
