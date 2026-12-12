@@ -67,7 +67,7 @@ function Invoke-Captured([string]$name, [string]$file, [string]$displayCommand, 
     try {
         $output = & $command 2>&1 | Out-String
         $code = $LASTEXITCODE
-        $counts = Select-String -InputObject $output -Pattern '(?m)^[ \t]*(\d+)[ \t]+(?:Warning\(s\)|Предупреждений)[ \t]*\r?\n[ \t]*(\d+)[ \t]+(?:Error\(s\)|Ошибок)[ \t]*\r?$'
+        $counts = Select-String -InputObject $output -Pattern '(?m)^[ \t]*(?:(?<warnings>\d+)[ \t]+Warning\(s\)|Предупреждений:[ \t]*(?<warnings>\d+))[ \t]*\r?\n[ \t]*(?:(?<errors>\d+)[ \t]+Error\(s\)|Ошибок:[ \t]*(?<errors>\d+))[ \t]*\r?$'
         @(
             "command=$displayCommand"
             "path=$directory"
@@ -75,7 +75,7 @@ function Invoke-Captured([string]$name, [string]$file, [string]$displayCommand, 
             "tree=$tree"
             "started_utc=$startTime"
             if ($counts) {
-                "warnings=$($counts.Matches[0].Groups[1].Value) errors=$($counts.Matches[0].Groups[2].Value)"
+                "warnings=$($counts.Matches[0].Groups["warnings"].Value) errors=$($counts.Matches[0].Groups["errors"].Value)"
             } elseif ($name -like 'windows-*-build') {
                 'warnings=unavailable errors=unavailable'
             }
@@ -214,13 +214,14 @@ if (Test-Path $msbuild) {
         "/p:MigaOutputRoot=$builds\" "/p:MigaWorkRoot=$builds\work\" /v:minimal 2>&1 |
         Set-Content -LiteralPath (Join-Path $evidence 'msi-servicestate-build.log') -Encoding utf8
     $serviceStateOk = $LASTEXITCODE -eq 0
-    # MIGA-2: a fresh Build\.work has no project.assets.json for the WiX SDK, so the package
-    # must be restored before the property-based build (the later upgrade build relies on this).
-    & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /t:Restore /v:quiet 2>&1 |
+    # Isolate incremental WiX state for each product version and each evidence run.
+    $wixWorkRoot = Join-Path $builds 'wix-base'
+    & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /t:Restore /v:quiet `
+        /p:Configuration=Release /p:Platform=x64 "/p:MigaWorkRoot=$wixWorkRoot\" 2>&1 |
         Set-Content -LiteralPath (Join-Path $evidence 'msi-wix-restore.log') -Encoding utf8
     $wixRestoreOk = $LASTEXITCODE -eq 0
     & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /p:Configuration=Release `
-        /p:ProductVersion=1.3.40 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" `
+        /p:ProductVersion=1.3.40 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" "/p:MigaWorkRoot=$wixWorkRoot\" `
         "/p:ServiceStateDll=$builds\ServiceState\bin\x64\Release\ServiceState.dll" `
         "/p:UpdateCADll=$builds\UpdateCA\bin\x64\Release\UpdateCA.dll" `
         "/p:OutputPath=$msiRoot\out\" /v:minimal 2>&1 |
@@ -287,16 +288,18 @@ if (Test-Path $msbuild) {
         # that RemoveExistingProducts would migrate the update-source components (stable
         # identities, unconditioned cleanup, uninstall-only removal row) instead of deleting
         # the saved choice. A real install/upgrade on a VM stays BLOCKED (Q1).
-        $wixObj = Join-Path $repo 'Build\.work\msbuild\MigaInstaller.Wix\obj'
-        Remove-Item -LiteralPath $wixObj -Recurse -Force -ErrorAction SilentlyContinue
+        $wixWorkRoot = Join-Path $builds 'wix-upgrade'
         & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /t:Restore `
-            /p:Configuration=Release /p:Platform=x64 /v:quiet 2>&1 | Out-Null
+            /p:Configuration=Release /p:Platform=x64 "/p:MigaWorkRoot=$wixWorkRoot\" /v:quiet 2>&1 |
+            Set-Content -LiteralPath (Join-Path $evidence 'msi-upgrade-wix-restore.log') -Encoding utf8
+        $upgradeRestoreOk = $LASTEXITCODE -eq 0
         & $msbuild (Join-Path $repo 'MigaInstaller.Wix\MigaInstaller.Wix.wixproj') /p:Configuration=Release `
-            /p:ProductVersion=1.3.41 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" `
+            /p:ProductVersion=1.3.41 /p:Platform=x64 "/p:PayloadDir=$payload" "/p:ClientPublishDir=$client" "/p:MigaWorkRoot=$wixWorkRoot\" `
             "/p:ServiceStateDll=$builds\ServiceState\bin\x64\Release\ServiceState.dll" `
             "/p:UpdateCADll=$builds\UpdateCA\bin\x64\Release\UpdateCA.dll" `
             "/p:OutputPath=$msiRoot\out-upgrade\" /v:minimal 2>&1 |
             Set-Content -LiteralPath (Join-Path $evidence 'msi-upgrade-wix-build.log') -Encoding utf8
+        $upgradeBuildOk = $LASTEXITCODE -eq 0
         $upgradeMsi = Get-ChildItem -Path (Join-Path $msiRoot 'out-upgrade') -Recurse -Filter '*.msi' `
             -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $upgradeOk = $false
@@ -315,7 +318,7 @@ if (Test-Path $msbuild) {
                     ConvertFrom-Json).update_source_upgrade_contract
             }
         }
-        Record 'msi-upgrade-contract' ($upgradeOk -and
+        Record 'msi-upgrade-contract' ($upgradeRestoreOk -and $upgradeBuildOk -and $upgradeOk -and
             $upgradeContract -and $upgradeContract.component_identities_stable -and
             $upgradeContract.cleanup_component_unconditioned) 'evidence/verifypackage-upgrade.json'
 

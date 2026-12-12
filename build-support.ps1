@@ -38,6 +38,7 @@ function Remove-MigaBuildWorkspace([string]$Path) {
         }
         try {
             $directories = [Collections.Generic.Stack[string]]::new()
+            $readOnly = [Collections.Generic.List[string]]::new()
             $directories.Push($ioPath)
             while ($directories.Count -gt 0) {
                 foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($directories.Pop())) {
@@ -46,7 +47,12 @@ function Remove-MigaBuildWorkspace([string]$Path) {
                         throw "Build workspace contains a link: $Path"
                     }
                     if ($attributes -band [IO.FileAttributes]::Directory) { $directories.Push($entry) }
+                    if ($attributes -band [IO.FileAttributes]::ReadOnly) { $readOnly.Add($entry) }
                 }
+            }
+            foreach ($entry in $readOnly) {
+                $attributes = [IO.File]::GetAttributes($entry)
+                [IO.File]::SetAttributes($entry, $attributes -band (-bnot [IO.FileAttributes]::ReadOnly))
             }
             [IO.Directory]::Delete($ioPath, $true)
             return
