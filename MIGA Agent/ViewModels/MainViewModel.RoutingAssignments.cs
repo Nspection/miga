@@ -20,7 +20,13 @@ public partial class MainViewModel
 
         if (!hasRules || IsFullRouting && FullRoutingServer?.CanUseForFullRouting != true)
         {
-            bool full = fullAvailable && (IsFullRouting || !hasRules && !_keepSplitAfterLastProfile && !HasRoutingLibrary);
+            // Loading a saved split configuration must not expand the scope of its tunnel.
+            bool savedEmptySplit = _effectiveConfig is { RoutingMode: "split" } saved &&
+                saved.Servers.Any(row => !string.IsNullOrEmpty(row.ProfileId)) &&
+                !saved.Servers.Any(row => row.Enabled && !row.HiddenFromRoutes &&
+                    (row.RedirectProcesses.Count > 0 || row.RedirectDomains.Count > 0 || row.RedirectIps.Count > 0));
+            bool full = fullAvailable && (IsFullRouting ||
+                !hasRules && !savedEmptySplit && !_keepSplitAfterLastProfile && !HasRoutingLibrary);
             if (RoutingMode != (full ? "full" : "split") || full && FullRoutingServer != primary)
                 SetRoutingSelection(primary, full);
         }

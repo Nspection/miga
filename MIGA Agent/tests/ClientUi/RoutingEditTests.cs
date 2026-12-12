@@ -52,6 +52,14 @@ internal static class RoutingEditTests
     internal static async Task RunAsync(string directory)
     {
         await CheckRoutingLibraryAsync(directory);
+        var empty = new ClientConfigService(Path.Combine(directory, "saved-empty-split.json"));
+        await empty.SaveAsync(new ClientConfig { RoutingMode = "split", PrimaryProfileId = FirstId,
+            Servers = [new() { ProfileId = FirstId, ServerIp = "first.example.net" }] });
+        var existing = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, empty), empty,
+            DispatchProxy.Create<IDialogService, Dialogs>());
+        Check(existing.HomeSplitEnabled && existing.CanToggleHomeSplit && !existing.HasUnsavedChanges &&
+            await existing.SetHomeSplitAsync(false) && existing.HasUnsavedChanges,
+            "empty split was silently promoted or could not be explicitly changed");
         var settings = new ClientConfigService(Path.Combine(directory, "routing-draft.json"));
         await settings.SaveAsync(new ClientConfig { PrimaryProfileId = FirstId, Servers =
         [

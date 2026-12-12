@@ -35,9 +35,9 @@ public partial class MainViewModel
     public IEnumerable<ServerTabViewModel> RouteClientProfiles => SavedClientProfiles.Where(tab => !tab.HiddenFromRoutes);
     public bool HasSavedClientProfiles => RouteClientProfiles.Any();
     public bool HomeHasMultipleProfiles => HomeProfiles.Skip(1).Any();
-    public bool HomeSplitEnabled => RoutingMode == "split" && HasRoutingRules && HomeHasProfiles;
+    public bool HomeSplitEnabled => RoutingMode == "split" && HomeHasProfiles;
     public bool CanToggleHomeSplit => CanInteractWithConfiguration && !_serviceTransitionInProgress &&
-        !Servers.Any(server => server.IsBusy) && HasRoutingRules && HomeHasProfiles;
+        !Servers.Any(server => server.IsBusy) && (HasRoutingRules || HomeSplitEnabled) && HomeHasProfiles;
     public bool CanAssignRoutes => HomeHasProfiles && CanEditRules;
     public bool HomeSessionConfirmed => _localState == ServiceControllerStatus.Running && !_exchangeNeedsReload &&
         !_applyingConfiguration && !HomeSelectionPending && !ReconnectRequired && _homeSessionState == "ready";

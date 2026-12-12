@@ -322,7 +322,7 @@ internal static class UserPackageExchange
 
     internal static bool SelectFirstVpnProfile(ClientConfig before, ClientConfig after, ServerEntry first)
     {
-        if (before.Servers.Count != 0 ||
+        if (before.KeepSplitAfterLastProfile || before.Servers.Count != 0 ||
             first.ProfileId is not { Length: > 0 } id || !first.Enabled || first.RequiresInvitation ||
             after.Servers.Any(server => server.Enabled && server.RequiresInvitation)) return false;
         after.PrimaryProfileId = id;
