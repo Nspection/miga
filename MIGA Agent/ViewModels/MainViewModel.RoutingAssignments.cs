@@ -20,7 +20,7 @@ public partial class MainViewModel
 
         if (!hasRules || IsFullRouting && FullRoutingServer?.CanUseForFullRouting != true)
         {
-            bool full = fullAvailable && (!hasRules || IsFullRouting);
+            bool full = fullAvailable && (IsFullRouting || !hasRules && !_keepSplitAfterLastProfile && !HasRoutingLibrary);
             if (RoutingMode != (full ? "full" : "split") || full && FullRoutingServer != primary)
                 SetRoutingSelection(primary, full);
         }

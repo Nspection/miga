@@ -7,7 +7,7 @@ param(
     [string]$VisualStudioPath,
     [string]$CrtDirectory,
     [string]$DotNetRoot = (Split-Path (Get-Command dotnet -ErrorAction Stop).Source -Parent),
-    [string]$DotNetRuntimeVersion = '10.0.14',
+    [string]$DotNetRuntimeVersion = '10.0.16',
     [string]$WinDivertArchive,
     [string]$OutputDirectory,
     [string]$VerificationDirectory,
@@ -100,6 +100,11 @@ try {
     Get-ChildItem -LiteralPath $CrtDirectory -File -Filter '*.dll' | Copy-Item -Destination $payload
     Copy-Item -LiteralPath $ServerBinary -Destination (Join-Path $payload 'miga_server')
     $serverScripts = Join-Path $repoRoot 'miga_server'
+    $assets = Join-Path $work 'vpn-assets'
+    $elfHash = (Get-FileHash -LiteralPath $ServerBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+    & python -B (Join-Path $serverScripts 'build-vpn-install-bundle.py') --server $ServerBinary --server-sha256 $elfHash --assets-dir $assets
+    if ($LASTEXITCODE -ne 0) { throw 'Linux installation archive build failed.' }
+    Copy-Item -LiteralPath (Join-Path $assets 'vpn-server\server-bundle.dat') -Destination (Join-Path $payload 'miga-server-linux-x86_64.tar.gz')
     foreach ($name in @('install.sh', 'install-v2.sh', 'update-v2.py', 'ServerVersion.inc', 'prepare-dependencies.sh')) {
         Copy-Item -LiteralPath (Join-Path $serverScripts $name) -Destination $payload
     }
@@ -110,6 +115,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ZXing-LICENSE.txt') -Destination $payload
     & $msbuild (Join-Path $PSScriptRoot 'ServiceState.vcxproj') /t:Build /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
     if ($LASTEXITCODE -ne 0) { throw 'Installer service-state helper build failed.' }
+    & $msbuild (Join-Path $PSScriptRoot 'UpdateCA.vcxproj') /t:Build /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
+    if ($LASTEXITCODE -ne 0) { throw 'Update custom action build failed.' }
     & dotnet build (Join-Path $PSScriptRoot 'MigaInstaller.Wix.wixproj') --configuration Release "/p:ProductVersion=$ProductVersion" "/p:PayloadDir=$payload" "/p:ClientPublishDir=$clientPublishDir" "/p:DotNetRuntimeVersion=$DotNetRuntimeVersion"
     if ($LASTEXITCODE -ne 0) { throw 'WiX build failed.' }
     $relativePackage = "MigaInstaller.Wix\bin\Release\ru-RU\MIGA-$ProductVersion-x64.msi"

@@ -9,11 +9,13 @@
     <OutputName>MIGA-$(ProductVersion)-x64</OutputName>
     <PayloadDir Condition="'$(PayloadDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MigaInstaller.Wix\payload</PayloadDir>
     <ClientPublishDir Condition="'$(ClientPublishDir)' == ''">$(MSBuildThisFileDirectory)..\Build\MIGA Agent\publish</ClientPublishDir>
-    <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.14</DotNetRuntimeVersion>
+    <DotNetRuntimeVersion Condition="'$(DotNetRuntimeVersion)' == ''">10.0.16</DotNetRuntimeVersion>
     <ServiceStateDll Condition="'$(ServiceStateDll)' == ''">$(MigaOutputRoot)ServiceState\bin\x64\Release\ServiceState.dll</ServiceStateDll>
-    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll)</DefineConstants>
+    <UpdateCADll Condition="'$(UpdateCADll)' == ''">$(MigaOutputRoot)UpdateCA\bin\x64\Release\UpdateCA.dll</UpdateCADll>
+    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);PayloadDir=$(PayloadDir);ClientPublishDir=$(ClientPublishDir);ServiceStateDll=$(ServiceStateDll);UpdateCADll=$(UpdateCADll)</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="tests\**\*.wxs;patch\**\*.wxs" />
     <None Include="build.ps1" />
     <None Include="prepare-runtime.ps1" />
     <None Include="License.rtf" />
@@ -25,6 +27,7 @@
     <PackageReference Include="WixToolset.UI.wixext" Version="7.0.0" />
   </ItemGroup>
   <Target Name="CheckPayload" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(UpdateCADll)')" Text="Installer update custom action missing. Run build.ps1 (or MSBuild UpdateCA.vcxproj)." />
     <Error Condition="!Exists('$(ServiceStateDll)')" Text="Installer service-state helper missing. Run build.ps1." />
     <Error Condition="!Exists('$(PayloadDir)\miga_client.exe') Or !Exists('$(PayloadDir)\miga_server')" Text="Payload missing. Run build.ps1 in MigaInstaller.Wix first." />
     <Error Condition="!Exists('$(PayloadDir)\Diagnostics\miga_diagnostics.exe') Or Exists('$(PayloadDir)\Diagnostics\miga_diagnostics.dll') Or Exists('$(PayloadDir)\Diagnostics\coreclr.dll')" Text="Diagnostics single-file publication missing. Run build.ps1." />

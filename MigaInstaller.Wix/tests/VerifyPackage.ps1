@@ -5,7 +5,7 @@ param(
     [string]$ReportDirectory,
     [Parameter(Mandatory)][string]$PayloadDir,
     [string]$BuildOutputRoot,
-    [string]$RuntimeVersion = '10.0.14'
+    [string]$RuntimeVersion = '10.0.16'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -83,7 +83,7 @@ foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     if ($name -match '(?i)\.(log|pdb|p12|pem|key|dpapi)$' -or $name -in @('MIGA Agent.exe','MIGA Client.exe','MIGA Admin.exe') -or ($name -match '(?i)\.json$' -and (!$runtime -or $name -notin @('Microsoft.NETCore.App.deps.json', 'Microsoft.NETCore.App.runtimeconfig.json', 'Microsoft.WindowsDesktop.App.deps.json', 'Microsoft.WindowsDesktop.App.runtimeconfig.json')))) { throw "Forbidden payload: $relative" }
     $expectedFeature = switch -Regex ($name) {
         '^(MIGA\.exe|miga_client\.exe|miga_diagnostics\.exe|WinDivert\.dll|WinDivert64\.sys)$' { 'Client'; break }
-        '^(miga_server|install\.sh|install-v2\.sh|update-v2\.py|ServerVersion\.inc|prepare-dependencies\.sh)$' { 'Client'; break }
+        '^(miga-server-linux-x86_64\.tar\.gz|miga_server|install\.sh|install-v2\.sh|update-v2\.py|ServerVersion\.inc|prepare-dependencies\.sh)$' { 'Client'; break }
         default { 'Common' }
     }
     if ($componentFeatures[[string]$file.ParentNode.Id] -ne $expectedFeature) { throw "Wrong feature: $name" }
@@ -113,7 +113,7 @@ if ($shortcuts.Count -ne 2 -or @($shortcuts | Where-Object Name -ne 'MIGA').Coun
     @($shortcuts | Where-Object Directory -eq 'DesktopFolder').Count -ne 1) {
     throw 'Expected one MIGA shortcut in the Start menu and one on the desktop.'
 }
-foreach ($required in @('MIGA.exe','miga_client.exe','miga_diagnostics.exe','miga_server','install.sh','install-v2.sh','update-v2.py','ServerVersion.inc','prepare-dependencies.sh')) {
+foreach ($required in @('MIGA.exe','miga_client.exe','miga_diagnostics.exe','miga_server','miga-server-linux-x86_64.tar.gz','install.sh','install-v2.sh','update-v2.py','ServerVersion.inc','prepare-dependencies.sh')) {
     if (!$targetPaths.ContainsKey($required)) { throw "Missing unified payload: $required" }
 }
 $service = $xml.SelectSingleNode('//*[local-name()="ServiceInstall" and @Name="MigaClient"]')
@@ -261,6 +261,13 @@ foreach ($row in (Query 'SELECT `Action`,`Type`,`Source`,`Target` FROM `CustomAc
     $expectedServiceActions.Remove($row[0])
 }
 if ($expectedServiceActions.Count) { throw 'Missing upgrade service state actions.' }
+$updateDll = Join-Path $BuildOutputRoot 'UpdateCA\bin\x64\Release\UpdateCA.dll'
+if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')) -ne (Get-FileHash -LiteralPath $updateDll).Hash) {
+    throw 'Update custom action payload mismatch.'
+}
+foreach ($action in 'ValidateUpdateSource','UpdateSignal','UpdateWaitForGui','UpdateRelaunch') {
+    if (!$conditions.ContainsKey($action)) { throw "Missing update action $action" }
+}
 $helper = Join-Path $BuildOutputRoot 'ServiceState\bin\x64\Release\ServiceState.dll'
 $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
 if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaServiceState')) -ne $helperHash) {

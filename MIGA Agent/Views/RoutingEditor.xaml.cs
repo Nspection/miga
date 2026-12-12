@@ -23,6 +23,20 @@ public partial class RoutingEditor : UserControl
 
     public RoutingEditor() => InitializeComponent();
 
+    private void LibrarySwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_model == null) return;
+        try
+        {
+            _model.SwitchRoutingLibrary(LibrarySwitch.IsChecked == true);
+            ResetInput();
+            RefreshServers();
+            Notify("Источник правил изменится после применения. Оба набора сохранены.", NotificationKind.Success);
+        }
+        catch (InvalidDataException error) { Notify(error.Message, NotificationKind.Warning); }
+        finally { LibrarySwitch.SetCurrentValue(ToggleButton.IsCheckedProperty, _model.UsingRoutingLibrary); }
+    }
+
     private void Editor_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_model != null) _model.PropertyChanged -= ModelChanged;
@@ -95,7 +109,7 @@ public partial class RoutingEditor : UserControl
         ApplicationTab.Content = $"Приложения ({server?.RedirectProcesses.Count ?? 0})";
         DomainTab.Content = $"Домены ({server?.RedirectDomains.Count ?? 0})";
         AddressTab.Content = $"IP ({server?.RedirectIps.Count ?? 0})";
-        EditorFields.IsEnabled = server != null;
+        EditorFields.IsEnabled = server != null && _model?.UsingRoutingLibrary != true;
         EditorStatus.Text = server is null ? "Добавьте сервер на вкладке «Мои серверы»." : "";
         RuleColumnTitle.Text = _kind switch
         {

@@ -16,6 +16,7 @@ internal static class ConfigMigrationTests
         try
         {
             await CheckSnapshotsAsync(directory, legacy);
+            CheckLegacyLibrary();
             Check((await service.LoadAsync()).DnsResolverEnabled, "new configuration enables resolver");
             await File.WriteAllTextAsync(path, """{"protocol":2,"servers":[]}""");
             Check((await service.LoadAsync()).DnsResolverEnabled, "v2 configuration with missing option enables resolver");
@@ -197,6 +198,38 @@ internal static class ConfigMigrationTests
             (await first.ReadSnapshotAsync()).Config.TunnelMaxMss == 1320, "current preview can atomically apply its config");
     }
 
+
+    private static void CheckLegacyLibrary()
+    {
+        var legacy = new ClientConfig
+        {
+            KeepSplitAfterLastProfile = true,
+            Servers = [new() { ProfileId = "legacy", ServerIp = "192.0.2.1",
+                RedirectDomains = ["active.example"] }],
+            RoutingLists = new()
+            {
+                Enabled = true, Seeded = true,
+                Lists = [new() { Id = Guid.NewGuid().ToString("D"), Name = "Работа", Server = "vpn:legacy",
+                    Enabled = true, Domains = ["active.example"], Ipv6 = ["2001:db8::/32"] }],
+                Ordinary = [new() { Server = "vpn:legacy", Domains = ["manual.example"] }]
+            }
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(legacy);
+        var read = ClientConfigCodec.Decode(json, out _);
+        Check(read.KeepSplitAfterLastProfile && RoutingListsCompiler.SameDocument(legacy.RoutingLists, read.RoutingLists),
+            "saved routing library and split preference must survive");
+        var copy = RoutingListsCompiler.Clone(read.RoutingLists!);
+        copy.Enabled = false;
+        RoutingListsCompiler.Compile(read, copy, read.RoutingLists);
+        Check(read.Servers.Single().RedirectDomains.SequenceEqual(["manual.example"]), "restore ordinary rules");
+        read.Servers.Single().RedirectDomains.Add("edited.example");
+        copy.Ordinary = RoutingListsCompiler.SnapshotOrdinary(read);
+        copy.Enabled = true;
+        RoutingListsCompiler.Compile(read, copy, null);
+        Check(read.Servers.Single().RedirectDomains.SequenceEqual(["active.example"]) &&
+              copy.Ordinary.Single().Domains.Contains("edited.example"), "switch back without destroying edits");
+        Console.WriteLine("MIGA-5: routing library, IPv6 storage, active and ordinary rules passed");
+    }
 
     private static void Check(bool condition, string message)
     {

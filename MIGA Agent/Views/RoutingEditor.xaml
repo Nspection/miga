@@ -23,6 +23,20 @@
         </Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,12" LastChildFill="False">
             <TextBlock Text="Маршрутизация" FontSize="22" FontWeight="Bold" VerticalAlignment="Center"/>
+            <CheckBox x:Name="LibrarySwitch" Margin="18,0,0,0" VerticalAlignment="Center"
+                      Content="Сохранённые списки" IsChecked="{Binding UsingRoutingLibrary, Mode=OneWay}"
+                      Click="LibrarySwitch_Click" ToolTip="Отключите для редактирования обычных правил. Списки сохранятся.">
+                <CheckBox.Style>
+                    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasRoutingLibrary}" Value="True">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </CheckBox.Style>
+            </CheckBox>
             <DockPanel DockPanel.Dock="Right">
                 <Label Content="Сервер" Target="{Binding ElementName=ServerBox}" Padding="0,0,10,0" VerticalAlignment="Center"/>
                 <ComboBox x:Name="ServerBox" DisplayMemberPath="SelectionLabel" Width="220"

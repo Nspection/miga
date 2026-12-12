@@ -62,7 +62,7 @@ public partial class MainViewModel
     private PendingEdits GetPendingEdits()
     {
         if (_effectiveConfig is not { } active) return new(false, null, null, null);
-        bool rulesChanged = SavedClientProfiles.Any(HasRuleChanges);
+        bool rulesChanged = UsingRoutingLibrary != (active.RoutingLists?.Enabled == true) || SavedClientProfiles.Any(HasRuleChanges);
         string mss = TunnelMaxMss;
         string log = LogLevel;
         bool dns = DnsResolverEnabled;
@@ -195,6 +195,8 @@ public partial class MainViewModel
         static ClientConfig WithoutOptions(ClientConfig config) => new()
         {
             ConfigVersion = config.ConfigVersion,
+            RoutingLists = config.RoutingLists,
+            KeepSplitAfterLastProfile = config.KeepSplitAfterLastProfile,
             RoutingMode = config.RoutingMode,
             FullRoutingProfileId = config.FullRoutingProfileId,
             PrimaryProfileId = config.PrimaryProfileId,
@@ -285,6 +287,7 @@ public partial class MainViewModel
                     }
                     tab.MarkClean();
                 }
+                RestoreRoutingLibrary(desired);
                 AcceptActiveConfig(desired);
             }
             finally { _restoringEdits = false; }

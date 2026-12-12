@@ -384,6 +384,13 @@ namespace MIGA_Agent.ViewModels
             RedirectDomains = includeRules ? RedirectDomains.Select(i => i.Value).ToList() : []
         };
 
+        internal void ReplaceRoutingSnapshot(ServerEntry entry)
+        {
+            SetItems(RedirectProcesses, entry.RedirectProcesses);
+            SetItems(RedirectIps, entry.RedirectIps);
+            SetItems(RedirectDomains, entry.RedirectDomains);
+        }
+
         private static void SetItems(ObservableCollection<RedirectItemViewModel> target, IEnumerable<string> values)
         {
             target.Clear();

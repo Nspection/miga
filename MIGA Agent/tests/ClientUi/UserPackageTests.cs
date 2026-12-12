@@ -575,6 +575,9 @@ internal static class UserPackageTests
             {
                 var qr = Elements(unavailable).OfType<Button>().Single(button => Equals(button.Content, "Показать QR-код"));
                 Fire(qr);
+                // The notification uses an ItemsControl. Let WPF create its visual before inspecting it.
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                unavailable.UpdateLayout();
                 Assert(qr.IsEnabled && reads.SequenceEqual([second.ProfileId]) &&
                     Elements(unavailable).OfType<TextBlock>().Any(text => text.Text == "Не удалось открыть или передать сохранённый VPN-доступ."),
                     "unavailable access opened a QR or left the action locked");

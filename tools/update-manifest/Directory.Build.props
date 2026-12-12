@@ -1,6 +1,10 @@
 <Project>
   <!-- Isolated tool settings: do not inherit the product's Directory.Build.props. -->
   <PropertyGroup>
+    <!-- Product builds may run alongside the standalone verifier and UI tests. -->
+    <BaseIntermediateOutputPath Condition="'$(MigaWorkRoot)' != ''">$(MigaWorkRoot)$(MSBuildProjectName)\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath Condition="'$(MigaOutputRoot)' != ''">$(MigaOutputRoot)$(MSBuildProjectName)\bin\</BaseOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj\**;bin\**</DefaultItemExcludes>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

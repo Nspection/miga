@@ -19,8 +19,39 @@ internal static class RoutingEditTests
     private static readonly string FirstId = new('a', 32);
     private static readonly string SecondId = new('b', 32);
 
+    private static async Task CheckRoutingLibraryAsync(string directory)
+    {
+        var settings = new ClientConfigService(Path.Combine(directory, "routing-library.json"));
+        await settings.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers = [new() { ProfileId = FirstId, ServerIp = "first.example.net", RedirectDomains = ["active.example"] }],
+            RoutingLists = new()
+            {
+                Enabled = true, Seeded = true,
+                Lists = [new() { Id = Guid.NewGuid().ToString("D"), Name = "Работа", Server = "vpn:" + FirstId,
+                    Enabled = true, Domains = ["active.example"] }],
+                Ordinary = [new() { Server = "vpn:" + FirstId, Domains = ["manual.example"] }]
+            }
+        });
+        var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings,
+            DispatchProxy.Create<IDialogService, Dialogs>());
+        Check(model.UsingRoutingLibrary && !model.CanEditOrdinaryRules, "legacy library was not loaded");
+        model.SwitchRoutingLibrary(false);
+        Check(model.HasUnsavedChanges && model.CanEditOrdinaryRules &&
+            (await settings.ReadSnapshotAsync()).Config.RoutingLists!.Enabled, "library draft leaked to disk");
+        Check(await model.SaveAndApplyConfigurationAsync() &&
+            (await settings.ReadSnapshotAsync()).Config.Servers.Single().RedirectDomains.SequenceEqual(["manual.example"]),
+            "ordinary routes not restored");
+        model.SwitchRoutingLibrary(true);
+        Check(await model.SaveAndApplyConfigurationAsync() &&
+            (await settings.ReadSnapshotAsync()).Config.Servers.Single().RedirectDomains.SequenceEqual(["active.example"]),
+            "library routes not restored");
+    }
+
     internal static async Task RunAsync(string directory)
     {
+        await CheckRoutingLibraryAsync(directory);
         var settings = new ClientConfigService(Path.Combine(directory, "routing-draft.json"));
         await settings.SaveAsync(new ClientConfig { PrimaryProfileId = FirstId, Servers =
         [

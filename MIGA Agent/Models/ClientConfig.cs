@@ -35,6 +35,14 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public PackageRoutingPreference? PendingPackageRouting { get; set; }
 
+        [JsonPropertyName("routing_lists")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RoutingListsDocument? RoutingLists { get; set; }
+
+        [JsonPropertyName("keep_split_after_last_profile")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool KeepSplitAfterLastProfile { get; set; }
+
         [JsonPropertyName("servers")]
         public List<ServerEntry> Servers { get; set; } = new List<ServerEntry>();
     }

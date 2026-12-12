@@ -127,6 +127,9 @@ internal static class UserPackageExchange
         bool replace, bool applyRouting, Func<string, Task<string>> readAccess,
         IReadOnlyList<int?>? targets = null, ExchangeMatching? matching = null, bool applyPendingRouting = true)
     {
+        if (before.RoutingLists?.Enabled == true && (replace || package.Servers.Any(row =>
+                row.Apps.Count != 0 || row.Ipv4.Count != 0 || row.Domains.Count != 0)))
+            throw new InvalidDataException("Для импорта правил переключитесь на обычные правила и примените изменения.");
         matching ??= await MatchAsync(before, package, readAccess);
         targets ??= matching.Rows.Select(row => row.Target).ToArray();
         if (targets.Count != package.Servers.Count || targets.Where((target, index) => package.Servers[index].RoutesOnly
@@ -345,6 +348,8 @@ internal static class UserPackageExchange
 
     internal static void RemapProfileId(ClientConfig config, string previous, string next)
     {
+        if (config.RoutingLists != null && !string.IsNullOrEmpty(previous) && !string.IsNullOrEmpty(next))
+            RoutingListsCompiler.RemapServer(config.RoutingLists, "vpn:" + previous, "vpn:" + next);
         if (config.PrimaryProfileId == previous) config.PrimaryProfileId = next;
         if (config.FullRoutingProfileId == previous) config.FullRoutingProfileId = next;
     }

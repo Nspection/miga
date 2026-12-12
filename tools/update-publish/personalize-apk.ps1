@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory)][int]$VersionCode,
     [Parameter(Mandatory)][string]$VersionName,
     [string]$RepoRoot = '',
-    [string]$AdminAssets = '',
+    [Alias('AdminAssets')][string]$ServerAssets = '',
     [string]$ApkSigner = ''
 )
 
@@ -35,39 +35,51 @@ if (!(Test-Path -LiteralPath (Join-Path $android 'gradlew.bat'))) { throw 'miga_
 $arguments = @('--offline', ':app:assembleRelease',
     "-PmigaUpdateSourceOrigin=$origin", "-PmigaVersionCode=$VersionCode", "-PmigaVersionName=$VersionName",
     '-PmigaQaRelease=true')
-if ($AdminAssets) { $arguments += "-PmigaAdminAssets=$AdminAssets" }
-Push-Location $android
-try {
-    & .\gradlew.bat @arguments
-    if ($LASTEXITCODE -ne 0) { throw 'Gradle release build failed' }
-} finally {
-    Pop-Location
-}
-
-$built = Get-ChildItem -Path (Join-Path $android 'app\build\outputs\apk\release') -Filter '*.apk' |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (!$built) { throw 'No release APK was produced' }
-$out = [IO.Path]::GetFullPath($OutApk)
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
-Copy-Item -LiteralPath $built.FullName -Destination $out -Force
-
-if (!$ApkSigner) {
-    $sdk = $env:ANDROID_HOME
-    if (!$sdk) { $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
-    $candidate = Join-Path $sdk 'build-tools'
-    if (Test-Path $candidate) {
-        $ApkSigner = Get-ChildItem -Path $candidate -Directory | Sort-Object Name -Descending |
-            ForEach-Object { Join-Path $_.FullName 'apksigner.bat' } | Where-Object { Test-Path $_ } |
-            Select-Object -First 1
+if ($ServerAssets) {
+    $assets = (Resolve-Path -LiteralPath $ServerAssets).Path
+    if (!(Test-Path -LiteralPath (Join-Path $assets 'vpn-server/server-bundle.dat'))) {
+        throw 'Expected the 1.4 VPN archive in vpn-server/server-bundle.dat'
     }
+    $arguments += "-PmigaServerAssets=$assets"
 }
-$certificate = $null
-if ($ApkSigner -and (Test-Path -LiteralPath $ApkSigner)) {
-    # One signer, the expected release certificate, not debuggable: the same identity as the
-    # shared release APK of this version (otherwise Android rejects the update).
-    $verify = & $ApkSigner verify --print-certs $out 2>&1
+. (Join-Path $RepoRoot 'build-support.ps1')
+$work = New-MigaBuildWorkspace $RepoRoot
+$previous = $env:MIGA_ANDROID_WORKSPACE
+try {
+    $env:MIGA_ANDROID_WORKSPACE = $work
+    Push-Location $android
+    try {
+        & .\gradlew.bat --project-cache-dir (Join-Path $work 'cache') --no-daemon "-Pkotlin.project.persistent.dir=$work\kotlin" @arguments | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Gradle release build failed' }
+    } finally { Pop-Location }
+
+    $built = @(Get-ChildItem -Path (Join-Path $work 'app\outputs\apk\release') -Filter '*.apk' -File)
+    if ($built.Count -ne 1) { throw 'Expected one release APK' }
+    $built = $built[0]
+    $out = [IO.Path]::GetFullPath($OutApk)
+    if (!$ApkSigner) {
+        $sdk = $env:ANDROID_HOME
+        if (!$sdk) { $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+        $candidate = Join-Path $sdk 'build-tools'
+        if (Test-Path $candidate) {
+            $ApkSigner = Get-ChildItem -Path $candidate -Directory | Sort-Object Name -Descending |
+                ForEach-Object { Join-Path $_.FullName 'apksigner.bat' } | Where-Object { Test-Path $_ } |
+                Select-Object -First 1
+        }
+    }
+    $certificate = $null
+    if (!$ApkSigner -or !(Test-Path -LiteralPath $ApkSigner)) { throw 'apksigner is required' }
+    # The signing system compares the printed certificate with the shared release certificate.
+    $verify = & $ApkSigner verify --print-certs $built.FullName 2>&1
     if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed: $verify" }
-    $certificate = ($verify | Select-String 'SHA-256 digest' | Select-Object -First 1).ToString().Trim()
+    $digests = @($verify | Select-String '^Signer #\d+ certificate SHA-256 digest:')
+    if ($digests.Count -ne 1) { throw 'Expected one APK signer' }
+    $certificate = $digests[0].ToString().Trim()
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
+    Copy-Item -LiteralPath $built.FullName -Destination $out -Force
+} finally {
+    $env:MIGA_ANDROID_WORKSPACE = $previous
+    Remove-MigaBuildWorkspace $work
 }
 
 [pscustomobject]@{
