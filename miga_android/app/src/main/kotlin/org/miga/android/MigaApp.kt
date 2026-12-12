@@ -268,8 +268,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                         else -> onStart()
                                     }
                                 }
-                                settings.assignments.isEmpty() && (!directAvailable ||
-                                    settings.ipv4Rules.isEmpty() && settings.domainRules.isEmpty()) -> {
+                                !settings.hasRoutingRules(directAvailable) -> {
                                     pageName = Page.ROUTES.name
                                     scope.launch { snack.showSnackbar(if (directAvailable)
                                         needPublicRules else needRoutes) }
@@ -302,7 +301,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         if (settings.routeProfiles.isEmpty()) {
                             Text("Добавьте приглашение MIGA, чтобы подключиться к VPN.")
                         } else {
-                            HomeRouting(settings, status.phase, applying, directAvailable, model::configureRouting,
+                            HomeRouting(settings, status.phase, applying, model::configureRouting,
                                 onPick = { pageName = Page.PRIMARY_SERVER.name }, onAdd = ::addConnection)
 
                         }

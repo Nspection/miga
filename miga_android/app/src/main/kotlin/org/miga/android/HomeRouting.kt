@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun HomeRouting(settings: SavedSettings, phase: Phase,
-    applying: Boolean, directAvailable: Boolean, onEdit: (FullPreferences) -> Unit,
+    applying: Boolean, onEdit: (FullPreferences) -> Unit,
     onPick: () -> Unit, onAdd: () -> Unit) {
     val profiles = settings.enabledVpnProfiles
     val primary = settings.primaryVpnProfile
@@ -37,9 +37,8 @@ internal fun HomeRouting(settings: SavedSettings, phase: Phase,
         val body = MaterialTheme.typography.bodyMedium
         val label = if (LocalDensity.current.fontScale >= 1.75f) body.copy(fontSize = 13.sp, letterSpacing = 0.sp) else body
         Text("Раздельное туннелирование", Modifier.weight(1f), style = label)
-        val hasRules = settings.hasRoutingRules(directAvailable)
-        Switch(!full && hasRules, onCheckedChange = { request(primary?.id, !it) },
-            enabled = editable && primary != null && hasRules)
+        Switch(!full, onCheckedChange = { request(primary?.id, !it) },
+            enabled = editable && primary != null)
     }
 }
 

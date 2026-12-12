@@ -63,6 +63,16 @@ internal fun SavedSettings.sameRoutes(other: SavedSettings): Boolean =
         other.ipv4Rules.map { it.profileId to Ipv4Interval.parse(it.expression) }.toSet() &&
         domainRules.map { it.profileId to it.pattern }.toSet() == other.domainRules.map { it.profileId to it.pattern }.toSet()
 
+// Empty split routing must block startup until rules are selected. Only an explicit
+// mode change or the first standalone invitation can opt into full capture.
+internal fun routingDefaults(settings: SavedSettings): SavedSettings {
+    val pending = settings.profiles.firstOrNull { it.id == settings.full.profileId && it.enabled && it.requiresInvitation }
+    val primary = pending?.id ?: settings.primaryVpnProfile?.id
+    val enabled = primary != null && settings.full.enabled
+    if (settings.full.enabled == enabled && settings.full.profileId == primary) return settings
+    return settings.copy(full = settings.full.copy(enabled = enabled, profileId = primary))
+}
+
 internal fun SavedSettings.hasRoutingRules(directAvailable: Boolean): Boolean {
     val enabled = routeProfiles.filter { it.enabled }.mapTo(HashSet()) { it.id }
     return assignments.values.any { it in enabled } || directAvailable &&

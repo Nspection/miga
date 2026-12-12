@@ -17,6 +17,47 @@ internal class RoutingListsRepositoryTest {
         override suspend fun delete(ref: String) = error("unexpected")
     }).apply { load(this@RoutingListsRepositoryTest.original) }
 
+    @Test fun version30EmptySplitDoesNotBecomeFullAtStartupOrAfterAnEdit() = runBlocking {
+        val profile = fixture.saved().profiles.first()
+        val data = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(data).use { out ->
+            out.writeInt(6)
+            out.writeInt(1)
+            out.writeUTF(profile.id)
+            out.writeUTF("TestMiga")
+            out.writeUTF(profile.address)
+            out.writeInt(profile.firstPort)
+            out.writeInt(profile.lastPort)
+            out.writeUTF(profile.secretRef)
+            out.writeBoolean(false)
+            out.writeBoolean(true)
+            out.writeUTF(profile.id)
+            out.writeInt(0)
+            out.writeBoolean(false)
+            out.writeUTF(CaptureMode.ASSIGNED_APPS.name)
+            out.writeInt(0)
+            out.writeInt(0)
+        }
+        val document = java.util.Base64.getEncoder().encodeToString(data.toByteArray())
+        val lists = RoutingListsCodec.encode(RoutingLists(mode = RoutesMode.LISTS, seeded = true))
+        val repository = SettingsRepository(editor, editor) { false }
+        for (routing in listOf(lists, null)) {
+            editor.load(StoredSettings(document, FullPreferences(false, profile.id), routing = routing))
+            val committed = routingDefaults(editor.original)
+            assertFalse(committed.full.enabled)
+            assertFalse(committed.hasRoutingRules(true))
+            for (direct in listOf(true, false)) {
+                val result = runCatching { repository.snapshot(emptySet(), direct, committed) }
+                assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertFalse(routingDefaults(repository.setStrictFullMode(true)).full.enabled)
+            val explicit = routingDefaults(repository.configureRouting(profile.id, true))
+            assertEquals(CaptureMode.FULL_PUBLIC_IPV4, repository.snapshot(emptySet(), true, explicit).captureMode)
+            assertFalse(routingDefaults(repository.configureRouting(profile.id, false)).full.enabled)
+            assertEquals(routing, editor.read().routing)
+        }
+    }
+
     @Test fun switchingIsStagedAndDiscardable() = runBlocking {
         assertTrue(editor.switchRouting().sameRoutes(fixture.saved()))
         assertTrue(editor.hasChanges)

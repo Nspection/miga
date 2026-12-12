@@ -344,9 +344,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         targets: Map<String, ImportTarget>? = null): PackagePreview {
         val preview = repository.previewPackage(pack, replace, routing, targets)
         val normalized = routingDefaults(preview.after)
-        val details = if (normalized.full.enabled && !preview.after.full.enabled)
-            preview.changes + "Использовать полный режим: нет активных правил" else preview.changes
-        return PackagePreview(preview.before, normalized, details, preview.secrets, preview.replacedRefs)
+        return PackagePreview(preview.before, normalized, preview.changes, preview.secrets, preview.replacedRefs)
     }
     internal fun applyPackage(preview: PackagePreview, success: () -> Unit, failure: (String) -> Unit,
                               hasImportedMode: Boolean = false, importedTheme: ThemeChoice? = null) =
@@ -375,14 +373,6 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (ex: CancellationException) { throw ex }
             catch (ex: Exception) { val reason = safeMessage(ex); mutableMessage.value = reason; onFailure(reason) }
         }
-    }
-
-    private fun routingDefaults(settings: SavedSettings): SavedSettings {
-        val pending = settings.profiles.firstOrNull { it.id == settings.full.profileId && it.enabled && it.requiresInvitation }
-        val primary = pending?.id ?: settings.primaryVpnProfile?.id
-        val enabled = primary != null && (settings.full.enabled || !settings.hasRoutingRules(directAvailable))
-        if (settings.full.enabled == enabled && settings.full.profileId == primary) return settings
-        return settings.copy(full = settings.full.copy(enabled = enabled, profileId = primary))
     }
 
     private suspend fun normalize(settings: SavedSettings): SavedSettings {
