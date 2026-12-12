@@ -2,23 +2,22 @@ package org.miga.android
 
 import android.content.Context
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal data class SiteSyncRequest(val id: String, val body: String) {
+    val operationId: UUID get() = UUID(id.take(16).toULong(16).toLong(), id.takeLast(16).toULong(16).toLong())
+
     init {
         require(id.matches(Regex("[0-9a-f]{32}")) && body.encodeToByteArray().size in 1..16384)
     }
 }
 
-internal data class PendingSiteSync(val request: SiteSyncRequest, val executorRestarted: Boolean = false) {
+internal data class PendingSiteSync(val request: SiteSyncRequest, val unknown: Boolean = false,
+                                    val legacy: Boolean = false) {
     fun encode(): String = JSONObject().put("id", request.id).put("body", request.body)
-        .put("executorRestarted", executorRestarted).toString()
+        .put("executorRestarted", unknown).toString()
 
     companion object {
         fun decode(raw: String): PendingSiteSync {
@@ -30,122 +29,95 @@ internal data class PendingSiteSync(val request: SiteSyncRequest, val executorRe
 }
 
 internal interface SiteSyncStorage {
-    fun read(): String?
-    fun put(raw: String)
-    fun clear()
+    fun read(binding: String): String?
+    fun put(binding: String, raw: String)
+    fun clear(binding: String)
 }
 
-private class ProtectedSiteSyncStorage(context: Context, identity: VpnIdentity) : SiteSyncStorage {
+internal fun siteSyncReference(binding: String) = UUID.nameUUIDFromBytes(binding.encodeToByteArray()).toString()
+
+private class ProtectedSiteSyncStorage(context: Context) : SiteSyncStorage {
     private val storage = ProtectedFiles(context, "miga-admin-mirror-sync", "miga_admin_mirror_sync_v1")
-    private val binding = "ssh/" + identity.host + "/" + identity.publicKey
-    private val ref = UUID.nameUUIDFromBytes(binding.encodeToByteArray()).toString()
 
-    override fun read(): String? = if (storage.exists(ref)) storage.read(ref, binding) else null
-    override fun put(raw: String) = storage.put(ref, binding, raw, replace = true)
-    override fun clear() = storage.delete(ref)
+    override fun read(binding: String): String? {
+        val ref = siteSyncReference(binding)
+        return if (storage.exists(ref)) storage.read(ref, binding) else null
+    }
+    override fun put(binding: String, raw: String) = storage.put(siteSyncReference(binding), binding, raw, replace = true)
+    override fun clear(binding: String) = storage.delete(siteSyncReference(binding))
 }
 
-/** Saves the command before execute, scoped to the confirmed SSH server identity. */
-internal class SiteSyncJournal(private val storage: SiteSyncStorage) {
-    constructor(context: Context, identity: VpnIdentity) : this(ProtectedSiteSyncStorage(context, identity))
+/** The 1.3.41 admin installation is the VPN public key. Its operations have no SSH receipt. */
+internal class SiteSyncJournal(
+    private val storage: SiteSyncStorage,
+    private val identity: VpnIdentity,
+    private val previousProfile: (String) -> String?,
+) {
+    constructor(context: Context, identity: VpnIdentity) : this(ProtectedSiteSyncStorage(context), identity, { key ->
+        context.getSharedPreferences("miga_admin_profiles", 0).getString(key, null)
+    })
+
+    private val binding = "ssh/${identity.host}/${identity.publicKey}"
+
+    private fun legacyBinding(): String? {
+        val profile = JSONObject(previousProfile(identity.publicKey) ?: return null)
+        val grant = profile.getString("grant")
+        check(profile.getString("installation") == identity.publicKey && grant.matches(Regex("[0-9a-f]{32}")))
+        return "${identity.publicKey}/$grant"
+    }
 
     fun read(): PendingSiteSync? = synchronized(lock) {
-        storage.read()?.let(PendingSiteSync::decode)
+        storage.read(binding)?.let { return@synchronized PendingSiteSync.decode(it) }
+        val old = legacyBinding() ?: return@synchronized null
+        val entry = storage.read(old)?.let(PendingSiteSync::decode) ?: return@synchronized null
+        if (storage.read("reviewed/$old") == entry.request.id) null else entry.copy(legacy = true)
     }
 
-    fun open(body: () -> String): PendingSiteSync = synchronized(lock) {
-        read() ?: PendingSiteSync(SiteSyncRequest(UUID.randomUUID().toString().replace("-", ""), body())).also { storage.put(it.encode()) }
+    fun begin(origin: String, channel: String, status: JSONObject): SiteSyncRequest = synchronized(lock) {
+        check(read() == null)
+        check(status.opt("configured") == true && status.opt("enabled") == true &&
+            status.opt("origin") == origin && status.opt("channel") == channel)
+        val body = JSONObject().put("origin", origin).put("channel", channel)
+        mirrorArguments(body)
+        val request = SiteSyncRequest(UUID.randomUUID().toString().replace("-", ""), body.toString())
+        storage.put(binding, PendingSiteSync(request).encode())
+        request
     }
 
-    fun recordExecutorRestart(request: SiteSyncRequest, receipt: SiteSyncReceipt): PendingSiteSync = synchronized(lock) {
-        require(receipt == SiteSyncReceipt.ExecutorRestarted)
+    fun record(request: SiteSyncRequest, receipt: VpsLifecycleReceipt) = synchronized(lock) {
         val current = checkNotNull(read())
-        check(current.request == request)
-        current.copy(executorRestarted = true).also { storage.put(it.encode()) }
+        check(!current.legacy && current.request == request)
+        when {
+            receipt.terminal -> storage.clear(binding)
+            receipt == VpsLifecycleReceipt.UNKNOWN -> storage.put(binding, current.copy(unknown = true).encode())
+            current.unknown -> storage.put(binding, current.copy(unknown = false).encode())
+            else -> Unit
+        }
     }
 
-    fun finish(request: SiteSyncRequest, receipt: SiteSyncReceipt) = synchronized(lock) {
-        require(receipt is SiteSyncReceipt.Completed || receipt is SiteSyncReceipt.Failed)
-        if (read()?.request == request) storage.clear()
-    }
-
-    fun acknowledgeUnknown(request: SiteSyncRequest): Boolean = synchronized(lock) {
-        if (read() != PendingSiteSync(request, executorRestarted = true)) return@synchronized false
-        storage.clear()
-        true
+    fun acknowledgeUnknown(reviewed: PendingSiteSync) = synchronized(lock) {
+        check((reviewed.legacy || reviewed.unknown) && read() == reviewed)
+        // Preserve the encrypted entry for an older client. Never replay it through SSH.
+        if (reviewed.legacy) storage.put("reviewed/${checkNotNull(legacyBinding())}", reviewed.request.id)
+        else storage.clear(binding)
     }
 
     private companion object { val lock = Any() }
 }
 
-internal sealed interface SiteSyncReceipt {
-    data class Completed(val reply: JSONObject) : SiteSyncReceipt
-    data class Failed(val reason: String) : SiteSyncReceipt
-    data object Accepted : SiteSyncReceipt
-    data object Unknown : SiteSyncReceipt
-    data object ExecutorRestarted : SiteSyncReceipt
-    data object AccessDenied : SiteSyncReceipt
-}
-
-internal fun siteSyncReceipt(answer: Any): SiteSyncReceipt? {
-    val receipt = answer as? JSONObject ?: return null
-    return when (receipt.optString("state")) {
-        "accepted" -> SiteSyncReceipt.Accepted
-        "unknown" -> {
-            val reply = receipt.optJSONObject("reply")
-            if (reply?.opt("status") == "unknown" && reply.opt("reason") == "executor_restarted") {
-                SiteSyncReceipt.ExecutorRestarted
-            } else SiteSyncReceipt.Unknown
-        }
-        "failed" -> (receipt.optJSONObject("reply")?.opt("error") as? String)
-            ?.takeIf { it.isNotBlank() }?.let { reason ->
-                if (reason == "access_denied") SiteSyncReceipt.AccessDenied else SiteSyncReceipt.Failed(reason)
-            }
-        "", "succeeded" -> {
-            val reply = try {
-                confirmedSiteReply(receipt)
-            } catch (_: AdminCommandFailure) {
-                return null
-            }
-            reply.takeIf { it.opt("up_to_date") == true || (it.opt("release") as? String)?.isNotBlank() == true }
-                ?.let { SiteSyncReceipt.Completed(it) }
-        }
-        else -> null
-    }
-}
-
-/** A stopped observer can rejoin any outstanding SSH attempt; each probe uses the original command. */
-internal class SiteSyncObserver(
-    private val scope: CoroutineScope,
-    private val execute: suspend (SiteSyncRequest) -> Any,
+internal class MirrorSync(
+    private val journal: SiteSyncJournal,
+    private val status: suspend () -> JSONObject,
+    private val publish: suspend (SiteSyncRequest) -> VpsLifecycleReceipt,
+    private val recover: suspend (UUID) -> VpsLifecycleReceipt,
 ) {
-    private var attempt: Pair<SiteSyncRequest, Deferred<SiteSyncReceipt?>>? = null
+    suspend fun startConfirmed(origin: String, channel: String): VpsLifecycleReceipt = withContext(Dispatchers.IO) {
+        val request = journal.begin(origin, channel, status())
+        publish(request).also { journal.record(request, it) }
+    }
 
-    suspend fun waitForReceipt(
-        request: SiteSyncRequest,
-        timeoutMillis: Long = 90_000,
-        intervalMillis: Long = 2_000,
-    ): SiteSyncReceipt? = withTimeoutOrNull(timeoutMillis) {
-        var receipt: SiteSyncReceipt?
-        do {
-            val current = attempt?.let { (original, response) ->
-                check(original == request)
-                response
-            } ?: scope.async {
-                try {
-                    siteSyncReceipt(execute(request))
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: AdminCommandFailure) {
-                    SiteSyncReceipt.AccessDenied.takeIf { error.reason == "access_denied" }
-                } catch (_: Exception) {
-                    null
-                }
-            }.also { attempt = request to it }
-            receipt = current.await()
-            attempt = null
-            if (receipt == null || receipt == SiteSyncReceipt.Accepted) delay(intervalMillis)
-        } while (receipt == null || receipt == SiteSyncReceipt.Accepted)
-        receipt
+    suspend fun checkResult(pending: PendingSiteSync): VpsLifecycleReceipt = withContext(Dispatchers.IO) {
+        check(!pending.legacy && journal.read() == pending)
+        recover(pending.request.operationId).also { journal.record(pending.request, it) }
     }
 }

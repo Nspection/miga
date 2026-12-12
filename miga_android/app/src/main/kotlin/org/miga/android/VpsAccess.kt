@@ -164,21 +164,16 @@ internal object VpsAccess {
             result
         }
 
-        suspend fun syncMirror(context: Context, expected: VpnIdentity, command: SiteSyncRequest): JSONObject =
+        suspend fun syncMirror(context: Context, expected: VpnIdentity, command: SiteSyncRequest): VpsLifecycleReceipt =
             withContext(Dispatchers.IO) {
-                val id = UUID(command.id.take(16).toULong(16).toLong(), command.id.takeLast(16).toULong(16).toLong())
                 val script = siteCommand(expected, mirrorArguments(JSONObject(command.body)))
-                val response = lifecycleRequest(context, id, script, timeoutMillis = 300_000)
-                when (response.optString("receipt")) {
-                    "busy" -> JSONObject().put("state", "accepted")
-                    "succeeded" -> JSONObject().put("state", "succeeded").put("reply",
-                        if (response.has("release") || response.has("up_to_date")) response
-                        else site(expected, "status"))
-                    "failed" -> JSONObject().put("state", "failed")
-                        .put("reply", JSONObject().put("error", "mirror_failed"))
-                    else -> JSONObject().put("state", "unknown")
-                        .put("reply", JSONObject().put("status", "unknown").put("reason", "executor_restarted"))
-                }
+                VpsLifecycleReceipt.read(lifecycleRequest(context, command.operationId, script, timeoutMillis = 300_000))
+            }
+
+        suspend fun recoverMirror(context: Context, expected: VpnIdentity, id: UUID): VpsLifecycleReceipt =
+            withContext(Dispatchers.IO) {
+                check(identity == expected && verifiedIdentity() == expected)
+                recoverLifecycle(context, id).receipt
             }
 
         private fun lifecycleSource(context: Context) =

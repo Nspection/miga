@@ -23,7 +23,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val journal = remember { SiteSyncJournal(context, identity) }
-    val observer = remember { SiteSyncObserver(scope) { connection.syncMirror(context, identity, it) } }
+    val sync = remember {
+        MirrorSync(journal, { connection.site(identity, "status") },
+            { connection.syncMirror(context, identity, it) },
+            { connection.recoverMirror(context, identity, it) })
+    }
     var opened by remember { mutableStateOf(false) }
     var state by remember { mutableStateOf(SitePanelState()) }
     var pending by remember { mutableStateOf<PendingSiteSync?>(null) }
@@ -40,7 +44,9 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
 
     suspend fun refresh() {
         ready = false
-        pending = withContext(Dispatchers.IO) { journal.read() }
+        val saved = withContext(Dispatchers.IO) { journal.read() }
+        if (pending != saved) log = ""
+        pending = saved
         state = state.refreshed(connection.site(identity, "status"))
         ready = true
     }
@@ -54,33 +60,27 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                         val lines = connection.site(identity, "journal").getJSONArray("lines")
                         log = (0 until lines.length()).joinToString("\n") { lines.getString(it) }.ifBlank { "Журнал пуст." }
                     }
-                    "sync" -> {
+                    "sync", "recover" -> {
                         log = ""
-                        if (pending == null) {
-                            val status = connection.site(identity, "status")
-                            check(status.opt("enabled") == true && status.opt("origin") == origin && status.opt("channel") == channel)
-                            mirrorArguments(JSONObject().put("origin", origin).put("channel", channel))
-                        }
-                        val record = withContext(Dispatchers.IO) {
-                            journal.open { JSONObject().put("origin", origin).put("channel", channel).toString() }
-                        }
-                        pending = record
-                        val request = record.request
-                        val outcome = observer.waitForReceipt(request, timeoutMillis = 310_000)
-                        if (outcome is SiteSyncReceipt.Completed || outcome is SiteSyncReceipt.Failed)
-                            withContext(Dispatchers.IO) { journal.finish(request, outcome) }
-                        if (outcome == SiteSyncReceipt.ExecutorRestarted)
-                            withContext(Dispatchers.IO) { journal.recordExecutorRestart(request, outcome) }
+                        ready = false
+                        val outcome = if (operation == "sync") {
+                            check(pending == null)
+                            sync.startConfirmed(origin, channel)
+                        } else sync.checkResult(checkNotNull(pending))
                         notice = when (outcome) {
-                            is SiteSyncReceipt.Completed -> "Синхронизация подтверждена."
-                            is SiteSyncReceipt.Failed -> "Синхронизация не удалась. Проверьте журнал."
-                            else -> "Результат не подтверждён. Проверьте состояние и журнал сайта."
+                            VpsLifecycleReceipt.SUCCEEDED -> "Синхронизация подтверждена."
+                            VpsLifecycleReceipt.FAILED -> "Синхронизация не удалась. Проверьте журнал."
+                            VpsLifecycleReceipt.NOT_STARTED -> "Синхронизация не запускалась. Новый запуск требует подтверждения."
+                            VpsLifecycleReceipt.BUSY -> "Сервер занят. Проверьте результат позже."
+                            VpsLifecycleReceipt.UNKNOWN -> "Результат неизвестен. Проверьте журнал сайта."
                         }
                         refresh()
                     }
                     "ack" -> {
-                        val request = checkNotNull(pending).request
-                        check(withContext(Dispatchers.IO) { journal.acknowledgeUnknown(request) })
+                        val reviewed = checkNotNull(pending)
+                        check(log.isNotEmpty())
+                        withContext(Dispatchers.IO) { journal.acknowledgeUnknown(reviewed) }
+                        notice = "Проверка завершена. Новая синхронизация не запускалась."
                         refresh()
                     }
                     "enable", "disable" -> {
@@ -100,7 +100,10 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 throw cancelled
             } catch (_: Exception) {
                 ready = false
-                state = state.refreshFailed("Проверьте права SSH и версию комплекта на сервере.")
+                if (operation == "sync" || operation == "recover") {
+                    notice = "Результат не подтверждён. Обновите состояние и проверьте журнал."
+                }
+                state = state.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
             } finally { task = null }
         }
     }
@@ -124,10 +127,14 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 VariantRow("Обновить состояние") { run("status") }
                 VariantRow("Журнал") { run("journal") }
                 if (log.isNotEmpty()) Text(log)
-                if (pending?.executorRestarted == true) {
+                if (pending?.legacy == true) {
+                    Text("Осталась незавершённая синхронизация прежней версии. Её результат недоступен через SSH. Проверьте журнал сайта.")
+                } else if (pending != null) {
+                    VariantRow("Проверить результат синхронизации") { run("recover") }
+                }
+                if (pending?.legacy == true || pending?.unknown == true) {
                     VariantRow("Завершить проверку после просмотра журнала", enabled = log.isNotEmpty()) { action = "ack" }
-                } else if (pending != null) VariantRow("Проверить результат синхронизации") { run("sync") }
-                else if (configured && ready) {
+                } else if (pending == null && configured && ready) {
                     VariantRow("Синхронизировать", enabled = enabled) { action = "sync" }
                     VariantRow(if (enabled) "Отключить сайт" else "Включить сайт",
                         enabled = enabled || state.https?.canEnable == true) { action = if (enabled) "disable" else "enable" }

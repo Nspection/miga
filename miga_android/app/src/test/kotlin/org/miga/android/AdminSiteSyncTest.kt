@@ -7,7 +7,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -25,110 +24,124 @@ class AdminSiteSyncTest {
             assertTrue(runCatching { mirrorArguments(body.put("origin", invalid)) }.isFailure)
     }
 
-    private val command = SiteSyncRequest("1".repeat(32), "{\"origin\": \"https://example.org\"}")
+    private val origin = "https://example.org"
+    private val identity = VpnIdentity("new.example.org", "A".repeat(43))
+    private val storage = MemoryStorage()
+    private val journal = SiteSyncJournal(storage, identity) { null }
+    private fun status() = JSONObject().put("configured", true).put("enabled", true)
+        .put("origin", origin).put("channel", "qa")
 
-    @Test fun timeoutAndAcceptedReceiptAreRetriedWithExactPersistedCommand() = runBlocking {
-        val restored = PendingSiteSync.decode(PendingSiteSync(command).encode()).request
-        val executed = mutableSetOf<SiteSyncRequest>()
-        var probes = 0
-        val observer = SiteSyncObserver(this) { probe ->
-            assertEquals(command, probe)
-            executed += probe
-            when (++probes) {
-                1 -> throw SocketTimeoutException("first reply lost")
-                2 -> JSONObject().put("state", "accepted")
-                else -> success()
-            }
+    @Test fun lostReplyAndDisabledSiteNeverTriggerASecondPublication() = runBlocking {
+        var current = status()
+        val launches = mutableListOf<SiteSyncRequest>()
+        val sync = MirrorSync(journal, { current }, {
+            launches += it
+            throw SocketTimeoutException()
+        }, { error("unexpected recovery") })
+        assertTrue(runCatching { sync.startConfirmed(origin, "qa") }.exceptionOrNull() is SocketTimeoutException)
+        val saved = checkNotNull(journal.read())
+        assertEquals(launches.single(), saved.request)
+        current = status().put("enabled", false)
+        val restored = MirrorSync(SiteSyncJournal(storage, identity) { null }, { current }, {
+            launches += it
+            VpsLifecycleReceipt.SUCCEEDED
+        }, { id ->
+            assertEquals(saved.request.id, id.toString().replace("-", ""))
+            VpsLifecycleReceipt.NOT_STARTED
+        })
+        assertEquals(VpsLifecycleReceipt.NOT_STARTED, restored.checkResult(saved))
+        assertNull(journal.read())
+        assertTrue(runCatching { restored.checkResult(saved) }.isFailure)
+        for ((key, value) in listOf("enabled" to false, "configured" to false, "origin" to "https://other.org",
+                "channel" to "stable")) {
+            current = status().put(key, value)
+            assertTrue(runCatching { restored.startConfirmed(origin, "qa") }.isFailure)
+            assertNull(journal.read())
         }
-        val completed = observer.waitForReceipt(restored, timeoutMillis = 8_000, intervalMillis = 1)
-        assertTrue(completed is SiteSyncReceipt.Completed)
-        assertEquals(3, probes)
-        assertEquals(setOf(command), executed)
+        assertEquals(1, launches.size)
+        current = status()
+        assertEquals(VpsLifecycleReceipt.SUCCEEDED, restored.startConfirmed(origin, "qa"))
+        assertNotEquals(saved.request.id, launches.last().id)
+        assertNull(journal.read())
     }
 
-    @Test fun deadlineLeavesAnOutstandingAttemptThatCanBeRejoined() = runBlocking {
-        val started = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        var probes = 0
-        val observer = SiteSyncObserver(this) {
-            probes++
-            started.complete(Unit)
-            release.await()
-            success()
-        }
-        assertNull(observer.waitForReceipt(command, timeoutMillis = 100))
+    @Test fun busyAndUnknownRemainPendingUntilResolution() = runBlocking {
+        val request = journal.begin(origin, "qa", status())
+        var result = VpsLifecycleReceipt.BUSY
+        val sync = MirrorSync(journal, { status() }, { error("unexpected publication") }, {
+            assertEquals(request.operationId, it)
+            result
+        })
+        val saved = checkNotNull(journal.read())
+        assertEquals(VpsLifecycleReceipt.BUSY, sync.checkResult(saved))
+        assertTrue(runCatching { journal.acknowledgeUnknown(saved) }.isFailure)
+        assertTrue(runCatching { journal.begin(origin, "qa", status()) }.isFailure)
+        result = VpsLifecycleReceipt.UNKNOWN
+        assertEquals(result, sync.checkResult(saved))
+        val unknown = checkNotNull(journal.read())
+        assertTrue(unknown.unknown)
+        assertTrue(runCatching { journal.acknowledgeUnknown(saved) }.isFailure)
+        result = VpsLifecycleReceipt.SUCCEEDED
+        assertEquals(result, sync.checkResult(unknown))
+        assertNull(journal.read())
+        val next = journal.begin(origin, "qa", status())
+        assertTrue(runCatching { journal.acknowledgeUnknown(unknown) }.isFailure)
+        journal.record(next, VpsLifecycleReceipt.UNKNOWN)
+        journal.acknowledgeUnknown(checkNotNull(journal.read()))
+        assertNull(journal.read())
+    }
+
+    @Test fun stoppedWaitKeepsOriginalIdForRecovery() = runBlocking {
+        val started = CompletableDeferred<SiteSyncRequest>()
+        val sync = MirrorSync(journal, { status() }, {
+            started.complete(it)
+            kotlinx.coroutines.awaitCancellation()
+        }, {
+            assertEquals(started.await().operationId, it)
+            VpsLifecycleReceipt.FAILED
+        })
+        val waiting = launch { sync.startConfirmed(origin, "qa") }
         started.await()
-        release.complete(Unit)
-        assertTrue(observer.waitForReceipt(command, timeoutMillis = 8_000) is SiteSyncReceipt.Completed)
-        assertEquals(1, probes)
-    }
-
-    @Test fun explicitStopKeepsTheSameCommandAvailableForReadback() = runBlocking {
-        val executed = CompletableDeferred<SiteSyncRequest>()
-        val release = CompletableDeferred<Unit>()
-        var probes = 0
-        val observer = SiteSyncObserver(this) {
-            probes++
-            executed.complete(it)
-            release.await()
-            JSONObject().put("state", "failed").put("reply", JSONObject().put("error", "staging_unavailable"))
-        }
-        val waiting = launch { observer.waitForReceipt(command) }
-        assertEquals(command, executed.await())
         waiting.cancelAndJoin()
-        release.complete(Unit)
-        assertEquals(SiteSyncReceipt.Failed("staging_unavailable"), observer.waitForReceipt(command))
-        assertEquals(1, probes)
+        assertEquals(VpsLifecycleReceipt.FAILED, sync.checkResult(checkNotNull(journal.read())))
+        assertNull(journal.read())
     }
 
-    @Test fun restartReceiptAllowsOnlyExplicitLocalAcknowledgementOfTheSavedCommand() = runBlocking {
-        // Read a journal entry from the previous client and reopen the same storage on restart.
-        val oldFormat = JSONObject().put("id", command.id).put("body", command.body).toString()
-        val storage = MemoryStorage(oldFormat)
-        val journal = SiteSyncJournal(storage)
-        val staleCommand = command.copy(id = "2".repeat(32))
-        assertEquals(PendingSiteSync(command), journal.open { error("must reuse the old body") })
-        assertFalse(journal.acknowledgeUnknown(command))
-        val badReply = JSONObject().put("state", "unknown").put("reply", JSONObject().put("reason", "executor_restarted"))
-        assertEquals(SiteSyncReceipt.Unknown, siteSyncReceipt(badReply))
-        assertNull(siteSyncReceipt(JSONObject().put("state", "failed").put("reply", JSONObject())))
-        assertNull(siteSyncReceipt(JSONObject().put("state", "succeeded").put("reply", JSONObject().put("release", 42))))
-        val revoked = SiteSyncObserver(this) { throw AdminCommandFailure("access_denied") }.waitForReceipt(command)
-        assertEquals(SiteSyncReceipt.AccessDenied, revoked)
-        assertFalse(journal.acknowledgeUnknown(command))
-        assertEquals(PendingSiteSync(command), journal.read())
-
-        val executed = mutableListOf<SiteSyncRequest>()
-        val observer = SiteSyncObserver(this) {
-            executed += it
-            JSONObject().put("state", "unknown").put("reply", JSONObject()
-                .put("status", "unknown").put("reason", "executor_restarted"))
+    @Test fun upgradeFrom1341PreservesAndBlocksLegacyGrantEvenWhenHostChanged() = runBlocking {
+        // 967b490, versionCode 30: miga_admin_profiles[installation] and decrypted ProtectedFiles value.
+        val profile = """{"host":"old.example.org","port":4567,"installation":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","pin":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","grant":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"""
+        val entry = """{"id":"cccccccccccccccccccccccccccccccc","body":"{\"actor\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"origin\":\"https://example.org\",\"channel\":\"qa\",\"upstream\":\"https://45.90.16.221\"}","executorRestarted":false}"""
+        val binding = "A".repeat(43) + "/" + "b".repeat(32)
+        assertEquals("4350544d-880a-3f37-b139-15f4e6d64460", siteSyncReference(binding))
+        storage.put(binding, entry)
+        fun upgraded(server: VpnIdentity = identity) = SiteSyncJournal(storage, server) { key ->
+            profile.takeIf { key == identity.publicKey }
         }
-        val receipt = requireNotNull(observer.waitForReceipt(command))
-        assertEquals(SiteSyncReceipt.ExecutorRestarted, receipt)
-        journal.recordExecutorRestart(command, receipt)
-
-        val restored = SiteSyncJournal(storage)
-        assertEquals(PendingSiteSync(command, executorRestarted = true), restored.read())
-        assertFalse(restored.acknowledgeUnknown(staleCommand))
-        assertFalse(restored.acknowledgeUnknown(command.copy(body = "{}")))
-        assertEquals(PendingSiteSync(command, executorRestarted = true), restored.read())
-        assertTrue(restored.acknowledgeUnknown(command))
-        assertNull(restored.read())
-        assertEquals(listOf(command), executed)
-
-        val next = restored.open { "{}" }
-        assertNotEquals(command.id, next.request.id)
-        assertFalse(restored.acknowledgeUnknown(command))
-        assertFalse(restored.acknowledgeUnknown(next.request))
+        val migrated = upgraded()
+        val old = checkNotNull(migrated.read())
+        assertTrue(old.legacy)
+        assertNull(upgraded(identity.copy(publicKey = "B".repeat(43))).read())
+        var calls = 0
+        val sync = MirrorSync(migrated, { status() }, { calls++; VpsLifecycleReceipt.SUCCEEDED },
+            { calls++; VpsLifecycleReceipt.NOT_STARTED })
+        assertTrue(runCatching { sync.startConfirmed(origin, "qa") }.isFailure)
+        assertTrue(runCatching { sync.checkResult(old) }.isFailure)
+        assertEquals(old, upgraded().read())
+        assertEquals(0, calls)
+        migrated.acknowledgeUnknown(old)
+        assertEquals(entry, storage.read(binding))
+        assertNull(upgraded().read())
+        assertEquals(0, calls)
+        assertEquals(VpsLifecycleReceipt.SUCCEEDED, sync.startConfirmed(origin, "qa"))
+        assertEquals(1, calls)
+        storage.put(binding, entry.replace("c".repeat(32), "e".repeat(32)))
+        assertTrue(checkNotNull(upgraded().read()).legacy)
     }
 
-    private class MemoryStorage(private var raw: String?) : SiteSyncStorage {
-        override fun read(): String? = raw
-        override fun put(raw: String) { this.raw = raw }
-        override fun clear() { raw = null }
+    private class MemoryStorage : SiteSyncStorage {
+        private val entries = mutableMapOf<String, String>()
+        override fun read(binding: String) = entries[binding]
+        override fun put(binding: String, raw: String) { entries[binding] = raw }
+        override fun clear(binding: String) { entries.remove(binding) }
     }
-
-    private fun success(): JSONObject = JSONObject().put("state", "succeeded")
-        .put("reply", JSONObject().put("ok", true).put("release", "1.3.40"))
 }
