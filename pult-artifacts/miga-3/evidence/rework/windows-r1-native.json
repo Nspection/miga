@@ -1,0 +1,24 @@
+{
+    "status":  "OBSERVE_UI",
+    "kernel":  "10.0.26100.9974 (WinBuild.160101.0800)",
+    "marker_before_sha256":  "531CCC388C6A325F32E465E44D06EDA5A02CE8668A267B41E029C910AED17061",
+    "marker":  {
+                   "from":  "1.3.36",
+                   "to":  "1.3.37",
+                   "outcome":  "failed",
+                   "installer_exit_code":  3010,
+                   "reboot_required":  true,
+                   "recovery_complete":  true,
+                   "reported_at":  "2026-12-09T14:30:57.1228536+00:00"
+               },
+    "msi_sha256":  "CC0F9615B9E60FCBD2D5A16CA43A31351C2B0D959BB00C8924FF5E90CB2A336D",
+    "install_exit":  0,
+    "release":  "1.3.40",
+    "error":  null,
+    "installed_json_sha256":  "E80AFB8C02BE74BED4BF51616FD1E796E516823D77CC58261F8727C06624D675",
+    "agent_pid":  760,
+    "agent_running":  true,
+    "loaded_json_sha256":  "E80AFB8C02BE74BED4BF51616FD1E796E516823D77CC58261F8727C06624D675",
+    "loaded_private_runtime":  true,
+    "marker_after_sha256":  "531CCC388C6A325F32E465E44D06EDA5A02CE8668A267B41E029C910AED17061"
+}

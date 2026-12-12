@@ -870,7 +870,10 @@ def op_sync(arguments) -> dict:
     keyring = load_keyring(arguments.keyring)
     manifest_url = upstream.rstrip("/") + "/update/%s/v2/manifest.json" % channel
     with MirrorLock(arguments.lock):
-        staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+        try:
+            staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+        except OSError as error:
+            raise MirrorError("staging_unavailable", "cannot create sync staging directory") from error
         try:
             manifest_file = staging / "manifest.json"
             _download(manifest_url, manifest_file, MAX_MANIFEST_BYTES)
@@ -1079,16 +1082,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def journal_sync_failure(arguments, code: str) -> None:
+    if arguments.handler is not op_sync:
+        return
+    try:
+        # The diagnostic detail can include paths or remote input. Keep only the stable code.
+        journal(arguments.state_dir, "sync_failed", code if re.fullmatch(r"[a-z0-9_]+", code) else "unknown")
+    except OSError:
+        # Preserve the original RPC failure if the journal cannot be written.
+        pass
+
+
 def main(argv: list[str]) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
     try:
         result = arguments.handler(arguments)
     except MirrorError as error:
+        journal_sync_failure(arguments, error.code)
         payload = {"ok": False, "error": error.code, "detail": error.detail}
         print(json.dumps(payload, ensure_ascii=False))
         return 1
     except mv.VerifyError as error:
+        journal_sync_failure(arguments, "signature_invalid")
         print(json.dumps({"ok": False, "error": "signature_invalid", "detail": error.detail},
                          ensure_ascii=False))
         return 1

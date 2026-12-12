@@ -1,0 +1,6 @@
+*.log text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.xml -text
+SHA256SUMS text eol=lf
+served-manifest.json -text

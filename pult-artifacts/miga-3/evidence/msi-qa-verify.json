@@ -1,0 +1,20 @@
+{
+  "product_version": "1.3.40",
+  "product_code": "{B0D3711A-C742-410E-9460-EDDE535425DB}",
+  "sha256": "88767F247DBF76E979D0EAFE7D0D78EBBE99FB5A0249D3FCB3D7CF2918EF035F",
+  "size": 79166331,
+  "verified_file_count": 506,
+  "application_bundles_use_private_runtime_only": true,
+  "installation_executed": false,
+  "source": "32c752774b083d5164b678b60ef779a8d7fb5fe8",
+  "msi_authenticode": "NotSigned",
+  "verifier_exit": 0,
+  "private_runtime": "10.0.16",
+  "system_text_json": {
+    "name": "System.Text.Json.dll",
+    "path": "Runtime\\shared\\Microsoft.NETCore.App\\10.0.16\\System.Text.Json.dll",
+    "feature": "Common",
+    "sha256": "E80AFB8C02BE74BED4BF51616FD1E796E516823D77CC58261F8727C06624D675",
+    "version": null
+  }
+}

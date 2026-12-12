@@ -10,12 +10,15 @@ namespace MIGA_Agent.Updater
     /// </summary>
     public sealed class UpdateFailure : Exception
     {
-        public UpdateFailure(string wireCode, string userText, string? detail = null, Exception? inner = null)
+        public UpdateFailure(string wireCode, string userText, string? detail = null, Exception? inner = null, int? httpStatus = null)
             : base(detail ?? userText, inner)
         {
             WireCode = wireCode;
             UserText = userText;
+            HttpStatus = httpStatus;
         }
+
+        public int? HttpStatus { get; }
 
         public string WireCode { get; }
 
@@ -146,8 +149,10 @@ namespace MIGA_Agent.Updater
             "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.";
         public const string SourceTls =
             "Не удалось установить защищённое соединение с сайтом источника. Повторите позже.";
+        public const string SourceBusy = "Сайт обновлений временно перегружен. Повторите проверку позже.";
+        public const string SourceRetryButton = "Повторить";
         public const string SourceRedirect = "Сайт перенаправляет на другой адрес. Такой источник не принимается.";
-        public const string SourceSignature = "Подпись обновления не подтверждена. Установка не начнётся.";
+        public const string SourceSignature = "Подпись данных об обновлении не подтверждена.";
         public const string SourceStale = "Данные на сайте устарели: на нём выпуск старше уже проверенного.";
         public const string SourceChannel = "Сайт отдаёт обновления другого канала.";
         public const string SourceWindow = "Данные на сайте недействительны по сроку. Повторите позже.";
@@ -222,7 +227,7 @@ namespace MIGA_Agent.Updater
         public const string PreflightRedirect = "Сайт перенаправляет на другой адрес. Такой источник не принимается.";
         public const string PreflightNoManifest = "По этому адресу нет данных об обновлениях MIGA.";
         public const string PreflightBadManifest = "Сайт вернул файл, который не является манифестом обновлений MIGA.";
-        public const string PreflightSignature = "Подпись обновления не подтверждена. Источник не сохранён.";
+        public const string PreflightSignature = "Подпись данных об обновлении не подтверждена. Источник не сохранён.";
         public const string PreflightChannel = "Сайт публикует другой канал обновлений.";
         public const string PreflightExpired = "Данные на сайте недействительны по сроку.";
         public const string PreflightStale = "Данные на сайте устарели: на нём выпуск старше уже проверенного.";

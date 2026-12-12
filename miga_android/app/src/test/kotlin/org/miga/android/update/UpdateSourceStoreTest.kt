@@ -1,5 +1,6 @@
 package org.miga.android.update
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -14,6 +15,40 @@ import java.time.Instant
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
+    @Test fun checkRecordReadbackKeepsOnlyTheEffectiveOrigin() {
+        val a = "https://a.example.org"
+        val b = "https://b.example.org"
+        val checked = java.time.Instant.parse("2026-12-12T00:00:00Z")
+        val choice = UpdateSourceChoice(UpdateSourceKind.SITE, b, checked.plusSeconds(1).toString())
+        val old503 = UpdateLastCheckRecord(checked, UpdateLastCheckRecord.OUTCOME_FAILED,
+            UpdateCodes.SOURCE_UNREACHABLE, null, busyOrigin = a)
+        val legacy = UpdateLastCheckRecord(checked, UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, "1.3.40")
+        val bound = legacy.copy(origin = a)
+
+        assertEquals(old503, old503.forSource(a, null))
+        assertEquals(true, old503.forSource(a, null)?.isSourceBusy(a))
+        assertEquals(null, old503.forSource(b, choice))
+        assertEquals(legacy, legacy.forSource(a, null))
+        assertEquals(null, legacy.forSource(b, choice))
+        assertEquals(null, bound.forSource(b, choice))
+        assertEquals(bound, bound.forSource(a, null))
+    }
+
+
+    @Test
+    fun saved503IsSpecificToThatOriginAndKeepsTheSchedule() {
+        val now = Instant.parse("2026-12-12T12:00:00Z")
+        val origin = "https://miga-qa.invalid"
+        val old = UpdateLastCheckRecord(now, UpdateLastCheckRecord.OUTCOME_FAILED,
+            UpdateCodes.SOURCE_UNREACHABLE, null)
+        val busy = old.copy(busyOrigin = origin)
+        assertFalse(old.isSourceBusy(origin))
+        assertTrue(busy.isSourceBusy(origin))
+        assertFalse(busy.isSourceBusy("https://other.invalid"))
+        assertFalse(UpdateCheckSchedule.isDue(busy, now.plusSeconds(86399)))
+        assertTrue(UpdateCheckSchedule.isDue(busy, now.plusSeconds(86400)))
+    }
+
     @Test
     fun acceptsPublicHttpsOrigins() {
         assertEquals("https://vps.example.com", UpdateOrigin.normalizeOrNull("https://vps.example.com"))
@@ -202,12 +237,12 @@ class UpdateSourceStoreTest {
         // source block must not fall back to the generic "check failed" text.
         fun failed(code: String) = UpdateLastCheckRecord(
             Instant.parse("2026-12-11T12:00:00Z"), UpdateLastCheckRecord.OUTCOME_FAILED, code, null)
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.KEY_UNKNOWN)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.BASE64)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.SIG_INVALID)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.ENVELOPE)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.CANONICAL)))
-        assertEquals(UpdateSourceTexts.SIGNATURE, lastResultText(failed(UpdateCodes.SCHEMA)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.KEY_UNKNOWN)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.BASE64)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.SIG_INVALID)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.ENVELOPE)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.CANONICAL)))
+        assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(failed(UpdateCodes.SCHEMA)))
         // Other failures keep their own texts.
         assertEquals(UpdateSourceTexts.UNREACHABLE, lastResultText(failed(UpdateCodes.SOURCE_UNREACHABLE)))
         assertEquals(UpdateSourceTexts.FAILED, lastResultText(failed("UPD_FETCH")))

@@ -22,7 +22,7 @@ namespace MIGA_Agent.Views
 
         public UpdateWindow(UpdateCoordinator coordinator, MainViewModel model)
         {
-            // D2 (variant B): the window never exceeds the work area; «Закрыть» is a fixed footer.
+            // D2: the fixed footer keeps Close visible when the height reaches the 320 DIP minimum.
             MaxHeight = UpdateWindowLayout.MaxHeight(SystemParameters.WorkArea.Height);
             InitializeComponent();
             this.coordinator = coordinator;
@@ -132,7 +132,11 @@ namespace MIGA_Agent.Views
             ResetSourceButton.Visibility = source.IsOfficial ? Visibility.Collapsed : Visibility.Visible;
             var last = coordinator.LastCheck;
             CheckedText.Text = UpdateTexts.CheckedAt(last?.CheckedAt);
+            var sourceBusy = last?.IsSourceBusy(source) == true;
             LastResultText.Text = coordinator.LastResultText();
+            var checkLabel = sourceBusy ? UpdateTexts.SourceRetryButton : UpdateTexts.CheckNowButton;
+            CheckButton.Content = checkLabel;
+            AutomationProperties.SetName(CheckButton, checkLabel);
             var failed = last is { Outcome: UpdateLastCheck.OutcomeFailed };
             LastResultText.Foreground = failed
                 ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35))

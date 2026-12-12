@@ -1,0 +1,19 @@
+{
+  "root": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand",
+  "origin": "https://localhost:18443",
+  "channel": "qa",
+  "release": "1.3.40",
+  "sequence_v2": 42,
+  "sequence_v1": 41,
+  "v2_manifest": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\site\\update\\qa\\v2\\manifest.json",
+  "v2_manifest_sha256": "ea870d5c59081e3aa4fa79092e5c24ef8b6791c31fbb2e196f6ad18814fe395a",
+  "v1_manifest": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\site\\update\\qa\\manifest.json",
+  "site_bundle": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\site\\site-bundle.json",
+  "site_bundle_sha256": "f795111b6f6a78b705018ce30c5e1f128b84f9a8795cb11d3e5c8f47c759de81",
+  "page": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\site\\miga\\index.html",
+  "keyring": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\keys\\stand-keyring.json",
+  "test_key": "C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\keys\\stand-key.json",
+  "serve_command": "python \"C:\\Users\\buglo\\.codex\\worktrees\\miga-3\\miga\\tools\\update-publish\\serve.py\" --root \"C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\site\" --cert \"C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\tls\\cert.pem\" --key \"C:\\Users\\buglo\\.codex\\visualizations\\2026\\12\\12\\01a26943-fea6-7c82-959c-a0294f3cbcda\\miga-3-run-09233f4\\scratch\\evidence-stand\\tls\\key.pem\" --port 18443 --bind 127.0.0.1",
+  "verify_ok": true,
+  "note": "TEST keys and synthetic packages only. Production keys and published artifacts are never created here."
+}

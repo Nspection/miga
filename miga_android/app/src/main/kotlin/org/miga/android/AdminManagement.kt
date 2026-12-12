@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -29,12 +30,24 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.miga.android.update.UpdateTexts
+
+internal fun confirmedSiteReply(answer: JSONObject): JSONObject {
+    val reply = answer.optJSONObject("reply") ?: throw AdminCommandFailure("invalid_response")
+    val state = answer.optString("state")
+    // Older replies may carry an explicit ok field. Current status and journal return data
+    // directly inside the successful operation receipt.
+    if ((state != "succeeded" && !(state.isEmpty() && reply.opt("ok") == true)) ||
+        (reply.has("ok") && reply.opt("ok") != true)
+    ) throw AdminCommandFailure(reply.optString("error", "invalid_response"))
+    return reply
+}
 
 internal data class AdminProfile(val endpoint: AdminEndpoint, val grant: String, val name: String? = null) {
     val displayName: String get() = name ?: endpoint.host
@@ -244,6 +257,33 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
         }.getOrNull())
     }
     var section by rememberSaveable(profile.endpoint.installation) { mutableStateOf(initial) }
+    var sitePanel by remember(profile) { mutableStateOf(SitePanelState()) }
+    var siteBusy by remember(profile) { mutableStateOf(false) }
+    val syncJournal = remember(profile) { SiteSyncJournal(context, profile) }
+    val syncObserver = remember(profile, client, scope) {
+        SiteSyncObserver(scope) { command -> client.call("mirror_sync", command.body.encodeToByteArray(), command.id) }
+    }
+    var syncPending by remember(profile) { mutableStateOf<PendingSiteSync?>(null) }
+    var confirmSyncReview by remember(profile) { mutableStateOf<SiteSyncRequest?>(null) }
+    var syncJournalReady by remember(profile) { mutableStateOf(false) }
+    var syncNotice by remember(profile) { mutableStateOf<String?>(null) }
+    var syncJob by remember(profile) { mutableStateOf<Job?>(null) }
+    var syncRunning by remember(profile) { mutableStateOf(false) }
+    var syncWaiting by remember(profile) { mutableStateOf(false) }
+    LaunchedEffect(syncJournal) {
+        try {
+            syncPending = withContext(Dispatchers.IO) { syncJournal.read() }
+            syncJournalReady = true
+            if (syncPending?.executorRestarted == false) {
+                syncNotice = "Проверьте итог ранее начатой синхронизации."
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            syncNotice = "Не удалось прочитать сохранённую команду. Проверьте журнал VPS."
+        }
+    }
+    val uriHandler = LocalUriHandler.current
     var serviceActive by remember { mutableStateOf<Boolean?>(null) }
     var serviceStateUnknown by remember { mutableStateOf(false) }
     var servicePresent by remember { mutableStateOf<Boolean?>(null) }
@@ -854,79 +894,61 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                 if (section == AdminSection.SITE) {
                 // MIGA-1: download-site mirror over the grant RPC. Files are never uploaded
                 // from the phone; only the signed release is pulled from the official channel.
-                var siteReply by remember { mutableStateOf<JSONObject?>(null) }
-                var siteMessage by remember { mutableStateOf("Проверяем состояние сайта…") }
-                var siteBusy by remember { mutableStateOf(false) }
                 var siteConfirm by remember { mutableStateOf<String?>(null) }
-                // D18: the journal opens in its own dialog and the sync reports progress/cancel.
                 var siteJournal by remember { mutableStateOf<List<String>?>(null) }
-                var syncRunning by remember { mutableStateOf(false) }
-                var syncCancelRequested by remember { mutableStateOf(false) }
-                var syncPercent by remember { mutableStateOf<Int?>(null) }
-                var syncPhase by remember { mutableStateOf("") }
-                val siteHttpsReady = siteReply?.optJSONObject("https")?.optString("state") in
-                    setOf("working", "expiring")
-                fun siteFailure(reason: String?) {
-                    siteMessage = when (reason) {
+                fun siteFailureText(reason: String?): String = when (reason) {
                         "not_configured" -> "Сайт загрузок не настроен на этом VPS."
                         "tls_identity_missing" -> "Для сайта нет сертификата и ключа. Загрузите сертификат на VPS и повторите."
                         "site_service_failed" -> "Не удалось запустить службу сайта. Проверьте журнал VPS."
                         "mirror_busy" -> "Другая операция с сайтом уже выполняется. Дождитесь её завершения."
+                        "staging_unavailable" -> "VPS не смог создать временный каталог для выпуска. Проверьте место на диске и права доступа."
                         "sequence_rolled_back" -> "На сайте уже опубликован более новый выпуск. Публикация не начата."
                         "nothing_to_enable" -> "Включать нечего: на VPS нет опубликованного выпуска."
-                        else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
-                    }
-                    siteBusy = false
+                        "invalid_response" -> "VPS вернул неполный ответ."
+                    else -> "Не удалось выполнить операцию с сайтом. Проверьте журнал VPS."
                 }
-                fun siteRefresh() {
+                suspend fun siteCall(operation: String): JSONObject =
+                    confirmedSiteReply(client.call(operation, JSONObject().put("actor", profile.grant)) as JSONObject)
+
+                suspend fun refreshSite() {
+                    val reply = siteCall("mirror_status")
+                    sitePanel = sitePanel.refreshed(reply)
+                }
+
+                fun runSite(
+                    onFailure: (String) -> Unit = { sitePanel = sitePanel.copy(statusText = it) },
+                    request: suspend () -> Unit,
+                ) {
+                    if (busy || siteBusy) return
                     siteBusy = true
-                    run("mirror_status") { value ->
-                        try {
-                            val answer = value as JSONObject
-                            val reply = answer.optJSONObject("reply")
-                            siteReply = reply
-                            siteMessage = if (reply == null || !reply.optBoolean("ok")) {
-                                "Не удалось прочитать состояние сайта. Проверьте установку админ-комплекта MIGA на VPS."
-                            } else if (!reply.optBoolean("configured")) {
-                                "Сайт загрузок не настроен на этом VPS."
-                            } else if (reply.optBoolean("enabled")) {
-                                val release = reply.optString("release")
-                                if (release.isEmpty()) "Сайт включён, но выпуск ещё не опубликован."
-                                else "Сайт включён. Опубликована версия $release, канал " +
-                                    reply.optString("channel", "qa").uppercase() + "."
-                            } else "Сайт отключён. Клиенты не получают обновления с этого адреса."
-                        } finally { siteBusy = false }
-                    }
-                }
-                LaunchedEffect(section) { if (section == AdminSection.SITE) siteRefresh() }
-                // D18: `mirror_sync` is a blocking RPC, so the percentage can only come from
-                // polling `mirror_status`; the server currently reports no `progress` object, so
-                // the UI stays indeterminate instead of inventing a number. Cancellation is a
-                // flag: the already running VPS operation is never interrupted (no RPC change).
-                fun syncPoll() {
                     scope.launch {
-                        while (syncRunning) {
-                            try {
-                                val answer = client.call("mirror_status",
-                                    JSONObject().put("actor", profile.grant), adminOperationId()) as JSONObject
-                                val progress = answer.optJSONObject("reply")?.optJSONObject("progress")
-                                syncPercent = progress?.optInt("percent")?.takeIf { it in 0..100 }
-                                syncPhase = progress?.optString("phase").orEmpty()
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (_: Exception) {
-                                // Advisory polling: a busy/failed status never fails the sync.
-                            }
-                            delay(2000)
+                        try {
+                            request()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: AdminCommandFailure) {
+                            if (error.reason == "access_denied") markAccessRevoked()
+                            onFailure(siteFailureText(error.reason))
+                        } catch (_: Exception) {
+                            onFailure("Не удалось связаться с VPS. Повторите проверку.")
+                        } finally {
+                            siteBusy = false
                         }
                     }
                 }
+
+                fun siteRefresh() {
+                    if (!syncRunning) runSite(onFailure = { sitePanel = sitePanel.refreshFailed(it) }) {
+                        refreshSite()
+                    }
+                }
+                LaunchedEffect(section) { if (section == AdminSection.SITE) siteRefresh() }
                 VariantPanel {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Состояние сайта", style = MaterialTheme.typography.titleMedium)
-                        Text(siteMessage, style = MaterialTheme.typography.bodyMedium)
-                        val reply = siteReply
-                        if (reply != null && reply.optBoolean("ok")) {
+                        Text(sitePanel.statusText, style = MaterialTheme.typography.bodyMedium)
+                        val reply = sitePanel.reply
+                        if (reply != null) {
                             if (reply.has("service_active")) {
                                 Text(
                                     when {
@@ -938,30 +960,40 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            val https = reply.optJSONObject("https")
-                            Text(
-                                when (https?.optString("state")) {
-                                    "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
-                                    "expiring" -> "Сертификат истекает в ближайшие дни. Обновите сертификат, иначе сайт перестанет работать."
-                                    "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
-                                    "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
-                                    "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
-                                    "mismatch" -> "Сайт отдаёт не те файлы, что опубликованы. Проверьте HTTPS и повторите."
-                                    else -> "Не удалось проверить HTTPS. Проверьте сервер и сертификат."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            val siteUrl = reply.optString("site_url")
-                            val updateUrl = reply.optString("update_url")
+                            val mode = when (reply.optString("mode")) {
+                                "push" -> "Публикация из папки (push)"
+                                "pull" -> "Синхронизация с официальным каналом (pull)"
+                                else -> "—"
+                            }
+                            Text("Режим публикации · $mode", style = MaterialTheme.typography.bodyMedium)
+                            Text("Публикация и отключение сайта не останавливают VPN.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        sitePanel.https?.let {
+                            Text(it.text, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (reply != null) {
+                            val siteUrl = (reply.opt("site_url") as? String).orEmpty()
+                            val updateUrl = (reply.opt("update_url") as? String).orEmpty()
                             if (siteUrl.isNotEmpty()) {
+                                val page = runCatching { java.net.URI(siteUrl) }.getOrNull()
+                                if (page?.scheme.equals("https", ignoreCase = true) && page?.host != null && page.userInfo == null) {
+                                    TextButton(onClick = {
+                                        try {
+                                            uriHandler.openUri(siteUrl)
+                                        } catch (_: IllegalArgumentException) {
+                                            sitePanel = sitePanel.copy(statusText = "Не удалось открыть страницу.")
+                                        }
+                                    }) { Text("Открыть страницу") }
+                                }
                                 Text("Адрес сайта", style = MaterialTheme.typography.bodySmall)
                                 Text(siteUrl, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.clickable {
                                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MIGA", siteUrl))
-                                        siteMessage = "Адрес скопирован."
+                                        sitePanel = sitePanel.copy(statusText = "Адрес скопирован.")
                                     })
                             }
                             if (updateUrl.isNotEmpty()) {
@@ -971,13 +1003,13 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                     modifier = Modifier.clickable {
                                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MIGA", updateUrl))
-                                        siteMessage = "Адрес скопирован."
+                                        sitePanel = sitePanel.copy(statusText = "Адрес скопирован.")
                                     })
                             }
                         }
                         // D18: the published release with its artifacts and sizes.
                         Text("Выпуск", style = MaterialTheme.typography.titleMedium)
-                        val published = reply?.optString("release").orEmpty()
+                        val published = (reply?.opt("release") as? String).orEmpty()
                         if (reply != null && reply.optBoolean("enabled") && published.isNotEmpty()) {
                             Text("Версия $published · канал " +
                                 reply.optString("channel", "qa").uppercase())
@@ -996,86 +1028,147 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                             "Для публикации своей папки используйте Windows-админку.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = { siteRefresh() }) { Text("Проверить сайт") }
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
-                            siteBusy = true
-                            run("mirror_check_https") { value ->
-                                try {
-                                    val answer = value as JSONObject
-                                    val reply = answer.optJSONObject("reply")
-                                    val https = reply?.optJSONObject("https")
-                                    siteMessage = when (https?.optString("state")) {
-                                        "working" -> "HTTPS работает. Сертификат действителен до " + https.optString("not_after")
-                                        "missing" -> "HTTPS не настроен. Без действующего сертификата сайт нельзя включить."
-                                        "untrusted" -> "Сертификат не является доверенным. Клиенты не примут этот сайт."
-                                        "expired" -> "Срок действия сертификата истёк. Сайт недоступен клиентам."
-                                        else -> "Не удалось проверить HTTPS. Проверьте сервер и сертификат."
-                                    }
-                                } finally { siteBusy = false }
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = { siteRefresh() }) { Text("Проверить сайт") }
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                            runSite(onFailure = {
+                                sitePanel = sitePanel.copy(https = SiteHttpsStatus.failed(it))
+                            }) {
+                                val https = SiteHttpsStatus.fromReply(siteCall("mirror_check_https"))
+                                sitePanel = sitePanel.copy(https = https)
                             }
                         }) { Text("Проверить HTTPS") }
-                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
-                            syncRunning = true
-                            syncCancelRequested = false
-                            syncPercent = null
-                            syncPhase = "Синхронизируем подписанный выпуск с официального сайта…"
-                            siteMessage = syncPhase
-                            syncPoll()
-                            siteBusy = true
-                            run("mirror_sync", JSONObject()
-                                .put("origin", siteReply?.optString("origin").orEmpty())
-                                .put("channel", siteReply?.optString("channel", "qa") ?: "qa")
-                                .put("upstream", "https://45.90.16.221"),
-                                onFailure = { failure ->
-                                    syncRunning = false
-                                    siteBusy = false
-                                    siteFailure(failure.reason)
-                                    false
-                                }) { value ->
-                                try {
-                                    val answer = value as JSONObject
-                                    val reply = answer.optJSONObject("reply")
-                                    siteMessage = when {
-                                        syncCancelRequested ->
-                                            "Отмена запрошена, но VPS уже завершил операцию: состояние сайта обновлено."
-                                        reply?.optBoolean("up_to_date") == true ->
-                                            "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
-                                        else -> "Сайт обновлён: версия " +
-                                            (reply?.optString("release").orEmpty()) + ", канал QA."
+                        val canSync = syncPending != null || !sitePanel.reply?.optString("origin").isNullOrBlank()
+                        val interrupted = syncPending?.takeIf { it.executorRestarted }
+                        if (interrupted == null) {
+                            OutlinedButton(enabled = canSync && syncJournalReady && !siteBusy && !busy && !syncRunning, onClick = {
+                                syncRunning = true
+                                sitePanel = sitePanel.copy(syncResult = null)
+                                syncNotice = if (syncPending == null) {
+                                    "Синхронизируем подписанный выпуск с официального сайта…"
+                                } else "Проверяем итог ранее начатой синхронизации…"
+                                val body = JSONObject().put("actor", profile.grant)
+                                    .put("origin", sitePanel.reply?.optString("origin").orEmpty())
+                                    .put("channel", sitePanel.reply?.optString("channel", "qa") ?: "qa")
+                                    .put("upstream", "https://45.90.16.221").toString()
+                                syncJob = scope.launch {
+                                    try {
+                                        val pending = withContext(Dispatchers.IO) { syncJournal.open { body } }
+                                        syncPending = pending
+                                        if (pending.executorRestarted) {
+                                            syncNotice = null
+                                            return@launch
+                                        }
+                                        val command = pending.request
+                                        syncWaiting = true
+                                        val result = syncObserver.waitForReceipt(command)
+                                        syncWaiting = false
+                                        when (result) {
+                                            is SiteSyncReceipt.Completed -> {
+                                                val text = if (result.reply.optBoolean("up_to_date")) {
+                                                    "Версия на официальном сайте не выше опубликованной. Публикация не требуется."
+                                                } else "Сайт обновлён: версия " + result.reply.optString("release") + "."
+                                                sitePanel = sitePanel.copy(syncResult = text)
+                                            }
+                                            is SiteSyncReceipt.Failed -> {
+                                                sitePanel = sitePanel.copy(syncResult = siteFailureText(result.reason))
+                                            }
+                                            SiteSyncReceipt.AccessDenied -> {
+                                                markAccessRevoked()
+                                                syncNotice = "Доступ к проверке результата отозван."
+                                            }
+                                            SiteSyncReceipt.ExecutorRestarted -> {
+                                                syncPending = withContext(Dispatchers.IO) {
+                                                    syncJournal.recordExecutorRestart(command, result)
+                                                }
+                                                syncNotice = null
+                                            }
+                                            SiteSyncReceipt.Unknown -> {
+                                                syncNotice = "VPS не подтвердил итог синхронизации. Проверьте журнал VPS."
+                                            }
+                                            else -> {
+                                                syncNotice = "Время ожидания истекло. Проверьте итог этой синхронизации или откройте журнал VPS."
+                                            }
+                                        }
+                                        if (result is SiteSyncReceipt.Completed || result is SiteSyncReceipt.Failed) {
+                                            syncNotice = null
+                                            withContext(Dispatchers.IO) { syncJournal.finish(command, result) }
+                                            syncPending = null
+                                        }
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (_: Exception) {
+                                        syncNotice = "Не удалось обработать сохранённую команду. Проверьте журнал VPS."
+                                    } finally {
+                                        syncWaiting = false
+                                        syncRunning = false
+                                        syncJob = null
                                     }
-                                    syncRunning = false
-                                    siteRefresh()
-                                } finally {
-                                    syncRunning = false
-                                    siteBusy = false
+                                    if (syncPending == null) siteRefresh()
                                 }
-                            }
-                        }) { Text("Обновить сайт") }
-                        if (syncRunning) {
-                            // D18: percent only when the server really reports it (there is no
-                            // progress field today), otherwise an honest indeterminate bar.
-                            Text(syncPhase.ifEmpty { "Синхронизируем подписанный выпуск с официального сайта…" },
-                                style = MaterialTheme.typography.bodySmall)
-                            val percent = syncPercent
-                            if (percent != null) {
-                                LinearProgressIndicator(progress = { percent / 100f },
-                                    modifier = Modifier.fillMaxWidth())
-                                Text("$percent %", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
-                                Text("Точный процент недоступен: VPS не отдаёт прогресс синхронизации. Операция выполняется.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            TextButton(onClick = {
-                                syncCancelRequested = true
-                                siteMessage = "Отмена запрошена. Текущая операция на VPS не прерывается и завершится."
-                            }) { Text("Отменить синхронизацию") }
+                            }) { Text(if (syncPending == null) "Обновить сайт" else "Проверить итог синхронизации") }
+                        } else {
+                            Text(
+                                "Служба MIGA на VPS перезапустилась во время синхронизации. Итог операции неизвестен.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                                confirmSyncReview = interrupted.request
+                            }) { Text("Подтвердить сверку…") }
                         }
-                        OutlinedButton(enabled = !siteBusy && !busy, onClick = {
+                        confirmSyncReview?.let { reviewed ->
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { confirmSyncReview = null },
+                                title = { Text("Подтвердить сверку синхронизации?") },
+                                text = {
+                                    Text(
+                                        "Сверьте опубликованный выпуск и журнал VPS. ID операции — " + reviewed.id +
+                                            ". После подтверждения ожидание этой команды на телефоне завершится. " +
+                                            "Следующую синхронизацию можно будет запустить вручную.",
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
+                                        confirmSyncReview = null
+                                        syncRunning = true
+                                        scope.launch {
+                                            try {
+                                                val cleared = withContext(Dispatchers.IO) {
+                                                    syncJournal.acknowledgeUnknown(reviewed)
+                                                }
+                                                if (cleared) {
+                                                    syncPending = null
+                                                    syncNotice = "Сверка подтверждена. Итог команды остался неизвестен."
+                                                } else {
+                                                    syncNotice = "Сохранённая команда изменилась. Сверьте её состояние."
+                                                }
+                                            } catch (error: CancellationException) {
+                                                throw error
+                                            } catch (_: Exception) {
+                                                syncNotice = "Не удалось завершить ожидание сохранённой команды."
+                                            } finally {
+                                                syncRunning = false
+                                            }
+                                        }
+                                    }) { Text("Подтвердить сверку") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { confirmSyncReview = null }) { Text("Отмена") }
+                                },
+                            )
+                        }
+                        sitePanel.syncResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                        syncNotice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                        if (syncRunning) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            TextButton(enabled = syncWaiting, onClick = {
+                                syncJob?.cancel()
+                                syncNotice = "Ожидание отменено. Проверьте итог этой синхронизации или откройте журнал VPS."
+                            }) { Text("Отменить ожидание") }
+                        }
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning, onClick = {
                             siteConfirm = "disable"
                         }) { Text("Отключить сайт…") }
-                        OutlinedButton(enabled = !siteBusy && !busy && siteHttpsReady, onClick = {
+                        OutlinedButton(enabled = !siteBusy && !busy && !syncRunning && sitePanel.https?.canEnable == true, onClick = {
                             siteConfirm = "enable"
                         }) { Text("Включить сайт…") }
                     // DESIGNER §9.6: destructive admin actions ask for confirmation, give the
@@ -1095,20 +1188,15 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                                 )
                             },
                             confirmButton = {
-                                TextButton(onClick = {
+                                TextButton(enabled = !siteBusy && !busy && !syncRunning &&
+                                    (action == "disable" || sitePanel.https?.canEnable == true), onClick = {
                                     val operation = if (action == "disable") "mirror_disable" else "mirror_enable"
                                     siteConfirm = null
-                                    siteBusy = true
-                                    run(operation, onFailure = { failure ->
-                                        siteFailure(failure.reason)
-                                        false
-                                    }) { _ ->
-                                        try {
-                                            siteMessage = if (action == "disable")
-                                                "Сайт отключён. Клиенты не получают обновления с этого адреса."
-                                            else "Сайт включён."
-                                            siteRefresh()
-                                        } finally { siteBusy = false }
+                                    runSite(onFailure = {
+                                        sitePanel = sitePanel.copy(statusText = it, https = SiteHttpsStatus.Unknown)
+                                    }) {
+                                        siteCall(operation)
+                                        refreshSite()
                                     }
                                 }) { Text(if (action == "disable") "Отключить" else "Включить") }
                             },
@@ -1118,14 +1206,10 @@ private fun AdminProfileContents(profile: AdminProfile, model: MigaViewModel, in
                         )
                     }
                         OutlinedButton(enabled = !siteBusy && !busy, onClick = {
-                            siteBusy = true
-                            run("mirror_journal") { value ->
-                                try {
-                                    val answer = value as JSONObject
-                                    val lines = answer.optJSONObject("reply")?.optJSONArray("lines")
-                                    siteJournal = if (lines == null || lines.length() == 0) emptyList()
-                                    else List(lines.length()) { lines.optString(it) }
-                                } finally { siteBusy = false }
+                            runSite {
+                                val lines = siteCall("mirror_journal").optJSONArray("lines")
+                                    ?: throw AdminCommandFailure("invalid_response")
+                                siteJournal = List(lines.length()) { lines.optString(it) }
                             }
                         }) { Text("Показать журнал") }
                         // D18: the journal is a dialog with a scrollable monospace list.

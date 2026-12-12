@@ -1,0 +1,24 @@
+command=dotnet build "MIGA Agent/tests/InvitationTests.csproj" -c Release
+path=C:\Users\buglo\.codex\worktrees\miga-3\miga
+commit=0f136faeff553a140b787194abbf4b4d53878e33
+tree=eb2f0d7f65469902efc2beda29726d0b761c29a1
+started_utc=2026-12-12T10:00:25.2956368Z
+warnings=3 errors=0
+  Определение проектов для восстановления...
+  Все проекты обновлены для восстановления.
+  Miga.UpdateManifest -> C:\Users\buglo\.codex\worktrees\miga-3\miga\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
+C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\Updater\UpdateLastCheckStore.cs(69,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel, int? HttpStatus = null)". [C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\tests\InvitationTests.csproj]
+C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\Updater\UpdateLastCheckStore.cs(72,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel, int? HttpStatus = null)". [C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\tests\InvitationTests.csproj]
+C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\Updater\UpdateLastCheckStore.cs(73,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel, int? HttpStatus = null)". [C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\tests\InvitationTests.csproj]
+  InvitationTests -> C:\Users\buglo\.codex\worktrees\miga-3\miga\Build\InvitationTests\bin\Release\net10.0-windows\InvitationTests.dll
+
+Сборка успешно завершена.
+
+C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\Updater\UpdateLastCheckStore.cs(69,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Outcome" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel, int? HttpStatus = null)". [C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\tests\InvitationTests.csproj]
+C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\Updater\UpdateLastCheckStore.cs(72,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Origin" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel, int? HttpStatus = null)". [C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\tests\InvitationTests.csproj]
+C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\Updater\UpdateLastCheckStore.cs(73,21): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "Channel" в "UpdateLastCheck.UpdateLastCheck(DateTimeOffset CheckedAt, string Outcome, string? WireCode, string? Version, string Origin, string Channel, int? HttpStatus = null)". [C:\Users\buglo\.codex\worktrees\miga-3\miga\MIGA Agent\tests\InvitationTests.csproj]
+    Предупреждений: 3
+    Ошибок: 0
+
+Прошло времени 00:00:02.61
+exit 0

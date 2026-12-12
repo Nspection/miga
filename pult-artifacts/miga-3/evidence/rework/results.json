@@ -1,0 +1,78 @@
+{
+  "tools-dotnet": {
+    "result": "PASS",
+    "log": "tools-dotnet-tests.log"
+  },
+  "tools-python-verifier": {
+    "result": "PASS",
+    "log": "tools-python-verifier-tests.log"
+  },
+  "vps-mirror": {
+    "result": "PASS",
+    "log": "vps-mirror-tests.log"
+  },
+  "windows-agent-build": {
+    "result": "PASS",
+    "log": "windows-agent-build.log"
+  },
+  "windows-admin-build": {
+    "result": "PASS",
+    "log": "windows-admin-build.log"
+  },
+  "windows-tests-build": {
+    "result": "PASS",
+    "log": "windows-tests-build.log"
+  },
+  "windows-client-tests": {
+    "result": "PASS",
+    "log": "windows-tests.log"
+  },
+  "windows-named-lists-clientui": {
+    "result": "PASS",
+    "log": "windows-clientui-tests.log"
+  },
+  "android-unit-tests": {
+    "result": "PASS",
+    "log": "android-unit-tests.log"
+  },
+  "msi-synthetic-contract": {
+    "result": "PASS",
+    "log": "msi-contract-synthetic.json"
+  },
+  "verifypackage-contract": {
+    "result": "PASS",
+    "log": "verifypackage-contract.json"
+  },
+  "msi-upgrade-contract": {
+    "result": "PASS",
+    "log": "verifypackage-upgrade.json"
+  },
+  "updateca-origin-rules": {
+    "result": "PASS",
+    "log": "updateca-rules.log"
+  },
+  "msi-personalizer": {
+    "result": "PASS",
+    "log": "msi-personalizer.log"
+  },
+  "verifypackage-personalized": {
+    "result": "PASS",
+    "log": "verifypackage-personalized.json"
+  },
+  "tools-manifest-cli-build": {
+    "result": "PASS",
+    "log": "tools-manifest-cli-build.log"
+  },
+  "local-stand": {
+    "result": "PASS",
+    "log": "local-stand.log"
+  },
+  "publisher-mirror-e2e": {
+    "result": "PASS",
+    "log": "publisher-mirror-e2e.log"
+  },
+  "admin-bundle": {
+    "result": "PASS",
+    "log": "admin-bundle.json"
+  }
+}

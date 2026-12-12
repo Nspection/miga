@@ -1,0 +1,106 @@
+{
+    "prefix":  "D1D2D4-100",
+    "at":  "2026-12-12T01:49:15.2087528+03:00",
+    "dpi":  96,
+    "screen":  {
+                   "workcy":  697,
+                   "cx":  1366,
+                   "cy":  768
+               },
+    "steps":  [
+
+              ],
+    "windows":  [
+                    {
+                        "check":  {
+                                      "y":  468,
+                                      "w":  190,
+                                      "h":  32,
+                                      "x":  728
+                                  },
+                        "change":  {
+                                       "y":  468,
+                                       "w":  120,
+                                       "h":  32,
+                                       "x":  448
+                                   },
+                        "changeOffscreen":  false,
+                        "rect":  {
+                                     "y":  77,
+                                     "w":  560,
+                                     "h":  567,
+                                     "x":  403
+                                 },
+                        "kind":  "update",
+                        "build":  "Сборка приложения 1.3.5.0",
+                        "checkOffscreen":  false,
+                        "source":  "Официальный сайт MIGA",
+                        "lastResult":  "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.\nИсточник не изменён.",
+                        "scrollPanes":  [
+                                            {
+                                                "rect":  {
+                                                             "y":  108,
+                                                             "w":  544,
+                                                             "h":  473,
+                                                             "x":  411
+                                                         },
+                                                "id":  "",
+                                                "scrollable":  true
+                                            }
+                                        ],
+                        "close":  {
+                                      "y":  592,
+                                      "w":  90,
+                                      "h":  32,
+                                      "x":  843
+                                  },
+                        "reset":  null,
+                        "channel":  "Канал QA (из сборки приложения)",
+                        "installed":  "Установлена версия 1.3.36",
+                        "closeOffscreen":  false,
+                        "title":  "Версия и обновления"
+                    },
+                    {
+                        "rect":  {
+                                     "y":  145,
+                                     "w":  520,
+                                     "h":  391,
+                                     "x":  423
+                                 },
+                        "result":  null,
+                        "title":  "Изменить источник обновлений",
+                        "inputError":  null,
+                        "saveEnabled":  false,
+                        "kind":  "source",
+                        "steps":  [
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Защищённое соединение (HTTPS): проверяем…",
+                                          "index":  1
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Манифест обновлений: ожидание",
+                                          "index":  2
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Подпись обновления: ожидание",
+                                          "index":  3
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Канал и время публикации: ожидание",
+                                          "index":  4
+                                      },
+                                      {
+                                          "offscreen":  false,
+                                          "visible":  "Файл обновления: ожидание",
+                                          "index":  5
+                                      }
+                                  ],
+                        "resultOffscreen":  null
+                    }
+                ],
+    "error":  null
+}

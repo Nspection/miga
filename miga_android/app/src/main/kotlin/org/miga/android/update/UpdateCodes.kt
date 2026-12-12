@@ -34,6 +34,9 @@ internal object UpdateCodes {
     const val APK_SIGNER = "UPD_APK_SIGNER"
     const val INSTALL = "UPD_INSTALL"
     const val INSTALL_BUSY = "UPD_INSTALL_BUSY"
+    const val INSTALL_INVALID = "UPD_INSTALL_INVALID"
+    const val INSTALL_INCOMPATIBLE = "UPD_INSTALL_INCOMPATIBLE"
+    const val INSTALL_CONFLICT = "UPD_INSTALL_CONFLICT"
     const val STATE = "UPD_STATE"
     const val STORAGE = "UPD_STORAGE"
     const val CANCELLED = "UPD_CANCELLED"
@@ -45,6 +48,11 @@ internal object UpdateCodes {
     const val NO_MANIFEST = "UPD_NO_MANIFEST"
 }
 
-internal class UpdateException(val code: String, message: String) : Exception(message)
+internal class UpdateException(val code: String, message: String, val httpStatus: Int? = null) : Exception(message)
+
+internal val manifestSignatureCodes = setOf(
+    UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID,
+    UpdateCodes.CANONICAL, UpdateCodes.SCHEMA,
+)
 
 internal fun updateFailure(code: String, message: String): Nothing = throw UpdateException(code, message)

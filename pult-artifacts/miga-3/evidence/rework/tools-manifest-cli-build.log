@@ -1,0 +1,17 @@
+command=dotnet build tools/update-manifest/src/Miga.UpdateManifest.Cli -c Release
+path=C:\Users\buglo\.codex\worktrees\miga-3\miga
+commit=0f136faeff553a140b787194abbf4b4d53878e33
+tree=eb2f0d7f65469902efc2beda29726d0b761c29a1
+started_utc=2026-12-12T10:06:08.5885643Z
+warnings=0 errors=0
+  Определение проектов для восстановления...
+  Все проекты обновлены для восстановления.
+  Miga.UpdateManifest -> C:\Users\buglo\.codex\worktrees\miga-3\miga\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
+  Miga.UpdateManifest.Cli -> C:\Users\buglo\.codex\worktrees\miga-3\miga\tools\update-manifest\src\Miga.UpdateManifest.Cli\bin\Release\net10.0\miga-update.dll
+
+Сборка успешно завершена.
+    Предупреждений: 0
+    Ошибок: 0
+
+Прошло времени 00:00:01.77
+exit 0

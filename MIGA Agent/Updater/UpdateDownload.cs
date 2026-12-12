@@ -125,8 +125,9 @@ namespace MIGA_Agent.Updater
                     throw new UpdateFailure("UPD_NO_MANIFEST", UpdateTexts.NoManifest,
                         $"manifest HTTP {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
-                    throw new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
-                        $"manifest HTTP {(int)response.StatusCode}");
+                    throw new UpdateFailure("UPD_SOURCE_UNREACHABLE",
+                        response.StatusCode == HttpStatusCode.ServiceUnavailable ? UpdateTexts.SourceBusy : UpdateTexts.SourceUnreachable,
+                        $"manifest HTTP {(int)response.StatusCode}", httpStatus: (int)response.StatusCode);
                 if (response.Content.Headers.ContentLength is { } length && length > options.MaxManifestBytes)
                     throw new UpdateFailure("UPD_ENVELOPE", UpdateTexts.Authenticity,
                         $"manifest content-length {length} exceeds {options.MaxManifestBytes}");

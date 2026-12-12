@@ -1,0 +1,11 @@
+{
+  "result": "PASS",
+  "successful_sync": "1.3.40",
+  "sync_failure": "upstream_http_error",
+  "both_outcomes_in_existing_journal": true,
+  "release_preserved": true,
+  "journal": [
+    "2026-12-12T10:07:58Z sync release=1.3.40 sequence=101 upstream=https://miga-qa.invalid",
+    "2026-12-12T10:07:59Z sync_failed upstream_http_error"
+  ]
+}

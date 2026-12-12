@@ -279,7 +279,7 @@ namespace MIGA_Agent.Updater
                 return UpdateTexts.UpToDate(last.Version);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeCancelled, StringComparison.Ordinal))
                 return UpdateTexts.SourceCheckCancelled;
-            var text = UpdateTexts.ForWireCode(last.WireCode);
+            var text = last.IsSourceBusy(CurrentSource) ? UpdateTexts.SourceBusy : UpdateTexts.ForWireCode(last.WireCode);
             return text + "\n" + UpdateTexts.SourceNotChanged;
         }
 

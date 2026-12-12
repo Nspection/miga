@@ -255,6 +255,8 @@ internal object UpdateSourceTexts {
     const val TLS = "Не удалось установить защищённое соединение с сайтом источника. Повторите позже."
     /** D14: the signature failure never sounds like an install failure in the source context. */
     const val SIGNATURE = "Подпись данных об обновлении не подтверждена. Источник не сохранён."
+    const val CHECK_SIGNATURE = "Подпись данных об обновлении не подтверждена."
+    const val SOURCE_BUSY = "Сайт обновлений временно перегружен. Повторите проверку позже."
     const val STALE = "Данные на сайте устарели: на нём выпуск старше уже проверенного."
     const val SEQUENCE_CONFLICT =
         "Манифест на сайте изменён без увеличения номера выпуска. Источник не сохранён."
@@ -292,6 +294,8 @@ internal class UpdateSourceStore(private val context: Context) {
         val CHECK_OUTCOME = stringPreferencesKey("checked_outcome")
         val CHECK_CODE = stringPreferencesKey("checked_code")
         val CHECK_VERSION = stringPreferencesKey("checked_version")
+        val CHECK_ORIGIN = stringPreferencesKey("checked_origin")
+        val CHECK_BUSY_ORIGIN = stringPreferencesKey("checked_busy_origin")
     }
 
     suspend fun selection(): UpdateSourceChoice? {
@@ -353,12 +357,18 @@ internal class UpdateSourceStore(private val context: Context) {
     }
 
     /** Display-only result of the last completed check; never used for trust decisions. */
-    suspend fun recordLastCheck(checkedAt: Instant, outcome: String, code: String?, version: String?) {
+    suspend fun recordLastCheck(
+        checkedAt: Instant, outcome: String, code: String?, version: String?, origin: String?, sourceBusy: Boolean,
+    ) {
         context.updateLastCheckDataStore.edit { preferences ->
             preferences[Keys.CHECK_AT] = checkedAt.toString()
             preferences[Keys.CHECK_OUTCOME] = outcome
             if (code == null) preferences.remove(Keys.CHECK_CODE) else preferences[Keys.CHECK_CODE] = code
             if (version == null) preferences.remove(Keys.CHECK_VERSION) else preferences[Keys.CHECK_VERSION] = version
+            if (origin == null) preferences.remove(Keys.CHECK_ORIGIN)
+            else preferences[Keys.CHECK_ORIGIN] = origin
+            if (sourceBusy && origin != null) preferences[Keys.CHECK_BUSY_ORIGIN] = origin
+            else preferences.remove(Keys.CHECK_BUSY_ORIGIN)
         }
     }
 
@@ -367,7 +377,8 @@ internal class UpdateSourceStore(private val context: Context) {
         val checkedAt = preferences[Keys.CHECK_AT] ?: return null
         val instant = runCatching { Instant.parse(checkedAt) }.getOrNull() ?: return null
         return UpdateLastCheckRecord(instant, preferences[Keys.CHECK_OUTCOME].orEmpty(),
-            preferences[Keys.CHECK_CODE], preferences[Keys.CHECK_VERSION])
+            preferences[Keys.CHECK_CODE], preferences[Keys.CHECK_VERSION], preferences[Keys.CHECK_BUSY_ORIGIN],
+            preferences[Keys.CHECK_ORIGIN])
     }
 }
 
@@ -376,7 +387,22 @@ internal data class UpdateLastCheckRecord(
     val outcome: String,
     val code: String?,
     val version: String?,
+    val busyOrigin: String? = null,
+    val origin: String? = null,
 ) {
+    fun forSource(currentOrigin: String, selection: UpdateSourceChoice?): UpdateLastCheckRecord? {
+        val recordedOrigin = origin ?: busyOrigin
+        if (recordedOrigin != null) return takeIf { UpdateOrigin.sameOrigin(recordedOrigin, currentOrigin) }
+        // Legacy entries had no origin except for HTTP 503. Preserve them until a newer user choice.
+        val selectedAt = selection?.takeUnless { it.source == UpdateSourceChoice.SOURCE_INSTALLER_ADOPTED }
+            ?.setAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        return takeUnless { selectedAt != null && checkedAt < selectedAt }
+    }
+
+    fun isSourceBusy(origin: String): Boolean =
+        outcome == OUTCOME_FAILED && code == UpdateCodes.SOURCE_UNREACHABLE &&
+            busyOrigin?.let { UpdateOrigin.sameOrigin(it, origin) } == true
+
     companion object {
         const val OUTCOME_UP_TO_DATE = "up_to_date"
         const val OUTCOME_AVAILABLE = "available"
@@ -413,7 +439,8 @@ private fun versionComponents(value: String?): List<Int>? {
 /**
  * 24 h automatic check schedule (D8): due at process start and every 24 h while the app is
  * open; a manual check resets the timer; failures do not shorten the interval.
- */internal object UpdateCheckSchedule {
+ */
+internal object UpdateCheckSchedule {
     val INTERVAL_SECONDS: Long = 24 * 60 * 60
 
     fun isDue(lastCheck: UpdateLastCheckRecord?, now: Instant): Boolean {

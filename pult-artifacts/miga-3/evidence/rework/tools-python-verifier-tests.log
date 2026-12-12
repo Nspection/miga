@@ -1,0 +1,33 @@
+command=python tools/update-manifest/python/test_miga_manifest_verify.py
+path=C:\Users\buglo\.codex\worktrees\miga-3\miga
+commit=0f136faeff553a140b787194abbf4b4d53878e33
+tree=eb2f0d7f65469902efc2beda29726d0b761c29a1
+started_utc=2026-12-12T09:59:50.6727526Z
+test_android (__main__.ManifestVerifierTests.test_android) ... ok
+test_android_only_is_no_update (__main__.ManifestVerifierTests.test_android_only_is_no_update) ... ok
+test_bad_signature (__main__.ManifestVerifierTests.test_bad_signature) ... ok
+test_channel_mismatch (__main__.ManifestVerifierTests.test_channel_mismatch) ... ok
+test_downgrade (__main__.ManifestVerifierTests.test_downgrade) ... ok
+test_expired (__main__.ManifestVerifierTests.test_expired) ... ok
+test_origin_rules_match_the_clients (__main__.ManifestVerifierTests.test_origin_rules_match_the_clients) ... ok
+test_origin_validation (__main__.ManifestVerifierTests.test_origin_validation) ... ok
+test_path_attacks (__main__.ManifestVerifierTests.test_path_attacks) ... ok
+test_payload_format_parity (__main__.ManifestVerifierTests.test_payload_format_parity) ... ok
+test_revocation_counter_regression_is_rejected (__main__.ManifestVerifierTests.test_revocation_counter_regression_is_rejected) ... ok
+test_revoked_key (__main__.ManifestVerifierTests.test_revoked_key) ... ok
+test_revoked_manifest (__main__.ManifestVerifierTests.test_revoked_manifest) ... ok
+test_schema1_payload_rejected_by_v2_only_client (__main__.ManifestVerifierTests.test_schema1_payload_rejected_by_v2_only_client) ... ok
+test_sequence_newer_passes (__main__.ManifestVerifierTests.test_sequence_newer_passes) ... ok
+test_sequence_replay (__main__.ManifestVerifierTests.test_sequence_replay) ... ok
+test_tampered_payload (__main__.ManifestVerifierTests.test_tampered_payload) ... ok
+test_unknown_key (__main__.ManifestVerifierTests.test_unknown_key) ... ok
+test_vectors_match_envelope (__main__.ManifestVerifierTests.test_vectors_match_envelope) ... ok
+test_vectors_resolve_to_expected_origin (__main__.ManifestVerifierTests.test_vectors_resolve_to_expected_origin) ... ok
+test_windows_msi (__main__.ManifestVerifierTests.test_windows_msi) ... ok
+test_windows_msp (__main__.ManifestVerifierTests.test_windows_msp) ... ok
+
+----------------------------------------------------------------------
+Ran 22 tests in 3.466s
+
+OK
+exit 0

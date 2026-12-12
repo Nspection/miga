@@ -1,0 +1,21 @@
+{
+  "result": "PASS",
+  "kernel_file_version": "10.0.26100.9974 (WinBuild.160101.0800)",
+  "choice_absent_before_install": true,
+  "seed_absent_before_install": true,
+  "msi_sha256": "C38BC741B4DE434FA1276ED0C4D3C2FFCD6BEA056E760C83D702DF162BF56F12",
+  "verified_baked_seed": true,
+  "install_exit": 0,
+  "seed_in_registry": true,
+  "choice_absent_before_launch": true,
+  "agent_running": true,
+  "agent_main_window": false,
+  "adopted": true,
+  "loaded_json_sha256": "E80AFB8C02BE74BED4BF51616FD1E796E516823D77CC58261F8727C06624D675",
+  "loaded_json_private_runtime": true,
+  "cleanup_exit": 0,
+  "choice_absent_after_cleanup": true,
+  "seed_absent_after_cleanup": true,
+  "source_msi_sha256": "88767F247DBF76E979D0EAFE7D0D78EBBE99FB5A0249D3FCB3D7CF2918EF035F",
+  "baked_qa_origin": "https://miga-qa.invalid"
+}

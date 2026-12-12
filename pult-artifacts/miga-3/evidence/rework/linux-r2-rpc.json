@@ -1,0 +1,15 @@
+{
+  "result": "PASS",
+  "runtime": "Debian 11 / isolated Docker --network none",
+  "outer_state": "succeeded",
+  "initial_nested_ok_present": false,
+  "initial_enabled": true,
+  "disabled": false,
+  "enabled": true,
+  "https": "missing",
+  "service_active": null,
+  "site_url": "https://miga-qa.invalid/miga/",
+  "failed_sync_code": "keyring_unavailable",
+  "failed_sync_visible_in_journal": true,
+  "status_after_failure": true
+}

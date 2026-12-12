@@ -1,0 +1,8 @@
+748f11aa493b091edfcc7370e05a6d3b957799c2 MIGA-3: make build and acceptance evidence verifiable
+32c752774b083d5164b678b60ef779a8d7fb5fe8 MIGA-3: distinguish update failures and mirror waiting
+2b651b7951a0687cd117fa38efb8fe2fc94b7ca6 MIGA-3: clean extended-length Gradle workspaces on Windows
+09233f45645497f9413b072ca333147f1ab6ccf6 MIGA-3: isolate WiX evidence and preserve forced cleanup
+723bc2a5ffdacef78a061648e65eff98e2ef9d05 MIGA-3: record clean builds, live matrix and historical UI evidence
+1a9751003a7e9544e1072852f4e0c04aabab2c93 MIGA-3: include the historical Windows DPI measurement
+05a8b6acef72bbda33097d3d5b7de6913d933b83 MIGA-3: confirm adoption from the personalized Windows MSI
+0f136faeff553a140b787194abbf4b4d53878e33 MIGA-3: resolve updater and site acceptance findings

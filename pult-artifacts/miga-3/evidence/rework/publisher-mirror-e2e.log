@@ -1,0 +1,32 @@
+[PASS] B6: site-bundle sequence equals the manifest sequence
+[PASS] site-bundle binds the manifest sha256
+[PASS] mirror accepted the reference publisher staging folder
+[PASS] mirror publishes manifest sequence 42
+[PASS] installer path uses the site/ folder: /update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi
+[PASS] published installer exists: /update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi
+[PASS] page links the published installer: /update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi
+[PASS] installer path uses the site/ folder: /update/releases/1.3.40/site/MIGA-1.3.40-site.apk
+[PASS] published installer exists: /update/releases/1.3.40/site/MIGA-1.3.40-site.apk
+[PASS] page links the published installer: /update/releases/1.3.40/site/MIGA-1.3.40-site.apk
+[PASS] B5: page answers 200
+[PASS] manifest answers 200
+[PASS] served manifest bytes match the published signed manifest
+[PASS] P3-1: served manifest bytes were captured
+[PASS] P3-1: captured manifest is byte-identical to the published signed manifest
+[PASS] B5: primary Windows installer answers 200
+[PASS] B5: primary Android installer answers 200
+{
+  "origin": "https://vps.example.com",
+  "release": "1.3.40",
+  "sequence": 42,
+  "bundle_sequence": 42,
+  "manifest_sha256": "251878f9c2c4dd57d88ecf543d3782cc0f628966dd4265481098133d48e239cc",
+  "served_manifest_file": "served-manifest.json",
+  "served_manifest_sha256": "251878f9c2c4dd57d88ecf543d3782cc0f628966dd4265481098133d48e239cc",
+  "installers": [
+    "/update/releases/1.3.40/site/MIGA-1.3.40-site-x64.msi",
+    "/update/releases/1.3.40/site/MIGA-1.3.40-site.apk"
+  ],
+  "checks": "PASS",
+  "failures": []
+}

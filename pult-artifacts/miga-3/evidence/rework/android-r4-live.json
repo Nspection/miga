@@ -1,0 +1,11 @@
+{
+  "source": "0f136faeff553a140b787194abbf4b4d53878e33",
+  "apk_sha256": "A0C678DA552B9C2172F139E3B46777D6C259F951488EE717B0B0DBC23537A5A0",
+  "result": "PASS",
+  "requests": [
+    "503 busy /update/qa/v2/manifest.json",
+    "503 busy /update/qa/v2/manifest.json"
+  ],
+  "restart_requested_network": false,
+  "text_and_retry_after_restart": true
+}
