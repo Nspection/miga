@@ -199,7 +199,9 @@ internal static class ConfigMigrationTests
         string current = await File.ReadAllTextAsync(path);
         Check(!await first.TrySaveAsync(preview.Config, preview) && await File.ReadAllTextAsync(path) == current,
             "stale preview leaves newer settings intact");
-        Check(Directory.GetFiles(Path.GetDirectoryName(path)!).Length == 1, "stale preview leaves no temporary files");
+        var backup = path + ".pre-1.4-" + preview.Revision + ".bak";
+        Check(Directory.GetFiles(Path.GetDirectoryName(path)!).Length == 2 &&
+            await File.ReadAllTextAsync(backup) == legacy, "stale preview leaves only current config and original backup");
 
         var latest = await first.ReadSnapshotAsync();
         latest.Config.TunnelMaxMss = 1320;
