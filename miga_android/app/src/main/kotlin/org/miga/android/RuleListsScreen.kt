@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import org.miga.core.Ipv4Interval
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -264,40 +265,59 @@ internal fun ResolveActivation(request: PendingResolution, close: () -> Unit) {
     val options = remember(request) {
         mapOf("" to "Выберите сервер") + issue.destinations.associate { it.id to labels.getValue(it.id) }
     }
+    val expanded = remember(request) { mutableStateMapOf<PeerOverlap, Boolean>() }
     val result = selected
     fun cancel() { close(); request.cancel() }
     AlertDialog(onDismissRequest = ::cancel, title = { Text("Конфликт маршрутов") }, text = {
         key(selecting, result) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("«${issue.list.name}» · ${labels[issue.target.id]}")
-                if (selecting && result == null) {
+            LazyColumn(Modifier.fillMaxWidth()) {
+                item { Text("«${issue.list.name}» · ${labels[issue.target.id]}") }
+                if (selecting && result == null) item { Column {
                     ServerPicker("Общий сервер", options, destination, true) { id ->
                         destination = id
                         error = ""
                     }
                     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                     Text("На один сервер будут направлены все перечисленные списки.")
-                }
+                } }
                 if (result == null) {
-                    issue.peers.forEach { (server, lists) ->
-                        Text("Пересечение с «${lists.joinToString("», «") { it.name }}» · ${labels[server.id]}")
-                    }
-                    issue.preview.filter { it.startsWith("−") }.take(3).forEach { Text(it.removePrefix("− ")) }
-                    if (issue.anchors.isNotEmpty()) Text(if (issue.anchors.size > 1)
-                        "Ручные списки привязаны к разным серверам. Перенос невозможен."
-                        else "Ручной список останется на сервере «${labels[issue.anchors.single()]}».")
-                    if (!selecting) {
-                        TextButton({ selecting = true }, enabled = issue.destinations.isNotEmpty()) {
-                            Text("Выбрать общий сервер…")
+                    issue.peers.forEach { (server, overlaps) ->
+                        overlaps.forEach { match ->
+                            item {
+                                Text("Пересечение с «${match.list.name}» · ${labels[server.id]}",
+                                    Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+                            }
+                            val all = expanded[match] == true
+                            fun visible(size: Int) = if (all) size else minOf(3, size)
+                            items(visible(match.apps.size)) { Text("Приложение · ${match.apps[it]}") }
+                            items(visible(match.domains.size)) { Text("Домен · ${match.domains[it]}") }
+                            items(visible(match.subjectDomains.size)) { Text("В «${issue.list.name}» · ${match.subjectDomains[it]}") }
+                            items(visible(match.ips.size)) { Text("IP · ${Ipv4Interval.canonical(match.ips[it])}") }
+                            val total = match.apps.size + match.domains.size + match.subjectDomains.size + match.ips.size
+                            if (maxOf(match.apps.size, match.domains.size, match.subjectDomains.size, match.ips.size) > 3) item {
+                                TextButton({ expanded[match] = !all }) {
+                                    Text(if (all) "Свернуть" else "Показать все строки ($total)")
+                                }
+                            }
                         }
-                        TextButton({ selected = issue.trim }, enabled = issue.trim != null) {
-                            Text("Удалить пересечения из «${issue.list.name}»…")
-                        }
-                        if (issue.trim == null) Text("Автоматическое удаление не устраняет конфликт или превышает лимит правил.")
                     }
+                    item { Column {
+                        if (issue.anchors.isNotEmpty()) Text(if (issue.anchors.size > 1)
+                            "Ручные списки привязаны к разным серверам. Перенос невозможен."
+                            else "Ручной список останется на сервере «${labels[issue.anchors.single()]}».")
+                        if (!selecting) {
+                            TextButton({ selecting = true }, enabled = issue.destinations.isNotEmpty()) {
+                                Text("Выбрать общий сервер…")
+                            }
+                            TextButton({ selected = issue.trim }, enabled = issue.trim != null) {
+                                Text("Удалить пересечения из «${issue.list.name}»…")
+                            }
+                            if (issue.trim == null) Text("Автоматическое удаление не устраняет конфликт или превышает лимит правил.")
+                        }
+                    } }
                 } else if (selecting) {
-                    Text("Общий сервер · ${labels[destination]}", style = MaterialTheme.typography.titleMedium)
-                    issue.involved.forEach { (owner, rule) ->
+                    item { Text("Общий сервер · ${labels[destination]}", style = MaterialTheme.typography.titleMedium) }
+                    items(issue.involved) { (owner, rule) ->
                         val old = request.original.profiles.firstOrNull {
                             it.enabled && request.original.library.assignments[it.id]?.get(rule.id) == true
                         }
@@ -309,15 +329,15 @@ internal fun ResolveActivation(request: PendingResolution, close: () -> Unit) {
                             else -> "${labels[previous.id]} → ${labels[destination]}"
                         })
                     }
-                    Text("Прежние назначения на других серверах сохранятся выключенными.")
+                    item { Text("Прежние назначения на других серверах сохранятся выключенными.") }
                 } else {
-                    Text("Удалить правила только из «${issue.list.name}» и включить на «${labels[issue.target.id]}»? Свободные части диапазонов сохранятся.")
-                    issue.preview.forEach { Text(it) }
+                    item { Text("Удалить правила только из «${issue.list.name}» и включить на «${labels[issue.target.id]}»? Свободные части диапазонов сохранятся.") }
+                    items(issue.preview) { Text(it) }
                     val previous = request.original.library.assignments.filter { (server, links) ->
                         links[issue.list.id] == true && result.library.assignments[server]?.get(issue.list.id) != true
                     }
-                    if (previous.isNotEmpty()) Text("Прежняя активность будет снята · " +
-                        previous.keys.joinToString { labels.getValue(it) })
+                    if (previous.isNotEmpty()) item { Text("Прежняя активность будет снята · " +
+                        previous.keys.joinToString { labels.getValue(it) }) }
                 }
             }
         }

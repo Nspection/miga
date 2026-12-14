@@ -7,13 +7,13 @@ import java.util.UUID
 internal class ActivationConflict(
     val list: RuleList,
     val target: ServerProfile,
-    val peers: Map<ServerProfile, List<RuleList>>,
+    val peers: Map<ServerProfile, List<PeerOverlap>>,
     val trim: SavedSettings?,
     val preview: List<String>,
     private val original: RuleLibrary,
     private val proposed: SavedSettings
 ) {
-    val involved = listOf(target to list) + peers.flatMap { (server, lists) -> lists.map { server to it } }
+    val involved = listOf(target to list) + peers.flatMap { (server, lists) -> lists.map { server to it.list } }
     val anchors = involved.filter { (server, rule) -> server.id == rule.id }.mapTo(mutableSetOf()) { it.first.id }
     val destinations = proposed.enabledVpnProfiles.filter { anchors.isEmpty() || anchors == setOf(it.id) }
 
@@ -47,13 +47,54 @@ internal fun SavedSettings.checkManualChange(before: SavedSettings, serverId: St
     return requireConflictFree()
 }
 
+internal class PeerOverlap(
+    val list: RuleList,
+    val apps: List<String>,
+    val domains: List<String>,
+    val subjectDomains: List<String>,
+    val ips: List<Ipv4Interval>
+)
+
+// Collapse overlapping ranges before comparing them to avoid a Cartesian product of nested rules.
+private fun mergedRanges(lists: List<RuleList>): List<Ipv4Interval> {
+    val merged = mutableListOf<Ipv4Interval>()
+    for (range in lists.flatMap { it.ips }.map(Ipv4Interval::parse).sortedBy { it.first }) {
+        val last = merged.lastOrNull()
+        if (last == null || last.last < range.first) merged.add(range)
+        else if (last.last < range.last) merged[merged.lastIndex] = Ipv4Interval(last.first, range.last)
+    }
+    return merged
+}
+
 private class PeerRules(lists: List<RuleList>) {
     val packages = lists.flatMap { it.apps }.toSet()
     val domains = DomainIndex(lists.flatMap { it.domains })
-    val ranges = lists.flatMap { it.ips }.map(Ipv4Interval::parse).sortedBy { it.first }
+    val ranges = mergedRanges(lists)
 
-    fun overlaps(list: RuleList) = list.apps.any { it in packages } ||
-        list.domains.any(domains::conflicts) || list.ips.any { ip -> ranges.any(Ipv4Interval.parse(ip)::overlaps) }
+    fun overlap(subject: RuleList, peer: RuleList): PeerOverlap? {
+        val apps = peer.apps.filter { it in packages }
+        val patterns = peer.domains.filter(domains::conflicts)
+        val ips = mutableListOf<Ipv4Interval>()
+        if (ranges.isNotEmpty() && peer.ips.isNotEmpty()) {
+            val other = mergedRanges(listOf(peer))
+            var i = 0
+            var j = 0
+            while (i < ranges.size && j < other.size) {
+                val left = ranges[i]
+                val right = other[j]
+                if (left.overlaps(right)) ips.add(Ipv4Interval(maxOf(left.first, right.first), minOf(left.last, right.last)))
+                if (left.last <= right.last) i++
+                if (right.last <= left.last) j++
+            }
+        }
+        if (apps.isEmpty() && patterns.isEmpty() && ips.isEmpty()) return null
+        val subjectDomains = if (patterns.isEmpty()) emptyList() else {
+            val index = DomainIndex(patterns)
+            val identical = patterns.toSet()
+            subject.domains.filter { it !in identical && index.conflicts(it) }
+        }
+        return PeerOverlap(peer, apps, patterns, subjectDomains, ips)
+    }
 }
 
 private fun subtract(input: String, ranges: List<Ipv4Interval>): List<String> {
@@ -97,7 +138,7 @@ internal fun SavedSettings.activationConflict(next: RuleLibrary, listId: String,
     val manual = listId == target.id
     val current = PeerRules(listOf(list))
     val peers = proposed.routeProfiles.filter { it.id != target.id && it.enabled }.mapNotNull { server ->
-        val overlaps = proposed.activeLists(server).filter(current::overlaps)
+        val overlaps = proposed.activeLists(server).mapNotNull { current.overlap(list, it) }
         if (overlaps.isEmpty()) null else server to overlaps
     }.toMap()
     if (peers.isEmpty()) return null
@@ -107,7 +148,7 @@ internal fun SavedSettings.activationConflict(next: RuleLibrary, listId: String,
     } catch (_: IllegalArgumentException) { null }
     catch (_: SettingsCorrupt) { null }
 
-    val rules = PeerRules(peers.values.flatten())
+    val rules = PeerRules(peers.values.flatten().map { it.list })
     val preview = mutableListOf<String>()
     val trim = checked {
         val apps = list.apps.filterNot { it in rules.packages }

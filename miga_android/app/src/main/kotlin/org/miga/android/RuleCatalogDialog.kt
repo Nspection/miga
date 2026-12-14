@@ -22,6 +22,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun CatalogBatch.actionLabel(): String {
+    val additions = changes.count { it.before == null }
+    val updates = changes.count { it.before != null && it.before != it.after }
+    return when {
+        additions == 0 -> "Обновить ($updates)"
+        updates == 0 -> "Добавить ($additions)"
+        else -> "Добавить ($additions) и обновить ($updates)"
+    }
+}
+
 @Composable
 internal fun CatalogDialog(saved: SavedSettings, before: RuleList?, dismiss: () -> Unit,
     save: (CatalogBatch, (String) -> Unit) -> Unit) {
@@ -185,7 +195,7 @@ internal fun CatalogDialog(saved: SavedSettings, before: RuleList?, dismiss: () 
                             saving = true
                             save(prepared) { saving = false; error = it }
                         }, enabled = !saving) {
-                            Text(if (before != null) "Обновить" else "Импортировать (${ids.size})")
+                            Text(prepared.actionLabel())
                         }
                 }
             }

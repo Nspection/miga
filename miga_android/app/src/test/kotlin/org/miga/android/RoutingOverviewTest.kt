@@ -23,6 +23,14 @@ class RoutingOverviewTest {
         return CatalogItem(id, name, "Автор", version, "android", list)
     }
 
+    @Test fun catalogActionCountsTheCompletePreviewAcrossPages() = runBlocking {
+        val selection = setOf(7L).togglePage(setOf(41L), true)
+        val mixed = settings.prepareCatalog(source, selection, false) { item(it) }
+        assertEquals("Добавить (1) и обновить (1)", mixed.actionLabel())
+        assertEquals("Обновить (1)", settings.prepareCatalog(source, setOf(7L), true) { item(it) }.actionLabel())
+        assertEquals("Добавить (1)", settings.prepareCatalog(source, setOf(41L), false) { item(it) }.actionLabel())
+    }
+
     @Test fun filterAndHideDoNotMutatePreviouslySavedAssignments() {
         val stored = SettingsCodec.encode(settings)
         val restored = SettingsCodec.decode(stored)
@@ -181,6 +189,39 @@ class RoutingOverviewTest {
         val trimmed = issue.trim!!.requireConflictFree().library.lists.single { it.id == add.id }
         assertEquals(listOf("9.9.9.1-9.9.9.2","9.9.9.6","9.9.9.8"), trimmed.ips)
         assertTrue(trimmed.domains.isEmpty())
+    }
+
+    @Test fun peerDetailsKeepSeparateListsOnOneServerAndShowEverySharedRule() {
+        val packages = (1..8).map { "org.example.app$it" }
+        val first = existing.copy(apps = packages, ips = listOf("9.9.9.0/28", "9.9.9.9"))
+        val second = RuleList(name = "B", domains = listOf("*.other.org"), ips = listOf("9.9.9.20-9.9.9.40"))
+        val add = free.copy(apps = packages, domains = listOf("*.example.org", "x.other.org"),
+            ips = listOf("9.9.9.8-9.9.9.23", "9.9.9.10"))
+        val next = lib.store(first).store(second).store(add).assign(a.id, second.id, true).assign(b.id, add.id, true)
+        val issue = settings.activationConflict(next, add.id, b)!!
+        val (left, right) = issue.peers.getValue(a)
+        assertEquals(first, left.list)
+        assertEquals(packages, left.apps)
+        assertEquals(first.domains, left.domains)
+        assertEquals(listOf("*.example.org"), left.subjectDomains)
+        assertEquals(listOf(org.miga.core.Ipv4Interval.parse("9.9.9.8-9.9.9.15")), left.ips)
+        assertEquals(second, right.list)
+        assertTrue(right.apps.isEmpty())
+        assertEquals(second.domains, right.domains)
+        assertEquals(listOf("x.other.org"), right.subjectDomains)
+        assertEquals(listOf(org.miga.core.Ipv4Interval.parse("9.9.9.20-9.9.9.23")), right.ips)
+        assertEquals(8, issue.preview.count { it.startsWith("− Приложение") })
+        assertTrue("+ IP · 9.9.9.16-9.9.9.19" in issue.preview)
+    }
+
+    @Test fun everyRangeRemainsVisibleForItsServer() {
+        val addresses = (1..20).map { "9.9.9.$it" }
+        val other = RuleList(name = "B", ips = addresses.drop(10))
+        val next = lib.store(existing.copy(ips = addresses.take(10))).store(other).assign(c.id, other.id, true)
+            .store(free.copy(ips = listOf("9.9.9.0/27"))).assign(b.id, free.id, true)
+        val issue = settings.activationConflict(next, free.id, b)!!
+        assertEquals(addresses.take(10), issue.peers.getValue(a).single().ips.map { org.miga.core.Ipv4Interval.canonical(it) })
+        assertEquals(addresses.drop(10), issue.peers.getValue(c).single().ips.map { org.miga.core.Ipv4Interval.canonical(it) })
     }
 
     @Test fun manualCannotMoveAndCatalogUpdateResolvesOnlyCurrentList() {
