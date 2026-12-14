@@ -62,11 +62,17 @@ PASS registration without email
 PASS registered user can login
 PASS automatic windows link is direct MSI
 PASS release and channel label
+PASS download subtitle and release notes block
+PASS platform cards
+PASS explicit MSI button label
+PASS shared connect section
+PASS download one-click note
 PASS full portal download page has no /miga/ link
 PASS android still shows empty state
 PASS manual links take priority
 PASS automatic row not used when manual override present
 PASS automatic android link
+PASS explicit APK button label
 PASS API catalog
 PASS API list visible
 PASS catalog list detail
@@ -77,5 +83,5 @@ PASS 2FA code required for password change
 PASS 2FA password change
 PASS 2FA seed preserved
 PASS new password still needs 2FA
-WEB CHECKS PASSED: 79
+WEB CHECKS PASSED: 85
 exit=0

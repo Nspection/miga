@@ -1,0 +1,22 @@
+MIGA-11 Android final review fixes (attempt 3a260854, HEAD 75c782e + working changes)
+Working dir: D:\miga-wt\miga-11\miga_android
+JAVA_HOME=C:\Program Files\Axiom\AxiomJDK-Pro-17-Full
+ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk
+
+PASS tests:
+  .\gradlew.bat :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets
+  BUILD SUCCESSFUL in 2m 31s
+  Logs: Build\miga11-evidence\android\android-review5-unit-core.log
+        pult-artifacts\miga-11\evidence\android-review5-unit-core.log
+
+PASS lint:
+  .\gradlew.bat :app:lintDebug -x verifyProtocolV2Libraries -x generateServerAssets
+  BUILD SUCCESSFUL in 3m 38s
+  Logs: Build\miga11-evidence\android\android-review5-lint.log
+        pult-artifacts\miga-11\evidence\android-review5-lint.log
+
+BLOCKED without exclusions / APK:
+  .\gradlew.bat :app:testDebugUnitTest
+  Fails :app:verifyProtocolV2Libraries: Run build-hev.ps1 to build the HEV library for arm64-v8a.
+  Build/android/jni and Build/miga_server/bin/x64/Release/miga_server absent in this worktree.
+  APK assemble not attempted.
