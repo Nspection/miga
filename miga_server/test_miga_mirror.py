@@ -543,12 +543,44 @@ class MirrorTestCase(unittest.TestCase):
                 mirror.op_sync(args)
             self.assertEqual("published_manifest_mismatch", raised.exception.code)
             files[relative] = intended
+            mirror.save_state(self.state_dir, dict(state, runtime_error="restart_failed"))
             self.assertTrue(mirror.op_sync(args)["recovered"])
             self.assertEqual(intended, published.read_bytes())
             self.assertEqual(state["manifest_sha256"], mirror.sha256_file(published))
             self.assertEqual(state, mirror.load_state(self.state_dir))
             self.assertEqual(page.render(state).encode("utf-8"), (self.site_root / "miga/index.html").read_bytes())
+            mirror.save_state(self.state_dir, dict(state, runtime_error="restart_failed"))
             self.assertTrue(mirror.op_sync(args)["up_to_date"])
+            self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
+
+    def test_sync_up_to_date_clears_runtime_error(self):
+        self.deploy()
+        state = mirror.load_state(self.state_dir)
+        mirror.save_state(self.state_dir, dict(state, runtime_error="restart_failed"))
+        args = self.arguments((mirror.op_sync, dict(
+            origin=ORIGIN, upstream="https://upstream.example.org")))
+        files = dict(self.release["staging"])
+
+        def download(url, destination, limit):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(files[url[len(args.upstream) + 1:]])
+
+        with mock.patch.object(mirror, "_download", download):
+            self.assertTrue(mirror.op_sync(args)["up_to_date"])
+        self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
+
+    def test_publish_manage_service_clears_runtime_error_after_install(self):
+        def installed(arguments):
+            state = mirror.load_state(self.state_dir)
+            mirror.save_state(self.state_dir, dict(state, runtime_error="restart_failed"))
+            return {"service_started": True, "service_error": None}
+
+        with mock.patch.object(mirror, "_install_service", side_effect=installed) as install, \
+                mock.patch.object(mirror, "refresh_service_scripts", return_value="current"):
+            result = self.deploy(manage_service=True)
+        install.assert_called_once()
+        self.assertTrue(result["service_started"])
+        self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
 
     def test_sync_failures_are_visible_in_existing_journal(self):
         args = ["--state-dir", str(self.state_dir), "sync", "--origin", ORIGIN,
@@ -718,6 +750,21 @@ class MirrorTestCase(unittest.TestCase):
             release.assert_not_called()
         self.assertEqual("site_changed", error.exception.code)
         self.assertEqual(before, mirror.load_state(self.state_dir))
+
+    def test_site_update_up_to_date_clears_runtime_error(self):
+        self.deploy()
+        state = mirror.load_state(self.state_dir)
+        mirror.save_state(self.state_dir, dict(state, runtime_error="restart_failed"))
+        equal = self._latest(release="1.3.40", sequence=SEQUENCE)
+        args = self.arguments((mirror.op_site_update, {
+            "origin": ORIGIN, "expected_release": "1.3.40",
+            "expected_manifest_sha256": state["manifest_sha256"]}))
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(equal, b"signed", "https://example.org/", set())), \
+                mock.patch.object(mirror, "refresh_service_scripts", return_value="current"):
+            result = mirror.op_site_update(args)
+        self.assertTrue(result["up_to_date"])
+        self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
 
     def test_publish_accepts_manage_service_and_prepares_runtime(self):
         """B3/B4: `publish --manage-service` must work and prepare a runnable runtime."""

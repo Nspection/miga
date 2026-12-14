@@ -843,6 +843,10 @@ def op_deploy(arguments) -> dict:
             result["service_started"] = service.get("service_started", False)
             if service.get("service_error"):
                 journal(arguments.state_dir, "service_failed", str(service["service_error"]))
+            elif service.get("service_started"):
+                # A successful service install/start is also a recovery point for a stale
+                # runtime warning left by an earlier failed script refresh/restart.
+                refresh_runtime_safe(arguments)
         return result
 
 
@@ -1475,6 +1479,7 @@ def op_site_update(arguments):
         if published is not None and not (newer and
                 (not isinstance(published.get("sequence"), int) or
                  latest["sequence"] > published["sequence"])):
+            refresh_runtime_safe(arguments)
             return {"ok": True, "up_to_date": True, "release": published["release"],
                     "channel": channel, "origin": origin, "published": published, "latest": latest}
         preserve_source = state.get("source") == "folder"
@@ -1572,6 +1577,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                 write_atomic(published, manifest_bytes)
                 journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
                 if not github:
+                    refresh_runtime_safe(arguments)
                     refresh_portal_links(arguments, sys.modules[__name__])
                     return {"ok": True, "recovered": True, "release": previous.get("release"),
                             "sequence": previous["sequence"]}
@@ -1600,8 +1606,9 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
             if github or current.get("upstream") != upstream:
                 current["upstream"] = upstream
                 save_state(arguments.state_dir, current)
-            if republished:
-                refresh_runtime_safe(arguments)
+            # Even an up-to-date/recovered check is a successful recovery point: recheck the
+            # runtime scripts and clear a stale runtime_error warning when they are healthy.
+            refresh_runtime_safe(arguments)
             journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
             refresh_portal_links(arguments, sys.modules[__name__])
             return {"ok": True, "up_to_date": True, "recovered": recovered, "release": previous.get("release"),

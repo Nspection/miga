@@ -269,6 +269,7 @@ internal fun siteUpdateFailureReason(code: String, detail: String?): String {
         "missing_tool" -> "Модуль сайта недоступен"
         "github_channel_conflict" -> "Сервер не подтвердил смену канала"
         "portal_links_failed", "portal_links_error" -> "Не удалось обновить автоматические ссылки портала"
+        "portal_state_failed" -> "Изменение сайта отменено: не удалось сохранить состояние или страницу сайта. Проверьте свободное место на диске и журнал VPS"
         else -> siteFailure(code)
     }
     val clean = detail?.lineSequence()?.firstOrNull()?.trim()?.take(120)?.takeIf { value ->

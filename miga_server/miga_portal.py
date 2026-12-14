@@ -1061,6 +1061,9 @@ def apply(args, mirror, result, owner):
             nginx.retire_old_downloads()
         except (OSError, ValueError):
             mirror.journal(args.state_dir, "cleanup", "legacy_cleanup_incomplete")
+    # A completed site-mode apply (after the service restart and all checks) is a successful
+    # recovery point: recheck runtime scripts and clear a stale runtime_error warning.
+    mirror.refresh_runtime_safe(args)
     return dict(result, mode=args.mode, owner_required=not CURRENT.is_symlink(),
                 owner_created=owner_created, packages=[])
 

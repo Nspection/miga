@@ -327,6 +327,19 @@ class SiteUpdateTest {
         assertFalse(siteUpdateFailureReason("unknown_code", "a\nb").contains("\n"))
     }
 
+    @Test fun portalStateFailureExplainsStateAndPageSaveFailure() {
+        val expected = "Изменение сайта отменено: не удалось сохранить состояние или страницу сайта. " +
+            "Проверьте свободное место на диске и журнал VPS."
+        assertEquals(expected, siteFailure("portal_state_failed"))
+        val update = siteUpdateFailureReason("portal_state_failed", null)
+        assertTrue(update.contains("Изменение сайта отменено: не удалось сохранить состояние или страницу сайта"))
+        assertTrue(update.contains("Проверьте свободное место на диске и журнал VPS"))
+        val detail = siteUpdateFailureReason("portal_state_failed", "disk full")
+        assertTrue(detail.contains(update))
+        assertTrue(detail.contains("disk full"))
+        assertFalse(siteFailure("portal_state_failed").contains("_"))
+    }
+
     @Test fun checkAndPublicationRequireComponentsBeforeUsingAnOldFullPortal() {
         val oldFull = JSONObject("""
             {"configured":true,"origin":"https://example.org","site_mode":"full",

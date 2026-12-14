@@ -185,6 +185,22 @@ class PortalTests(unittest.TestCase):
             self.assertFalse(portal.apply(self.args, mirror, result, None)["owner_created"])
             self.assertEqual(owner["owner_request_id"], (self.args.service_dir / "owner-request-id").read_text())
 
+    def test_portal_apply_clears_runtime_error_after_successful_restart(self):
+        self.args.mode = "light"
+        mirror.save_state(self.args.state_dir, {
+            "schema": 1, "origin": fixtures.ORIGIN, "runtime_error": "restart_failed"})
+        result = {"checks": {"tls": "valid", "domain": "test.example"}, "mode": "light", "packages": []}
+        with mock.patch.object(portal, "run"), mock.patch.object(mirror, "_service_active", return_value=True), \
+                mock.patch.object(mirror, "prepare_site_runtime"), \
+                mock.patch.object(mirror, "refresh_service_scripts", return_value="current"), \
+                mock.patch.object(portal.socket, "create_connection"), \
+                mock.patch.object(portal, "CURRENT") as current, \
+                mock.patch.object(portal.ssl, "create_default_context") as context:
+            context.return_value.wrap_socket.return_value.__enter__.return_value.recv.return_value = b" 200 "
+            current.is_symlink.return_value = True
+            portal.apply(self.args, mirror, result, None)
+        self.assertNotIn("runtime_error", mirror.load_state(self.args.state_dir))
+
     def prepare_removal(self):
         for key in ("service_dir", "unit_dir", "site_root", "state_dir", "tls_dir"):
             patcher = mock.patch.object(mirror, "DEFAULT_" + key.upper(), getattr(self.args, key))

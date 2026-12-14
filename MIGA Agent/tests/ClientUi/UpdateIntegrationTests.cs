@@ -598,6 +598,7 @@ internal static class UpdateIntegrationTests
         await CheckApplyAndGitHubPublishAsync();
         await CheckApplyPublicationAsync();
         await CheckApplyFolderSourceAsync();
+        await CheckPortalStateFailedMessageAsync();
         await CheckCanceledCloseAsync();
         Console.WriteLine("Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed");
     }
@@ -1283,6 +1284,43 @@ internal static class UpdateIntegrationTests
         Console.WriteLine("Site apply folder source: staged MSI/APK uses site-mode --folder, confirmation names folder/MSI+APK, signed GitHub manifest required");
     }
 
+    private static async Task CheckPortalStateFailedMessageAsync()
+    {
+        var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var fake = (SiteSsh)ssh;
+        fake.CustomStatus = InitialStatus;
+        fake.UpdateCheckResponse = UpToDate142;
+        fake.DisableError = """{"ok":false,"error":"portal_state_failed"}""";
+        var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+        T F<T>(string name) =>
+            (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
+        async Task WaitFor(Func<bool> condition, string message)
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                if (condition()) return;
+                await Task.Delay(10);
+            }
+            throw new Exception(message);
+        }
+        site.MaxHeight = 760;
+        site.Show();
+        await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"),
+            "portal_state_failed window ready");
+        const string expected =
+            "Изменение сайта отменено: не удалось сохранить состояние или страницу сайта. " +
+            "Проверьте свободное место на диске и журнал VPS.";
+        ConfirmNext(site, "Отключить");
+        F<Button>("_disable").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitFor(() => F<TextBlock>("_operation").Text == expected,
+            "portal_state_failed mapped message");
+        Check(F<TextBlock>("_operation").Text != "Операция не подтверждена. Проверьте SSH, комплект Linux и журнал сайта." &&
+              F<TextBlock>("_operation").Text.Contains("свободное место"),
+            "MIGA-11 O2: portal_state_failed shows the specific understandable message, not the generic fallback");
+        site.Close();
+        Console.WriteLine("Site errors: portal_state_failed shows the specific understandable message");
+    }
+
     private static async Task CheckCanceledCloseAsync()
     {
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
@@ -1432,6 +1470,7 @@ internal static class UpdateIntegrationTests
         public bool OwnerRequired { get; set; } = true;
         public bool FailGitHubPublication { get; set; } = true;
         public bool FolderSignatureAvailable { get; set; } = true;
+        public string? DisableError { get; set; }
         public bool EmptySiteMode { get; set; }
         public bool SiteModePublished { get; set; }
         public bool SiteModeChannelIgnored { get; set; }
@@ -1670,6 +1709,11 @@ internal static class UpdateIntegrationTests
                     : System.Text.Json.JsonSerializer.Serialize(new { ok = true, ready = true, checks = new { }, owner_required = OwnerRequired }));
             if (command.EndsWith("site-preflight --mode light --origin 'https://mirror.example.org' --json"))
                 return Task.FromResult("""{"ok":true,"ready":true,"checks":{},"owner_required":false}""");
+            if (command.EndsWith(" disable"))
+            {
+                if (DisableError != null) throw new SshCommandFailure(DisableError, 1);
+                return Task.FromResult("""{"ok":true}""");
+            }
             if (command.Contains("site-update-check --origin 'https://mirror.example.org'"))
             {
                 UpdateCheckCalls++;
