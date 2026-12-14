@@ -565,7 +565,8 @@ class MirrorTestCase(unittest.TestCase):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(files[url[len(args.upstream) + 1:]])
 
-        with mock.patch.object(mirror, "_download", download):
+        with mock.patch.object(mirror, "_download", download), \
+                mock.patch.object(mirror, "refresh_service_scripts", return_value="current"):
             self.assertTrue(mirror.op_sync(args)["up_to_date"])
         self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
 
@@ -1044,11 +1045,22 @@ class MirrorTestCase(unittest.TestCase):
         for name in mirror.SERVICE_SCRIPT_FILES:
             (service / name).write_text("old runtime")
         args = self.arguments((mirror.op_status, {}), service_dir=service)
+        run = mock.Mock(return_value=mock.Mock(returncode=1))
         with mock.patch.object(mirror, "_systemd_running", return_value=True), \
-                mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)):
+                mock.patch("subprocess.run", run):
             self.assertEqual("restart_failed", mirror.refresh_runtime_safe(args))
-        self.assertEqual("restart_failed", mirror.load_state(self.state_dir)["runtime_error"])
-        self.assertEqual("restart_failed", mirror.op_status(args)["runtime_error"])
+            for name in mirror.SERVICE_SCRIPT_FILES:
+                self.assertEqual((mirror.HERE / name).read_bytes(), (service / name).read_bytes())
+            # Files are now current, but the service was NOT restarted. A second check
+            # must retry systemctl instead of treating "current" as recovery.
+            self.assertEqual("restart_failed", mirror.refresh_runtime_safe(args))
+            self.assertEqual(2, run.call_count)
+            self.assertEqual("restart_failed", mirror.load_state(self.state_dir)["runtime_error"])
+            self.assertEqual("restart_failed", mirror.op_status(args)["runtime_error"])
+            run.return_value = mock.Mock(returncode=0)
+            self.assertEqual("restarted", mirror.refresh_runtime_safe(args))
+            self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
+        self.assertEqual(3, run.call_count)
         journal = (self.state_dir / "journal.log").read_text(encoding="utf-8")
         self.assertIn("site_runtime restart_failed", journal)
 

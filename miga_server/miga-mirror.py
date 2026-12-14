@@ -764,7 +764,7 @@ def _systemd_running() -> bool:
 SERVICE_SCRIPT_FILES = ("miga-site.py", "miga_site_page.py", "miga_fastcgi.py")
 
 
-def refresh_service_scripts(arguments):
+def refresh_service_scripts(arguments, retry_restart=False):
     """Makes the static HTTPS service use the scripts shipped in this module.
 
     A module-only update (install-admin.sh --mirror-only) replaces the mirror code first.
@@ -794,7 +794,7 @@ def refresh_service_scripts(arguments):
         except OSError:
             pass
         changed = True
-    if changed and _systemd_running():
+    if (changed or retry_restart) and _systemd_running():
         import subprocess
 
         try:
@@ -804,18 +804,31 @@ def refresh_service_scripts(arguments):
             raise MirrorError("restart_failed") from error
         if result.returncode != 0:
             raise MirrorError("restart_failed")
-    return "updated" if changed else "current"
+    if retry_restart and not _systemd_running():
+        # A previous restart failure can only be cleared by a confirmed restart.
+        # An unchanged script copy is not confirmation that the service reloaded.
+        raise MirrorError("restart_failed")
+    if changed:
+        return "updated"
+    return "restarted" if retry_restart else "current"
 
 
 def refresh_runtime_safe(arguments):
     try:
-        code = refresh_service_scripts(arguments)
+        previous = load_state(arguments.state_dir).get("runtime_error")
+    except (MirrorError, OSError):
+        previous = None
+    try:
+        # A stored runtime error may describe a service that stayed on old scripts/CSP.
+        # Rechecking identical files is not recovery: force a real try-restart and clear
+        # only after systemctl confirms it.
+        code = refresh_service_scripts(arguments, retry_restart=bool(previous))
     except (MirrorError, OSError) as error:
         code = getattr(error, "code", "refresh_failed")
         journal(arguments.state_dir, "site_runtime", code)
     try:
         state = load_state(arguments.state_dir)
-        if code in ("updated", "current", "absent"):
+        if code in ("updated", "current", "restarted", "absent"):
             if state.pop("runtime_error", None) is not None:
                 save_state(arguments.state_dir, state)
         elif state.get("runtime_error") != code:
