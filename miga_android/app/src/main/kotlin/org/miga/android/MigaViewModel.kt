@@ -37,6 +37,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal fun switchRouting() = change { editor.switchRouting() }
     private val catalogImports = CatalogImports()
 
+    internal val pendingManual = androidx.compose.runtime.mutableStateOf<PendingResolution?>(null)
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
     val settings = mutableSettings.asStateFlow()
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
@@ -378,6 +379,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 mutableMessage.value = ""
                 onSuccess()
             } catch (ex: CancellationException) { throw ex }
+            catch (ex: ManualConflict) {
+                pendingManual.value = PendingResolution(ex.conflict, ex.original, { onFailure("Изменения отменены") }) {
+                    commitRoutes(ex.original, it, onSuccess, onFailure)
+                }
+            }
             catch (ex: Exception) { val reason = safeMessage(ex); mutableMessage.value = reason; onFailure(reason) }
         }
     }

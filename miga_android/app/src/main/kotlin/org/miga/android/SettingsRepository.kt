@@ -605,9 +605,11 @@ class SettingsRepository(
                 old.copy(domainRules = rules)
             }
         }
-        if (add) updated.requireConflictFree()
+
         val used = updated.assignments.values.toSet() + updated.ipv4Rules.map { it.profileId } + updated.domainRules.map { it.profileId }
-        updated.copy(dnsProfileId = updated.dnsProfileId?.takeIf { it in used } ?: used.sorted().firstOrNull())
+        updated.copy(dnsProfileId = updated.dnsProfileId?.takeIf { it in used } ?: used.sorted().firstOrNull()).also { next ->
+            if (add) next.checkManualChange(old, profileId)
+        }
     }
 
     suspend fun setStrictFullMode(strict: Boolean) = mutate { it.copy(full = it.full.copy(strict = strict)) }
@@ -626,7 +628,7 @@ class SettingsRepository(
             it.domainRules.map { rule -> rule.profileId }
         it.copy(assignments = assignments, dnsProfileId = it.dnsProfileId?.takeIf { dns -> dns in used }
             ?: id.takeIf { it in used } ?: used.sorted().firstOrNull()).also { next ->
-            if (name in assignments) next.requireConflictFree()
+            if (name in assignments) next.checkManualChange(it, id)
         }
     }
 
@@ -639,7 +641,7 @@ class SettingsRepository(
             it.domainRules.map { rule -> rule.profileId }
         it.copy(assignments = assignments, dnsProfileId = it.dnsProfileId?.takeIf { dns -> dns in used }
             ?: it.activeProfileId?.takeIf { active -> active in used } ?: used.sorted().firstOrNull()).also { next ->
-            if (profileId != null) next.requireConflictFree()
+            if (profileId != null) next.checkManualChange(it, profileId)
         }
     }
 
@@ -666,7 +668,7 @@ class SettingsRepository(
         }
         val rules = remaining + rule
         val used = old.assignments.values.toSet() + rules.map { it.profileId } + old.domainRules.map { it.profileId }
-        old.copy(ipv4Rules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).requireConflictFree()
+        old.copy(ipv4Rules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).checkManualChange(old, profileId)
     }
 
     suspend fun deleteIpv4Rule(id: String): SavedSettings = mutate(allowDuringSession = true) { old ->
@@ -691,7 +693,7 @@ class SettingsRepository(
         }
         val rules = remaining + rule
         val used = old.assignments.values.toSet() + old.ipv4Rules.map { it.profileId } + rules.map { it.profileId }
-        old.copy(domainRules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).requireConflictFree()
+        old.copy(domainRules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).checkManualChange(old, profileId)
     }
 
     suspend fun deleteDomainRule(id: String): SavedSettings = mutate(allowDuringSession = true) { old ->

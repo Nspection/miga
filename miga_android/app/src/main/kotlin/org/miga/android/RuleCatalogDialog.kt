@@ -94,7 +94,7 @@ internal fun CatalogDialog(saved: SavedSettings, before: RuleList?, dismiss: () 
                     val copies = remember(rows, source, saved.library) {
                         rows.associate { it.id to saved.library.localCopy(source, it.id) }
                     }
-                    val available = rows.filter { it.selectable(copies[it.id]) }.mapTo(mutableSetOf()) { it.id }
+                    val available = remember(rows, source, saved.library) { saved.library.selectableIds(source, rows) }
                     key(reload) {
                         LazyColumn(Modifier.weight(1f)) {
                             item {
@@ -117,10 +117,11 @@ internal fun CatalogDialog(saved: SavedSettings, before: RuleList?, dismiss: () 
                                     TextButton({ request(page) }) { Text("Повторить") }
                                 }
                                 if (!loading && error == null && rows.isEmpty()) Text("Ничего не найдено")
-                                if (!loading && available.isNotEmpty()) {
-                                    CatalogCheck(selection.containsAll(available), true, {
+                                if (!loading && rows.isNotEmpty()) {
+                                    CatalogCheck(available.isNotEmpty() && selection.containsAll(available), available.isNotEmpty(), {
+                                        focus.clearFocus()
                                         selected = selection.togglePage(available, it).toLongArray()
-                                    }) { Text("Вся страница") }
+                                    }) { Text("Вся страница · ${selection.count { it in available }} из ${available.size}") }
                                 }
                             }
                             if (!loading) items(rows, key = { it.id }) { item ->

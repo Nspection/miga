@@ -354,7 +354,7 @@ internal fun SimpleRoutes(saved: SavedSettings, catalog: AppCatalogState, locked
     }
 }
 
-@Composable private fun RuleChoice(label: String, selected: Boolean, packageName: String?,
+@Composable internal fun RuleChoice(label: String, selected: Boolean, packageName: String?,
     showSelection: Boolean = true, toggle: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = toggle).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {

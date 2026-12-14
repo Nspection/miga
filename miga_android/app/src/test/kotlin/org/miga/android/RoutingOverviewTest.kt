@@ -27,15 +27,35 @@ class RoutingOverviewTest {
         val stored = SettingsCodec.encode(settings)
         val restored = SettingsCodec.decode(stored)
         val rows = restored.routingRows()
-        val labels = serverLabels(restored.profiles)
         assertEquals(3, rows.count { it.manual })
-        assertEquals(5, rows.count { it.matches(ASSIGNED_LISTS, "", labels) })
-        assertEquals(free, rows.single { it.matches(FREE_LISTS, "", labels) }.list)
-        assertEquals(2, rows.count { it.matches(ALL_LISTS, "OLD.example", labels) })
-        assertEquals(2, rows.count { it.matches(ALL_LISTS, "НДОН", labels) })
-        assertEquals(1, rows.count { it.matches(b.id, "", labels) && !it.disabled })
+        assertEquals(5, rows.count { it.matches(ASSIGNED_LISTS, "") })
+        assertEquals(free, rows.single { it.matches(FREE_LISTS, "") }.list)
+        assertEquals(2, rows.count { it.matches(ALL_LISTS, "OLD.example") })
+        assertEquals(1, rows.count { it.manual && it.matches(ALL_LISTS, "НДОН") })
+        assertEquals(1, rows.count { it.matches(b.id, "") && !it.disabled })
         assertTrue(rows.filterNot { it.disabled }.any { it.list == free })
         assertEquals(stored, SettingsCodec.encode(restored))
+    }
+
+    @Test fun disabledEmptyManualListsFollowNamedListsWithoutRemovingAssignments() {
+        val rows = settings.copy(library = lib.copy(muted = setOf(a.id, b.id))).routingRows()
+        assertEquals(listOf(a, b), rows.takeLast(2).map { it.server })
+        assertTrue(rows.takeLast(2).all { it.manual && it.disabled && it.list.count == 0 })
+        assertEquals(3, rows.count { !it.manual })
+        assertTrue(rows.indexOfFirst { it.list == free } < rows.indexOfFirst { it.manual && it.disabled })
+    }
+
+    @Test fun serverSearchAndRulesQueryAreIndependent() {
+        val labels = serverLabels(settings.profiles)
+        val server = matchingServerOptions(labels, " НДОН ").single().key
+        assertEquals(b.id, server)
+        val rows = settings.routingRows()
+        assertEquals(existing, rows.single { it.matches(server, "OLD.example") }.list)
+        assertEquals(2, rows.count { it.matches(ALL_LISTS, "OLD.example") })
+        assertFalse(rows.any { !it.manual && it.matches(ALL_LISTS, "НДОН") })
+        assertEquals(free, rows.single { it.matches(FREE_LISTS, "НОВ") }.list)
+        assertTrue(matchingServerOptions(labels, "нет такого").isEmpty())
+        assertEquals(labels.keys.toList(), matchingServerOptions(labels, " ").map { it.key })
     }
 
     @Test fun moveOneAssignmentAndAddOneMorePreserveUnrelatedLinks() {
@@ -60,7 +80,7 @@ class RoutingOverviewTest {
         val row = manual.routingRows().single { it.list == matching }
         val moved = named.reassign(row, c, manual.profiles)
         val next = manual.copy(library = moved)
-        assertTrue(next.routingRows().none { it.matches(FREE_LISTS, "", emptyMap()) })
+        assertTrue(next.routingRows().none { it.matches(FREE_LISTS, "") })
         assertTrue(manual.newRouteConflicts(moved).isNotEmpty())
         assertTrue(manual.newRouteConflicts(named).isEmpty())
         assertTrue(RoutePlan(next.copy(library = moved.assign(c.id, free.id, false))).conflicts.isEmpty())
@@ -133,7 +153,7 @@ class RoutingOverviewTest {
         assertEquals(setOf(a), issue.peers.keys)
         assertFalse(original.library.assignments.getValue(b.id).getValue(free.id))
         assertThrows(IllegalArgumentException::class.java) { original.copy(library = next).requireConflictFree() }
-        val moved = issue.move!!.requireConflictFree()
+        val moved = issue.moveTo(a.id).requireConflictFree()
         assertEquals(false, moved.library.assignments[b.id]?.get(free.id))
         assertEquals(true, moved.library.assignments[a.id]?.get(free.id))
         assertEquals(add, moved.library.lists.last())
@@ -143,17 +163,19 @@ class RoutingOverviewTest {
         assertEquals(next.assignments, trimmed.library.assignments)
         val extra = RuleList(name = "На том же сервере", domains = listOf("keep.example.org"))
         val blocked = original.activationConflict(next.store(extra).assign(b.id, extra.id, true), free.id, b)!!
-        assertNull(blocked.move)
+        assertThrows(IllegalArgumentException::class.java) { blocked.moveTo(a.id) }
+        assertNotNull(blocked.moveTo(b.id))
         assertNotNull(blocked.trim)
     }
 
-    @Test fun severalPeersCannotMoveAndPartialRangesRetainFreeParts() {
+    @Test fun severalPeersCanMoveAndPartialRangesRetainFreeParts() {
         val one = existing.copy(ips = listOf("9.9.9.3-9.9.9.5"))
         val two = RuleList(name = "Третья", ips = listOf("9.9.9.7"))
         val add = free.copy(ips = listOf("9.9.9.1-9.9.9.8"), domains = listOf("*.example.org"))
         val before = settings.copy(library = lib.store(one).store(two).store(add).assign(c.id, two.id, true))
         val issue = before.activationConflict(before.library.assign(b.id, add.id, true), add.id, b)!!
-        assertNull(issue.move)
+        assertEquals(3, issue.destinations.size)
+        assertTrue(RoutePlan(issue.moveTo(b.id)).conflicts.isEmpty())
         assertEquals(setOf(a,c), issue.peers.keys)
         assertTrue(issue.preview.any { it.contains("весь шаблон") })
         val trimmed = issue.trim!!.requireConflictFree().library.lists.single { it.id == add.id }
@@ -165,7 +187,8 @@ class RoutingOverviewTest {
         val original = settings.copy(library = lib.copy(muted = setOf(b.id)),
             domainRules = listOf(SavedDomainRule(id(), b.id, "old.example.org"), SavedDomainRule(id(), b.id, "stay.example.org")))
         val issue = original.activationConflict(lib, b.id, b)!!
-        assertNull(issue.move)
+        assertEquals(listOf(b), issue.destinations)
+        assertThrows(IllegalArgumentException::class.java) { issue.moveTo(a.id) }
         assertEquals(listOf("stay.example.org"), issue.trim!!.manual(b).domains)
         assertEquals(lib, issue.trim.library)
         val active = settings.copy(library = lib.store(free.copy(domains = listOf("new7.example.org"))).assign(b.id, free.id, true))
@@ -174,7 +197,81 @@ class RoutingOverviewTest {
         assertEquals(3L, conflict.trim!!.library.lists.first().version)
         assertTrue(conflict.trim.library.lists.first().domains.isEmpty())
         assertEquals(active.library.lists.last(), conflict.trim.library.lists.last())
-        assertEquals(true, conflict.move!!.library.assignments[b.id]?.get(existing.id))
-        assertEquals(false, conflict.move.library.assignments[a.id]?.get(existing.id))
+        assertEquals(true, conflict.moveTo(b.id).library.assignments[b.id]?.get(existing.id))
+        assertEquals(false, conflict.moveTo(b.id).library.assignments[a.id]?.get(existing.id))
+    }
+    @Test fun allAffectedListsCanMoveToFreshServerWithoutTouchingOthers() {
+        val spare = profile("Свободный")
+        val off = profile("Выключен").copy(enabled = false)
+        val hidden = profile("Скрыт").copy(hiddenFromRoutes = true, enabled = false)
+        val pending = profile("Ждёт приглашения").copy(requiresInvitation = true)
+        val third = RuleList(name = "Третий", apps = listOf("org.example.chat"))
+        val other = RuleList(name = "Посторонний", domains = listOf("keep.org"))
+        val current = free.copy(apps = third.apps, domains = existing.domains)
+        val library = lib.store(third).store(other).assign(c.id, third.id, true)
+            .assign(a.id, other.id, true).assign(b.id, free.id, true)
+        val before = settings.copy(library = library, profiles = settings.profiles + listOf(spare, off, hidden, pending))
+        val draft = RuleListDraft(free).apply {
+            fields[0] = third.apps.single()
+            fields[1] = existing.domains.single()
+        }
+        val issue = before.activationConflict(library.store(current), free.id, b)!!
+        assertEquals(setOf(a, b, c, spare), issue.destinations.toSet())
+        assertEquals(3, issue.involved.size)
+        for (server in issue.destinations) {
+            val result = issue.moveTo(server.id)
+            assertTrue(RoutePlan(result).conflicts.isEmpty())
+            for (id in listOf(existing.id, current.id, third.id)) {
+                assertEquals(true, result.library.assignments[server.id]?.get(id))
+                for ((owner, links) in library.assignments) if (id in links && owner != server.id)
+                    assertEquals(false, result.library.assignments[owner]?.get(id))
+            }
+            assertTrue(result.library.assignments[a.id]?.get(other.id) == true)
+            assertEquals(current, result.library.lists.single { it.id == current.id })
+            assertEquals(listOf(other), result.library.lists.filter { it.id == other.id })
+        }
+        assertThrows(IllegalArgumentException::class.java) { issue.moveTo(off.id) }
+        assertEquals(free, before.library.lists.single { it.id == free.id })
+        assertEquals("org.example.chat", draft.fields[0])
+        assertEquals("old.example.org", draft.fields[1])
+    }
+
+    @Test fun boundManualPeersRestrictTheCommonServerAndTrimNeverChangesTheirRules() {
+        val before = settings.copy(domainRules = listOf(SavedDomainRule(id(), a.id, "first.org"),
+            SavedDomainRule(id(), c.id, "second.org")))
+        val one = free.copy(domains = listOf("first.org"))
+        val next = lib.store(one).assign(b.id, free.id, true)
+        val issue = before.activationConflict(next, free.id, b)!!
+        assertEquals(listOf(a), issue.destinations)
+        assertEquals(before.domainRules, issue.moveTo(a.id).domainRules)
+        assertThrows(IllegalArgumentException::class.java) { issue.moveTo(c.id) }
+        val both = before.activationConflict(next.store(one.copy(domains = listOf("first.org", "second.org"))), free.id, b)!!
+        assertTrue(both.destinations.isEmpty())
+        assertEquals(before.domainRules, both.trim!!.domainRules)
+        assertEquals(emptyList<String>(), both.trim.library.lists.last().domains)
+    }
+
+    @Test fun manualEditorOffersMovingNamedPeersToTheFixedServerBeforeAnyWrite() {
+        val edited = settings.copy(domainRules = listOf(SavedDomainRule(id(), b.id, "*.example.org")))
+        val pending = assertThrows(ManualConflict::class.java) { edited.checkManualChange(settings, b.id) }
+        assertEquals(settings, pending.original)
+        assertEquals(listOf(b), pending.conflict.destinations)
+        val moved = pending.conflict.moveTo(b.id)
+        assertEquals(edited.domainRules, moved.domainRules)
+        assertEquals(false, moved.library.assignments[a.id]?.get(existing.id))
+        assertEquals(true, moved.library.assignments[b.id]?.get(existing.id))
+        assertTrue(pending.conflict.trim!!.domainRules.isEmpty())
+    }
+
+    @Test fun wholePageOnlySelectsNewOrNewerAndDoesNotClearOtherPages() {
+        val second = existing.copy(id = id(), name = "Второй", remoteId = 8, version = 5)
+        val third = existing.copy(id = id(), name = "Третий", remoteId = 9, version = 3)
+        val local = lib.store(second).store(third)
+        val page = listOf(item(7), item(8), item(9), item(10))
+        val available = local.selectableIds(source, page)
+        assertEquals(setOf(7L, 10L), available)
+        val selection = setOf(21L, 10L)
+        assertEquals(setOf(21L, 7L, 10L), selection.togglePage(available, true))
+        assertEquals(setOf(21L), selection.togglePage(available, false))
     }
 }

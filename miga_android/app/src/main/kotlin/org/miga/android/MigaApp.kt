@@ -421,7 +421,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     Header(pageTitle(page), onSettings = { settingsReturnPage = Page.ROUTES.name; pageName = Page.SETTINGS.name })
                     if (saved == null) Text(stringResource(R.string.settings_unavailable))
                     else if (!manualOpen || saved!!.routeProfiles.isEmpty()) {
-                        RuleListsScreen(saved!!, model, applying, directAvailable, listsFilter, { listsFilter = it },
+                        RuleListsScreen(saved!!, model, catalog, applying, directAvailable, listsFilter, { listsFilter = it },
                             { routeProfile = it; routeProfileChosen = true; advanced = false; manualOpen = true }, ::addConnection)
                     } else {
                         BackHandler { manualOpen = false }
@@ -595,6 +595,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             }
         }
     }
+    model.pendingManual.value?.let { ResolveActivation(it) { model.pendingManual.value = null } }
 }
 
 private fun pageIcon(page: Page) = when (page) {

@@ -8,7 +8,7 @@ internal data class RoutingRow(val list: RuleList, val server: ServerProfile?, v
     val key get() = list.id + "/" + server?.id
     val disabled get() = server != null && !active
 
-    fun matches(filter: String, search: String, labels: Map<String, String>): Boolean {
+    fun matches(filter: String, search: String): Boolean {
         val included = when (filter) {
             ALL_LISTS -> true
             ASSIGNED_LISTS -> server != null
@@ -17,7 +17,7 @@ internal data class RoutingRow(val list: RuleList, val server: ServerProfile?, v
         }
         fun String.matchesQuery() = contains(search, ignoreCase = true)
         return included && (search.isBlank() || list.name.matchesQuery() ||
-            labels[server?.id].orEmpty().matchesQuery() || list.apps.any { it.matchesQuery() } ||
+            list.apps.any { it.matchesQuery() } ||
             list.domains.any { it.matchesQuery() } || list.ips.any { it.matchesQuery() })
     }
 }
@@ -26,9 +26,11 @@ internal fun SavedSettings.routingRows(): List<RoutingRow> = buildList {
     val byId = profiles.associateBy { it.id }
     val named = library.lists.associateBy { it.id }
     val assigned = mutableSetOf<String>()
+    val disabledEmpty = mutableListOf<RoutingRow>()
     for (server in routeProfiles) {
         val active = library.mode != RoutesMode.LISTS && (library.mode != null || server.id !in library.muted)
-        add(RoutingRow(manual(server), server, active, manual = true))
+        val row = RoutingRow(manual(server), server, active, manual = true)
+        if (row.disabled && row.list.count == 0) disabledEmpty.add(row) else add(row)
     }
     for ((id, links) in library.assignments) {
         for ((listId, active) in links) {
@@ -37,6 +39,7 @@ internal fun SavedSettings.routingRows(): List<RoutingRow> = buildList {
         }
     }
     library.lists.filterNot { it.id in assigned }.forEach { add(RoutingRow(it, null, false)) }
+    addAll(disabledEmpty)
 }
 
 internal fun RuleLibrary.reassign(row: RoutingRow, target: ServerProfile?, profiles: List<ServerProfile>): RuleLibrary {
@@ -53,16 +56,21 @@ internal fun RuleLibrary.reassign(row: RoutingRow, target: ServerProfile?, profi
 
 internal fun CatalogItem.selectable(before: RuleList?) = before == null || version > before.version
 
+internal fun RuleLibrary.selectableIds(source: String, rows: List<CatalogItem>): Set<Long> =
+    rows.filter { it.selectable(localCopy(source, it.id)) }.mapTo(mutableSetOf()) { it.id }
+
 internal fun Set<Long>.togglePage(ids: Set<Long>, checked: Boolean) = if (checked) this + ids else this - ids
 
 internal data class CatalogChange(val item: CatalogItem, val before: RuleList?, val after: RuleList) {
-    val diff by lazy {
-        fun RuleList.values() = (apps.map { "Приложение · $it" } + domains.map { "Домен · $it" } +
-            ips.map { "IP · $it" }).toSet()
-        val old = before?.values().orEmpty()
-        val next = after.values()
-        (next - old).map { "+ $it" } + (old - next).map { "− $it" }
-    }
+    val diff by lazy { ruleDiff(before, after) }
+}
+
+internal fun ruleDiff(before: RuleList?, after: RuleList): List<String> {
+    fun RuleList.values() = (apps.map { "Приложение · $it" } + domains.map { "Домен · $it" } +
+        ips.map { "IP · $it" }).toSet()
+    val old = before?.values().orEmpty()
+    val next = after.values()
+    return (next - old).map { "+ $it" } + (old - next).map { "− $it" }
 }
 
 internal data class CatalogBatch(val original: RuleLibrary, val updated: RuleLibrary, val changes: List<CatalogChange>) {

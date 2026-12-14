@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RuleListEditorTest {
+    @Test fun selectAppsAndRemoveRulesWithoutLosingOtherDraftFields() {
+        val list = RuleList(name = "Работа", apps = listOf("org.local.app"),
+            domains = listOf("keep.org", "remove.org"), ips = listOf("9.9.9.9"))
+        val draft = RuleListDraft(list)
+        draft.fields[1] = " keep.org \nremove.org\n"
+        draft.editSelection(0, setOf("org.local.app", "org.extra.app"), true)
+        draft.editSelection(1, setOf("remove.org"), false)
+        assertEquals(" keep.org \n", draft.fields[1])
+        val next = draft.result()
+        assertEquals(list.ips, next.ips)
+        assertEquals(listOf("org.local.app", "org.extra.app"), next.apps)
+        assertEquals(listOf("+ Приложение · org.extra.app", "− Домен · remove.org"), ruleDiff(list, next))
+        assertEquals(listOf("keep.org", "remove.org"), list.domains)
+    }
     @Test fun recreationKeepsRawInputAndDismissalClearsIt() {
         val store = ViewModelStore()
         fun editor() = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[RuleListEditor::class.java]

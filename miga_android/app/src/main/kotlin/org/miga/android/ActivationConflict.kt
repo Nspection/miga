@@ -4,15 +4,48 @@ import org.miga.core.Ipv4Interval
 import java.math.BigInteger.ONE
 import java.util.UUID
 
-internal data class ActivationConflict(
+internal class ActivationConflict(
     val list: RuleList,
     val target: ServerProfile,
-    val peers: Map<ServerProfile, List<String>>,
-    val move: SavedSettings?,
+    val peers: Map<ServerProfile, List<RuleList>>,
     val trim: SavedSettings?,
     val preview: List<String>,
-    val manual: Boolean
-)
+    private val original: RuleLibrary,
+    private val proposed: SavedSettings
+) {
+    val involved = listOf(target to list) + peers.flatMap { (server, lists) -> lists.map { server to it } }
+    val anchors = involved.filter { (server, rule) -> server.id == rule.id }.mapTo(mutableSetOf()) { it.first.id }
+    val destinations = proposed.enabledVpnProfiles.filter { anchors.isEmpty() || anchors == setOf(it.id) }
+
+    fun moveTo(destination: String): SavedSettings {
+        require(destinations.any { it.id == destination }) { "Выберите доступный сервер с учётом ручных списков" }
+        val ids = involved.mapTo(mutableSetOf()) { it.second.id } - anchors
+        val links = proposed.library.assignments.toMutableMap()
+        // Keep every prior binding, including a source row provisionally removed by reassign().
+        // A destination tried only in the dialog must not leave behind a spurious inactive link.
+        for (server in proposed.profiles) {
+            val current = links[server.id].orEmpty().toMutableMap()
+            val previous = original.assignments[server.id].orEmpty()
+            for (id in ids) when {
+                server.id == destination -> current[id] = true
+                id in previous -> current[id] = false
+                else -> current.remove(id)
+            }
+            if (current.isEmpty()) links.remove(server.id) else links[server.id] = current
+        }
+        return proposed.copy(library = proposed.library.copy(assignments = links))
+            .requireConflictFree().also(SettingsCodec::validate)
+    }
+}
+
+internal class ManualConflict(val original: SavedSettings, val conflict: ActivationConflict) :
+    IllegalArgumentException("Правила пересекаются с активными списками другого сервера")
+
+internal fun SavedSettings.checkManualChange(before: SavedSettings, serverId: String): SavedSettings {
+    val server = routeProfiles.find { it.id == serverId } ?: return this
+    activationConflict(library, serverId, server)?.let { throw ManualConflict(before, it) }
+    return requireConflictFree()
+}
 
 private class PeerRules(lists: List<RuleList>) {
     val packages = lists.flatMap { it.apps }.toSet()
@@ -74,15 +107,6 @@ internal fun SavedSettings.activationConflict(next: RuleLibrary, listId: String,
     } catch (_: IllegalArgumentException) { null }
     catch (_: SettingsCorrupt) { null }
 
-    val peer = peers.keys.singleOrNull()
-    val move = if (manual || peer == null) null else checked {
-        var moved = next
-        for (id in library.assignments.keys + next.assignments.keys) {
-            if (listId in library.assignments[id].orEmpty() || listId in next.assignments[id].orEmpty())
-                moved = moved.assign(id, listId, if (listId in library.assignments[id].orEmpty()) false else null)
-        }
-        copy(library = moved.assign(peer.id, listId, true))
-    }
     val rules = PeerRules(peers.values.flatten())
     val preview = mutableListOf<String>()
     val trim = checked {
@@ -106,5 +130,5 @@ internal fun SavedSettings.activationConflict(next: RuleLibrary, listId: String,
         if (manual) proposed.withManualRules(target, trimmed)
         else proposed.copy(library = next.store(trimmed))
     }
-    return ActivationConflict(list, target, peers.mapValues { it.value.map(RuleList::name) }, move, trim, preview, manual)
+    return ActivationConflict(list, target, peers, trim, preview, library, proposed)
 }
