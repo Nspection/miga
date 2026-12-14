@@ -6,4 +6,11 @@
   <Compile Include="../Services/RoutingListsCompiler.cs" Link="RoutingListsCompiler.cs" />
   <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.11" />
   <ProjectReference Include="../../tools/update-manifest/src/Miga.UpdateManifest/Miga.UpdateManifest.csproj" />
+<Compile Include="../Models/RuleList.cs" Link="RuleList.cs" />
+<Compile Include="../Services/RulePlan.cs" Link="RulePlan.cs" />
+<Compile Include="../Services/RuleCatalog.cs" Link="RuleCatalog.cs" />
+<Compile Include="../Services/ClientProfileAccess.cs" Link="ClientProfileAccess.cs" />
+<Compile Include="../Services/ProfileService.cs" Link="ProfileService.cs" />
+<Compile Include="../Services/ProfileService.PortUpdate.cs" Link="ProfileService.PortUpdate.cs" />
+<None Include="../../miga_android/app/src/test/resources/lists-windows-config.json" Link="lists-windows-config.json" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup></Project>

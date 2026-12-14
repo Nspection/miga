@@ -59,7 +59,7 @@ namespace MIGA_Agent.ViewModels
             catch (Exception error)
             {
                 _dialogService.ShowError(error is InvalidDataException or ControlPortsProfileException ? error.Message :
-                    "Не удалось импортировать приглашение. Проверьте доступность локальной службы и права администратора.");
+                    "Не удалось импортировать приглашение. Проверьте доступность локальной службы и права доступа.");
             }
             finally { IsBusy = false; }
         }
@@ -129,10 +129,10 @@ namespace MIGA_Agent.ViewModels
             if (serviceStatus != System.ServiceProcess.ServiceControllerStatus.Running)
             {
                 ConnectionStatus = serviceStatus == null
-                    ? "Не удалось получить состояние локальной службы. Проверьте установку и права администратора."
+                    ? "Не удалось получить состояние локальной службы. Проверьте установку и права доступа."
                     : serviceStatus == System.ServiceProcess.ServiceControllerStatus.StartPending
-                        ? "Локальная служба запускается. Повторите проверку подключения."
-                        : "Локальная служба не запущена. Нажмите «Запустить».";
+                        ? "Туннель запускается. Повторите проверку подключения."
+                        : "Туннель не запущен. Нажмите «Запустить».";
                 return;
             }
             ClientConfig config;
@@ -166,7 +166,7 @@ namespace MIGA_Agent.ViewModels
             }
             catch
             {
-                ConnectionStatus = "Не удалось проверить подключение. Проверьте локальную службу и права администратора.";
+                ConnectionStatus = "Не удалось проверить подключение. Проверьте локальную службу и права доступа.";
             }
         }
 
@@ -327,11 +327,14 @@ namespace MIGA_Agent.ViewModels
 
         // ========== Загрузка / выгрузка модели ==========
 
+        internal RuleBinding RuleBinding { get; set; } = new();
+
         public void LoadFrom(ServerEntry entry)
         {
             _suppressDirty = true;
             try
             {
+                RuleBinding = entry.Binding.Snapshot();
                 _protocol = entry.Protocol;
                 HiddenFromRoutes = entry.HiddenFromRoutes;
                 Enabled = entry.Enabled && !HiddenFromRoutes;
@@ -379,6 +382,7 @@ namespace MIGA_Agent.ViewModels
             ConnectionName = ConnectionName,
             ServerIp = ServerIp,
             ControlPorts = new PortRange { Start = ControlPortsStart, End = ControlPortsEnd },
+            Binding = includeRules ? RuleBinding.Snapshot() : new(),
             RedirectProcesses = includeRules ? RedirectProcesses.Select(i => i.Value).ToList() : [],
             RedirectIps = includeRules ? RedirectIps.Select(i => i.Value).ToList() : [],
             RedirectDomains = includeRules ? RedirectDomains.Select(i => i.Value).ToList() : []

@@ -506,18 +506,23 @@ def _service_active():
 
 def op_status(arguments) -> dict:
     state = load_state(arguments.state_dir)
+    service_dir = Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR))
+    configured = service_dir / "site-origin"
+    origin = state.get("origin") or (configured.read_text("ascii").strip() if configured.is_file() else None)
     result = {
         "configured": bool(state.get("origin")),
         "enabled": bool(state.get("enabled")) and not (arguments.site_root / ".manifests-disabled").exists(),
-        "origin": state.get("origin"),
-        "host": state.get("host"),
+        "origin": origin,
+        "host": urllib.parse.urlsplit(origin).hostname if origin else None,
         "channel": state.get("channel"),
         "release": state.get("release"),
         "previous_release": state.get("previous_release"),
         "sequence": state.get("sequence"),
         "manifest_sha256": state.get("manifest_sha256"),
         "mode": state.get("mode"),
-        "site_url": (state["origin"].rstrip("/") + "/miga/") if state.get("origin") else None,
+        "site_mode": "full" if (service_dir / "portal-host").is_file() else "light",
+        "upstream": state.get("upstream"),
+        "site_url": origin.rstrip("/") + "/miga/" if origin else None,
         "update_url": (state["origin"].rstrip("/") + "/update/%s/v2/manifest.json" % state["channel"])
         if state.get("origin") and state.get("channel") else None,
         "installers": state.get("installers", []),
@@ -660,6 +665,7 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         "enabled": not current.get("origin") or bool(current.get("enabled")),
         "sequence": manifest["sequence"],
         "mode": mode,
+        "upstream": current.get("upstream"),
         "generated_at": iso(now),
         "notes_ru": manifest.get("window_notes") or bundle.get("notes_ru"),
         "shared": shared,
@@ -820,7 +826,7 @@ def prepare_site_runtime(arguments) -> dict:
     script = service_dir / "miga-site.py"
     write_atomic(script, source.read_bytes(), 0o644)
     os.chmod(script, 0o644)
-    for page_dependency in ("miga_site_page.py",):
+    for page_dependency in ("miga_site_page.py", "miga_fastcgi.py"):
         dependency = HERE / page_dependency
         if dependency.is_file():
             write_atomic(service_dir / page_dependency, dependency.read_bytes(), 0o644)
@@ -927,12 +933,17 @@ def _install_service(arguments) -> dict:
     return prepared
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def _download(url: str, destination: Path, limit: int) -> None:
     if not url.startswith("https://"):
         raise MirrorError("insecure_upstream", url)
     request = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=120) as response:
             length = response.headers.get("Content-Length")
             if length is not None and int(length) > limit:
                 raise MirrorError("artifact_too_large", url)
@@ -992,6 +1003,11 @@ def op_sync(arguments) -> dict:
                     journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
                     return {"ok": True, "recovered": True, "release": previous.get("release"),
                             "sequence": previous["sequence"]}
+                if manifest["sequence"] != previous["sequence"] or manifest["manifest_sha256"] != expected:
+                    raise MirrorError("published_manifest_mismatch")
+                if current.get("upstream") != upstream:
+                    current["upstream"] = upstream
+                    save_state(arguments.state_dir, current)
                 journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
                 return {"ok": True, "up_to_date": True, "release": previous.get("release"),
                         "sequence": previous.get("sequence")}
@@ -1024,6 +1040,7 @@ def op_sync(arguments) -> dict:
                 "enabled": not current.get("origin") or bool(current.get("enabled")),
                 "sequence": manifest["sequence"],
                 "mode": "pull",
+                "upstream": upstream,
                 "generated_at": iso(now),
                 "notes_ru": manifest.get("window_notes"),
                 "shared": shared,
@@ -1143,6 +1160,18 @@ def op_journal(arguments) -> dict:
     return {"lines": journal_tail(arguments.state_dir, arguments.lines)}
 
 
+def op_site(arguments):
+    import miga_portal
+    arguments.origin = _require_origin(arguments.origin)
+    with MirrorLock(arguments.lock):
+        try:
+            return miga_portal.manage(arguments, sys.modules[__name__])
+        except miga_portal.PortalError as error:
+            raise MirrorError(error.code, error.detail) from error
+        except (OSError, ValueError, miga_portal.zipfile.BadZipFile) as error:
+            raise MirrorError("site_setup_failed", type(error).__name__) from error
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="MIGA mirror site management (public keys only).")
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
@@ -1161,6 +1190,13 @@ def build_parser() -> argparse.ArgumentParser:
         if with_keyring:
             sub.add_argument("--keyring", type=Path, default=DEFAULT_KEYRING)
         sub.add_argument("--json", action="store_true")
+
+    for name in ("site-preflight", "site-mode"):
+        sub = subparsers.add_parser(name)
+        common(sub)
+        sub.add_argument("--origin", required=True)
+        sub.add_argument("--mode", required=name == "site-mode", default="full", choices=("light", "full"))
+        sub.set_defaults(handler=op_site)
 
     sub = subparsers.add_parser("status")
     common(sub)

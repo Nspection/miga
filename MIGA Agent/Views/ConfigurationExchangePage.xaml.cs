@@ -282,12 +282,14 @@ public partial class ConfigurationExchangePage : UserControl
             _routeChecks.Clear();
             ExportServers.Children.Clear();
             ExportRoutes.Children.Clear();
+            var effective = UserPackageExchange.EffectiveRoutes(_exportConfig)
+                .Where(r => r.Kind != RedirectKind.Ip || !r.Value.Contains(':')).ToLookup(r => r.Server);
             foreach (var server in _exportConfig.Servers)
             {
                 string name = UserPackageExchange.DisplayName(server);
                 var serverBox = AddExportOption(ExportServers, $"{name} · {server.ServerIp}");
                 _serverChecks.Add((server, serverBox));
-                foreach (var route in UserPackageExchange.ListRoutes(server))
+                foreach (var route in effective[server])
                     _routeChecks.Add((route, AddExportOption(ExportRoutes, $"{route.Value} → {name}")));
             }
             ExportSettings.IsChecked = true;
@@ -364,10 +366,14 @@ public partial class ConfigurationExchangePage : UserControl
             int version = json.RootElement.GetProperty("version").GetInt32();
             ExportSummary.Text = version == 1 ? "miga-user v1 · Совместимо со старыми клиентами." :
                 "miga-user v2 · Для v1 снимите «Настройки программы». Выберите серверы для всех маршрутов и режима. Оставьте только публичные IPv4 и порты от 1024.";
-            if (_exportConfig.RoutingLists is { } library)
+            if (_exportConfig.RoutingState is { } library)
                 ExportSummary.Text += library.Enabled
                     ? "\nИз списков передаются только выбранные правила. Библиотека списков и обычные правила останутся только на этом устройстве."
                     : "\nПередаются только выбранные обычные правила. Библиотека списков и правила из неё останутся только на этом устройстве.";
+            if (HasIpv6(_exportConfig))
+                ExportSummary.Text += "\nФормат miga-user не передаёт правила IPv6.";
+            if (_exportConfig.RoutingMode == "full")
+                ExportSummary.Text += "\nПриостановленные правила раздельного режима не передаются.";
             _exportBytes = data;
             SaveExport.IsEnabled = true;
         }
@@ -383,10 +389,14 @@ public partial class ConfigurationExchangePage : UserControl
         return selected > 0;
     }
 
+    private static bool HasIpv6(ClientConfig config) =>
+        config.Servers.Any(s => s.RedirectIps.Any(ip => ip.Contains(':'))) ||
+        config.RuleLists.Any(l => l.InactiveIpv6 is { Length: > 0 } || l.Ips.Any(ip => ip.Contains(':')));
+
     private async void SaveExport_Click(object sender, RoutedEventArgs e)
     {
         if (_exportBytes is not { } data || Window.GetWindow(this) is not Window owner) return;
-        if (_exportConfig?.RoutingLists != null &&
+        if (_exportConfig != null && (_exportConfig.RoutingState != null || HasIpv6(_exportConfig) || _exportConfig.RoutingMode == "full") &&
             !MessageDialog.Confirm(owner, ExportSummary.Text + "\n\nПродолжить выгрузку?", "Экспорт .miga", defaultYes: false)) return;
         var picker = new SaveFileDialog { Title = "Выгрузить настройки", FileName = "miga-settings.miga", DefaultExt = ".miga", Filter = "Данные MIGA (*.miga)|*.miga" };
         if (picker.ShowDialog(owner) != true) return;

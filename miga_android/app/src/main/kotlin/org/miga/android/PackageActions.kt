@@ -226,7 +226,11 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (tab == 0) Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy && !locked) {
             Text("Выбрать файл…")
         } else {
-            if (model.routing.collectAsState().value.draft.routing != null)
+            val plan = remember(saved) { RoutePlan(saved) }
+            if (plan.conflicts.isNotEmpty()) Text("Перед экспортом устраните конфликты маршрутов.", color = MaterialTheme.colorScheme.error)
+            if (plan.ips.any { ':' in it.expression } || saved.library.dormantIpv6.isNotEmpty())
+                Text("IPv6 не войдут в совместимый файл miga-user. Исходные правила останутся на устройстве.")
+            if (saved.library.lists.isNotEmpty() || model.routing.collectAsState().value.draft.routing != null)
                 Text("В файл попадут только выбранные правила текущего режима. Сами списки и второй набор правил останутся на устройстве.")
             val available = remember(saved, theme) { saved.exportablePackage(theme) }
             var selection by remember(available) { mutableStateOf(available.allSelected()) }
@@ -236,7 +240,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             Text(if (v1 && outgoing.settings == null) "Формат miga-user 1 · Совместим с прежними версиями"
                 else "Формат miga-user 2 · Для старых версий выберите серверы с портами от 1024 вместе с их правилами и снимите настройки.")
             Button(onClick = { saveSettings(outgoing) },
-                enabled = !selection.isEmpty && !busy && !locked) { Text("Выгрузить") }
+                enabled = plan.conflicts.isEmpty() && !selection.isEmpty && !busy && !locked) { Text("Выгрузить") }
         }
     }
 

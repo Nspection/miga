@@ -1,9 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application android:label="MIGA Device Checks" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".CheckActivity" android:exported="false" />
+        <activity android:name=".CheckActivity" android:exported="false"
+            android:showWhenLocked="true" android:turnScreenOn="true"
+            android:excludeFromRecents="true" />
     </application>
     <instrumentation android:name="org.miga.android.NativeLoadInstrumentation"
         android:targetPackage="org.miga.android.devicechecks" android:label="MIGA isolated checks" />
+    <instrumentation android:name=".DualStackProbe"
+        android:targetPackage="org.miga.android.devicechecks" />
 </manifest>

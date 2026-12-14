@@ -25,6 +25,16 @@ namespace MIGA_Agent
         protected override async void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            if (e.Args is [ElevatedUpdate.Switch, var pipeName])
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                int code = 1;
+                try { code = await ElevatedUpdate.RunAsync(pipeName); }
+                catch (Exception error) { UpdateLog.Warn("Installer stopped: " + error.GetType().Name); }
+                Shutdown(code);
+                return;
+            }
+            RuleCatalog.UseWebView(WebViewCatalog.LoadAsync);
             ThemePreference.Initialize(this);
             using var identity = WindowsIdentity.GetCurrent();
             instance = new Mutex(false, @"Local\MIGA.Client.Gui.v2-" + identity.User?.Value);

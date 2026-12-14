@@ -16,7 +16,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.system.OsConstants
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -171,8 +170,8 @@ class MigaVpnService : VpnService() {
             .setUnderlyingNetworks(null)
         val full = settings.captureMode == CaptureMode.FULL_PUBLIC_IPV4
         val strict = full && settings.strictFullMode
-        if (!strict && settings.captureMode != CaptureMode.ASSIGNED_APPS)
-            builder.allowFamily(OsConstants.AF_INET6)
+        builder.addAddress("fd53:4d49:4741:1::2", 128)
+        if (strict) builder.addRoute("::", 0) else builder.addRoute("2000::", 3)
         val routes = if (full) PublicRoutes.fullCaptureCidrs(strict) else PublicRoutes.publicCidrs()
         for (route in routes) builder.addRoute(route.address.toAddress(), route.prefix)
         val assignments = settings.assignments
@@ -386,6 +385,7 @@ class MigaVpnService : VpnService() {
                         if (transport.checkDataPath(now)) {
                             controller.failed(controller.token)
                         }
+                        VpnState.updateRevision(id, transports[id]?.negotiatedRevision() ?: 0)
                         VpnState.updateServerResponse(id, transports[id]?.dataPathNoResponse(now) == true)
                         val refusal = transport.refusal()
                         VpnState.updateServerRefusal(id, refusal?.reason ?: 0, refusal?.retryAfterMs ?: 0)
@@ -430,7 +430,7 @@ class MigaVpnService : VpnService() {
                 settings.ipv4Rules else emptyList()),
             allowDirect = settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES,
             domainRules = org.miga.core.DomainRuleSet(if (settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES)
-                settings.domainRules else emptyList()),
+                settings.domainRules else emptyList(), skipConflicts = true),
             fullProfileId = if (full) settings.profiles.keys.single() else null,
             auxiliaryDnsTcp = { query -> auxiliaryDnsTcp?.submit(query) })
         engine = created

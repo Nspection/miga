@@ -6,10 +6,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.selection.SelectionContainer
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.miga.android.update.UpdateDefaults
 import org.miga.android.update.UpdateOrigin
+
+internal fun siteArguments(origin: String, mode: String?, lightCheck: Boolean = false): List<String> {
+    val url = requireNotNull(UpdateOrigin.normalizeOrNull(origin))
+    require(mode == null || mode == "light" || mode == "full")
+    require(!lightCheck || mode == null)
+    return if (mode == null) listOf("site-preflight", "--origin", url, "--json") +
+        (if (lightCheck) listOf("--mode", "light") else emptyList())
+        else listOf("site-mode", "--origin", url, "--mode", mode, "--json")
+}
 
 internal fun mirrorArguments(body: JSONObject): List<String> {
     val origin = requireNotNull(UpdateOrigin.normalizeOrNull(body.getString("origin")))
@@ -36,6 +47,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     var log by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
     var ready by remember { mutableStateOf(false) }
+    var domain by remember(identity) { mutableStateOf("") }
+    var lightCheck by remember(identity) { mutableStateOf(false) }
+    var report by remember(identity) { mutableStateOf<JSONObject?>(null) }
+    var owner by remember(identity) { mutableStateOf("") }
+    var password by remember(identity) { mutableStateOf("") }
     val busy = task != null
     val configured = state.reply?.opt("configured") == true
     val enabled = state.reply?.opt("enabled") == true
@@ -56,6 +72,21 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
         task = scope.launch {
             try {
                 when (operation) {
+                    "preflight", "preflight-light", "full", "light" -> {
+                        val site = requireNotNull(UpdateOrigin.normalizeOrNull(domain))
+                        val mode = operation.takeUnless { it.startsWith("preflight") }
+                        lightCheck = operation == "preflight-light"
+                        val credentials = if (mode == "full" && report?.optBoolean("owner_required") == true)
+                            JSONObject().put("login", owner.trim()).put("password", password) else null
+                        password = ""
+                        report = null
+                        val response = connection.manageSite(identity, site, mode, credentials, lightCheck)
+                        if (mode == null) report = response
+                        else {
+                            notice = "Сервер подтвердил изменение. Проверьте публикацию сайта."
+                            refresh()
+                        }
+                    }
                     "journal" -> {
                         val lines = connection.site(identity, "journal").getJSONArray("lines")
                         log = (0 until lines.length()).joinToString("\n") { lines.getString(it) }.ifBlank { "Журнал пуст." }
@@ -100,7 +131,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 throw cancelled
             } catch (_: Exception) {
                 ready = false
-                if (operation == "sync" || operation == "recover") {
+                if (operation in setOf("full", "light")) {
+                    notice = "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором."
+                } else if (operation.startsWith("preflight")) {
+                    notice = "Проверка недоступна. Проверьте адрес и версию службы сайта."
+                } else if (operation == "sync" || operation == "recover") {
                     notice = "Результат не подтверждён. Обновите состояние и проверьте журнал."
                 }
                 state = state.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
@@ -112,11 +147,12 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
         VariantRow("Сайт загрузки и зеркало", if (opened) "Свернуть" else "Управление через SSH") {
             opened = !opened
             if (opened) run("status")
+            else { password = ""; report = null }
         }
         if (opened) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(state.statusText)
             if (configured) {
-                Text(origin)
+                SelectionContainer { Text(origin) }
                 state.https?.let { Text(it.text) }
             }
             if (notice.isNotBlank()) Text(notice)
@@ -125,6 +161,42 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 TextButton({ task?.cancel() }) { Text("Прекратить ожидание") }
             } else {
                 VariantRow("Обновить состояние") { run("status") }
+                if (pending == null) {
+                    Text("Лёгкий сайт предлагает загрузки и зеркало. Полный добавляет каталог правил и учётные записи.")
+                    OutlinedTextField(domain, { domain = it; report = null; password = "" },
+                        singleLine = true, label = { Text("Адрес сайта HTTPS") }, placeholder = { Text("https://example.org") })
+                    if (origin.isNotEmpty() && domain != origin) TextButton({ domain = origin; report = null; password = "" }) {
+                        Text("Использовать текущий адрес")
+                    }
+                    TextButton({ run("preflight") }, enabled = UpdateOrigin.normalizeOrNull(domain) != null) {
+                        Text("Проверить полный сайт без изменений")
+                    }
+                    TextButton({ run("preflight-light") }, enabled = UpdateOrigin.normalizeOrNull(domain) != null) {
+                        Text("Проверить лёгкий сайт без изменений")
+                    }
+                    report?.let { result ->
+                        Text(if (result.optString("mode") == "full") "Сейчас выбран полный сайт" else "Сейчас выбран лёгкий сайт")
+                        val checks = result.optJSONObject("checks")
+                        listOf("os" to "ОС", "ports" to "Порты", "domain" to "Домен", "tls" to "HTTPS",
+                            "php" to "PHP ≥ 8.2, PDO MySQL, сеансы", "database" to "MySQL 8 или MariaDB 11").filter { !lightCheck || it.first !in setOf("php", "database") }.forEach { (key, name) ->
+                            Text(name + " · " + (checks?.optString(key)?.takeIf { it.isNotBlank() } ?: "нет данных"))
+                        }
+                        val packages = result.optJSONArray("packages")
+                        if (packages != null && packages.length() > 0) Text("Пакеты для установки · " + packages.join(", "))
+                        val available = result.optBoolean("ready")
+                        val needsOwner = result.optBoolean("owner_required")
+                        if (!available) Text((if (lightCheck) "Лёгкий сайт недоступен. " else "Попробуйте лёгкий сайт. ") +
+                            "Проверьте условия · " + result.optJSONArray("errors")?.join(", "))
+                        if (!lightCheck && available && needsOwner) {
+                            OutlinedTextField(owner, { owner = it }, singleLine = true, label = { Text("Логин владельца") })
+                            OutlinedTextField(password, { password = it }, singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(), label = { Text("Пароль владельца, 12–72 байта") })
+                        }
+                        if (lightCheck) TextButton({ action = "light" }, enabled = available) { Text("Настроить лёгкий сайт") }
+                        else TextButton({ action = "full" }, enabled = available && (!needsOwner ||
+                            (owner.trim().length in 3..64 && password.toByteArray().size in 12..72))) { Text("Настроить полный сайт") }
+                    }
+                }
                 VariantRow("Журнал") { run("journal") }
                 if (log.isNotEmpty()) Text(log)
                 if (pending?.legacy == true) {
@@ -145,6 +217,8 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     action?.let { operation ->
         AlertDialog(onDismissRequest = { action = null }, title = { Text("Сайт загрузки") },
             text = { Text(when (operation) {
+                "light" -> "Настроить лёгкий сайт $domain? Публичный доступ к порталу будет отключён. Сервер повторно проверит условия."
+                "full" -> "Установить перечисленные пакеты и настроить портал, HTTPS и базу данных на $domain?"
                 "sync" -> "Обновить зеркало $origin с официального источника? Канал $channel."
                 "ack" -> "Результат остался неизвестным. Снять блокировку повтора после проверки журнала?"
                 "disable" -> "Отключить сайт $origin? VPN продолжит работать."

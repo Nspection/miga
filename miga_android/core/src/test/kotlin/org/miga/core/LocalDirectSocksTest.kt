@@ -7,6 +7,9 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -119,6 +122,47 @@ class LocalDirectSocksTest {
         }
     }
 
+    @Test fun ipv6TcpAndUdpUseFullSocksAddresses() {
+        val address = InetAddress.getByName("::1")
+        fun endpoint(port: Int) = byteArrayOf(4) + address.address + byteArrayOf((port ushr 8).toByte(), port.toByte())
+        LocalDirectSocks(factory, username, password, allowLoopbackForTests = true).use { proxy ->
+            ServerSocket(0, 1, address).use { listener ->
+                listener.soTimeout = 3000
+                handshake(proxy).use { client ->
+                    client.getOutputStream().write(byteArrayOf(5, 1, 0) + endpoint(listener.localPort))
+                    val reply = ByteArray(10)
+                    DataInputStream(client.getInputStream()).readFully(reply)
+                    assertEquals(0, reply[1].toInt())
+                    listener.accept().use { remote ->
+                        remote.soTimeout = 3000
+                        client.getOutputStream().write(79)
+                        assertEquals(79, remote.getInputStream().read())
+                        remote.getOutputStream().write(80)
+                        assertEquals(80, client.getInputStream().read())
+                    }
+                }
+            }
+            DatagramSocket(0, address).use { remote ->
+                remote.soTimeout = 3000
+                handshake(proxy).use { control ->
+                    val port = request(control, 3, 0)
+                    DatagramSocket(0, loopback).use { udp ->
+                        udp.soTimeout = 3000
+                        val bytes = byteArrayOf(0, 0, 0) + endpoint(remote.localPort) + byteArrayOf(42)
+                        udp.send(DatagramPacket(bytes, bytes.size, loopback, port))
+                        val received = DatagramPacket(ByteArray(128), 128)
+                        remote.receive(received)
+                        assertEquals(1, received.length)
+                        remote.send(received)
+                        val reply = DatagramPacket(ByteArray(128), 128)
+                        udp.receive(reply)
+                        assertArrayEquals(bytes, reply.data.copyOf(reply.length))
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun sessionLimitAndCloseAreFinite() {
         LocalDirectSocks(factory, username, password, maxSessions = 1, idleMillis = 1_000,
             allowLoopbackForTests = true).use { proxy ->
@@ -134,12 +178,37 @@ class LocalDirectSocksTest {
     }
 
     @Test fun stopClosesOpenUdpAssociationAndRejectsNewConnections() {
-        val proxy = LocalDirectSocks(factory, username, password, idleMillis = 1_000,
-            allowLoopbackForTests = true)
+        val sending = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val failedSend = CountDownLatch(1)
+        val blocking = object : DirectSocketFactory by factory {
+            override fun udp() = object : DatagramSocket(0, loopback) {
+                override fun send(packet: DatagramPacket) {
+                    sending.countDown()
+                    if (closed.await(3, TimeUnit.SECONDS) && isClosed) {
+                        failedSend.countDown()
+                        throw SocketException("Socket closed")
+                    }
+                }
+
+                override fun close() {
+                    super.close()
+                    closed.countDown()
+                }
+            }
+        }
+        val proxy = LocalDirectSocks(blocking, username, password, allowLoopbackForTests = true)
         val control = handshake(proxy)
         try {
-            request(control, 3, 0)
-            proxy.close()
+            val relayPort = request(control, 3, 0)
+            DatagramSocket(0, loopback).use { udp ->
+                val request = byteArrayOf(0, 0, 0, 1, 127, 0, 0, 1, 0, 80, 42)
+                udp.send(DatagramPacket(request, request.size, loopback, relayPort))
+                assertTrue(sending.await(2, TimeUnit.SECONDS))
+                proxy.close()
+                assertTrue(failedSend.await(1, TimeUnit.SECONDS))
+                assertEquals(0, proxy.udpPackets.get())
+            }
             assertEquals(-1, control.getInputStream().read())
             assertTrue(proxy.runCatchingClosed())
         } finally { control.close(); proxy.close() }

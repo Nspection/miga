@@ -34,9 +34,10 @@ internal fun UserPackage.select(selection: PackageSelection): UserPackage {
 }
 
 internal fun SavedSettings.exportablePackage(theme: ThemeChoice): UserPackage {
-    val apps = assignments.entries.groupBy({ it.value }, { it.key })
-    val domains = domainRules.groupBy({ it.profileId }, { it.pattern })
-    val ips = ipv4Rules.groupBy({ it.profileId }, { it.expression })
+    val plan = RoutePlan(this)
+    val apps = plan.apps.entries.groupBy({ it.value }, { it.key })
+    val domains = plan.domains.groupBy({ it.profileId }, { it.pattern })
+    val ips = plan.ips.filterNot { ':' in it.expression }.groupBy({ it.profileId }, { it.expression })
     val rows = profiles.map { profile ->
         SharedServer(profile.id, profile.name, profile.address, profile.firstPort, profile.lastPort,
             apps[profile.id].orEmpty().sorted(), ips[profile.id].orEmpty(), domains[profile.id].orEmpty(), null)

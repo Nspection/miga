@@ -60,13 +60,13 @@ namespace MIGA_Agent.Updater
             IUpdateSourceStore? sourceStore = null, UpdateLastCheckStore? lastCheck = null)
         {
             Options = options;
-            this.sourceStore = sourceStore ?? new RegistryUpdateSourceStore();
+            this.sourceStore = sourceStore ?? (options.UserCache ? new UserUpdateSourceStore() : new RegistryUpdateSourceStore());
             this.lastCheck = lastCheck ?? UpdateLastCheckStore.Create(options);
             CurrentSource = UpdateSourceResolver.Resolve(this.sourceStore, options);
             AdoptSeed();
             try
             {
-                Store = store ?? new FileUpdateStateStore(options);
+                Store = store ?? new FileUpdateStateStore(options, hardenAcl: !options.UserCache, useRegistry: !options.UserCache);
             }
             catch (UpdateFailure failure)
             {
@@ -196,7 +196,7 @@ namespace MIGA_Agent.Updater
             {
                 var manifest = await fetcher.FetchAsync(source.ManifestUri, source.Origin, cancellationToken)
                     .ConfigureAwait(false);
-                var candidate = Verifier.Verify(manifest, installed, source.Origin);
+                var candidate = Verifier.Verify(manifest, installed, source.Origin) with { Envelope = manifest, SourceOrigin = source.Origin };
                 UpdateLog.Info($"manifest verified sequence={candidate.Payload.Sequence} key={candidate.SigningKeyId} " +
                                $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind} " +
                                $"installed_revoked={candidate.InstalledReleaseRevoked} source={source.Origin}");

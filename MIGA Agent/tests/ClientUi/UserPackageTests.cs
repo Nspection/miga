@@ -50,11 +50,11 @@ internal static class UserPackageTests
             profiles.Removed.SequenceEqual([id]) && (await config.LoadAsync()).Servers.Single().ControlPorts.Start == 16000,
             "port update did not use isolated access and publish the new ports on Apply");
         var saved = await config.LoadAsync();
-        Assert(saved.RoutingLists!.Ordinary.Single().Server == "shared:" + saved.Servers.Single().SharedId,
+        Assert(saved.Servers.Single().SharedId != null && saved.Servers.Single().RedirectDomains.SequenceEqual(["manual.example"]),
             "port update left ordinary rules on the previous VPN key");
     }
 
-    private static async Task CheckLibraryProfileKeysAsync()
+    internal static async Task CheckLibraryProfileKeysAsync()
     {
         using var temp = new TemporaryConfig();
         string id = new('a', 32);
@@ -83,8 +83,8 @@ internal static class UserPackageTests
         var context = await model.ReadExchangeAsync();
         var plan = await UserPackageExchange.PlanAsync(context.Current, package, false, true, model.ReadExchangeAccessAsync);
         string shared = "shared:" + UserPackageExchange.ExchangeId(server);
-        Assert(plan.Config.RoutingMode == "full" && plan.Config.RoutingLists!.Ordinary.Single().Server == shared &&
-            plan.Config.RoutingLists.Lists.Single().Server == "vpn:" + id && context.Current.Servers.Single().SharedId == null,
+        Assert(plan.Config.RoutingMode == "full" && "shared:" + plan.Config.Servers.Single().SharedId == shared &&
+            plan.Config.Servers.Single().Binding.Lists[list.Id] && context.Current.Servers.Single().SharedId == null,
             "K2: import must migrate only the ordinary key on the preview copy");
         Assert(await model.StageExchangeAsync(context, plan) && await model.SaveAndApplyConfigurationAsync(), "K2: import failed");
         for (int cycle = 1; cycle <= 2; cycle++)
@@ -100,8 +100,8 @@ internal static class UserPackageTests
             Assert(await model.SaveAndApplyConfigurationAsync(), "K2: enabling library failed");
             model = await ReopenAsync();
             var active = (await model.ReadExchangeAsync()).Current;
-            Assert(active.Servers.Single().RedirectDomains.SequenceEqual(["active.example"]) &&
-                active.RoutingLists!.Lists.Single().Server == "vpn:" + id && active.RoutingLists.Ordinary.Single().Server == shared,
+            Assert(active.RuleLists.Single().Domains.SequenceEqual(["active.example"]) && active.RoutingState!.Enabled &&
+                active.Servers.Single().Binding.Lists[list.Id] && "shared:" + active.Servers.Single().SharedId == shared,
                 $"K2: lost library or ordinary binding in cycle {cycle}");
         }
         Console.WriteLine("K2 PASS: routing-only import and two persisted mode cycles");
@@ -111,8 +111,8 @@ internal static class UserPackageTests
         model = await ReopenAsync();
         var removed = (await model.ReadExchangeAsync()).Current;
         list.Server = null;
-        Assert(removed.Servers.Count == 0 && removed.RoutingLists!.Ordinary.Count == 0 &&
-            RoutingListsCompiler.SameList(list, removed.RoutingLists.Lists.Single()), "K6: removed profile retained bindings or lost list content");
+        Assert(removed.Servers.Count == 0 && removed.RuleLists.Single().Id == list.Id &&
+            removed.RuleLists.Single().Domains.SequenceEqual(list.Domains), "K6: removed profile retained bindings or lost list content");
         Console.WriteLine("K6 PASS: detached list and removed ordinary snapshot after reopening");
     }
 
@@ -162,7 +162,7 @@ internal static class UserPackageTests
         Assert(unchanged.Changes.Count == 0 && unchanged.Skipped.Count == 0 &&
             unchanged.Unchanged.Any(item => item.Contains("уже в списке", StringComparison.Ordinal)) &&
             unchanged.Unchanged.Any(item => item.Contains("режим полный", StringComparison.Ordinal)) &&
-            unchanged.Unchanged.Any(item => item.Contains("first.example", StringComparison.Ordinal)) &&
+            identical.Servers.Single().Domains.Count == 0 &&
             unchanged.Config.Servers[0].SharedId == first.SharedId, "re-importing the same server and routing looked like a change");
 
         var importRoute = UserPackageExchange.ListImportRoutes(selected.Servers[0], selected.Platform).Single();
@@ -307,6 +307,8 @@ internal static class UserPackageTests
             shell.ShowInTaskbar = false;
             shell.Show();
             var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            shell.UpdateLayout();
+            Assert(((FrameworkElement)editor.FindName("ManualPanel")).IsVisible, "manual editor was not opened directly");
             var transfer = (Button)editor.FindName("PickButton");
             foreach (var tabName in new[] { "DomainTab", "AddressTab" })
             {
@@ -644,11 +646,9 @@ internal static class UserPackageTests
             {
                 var qr = Elements(unavailable).OfType<Button>().Single(button => Equals(button.Content, "Показать QR-код"));
                 Fire(qr);
-                // The notification uses an ItemsControl. Let WPF create its visual before inspecting it.
-                await Dispatcher.Yield(DispatcherPriority.Background);
-                unavailable.UpdateLayout();
-                Assert(qr.IsEnabled && reads.SequenceEqual([second.ProfileId]) &&
-                    Elements(unavailable).OfType<TextBlock>().Any(text => text.Text == "Не удалось открыть или передать сохранённый VPN-доступ."),
+                Assert(qr.IsEnabled && unavailable.OwnedWindows.Count == 0 && reads.SequenceEqual([second.ProfileId]) &&
+                    Elements(unavailable).OfType<NotificationHost>().Single().Center.Items.Any(item =>
+                        item.Kind == NotificationKind.Error && item.Message == "Не удалось открыть или передать сохранённый VPN-доступ."),
                     "unavailable access opened a QR or left the action locked");
             }
             finally { unavailable.Close(); }

@@ -73,6 +73,7 @@ esac""")
                 "install.sh", "install-v2.sh", "update-v2.py", "prepare-dependencies.sh",
                 "ServerVersion.inc", "miga_server", "ADMIN_GRANT_PROTOCOL.md",
                 "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service", "miga_manifest_verify.py",
+                "miga_portal.py", "miga_fastcgi.py", "miga_rules.zip",
                 "OpenSSL-LICENSE.txt", "Noise-C-LICENSE.txt", "libsodium-LICENSE.txt", "LICENSE.txt"):
             (self.package / name).write_text("fixture")
         self.manifest()

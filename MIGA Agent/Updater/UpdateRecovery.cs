@@ -29,7 +29,7 @@ namespace MIGA_Agent.Updater
             if (UpdateMarkerStore.IsSuperseded(marker, installed.ReleaseVersion)) return null;
             if (marker.ReportedAt != null && marker.Outcome != UpdateOutcomes.RebootRequired)
             {
-                if (DateTimeOffset.UtcNow - marker.ReportedAt.Value > TimeSpan.FromDays(7))
+                if (!options.UserCache && DateTimeOffset.UtcNow - marker.ReportedAt.Value > TimeSpan.FromDays(7))
                     UpdateMarkerStore.Delete(options);
                 return null;
             }
@@ -50,31 +50,7 @@ namespace MIGA_Agent.Updater
                     UpdateLog.Warn("post-launch: recovery marker is stuck; resolving by version/hashes");
             }
 
-            // A5: reboot is detected by the 32-bit tick counter written by the recovery
-            // script. Wall-clock boot time is only diagnostic; CIM/access failures must
-            // not clear a saved 3010.
-            var currentTick = (uint)(options.CurrentTickOverride ?? unchecked((uint)Environment.TickCount64));
-            var bootChanged = false;
-            if (marker.BootTickMs is { } storedTickValue)
-            {
-                var storedTick = unchecked((uint)storedTickValue);
-                const uint thirtyDaysMs = 30u * 24u * 60u * 60u * 1000u;
-                var elapsed = currentTick >= storedTick
-                    ? currentTick - storedTick
-                    : (uint)(0xFFFFFFFFu - storedTick) + currentTick + 1u;
-                bootChanged = elapsed > thirtyDaysMs;
-                UpdateLog.Info($"post-launch boot ticks current={currentTick} stored={storedTick} " +
-                               $"elapsed={elapsed} reboot={bootChanged}");
-            }
-            // The recorded boot instant also distinguishes a quick reboot whose new
-            // uptime happens to be greater than the preceding uptime.
-            var currentBoot = options.CurrentBootTimeOverride ??
-                              DateTimeOffset.UtcNow.AddMilliseconds(0 - (options.CurrentTickOverride ??
-                                  Environment.TickCount64));
-            if ((marker.BootTimeUtc is { } oldBoot && currentBoot > oldBoot.AddSeconds(5)) ||
-                (marker.BootTimeUtc == null && marker.RecoveryResultAt is { } recoveryResultAt &&
-                 currentBoot > recoveryResultAt.AddMinutes(2)))
-                bootChanged = true;
+            var bootChanged = BootChanged(options, marker);
             if (bootChanged)
             {
                 marker.RebootRequired = false;
@@ -100,7 +76,7 @@ namespace MIGA_Agent.Updater
                 (options.PendingRebootOverride ?? InstalledRelease.PendingReboot());
             var previousVersionPresent = marker.From != null &&
                 string.Equals(installed.ReleaseVersion, marker.From, StringComparison.Ordinal);
-            if (marker.WasServiceRunning && recoveryError == null && !pendingReboot && !marker.ServiceMissing &&
+            if (!options.UserCache && marker.WasServiceRunning && recoveryError == null && !pendingReboot && !marker.ServiceMissing &&
                 (versionMatches ? filesMatch : previousVersionPresent))
                 TryStartService(options.ServiceName);
 
@@ -188,10 +164,51 @@ namespace MIGA_Agent.Updater
             marker.RebootRequired = outcome == PostLaunchOutcome.RebootRequired;
             marker.Detail = $"installed={installed.ReleaseVersion} app_match={appMatches} service_match={serviceMatches}";
             marker.ReportedAt = DateTimeOffset.UtcNow;
+            if (options.UserCache)
+            {
+                // Machine recovery belongs to the installer. A user may only acknowledge it locally.
+                var receipt = Path.Combine(options.UpdatesRoot, "last-recovery.txt");
+                var key = marker.StartedAt.ToUnixTimeMilliseconds() + "/" + marker.Outcome;
+                if (outcome != PostLaunchOutcome.RebootRequired && File.Exists(receipt) &&
+                    File.ReadAllText(receipt) == key) return null;
+                Directory.CreateDirectory(options.UpdatesRoot);
+                File.WriteAllText(receipt, key);
+                return new PostLaunchReport(outcome, title, message, marker.To);
+            }
             UpdateMarkerStore.WriteResult(options, marker, marker.Outcome, marker.Detail);
             if (outcome == PostLaunchOutcome.Success) UpdateMarkerStore.Delete(options);
             else UpdateMarkerStore.Write(options, marker);
             return new PostLaunchReport(outcome, title, message, marker.To);
+        }
+
+        private static bool BootChanged(UpdateOptions options, UpdateMarker marker)
+        {
+            // A5: reboot is detected by the 32-bit tick counter written by the recovery
+            // script. Wall-clock boot time is only diagnostic; CIM/access failures must
+            // not clear a saved 3010.
+            var currentTick = (uint)(options.CurrentTickOverride ?? unchecked((uint)Environment.TickCount64));
+            var bootChanged = false;
+            if (marker.BootTickMs is { } storedTickValue)
+            {
+                var storedTick = unchecked((uint)storedTickValue);
+                const uint thirtyDaysMs = 30u * 24u * 60u * 60u * 1000u;
+                var elapsed = currentTick >= storedTick
+                    ? currentTick - storedTick
+                    : (uint)(0xFFFFFFFFu - storedTick) + currentTick + 1u;
+                bootChanged = elapsed > thirtyDaysMs;
+                UpdateLog.Info($"post-launch boot ticks current={currentTick} stored={storedTick} " +
+                               $"elapsed={elapsed} reboot={bootChanged}");
+            }
+            // The recorded boot instant also distinguishes a quick reboot whose new
+            // uptime happens to be greater than the preceding uptime.
+            var currentBoot = options.CurrentBootTimeOverride ??
+                              DateTimeOffset.UtcNow.AddMilliseconds(0 - (options.CurrentTickOverride ??
+                                  Environment.TickCount64));
+            if ((marker.BootTimeUtc is { } oldBoot && currentBoot > oldBoot.AddSeconds(5)) ||
+                (marker.BootTimeUtc == null && marker.RecoveryResultAt is { } recoveryResultAt &&
+                 currentBoot > recoveryResultAt.AddMinutes(2)))
+                bootChanged = true;
+            return bootChanged;
         }
 
         public static string? ServiceStartBlockReason(UpdateOptions options)
@@ -199,7 +216,7 @@ namespace MIGA_Agent.Updater
             var marker = UpdateMarkerStore.Read(options);
             if (marker == null || UpdateMarkerStore.IsSuperseded(marker, InstalledRelease.Read(options).ReleaseVersion))
                 return null;
-            if (marker is { RebootRequired: true } || marker?.InstallerExitCode is 3010 or 1641)
+            if ((marker.RebootRequired || marker.InstallerExitCode is 3010 or 1641) && !BootChanged(options, marker))
                 return UpdateTexts.RebootRequired;
             return IsRecoveryPending(marker) ? "Дождитесь завершения обновления MIGA." : null;
         }

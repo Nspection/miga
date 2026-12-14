@@ -6,28 +6,16 @@ namespace MIGA_Agent.ViewModels;
 
 public partial class MainViewModel
 {
-    private RoutingListsDocument? _routingLibrary;
+    private RoutingState? _routingState;
     private bool _keepSplitAfterLastProfile;
-    public bool HasRoutingLibrary => _routingLibrary != null;
-    public bool UsingRoutingLibrary => _routingLibrary?.Enabled == true;
+    public bool HasRoutingLibrary => _routingState != null;
+    public bool UsingRoutingLibrary => _routingState?.Enabled == true;
     public bool CanEditOrdinaryRules => !UsingRoutingLibrary;
-    internal ILookup<string, string> RuleSources(ServerTabViewModel server, RedirectKind kind)
-    {
-        var lists = RoutingListsCompiler.Normalize(_routingLibrary!).Lists;
-        return lists.Where(list => list.Enabled && list.Server == "vpn:" + server.ProfileId)
-            .SelectMany(list => (kind switch
-            {
-                RedirectKind.Process => list.Apps,
-                RedirectKind.Domain => list.Domains,
-                _ => list.Ipv4
-            }).Select(value => (value, list.Name)))
-            .ToLookup(pair => pair.value, pair => pair.Name, StringComparer.OrdinalIgnoreCase);
-    }
 
     private void RestoreRoutingLibrary(ClientConfig config)
     {
         _keepSplitAfterLastProfile = config.KeepSplitAfterLastProfile;
-        _routingLibrary = config.RoutingLists == null ? null : RoutingListsCompiler.Clone(config.RoutingLists);
+        _routingState = config.RoutingState;
         NotifyLibraryChanged();
     }
 
@@ -41,32 +29,35 @@ public partial class MainViewModel
     private void CaptureRoutingLibrary(ClientConfig config, bool includeRules)
     {
         config.KeepSplitAfterLastProfile = _keepSplitAfterLastProfile;
-        if (includeRules && _routingLibrary != null)
-        {
-            config.RoutingLists = RoutingListsCompiler.Clone(_routingLibrary);
-            RoutingListsCompiler.BindOrdinaryToSharedIds(config.RoutingLists, config.Servers);
-        }
+        if (includeRules) config.RoutingState = _routingState;
     }
 
     internal void SwitchRoutingLibrary(bool enabled)
     {
-        if (!CanInteractWithConfiguration || _routingLibrary == null || enabled == UsingRoutingLibrary) return;
+        if (!CanInteractWithConfiguration || enabled == UsingRoutingLibrary) return;
         var config = CaptureClientConfig(validateMss: false);
-        var library = config.RoutingLists!;
-        if (enabled) library.Ordinary = RoutingListsCompiler.SnapshotOrdinary(config);
-        library.Enabled = enabled;
-        // Compile on a copy. A failed validation must not mutate the visible draft.
-        RoutingListsCompiler.Compile(config, library, _routingLibrary);
-        ClientConfigCodec.Validate(config);
-        var tabs = SavedClientProfiles.ToArray();
-        _editingRoutingBatch = true;
-        try
+        if (enabled && _routingState?.Seeded != true && config.RuleLists.Count == 0)
         {
-            _routingLibrary = library;
-            for (int i = 0; i < tabs.Length; i++)
-                tabs[i].ReplaceRoutingSnapshot(config.Servers[i]);
+            foreach (var server in config.Servers)
+            {
+                if (server.ProfileId == null || server.RequiresInvitation) continue;
+                var id = UserPackageCodec.StableId("miga-list/seed/vpn:" + server.ProfileId);
+                var name = string.IsNullOrWhiteSpace(server.ConnectionName) ? server.ServerIp : server.ConnectionName.Trim();
+                var list = new RuleList(id, name,
+                    RuleCatalog.Normalize(RedirectKind.Process, [.. server.RedirectProcesses]),
+                    RuleCatalog.Normalize(RedirectKind.Domain, [.. server.RedirectDomains]),
+                    RuleCatalog.Normalize(RedirectKind.Ip, [.. server.RedirectIps]));
+                config.RuleLists.Add(list);
+                server.Binding = new(false, new() { [id] = list.Count != 0 });
+            }
         }
-        finally { _editingRoutingBatch = false; }
+        config.RoutingState = new(1, enabled, true);
+        ClientConfigCodec.Validate(config);
+        RulePlan.Create(config).EnsureUnambiguous();
+        var tabs = SavedClientProfiles.ToArray();
+        for (int i = 0; i < tabs.Length; i++) tabs[i].RuleBinding = config.Servers[i].Binding;
+        RuleLists = config.RuleLists;
+        _routingState = config.RoutingState;
         NotifyLibraryChanged();
         RecalculateConflicts();
         UpdatePendingEdits();

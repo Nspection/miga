@@ -15,7 +15,6 @@ public partial class RoutingEditor : UserControl
     private MainViewModel? _model;
     private RedirectKind _kind;
     private IReadOnlyList<RedirectItemViewModel> _all = [];
-    private ILookup<string, string>? _sources;
     private RuleRow[] _visible = [];
     private bool _loading;
     private bool _editingList;
@@ -25,20 +24,6 @@ public partial class RoutingEditor : UserControl
     internal NotificationCenter Notifications { get; set; } = new();
 
     public RoutingEditor() => InitializeComponent();
-
-    private void LibrarySwitch_Click(object sender, RoutedEventArgs e)
-    {
-        if (_model == null) return;
-        try
-        {
-            _model.SwitchRoutingLibrary(LibrarySwitch.IsChecked == true);
-            ResetInput();
-            RefreshServers();
-            Notify("Источник правил изменится после применения. Оба набора сохранены.", NotificationKind.Success);
-        }
-        catch (InvalidDataException error) { Notify(error.Message, NotificationKind.Warning); }
-        finally { LibrarySwitch.SetCurrentValue(ToggleButton.IsCheckedProperty, _model.UsingRoutingLibrary); }
-    }
 
     private void Editor_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
@@ -57,11 +42,20 @@ public partial class RoutingEditor : UserControl
 
     private void ModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (IsVisible && e.PropertyName == nameof(MainViewModel.RouteClientProfiles)) RefreshServers();
+        if (e.PropertyName == nameof(MainViewModel.UsingRoutingLibrary))
+        {
+            ListsPanel.Visibility = _model!.UsingRoutingLibrary ? Visibility.Visible : Visibility.Collapsed;
+            ManualPanel.Visibility = _model.UsingRoutingLibrary ? Visibility.Collapsed : Visibility.Visible;
+            RefreshServers();
+        }
+        else if (IsVisible && e.PropertyName == nameof(MainViewModel.RouteClientProfiles)) RefreshServers();
     }
 
     internal void ShowProfile(string profileKey)
     {
+        RoutesTab.IsChecked = true;
+        ManualPanel.Visibility = Visibility.Collapsed;
+        ListsPanel.Visibility = Visibility.Visible;
         _requestedProfile = profileKey;
         ResetInput();
         if (IsVisible) RefreshServers();
@@ -70,6 +64,13 @@ public partial class RoutingEditor : UserControl
     private void RefreshServers()
     {
         if (ServerBox == null || RuleList == null) return;
+        bool lists = _model?.UsingRoutingLibrary == true;
+        BackToLists.Visibility = lists ? Visibility.Visible : Visibility.Collapsed;
+        if (!lists)
+        {
+            ManualPanel.Visibility = Visibility.Visible;
+            ListsPanel.Visibility = Visibility.Collapsed;
+        }
         var selected = ServerBox.SelectedItem as ServerTabViewModel;
         var servers = _model?.RouteClientProfiles.ToArray() ?? [];
         _loading = true;
@@ -78,7 +79,10 @@ public partial class RoutingEditor : UserControl
         _requestedProfile = null;
         ServerBox.SelectedItem = requested ?? (servers.Contains(selected) ? selected :
             servers.Contains(_model?.HomePrimary) ? _model!.HomePrimary : servers.FirstOrDefault());
+        RouteServer.ItemsSource = servers;
+        RouteServer.SelectedItem = SelectedServer;
         _loading = false;
+        RefreshLists();
         if (selected != SelectedServer) ResetInput();
         RefreshRules();
     }
@@ -129,11 +133,7 @@ public partial class RoutingEditor : UserControl
         DomainTab.Content = $"Домены ({server?.RedirectDomains.Count ?? 0})";
         AddressTab.Content = $"IP ({server?.RedirectIps.Count ?? 0})";
         EditorFields.IsEnabled = server != null;
-        bool library = _model?.UsingRoutingLibrary == true;
-        _sources = library && server != null ? _model!.RuleSources(server, _kind) : null;
-        SwitchDraft(server, library);
-        ComposerPanel.Visibility = ListMenuButton.Visibility = library ? Visibility.Collapsed : Visibility.Visible;
-        Grid.SetColumnSpan(RulePanel, library ? 2 : 1);
+        SwitchDraft(server, false);
         EditorStatus.Text = server is null ? "Добавьте сервер на вкладке «Мои серверы»." : "";
         RuleColumnTitle.Text = _kind switch
         {
@@ -154,7 +154,7 @@ public partial class RoutingEditor : UserControl
     {
         var selected = _visible.Where(row => row.Selected).Select(row => row.Item).ToHashSet();
         _visible = _all.Where(item => item.Value.Contains(FindRuleBox.Text.Trim(), StringComparison.OrdinalIgnoreCase))
-            .Select(item => new RuleRow(item, _sources?[item.Value]) { Selected = selected.Contains(item) }).ToArray();
+            .Select(item => new RuleRow(item, null) { Selected = selected.Contains(item) }).ToArray();
         RuleList.ItemsSource = _visible;
         RefreshControls();
     }
@@ -164,7 +164,7 @@ public partial class RoutingEditor : UserControl
         int selected = _visible.Count(row => row.Selected);
         bool filtered = !string.IsNullOrWhiteSpace(FindRuleBox.Text);
         SelectAllBox.IsChecked = selected == 0 ? false : selected == _visible.Length ? true : null;
-        SelectAllBox.IsEnabled = _sources == null && _visible.Length != 0;
+        SelectAllBox.IsEnabled = _visible.Length != 0;
         ListMenuButton.IsEnabled = !_editingList && _all.Count != 0;
         DeleteButton.IsEnabled = !_editingList && selected != 0;
         SelectionActions.Visibility = selected == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -179,7 +179,7 @@ public partial class RoutingEditor : UserControl
     {
         RedirectKind.Process => "Одно имя EXE на строку, например browser.exe.",
         RedirectKind.Domain => "Домен или маска поддоменов, например *.example.org.",
-        _ => "IPv4, CIDR или диапазон, по одному на строку."
+        _ => "IPv4/IPv6, CIDR или диапазон, по одному на строку."
     };
 
     private void RefreshComposer()
@@ -321,7 +321,7 @@ public partial class RoutingEditor : UserControl
     }
 
     private bool ConfirmTransfer(string target, IReadOnlyList<string> rules) => new IssuesDialog("Подтвердите перенос правил",
-        $"Перенести указанные правила на «{target}»?", rules, "Подтвердить перенос") { Owner = Window.GetWindow(this) }.ShowDialog() == true;
+        $"Перенести правила ({rules.Count}) на «{target}»?", rules, "Подтвердить перенос") { Owner = Window.GetWindow(this) }.ShowDialog() == true;
 
     private void Pick_Click(object sender, RoutedEventArgs e) => ShowRulePicker(transferOnly: _kind != RedirectKind.Process);
 

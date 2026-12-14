@@ -174,6 +174,29 @@ namespace MIGA_Agent.Services
             });
         }
 
+        public async Task<string> ExecuteWithInputAsync(string command, byte[] data, TimeSpan timeout, CancellationToken token)
+        {
+            var connection = _client;
+            if (connection?.IsConnected != true) throw new InvalidOperationException("SSH отключён.");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(timeout);
+            using var cmd = connection.CreateCommand(command);
+            var execution = cmd.ExecuteAsync(deadline.Token);
+            try
+            {
+                using (var input = cmd.CreateInputStream())
+                    await input.WriteAsync(data.AsMemory(), deadline.Token);
+                await execution;
+                if (cmd.ExitStatus != 0) throw new SshCommandFailure(cmd.Result, cmd.ExitStatus, cmd.Error);
+                return cmd.Result;
+            }
+            finally
+            {
+                if (!execution.IsCompleted) deadline.Cancel();
+                try { await execution; } catch (Exception) { }
+            }
+        }
+
         public Task<string> ExecuteCheckedAsync(string command, TimeSpan timeout,
             Func<string, CancellationToken, Task> onFirstLine, CancellationToken cancellationToken) => Task.Run(async () =>
         {

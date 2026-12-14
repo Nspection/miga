@@ -37,7 +37,9 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 31
+        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 32).also {
+            require(it > 31) { "The merged Android client must upgrade versionCode 31." }
+        }
         versionName = requestedVersion
         buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
             (providers.gradleProperty("migaUpdateLocalSource").orNull == "true").toString())
@@ -108,6 +110,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.bouncycastle:bcpkix-jdk18on:1.80.2")
     androidTestImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20260814")
 }
@@ -172,6 +175,7 @@ if (!serverAssets.isPresent) {
         include("miga_server/prepare-dependencies.sh", "miga_server/update-v2.py")
         include("miga_server/ADMIN_GRANT_PROTOCOL.md", "miga_server/admin_*.py", "miga_server/install-admin.sh")
         include("miga_server/miga-mirror.py", "miga_server/miga-site.*", "miga_server/miga_site_page.py")
+        include("miga_server/miga_fastcgi.py", "miga_server/miga_portal.py", "miga_rules/src/**", "miga_rules/public/**")
         include("tools/update-manifest/python/miga_manifest_verify.py")
         include("LICENSE.txt", "MigaInstaller.Wix/OpenSSL-LICENSE.txt")
         include("dependencies/manifest.json", "dependencies/libsodium-*.tar.gz", "dependencies/noise-c-*.tar.gz")

@@ -128,7 +128,14 @@ namespace MIGA_Agent.Updater
         /// <summary>Optional log path; defaults to %ProgramData%\MIGA\updates\updater.log.</summary>
         public string Name { get; init; } = "MIGA updater";
 
-        public static UpdateOptions CreateDefault() => new();
+        public bool UserCache { get; init; }
+        public static UpdateOptions CreateDefault() => new()
+        {
+            UserCache = true,
+            UpdatesRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MIGA", "updates", BuildChannel),
+            HardenDownloadStaging = false
+        };
 
         public string LogPath => Path.Combine(UpdatesRoot, "updater.log");
 

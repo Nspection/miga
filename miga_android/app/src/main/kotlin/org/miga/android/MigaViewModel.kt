@@ -35,6 +35,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableRouting = MutableStateFlow(RoutingView(StoredSettings(null), null, false))
     internal val routing = mutableRouting.asStateFlow()
     internal fun switchRouting() = change { editor.switchRouting() }
+    private val catalogImports = CatalogImports()
+
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
     val settings = mutableSettings.asStateFlow()
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
@@ -375,6 +377,13 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal fun changeLists(list: RuleList? = null, importKey: String? = null, update: (RuleLibrary) -> RuleLibrary) = change {
+        val updated = repository.changeLists(update)
+        if (list != null && importKey != null) catalogImports.stage(list, importKey)
+        updated
+    }
+
+
     private suspend fun normalize(settings: SavedSettings): SavedSettings {
         val updated = routingDefaults(settings)
         if (updated != settings) editor.write(SettingsCodec.encode(updated), updated.full)
@@ -420,6 +429,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             editLock.withLock {
                 editor.discard()
+                catalogImports.discard()
                 mutableSplitPrompt.value = false
                 publish(routingDefaults(editor.original))
             }
@@ -431,6 +441,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             if (!mutableDirty.value) return
             val changes = editor.changes()
             val draft = editor.read()
+            if (!changes.after.full.enabled) {
+                val conflicts = RoutePlan(changes.after).conflicts
+                require(conflicts.isEmpty()) { "Устраните конфликты маршрутов. " + conflicts.take(3).joinToString() }
+            }
             val rollback = updateVpn(changes.after)
             try {
                 val importedTheme = editor.theme.takeIf { it != editor.originalTheme }
@@ -442,6 +456,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             }
             editor.load(draft)
             publish(changes.after)
+            val imports = catalogImports.committed(changes.after.library.lists)
+            if (imports.isNotEmpty()) {
+                withContext(NonCancellable) { runCatching { catalogImports.enqueue(getApplication(), imports) } }
+            }
             val requests = pendingDevices.all.values.filterIsInstance<String>().toSet()
             for (profile in changes.after.vpnProfiles.filter { it.id in requests }) {
                 val invitation = changes.secrets[profile.secretRef]?.invitation ?: continue

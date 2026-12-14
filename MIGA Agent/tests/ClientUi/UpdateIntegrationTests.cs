@@ -37,7 +37,7 @@ internal static class UpdateIntegrationTests
             new SlowSource(), new Sources());
         var updates = new UpdateWindow(coordinator, model);
         if (!updates.InstalledText.Text.Contains("1.3.41") ||
-            updates.SourceUrlText.Text != "https://manual.example.org/update/qa/v2/manifest.json")
+            updates.SourceUrlText.Text != $"https://manual.example.org/update/{UpdateOptions.BuildChannel}/v2/manifest.json")
             throw new Exception("wrong installed version or effective source");
         updates.CheckButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (!coordinator.CheckGate.IsBusy || updates.ChangeSourceButton.IsEnabled)

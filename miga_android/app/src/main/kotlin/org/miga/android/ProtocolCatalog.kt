@@ -10,6 +10,7 @@ import org.miga.core.SessionCodec
 internal data class SessionRefusal(val reason: Int, val retryAfterMs: Int)
 
 internal interface ProtocolTransport : DatagramTransport, SessionCodec {
+    fun negotiatedRevision(): Int = 0
     fun sessionReady(): Boolean
     fun refusal(): SessionRefusal?
     fun dataPathReady(): Boolean

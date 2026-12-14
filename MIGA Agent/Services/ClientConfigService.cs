@@ -20,6 +20,7 @@ namespace MIGA_Agent.Services
         };
 
         private string _configFilePath;
+        private readonly string? installedPath;
 
         public string ConfigFilePath
         {
@@ -29,7 +30,7 @@ namespace MIGA_Agent.Services
 
         public ClientConfigService()
         {
-            _configFilePath = GetConfigFilePath();
+            _configFilePath = installedPath = GetConfigFilePath();
         }
 
         public ClientConfigService(string configFilePath)
@@ -125,11 +126,16 @@ namespace MIGA_Agent.Services
         public Task<string?> TrySaveWithRevisionAsync(ClientConfig config, ClientConfigSnapshot expected) =>
             SaveAsync(Path.GetFullPath(ConfigFilePath), config, expected);
 
-        private static async Task<string?> SaveAsync(string path, ClientConfig config, ClientConfigSnapshot? expected)
+        private async Task<string?> SaveAsync(string path, ClientConfig config, ClientConfigSnapshot? expected)
         {
+            if (config.RoutingLists != null)
+                config = ClientConfigCodec.Decode(JsonSerializer.Serialize(config), out _);
             ClientConfigCodec.Validate(config);
-            byte[] data = JsonSerializer.SerializeToUtf8Bytes(config, SerializerOptions);
+            byte[] data = RulePlan.Encode(config, SerializerOptions);
 
+            var verified = ClientConfigCodec.Decode(System.Text.Encoding.UTF8.GetString(data), out _);
+            if (!RulePlan.Encode(verified, SerializerOptions).AsSpan().SequenceEqual(data))
+                throw new InvalidDataException("Обратное чтение конфигурации изменило правила.");
             return await WriteBytesAsync(path, data, expected);
         }
 
@@ -141,11 +147,13 @@ namespace MIGA_Agent.Services
             return WriteBytesAsync(Path.GetFullPath(ConfigFilePath), bytes, written);
         }
 
-        private static async Task<string?> WriteBytesAsync(string path, byte[] data, ClientConfigSnapshot? expected)
+        private async Task<string?> WriteBytesAsync(string path, byte[] data, ClientConfigSnapshot? expected)
         {
             await WriteGate.WaitAsync();
             try
             {
+                if (string.Equals(path, installedPath, StringComparison.OrdinalIgnoreCase))
+                    return await ProfileService.SaveConfigAsync(data, expected) ? Revision(data) : null;
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try

@@ -22,6 +22,11 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--rule-lists"])
+        {
+            RuleListTests.Run();
+            return 0;
+        }
         if (args is ["--udp-probe"])
         {
             ServerControlPortsTests.RunAsync().GetAwaiter().GetResult();
@@ -42,6 +47,19 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--routing-editor"] or ["--configuration-exchange"] or ["--routing-migration"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-routing-test-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    if (args is ["--routing-migration"])
+                    {
+                        await UserPackageTests.CheckLibraryProfileKeysAsync();
+                        await RoutingEditTests.CheckRoutingLibraryAsync(directory.FullName);
+                        Console.WriteLine("Routing migration and editor passed");
+                        app.Shutdown();
+                        return;
+                    }
+                }
                 if (args is ["--profile-removal"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-profile-removal-");
@@ -52,6 +70,7 @@ internal static class Program
                 if (args is ["--updater-ui"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-updater-ui-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
                     await CheckClientAsync(directory.FullName);
                     var config = new ClientConfigService(Path.Combine(directory.FullName, "update-config.json"));
                     var model = new MainViewModel(new DelayedService(), config, DispatchProxy.Create<IDialogService, TestDialogs>());
@@ -102,8 +121,7 @@ internal static class Program
                 }
                 if (args is ["--routing-editor"])
                 {
-                    directory = Directory.CreateTempSubdirectory("miga-routing-editor-");
-                    await RoutingEditTests.RunAsync(directory.FullName);
+                    await RoutingEditTests.RunAsync(directory!.FullName);
                     await CheckRoutingAssignmentsAsync(directory.FullName);
                     app.Shutdown();
                     return;
@@ -133,6 +151,7 @@ internal static class Program
                 if (args is ["--home-and-service"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-client-home-test-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
                     await CheckClientAsync(directory.FullName);
                     await CheckHomeAsync(directory.FullName);
                     await HomeRoutingTests.RunAsync(directory.FullName);
@@ -155,6 +174,7 @@ internal static class Program
                     return;
                 }
                 directory = Directory.CreateTempSubdirectory("miga-client-ui-test-");
+                RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
                 await CheckClientAsync(directory.FullName);
                 await CheckHomeAsync(directory.FullName);
                 await CheckLegacyLoginChoiceAsync(directory.FullName);
@@ -272,13 +292,14 @@ internal static class Program
         second.ServerIp = "second.test";
         second.RedirectProcesses.Add(new("demo.exe"));
         if (!first.RedirectProcesses.Single().IsConflicting || !second.RedirectProcesses.Single().IsConflicting ||
-            !await reopened.ConfirmClosingAsync() || messages.ConflictConfirmations != 1)
-            throw new Exception("same-name active tabs did not report their overlapping rules");
+            await reopened.ConfirmClosingAsync() || !reopened.HasUnsavedChanges || messages.ConflictConfirmations != 0 ||
+            !messages.Warnings.Any(message => message.Contains("demo.exe")) || (await config.LoadAsync()).Servers.Count != 1)
+            throw new Exception("same-name active tabs must report overlaps and keep the draft without saving");
         second.Enabled = false;
         if (!reopened.HasUnsavedChanges || second.CanUseForFullRouting ||
             !second.TabTitle.EndsWith(" · отключён") ||
             first.RedirectProcesses.Single().IsConflicting || second.RedirectProcesses.Single().IsConflicting ||
-            !await reopened.ConfirmClosingAsync() || messages.ConflictConfirmations != 1)
+            !await reopened.ConfirmClosingAsync() || messages.ConflictConfirmations != 0)
             throw new Exception("disabled tab did not update validation, title or dirty state");
         var restored = new MainViewModel(local, config, dialogs);
         await restored.Initialization;
@@ -383,13 +404,17 @@ internal static class Program
         model.DnsResolverEnabled = false;
         await model.ApplyConfigurationCommand.ExecuteAsync(null);
 
+        if (File.Exists(config.ConfigFilePath) || !model.HasUnsavedChanges)
+            throw new Exception("an ambiguous route was saved or the draft was lost");
+        second.RedirectProcesses.Clear();
+        await model.ApplyConfigurationCommand.ExecuteAsync(null);
         var before = await File.ReadAllTextAsync(config.ConfigFilePath);
         bool Confirm(string destination, IReadOnlyList<string> rules) =>
             destination.Contains("second.test") && rules.Count == 1 && rules[0].Contains("first.test");
 
         if (model.AssignRoutingRules(RedirectKind.Process, second, ["existing.exe"],
                 "BROWSER.EXE\r\nbrowser.exe\nbad/path.exe", (_, _) => false, out _) ||
-            model.HasUnsavedChanges || first.RedirectProcesses.Count != 1 || second.RedirectProcesses.Count != 1 ||
+            model.HasUnsavedChanges || first.RedirectProcesses.Count != 1 || second.RedirectProcesses.Count != 0 ||
             await File.ReadAllTextAsync(config.ConfigFilePath) != before)
             throw new Exception("cancelling transfer changed the draft or saved configuration");
 
@@ -474,6 +499,18 @@ internal static class Program
             throw new Exception("full routing draft changed the applied configuration");
     }
 
+
+    private static void OpenManualRules(RoutingEditor editor)
+    {
+        if (((FrameworkElement)editor.FindName("ManualPanel")).IsVisible) return;
+        var routes = (RadioButton)editor.FindName("RoutesTab");
+        routes.IsChecked = true;
+        routes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        editor.UpdateLayout();
+        VisualDescendants((StackPanel)editor.FindName("ListRows")).OfType<Button>()
+            .First(button => Equals(button.Content, "Открыть")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        editor.UpdateLayout();
+    }
 
     private static async Task CheckRoutingWindowAsync(MainViewModel model, IDialogService dialogs, TestDialogs messages)
     {
@@ -627,6 +664,7 @@ internal static class Program
             ((RadioButton)main.FindName("NavRoutes")).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             main.UpdateLayout();
             var router = (RoutingEditor)main.FindName("RoutesPanel");
+            OpenManualRules(router);
             var entry = (Button)router.FindName("PickButton");
             var menu = ((Button)router.FindName("ListMenuButton")).ContextMenu;
             ((MenuItem)menu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -1056,6 +1094,7 @@ internal static class Program
             routes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, System.Windows.Threading.DispatcherPriority.Render);
             var editor = (RoutingEditor)window.FindName("RoutesPanel");
+            OpenManualRules(editor);
             var applications = (RadioButton)editor.FindName("ApplicationTab");
             var domains = (RadioButton)editor.FindName("DomainTab");
             domains.IsChecked = true;
@@ -1188,6 +1227,7 @@ public class TestDialogs : DispatchProxy
     public List<string> Errors { get; } = [];
     public List<string> Questions { get; } = [];
     public bool AcceptQuestions { get; set; } = true;
+    public List<string> Warnings { get; } = [];
     public int ConflictConfirmations { get; private set; }
     public Func<object?[], string?>? OnInput { get; set; }
 
@@ -1204,7 +1244,9 @@ public class TestDialogs : DispatchProxy
                 ConflictConfirmations++;
                 return true;
             case "ShowInfo": return null;
-            case "ShowWarning": return null;
+            case "ShowWarning":
+                Warnings.Add((string)args![0]!);
+                return null;
             case "ShowError":
                 Errors.Add((string)args![0]!);
                 return null;

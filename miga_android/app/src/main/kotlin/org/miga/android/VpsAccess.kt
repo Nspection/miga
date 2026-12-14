@@ -164,6 +164,22 @@ internal object VpsAccess {
             result
         }
 
+        suspend fun manageSite(expected: VpnIdentity, origin: String, mode: String? = null,
+                               owner: JSONObject? = null, lightCheck: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
+            require(owner == null || mode == "full")
+            val args = siteArguments(origin, mode, lightCheck)
+            val secret = owner?.toString()?.toByteArray()
+            try {
+                val result = execute(session, siteCommand(expected, args), probeRights = true,
+                    timeoutMillis = if (mode == null) 60_000 else 900_000,
+                    maxReplyBytes = 128 * 1024, stdin = secret)
+                check(result.opt("ok") == true && (mode == null || result.optString("mode") == mode))
+                result
+            } finally {
+                secret?.fill(0)
+            }
+        }
+
         suspend fun syncMirror(context: Context, expected: VpnIdentity, command: SiteSyncRequest): VpsLifecycleReceipt =
             withContext(Dispatchers.IO) {
                 val script = siteCommand(expected, mirrorArguments(JSONObject(command.body)))
@@ -406,7 +422,7 @@ internal object VpsAccess {
         Base64.getEncoder().encodeToString(JSONArray(arguments).toString().toByteArray(Charsets.UTF_8))
 
     private suspend fun execute(session: Session, script: String, probeRights: Boolean = false,
-                                timeoutMillis: Long = 10_000, maxReplyBytes: Int = 8192,
+                                timeoutMillis: Long = 10_000, maxReplyBytes: Int = 8192, stdin: ByteArray? = null,
                                 beforeDispatch: () -> Unit = {}) : JSONObject {
         val channel = session.openChannel("exec") as ChannelExec
         try {
@@ -415,7 +431,7 @@ internal object VpsAccess {
                 "if ! command -v sudo >/dev/null || ! sudo -n -l -- $invoke >/dev/null 2>&1; then echo '{\"state\":\"denied\"}'; else sudo -n $invoke; fi"
             } else "sudo -n $invoke"
             channel.setCommand("if [ \"\$(id -u)\" = 0 ]; then $invoke; else $unprivileged; fi")
-            channel.setInputStream(null)
+            channel.setInputStream(stdin?.inputStream())
             val input = channel.inputStream
             beforeDispatch()
             channel.connect(8000)

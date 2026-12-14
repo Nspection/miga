@@ -1,0 +1,146 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
+
+namespace MIGA_Agent.Updater;
+
+// The GUI sends bytes, never a file name, MSI arguments, or a command to run.
+// Only the elevated process writes machine state and opens the staged package.
+internal static class ElevatedUpdate
+{
+    internal const string Switch = "--install-verified-update";
+    private const string Prefix = "MIGA.Install.";
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint id);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
+
+    internal static async Task<bool> StartAsync(UpdateCandidate candidate, DownloadedPackage package,
+        Func<int, bool> canClose)
+    {
+        if (candidate.Envelope == null || candidate.SourceOrigin == null) return false;
+        string name = Guid.NewGuid().ToString("N");
+        using var pipe = new NamedPipeServerStream(Prefix + name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas" };
+        info.ArgumentList.Add(Switch);
+        info.ArgumentList.Add(name);
+        using var child = Process.Start(info) ?? throw new InvalidOperationException();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        child.EnableRaisingEvents = true;
+        child.Exited += (_, _) => { try { timeout.Cancel(); } catch (ObjectDisposedException) { } };
+        if (child.HasExited) return false;
+        var token = timeout.Token;
+        await pipe.WaitForConnectionAsync(token);
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) || pid != child.Id) return false;
+        foreach (var bytes in new[] { Encoding.UTF8.GetBytes(candidate.SourceOrigin), candidate.Envelope })
+        {
+            await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), token);
+            await pipe.WriteAsync(bytes, token);
+        }
+        await using (var file = new FileStream(package.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                         81920, true))
+        {
+            if (file.Length != candidate.Artifact.Size) return false;
+            await file.CopyToAsync(pipe, token);
+        }
+        var reply = new byte[1];
+        await pipe.ReadExactlyAsync(reply, token);
+        bool close = reply[0] == 1 && canClose(child.Id);
+        await pipe.WriteAsync(new byte[] { close ? (byte)1 : (byte)0 }, token);
+        return close;
+    }
+
+    private static async Task<byte[]> ReadBlock(Stream pipe, int limit, CancellationToken token)
+    {
+        var size = new byte[4];
+        await pipe.ReadExactlyAsync(size, token);
+        int length = BitConverter.ToInt32(size);
+        if (length < 1 || length > limit) throw new InvalidDataException();
+        var data = new byte[length];
+        await pipe.ReadExactlyAsync(data, token);
+        return data;
+    }
+
+    internal static async Task<int> RunAsync(string name)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!Guid.TryParseExact(name, "N", out _) ||
+            !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
+        using var pipe = new NamedPipeClientStream(".", Prefix + name, PipeDirection.InOut,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var token = timeout.Token;
+        await pipe.ConnectAsync(10000, token);
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var guiPid)) return 1;
+        using var gui = Process.GetProcessById(checked((int)guiPid));
+        if (gui.SessionId != UpdatePreflight.CurrentSessionId) return 1;
+        var source = Encoding.UTF8.GetString(await ReadBlock(pipe, 2048, token));
+        if (!UpdateOrigin.TryNormalize(source, out var origin, out _)) return 1;
+        var envelope = await ReadBlock(pipe, 4 * 1024 * 1024, token);
+        var options = new UpdateOptions();
+        using var coordinator = new UpdateCoordinator(options);
+        if (coordinator.StateFailure != null || UpdateRecovery.ServiceStartBlockReason(options) != null) return 1;
+        var installed = coordinator.Installed;
+        var candidate = coordinator.Verifier.Verify(envelope, installed, origin);
+        if (!coordinator.Preflight.CheckFreeSpace(candidate).Ok) return 1;
+        var artifact = candidate.Artifact;
+        if (artifact.Kind is not ("msi" or "msp") || artifact.Size <= 0) return 1;
+        string path = Path.Combine(options.UpdatesRoot, Guid.NewGuid().ToString("N") + "." + artifact.Kind);
+        bool launched = false;
+        try
+        {
+            await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            {
+                var buffer = new byte[81920];
+                for (long left = artifact.Size; left > 0;)
+                {
+                    int count = (int)Math.Min(buffer.Length, left);
+                    await pipe.ReadExactlyAsync(buffer.AsMemory(0, count), token);
+                    await file.WriteAsync(buffer.AsMemory(0, count), token);
+                    left -= count;
+                }
+                file.Flush(true);
+            }
+            var package = new DownloadedPackage(path, artifact.Kind, candidate.Windows.ProductVersion,
+                artifact.Size, artifact.Sha256);
+            coordinator.VerifyDownloadedPackage(candidate, package);
+            coordinator.BackupConfiguration(installed.ReleaseVersion, candidate.Windows.ProductVersion);
+            token.ThrowIfCancellationRequested();
+            var result = coordinator.Installer.Install(package, candidate, installed);
+            if (result.Outcome != InstallLaunchOutcome.Handshake) return 1;
+            launched = true;
+            bool accepted = false;
+            try
+            {
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                await pipe.WriteAsync(new byte[] { 1 }, token);
+                var ack = new byte[1];
+                await pipe.ReadExactlyAsync(ack, token);
+                // MSI waits for this helper. Release it only after the GUI has closed its files.
+                accepted = ack[0] == 1 && gui.WaitForExit(8000);
+                return accepted ? 0 : 1;
+            }
+            finally
+            {
+                if (!accepted)
+                {
+                    coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
+                    if (result.PreviousTunnel is { } old) coordinator.Installer.RestoreTunnel(old);
+                }
+            }
+        }
+        finally
+        {
+            if (!launched) try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+}

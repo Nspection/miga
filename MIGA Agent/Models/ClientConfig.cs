@@ -35,6 +35,11 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public PackageRoutingPreference? PendingPackageRouting { get; set; }
 
+        [JsonPropertyName("nspection_routing")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RoutingState? RoutingState { get; set; }
+
+        // Input only. The migration consumes this document before any save.
         [JsonPropertyName("routing_lists")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RoutingListsDocument? RoutingLists { get; set; }
@@ -43,9 +48,14 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool KeepSplitAfterLastProfile { get; set; }
 
+        [JsonPropertyName("rule_lists")]
+        public List<RuleList> RuleLists { get; set; } = [];
+
         [JsonPropertyName("servers")]
         public List<ServerEntry> Servers { get; set; } = new List<ServerEntry>();
     }
+
+    public sealed record RoutingState(int Version, bool Enabled, bool Seeded);
 
     public sealed class PackageRoutingPreference
     {

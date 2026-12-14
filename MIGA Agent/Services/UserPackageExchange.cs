@@ -127,9 +127,6 @@ internal static class UserPackageExchange
         bool replace, bool applyRouting, Func<string, Task<string>> readAccess,
         IReadOnlyList<int?>? targets = null, ExchangeMatching? matching = null, bool applyPendingRouting = true)
     {
-        if (before.RoutingLists?.Enabled == true && (replace || package.Servers.Any(row =>
-                row.Apps.Count != 0 || row.Ipv4.Count != 0 || row.Domains.Count != 0)))
-            throw new InvalidDataException("Для импорта правил переключитесь на обычные правила и примените изменения.");
         matching ??= await MatchAsync(before, package, readAccess);
         targets ??= matching.Rows.Select(row => row.Target).ToArray();
         if (targets.Count != package.Servers.Count || targets.Where((target, index) => package.Servers[index].RoutesOnly
@@ -262,6 +259,9 @@ internal static class UserPackageExchange
             }
         }
 
+        if (before.RoutingState?.Enabled == true && (replace || package.Servers.Any(row =>
+                row.Apps.Count != 0 || row.Ipv4.Count != 0 || row.Domains.Count != 0)))
+            changes.Add("Импорт изменит ручные правила. Списки и их назначения сохранятся. Выключенные ручные правила останутся выключенными.");
         int foreignApps = package.Platform == "windows" ? 0 : package.Servers.Sum(server => server.Apps.Count);
         if (!package.Legacy)
         {
@@ -363,12 +363,15 @@ internal static class UserPackageExchange
         var primary = ExportPrimary(config);
         var routing = includeRouting && primary != null && selected.Contains(primary) ? ExportRouting(config, primary) : null;
 
+        var plan = RulePlan.Create(config);
+        plan.EnsureUnambiguous();
         var rows = new List<SharedServer>();
         foreach (var server in selected)
         {
+            var effective = plan.Routes[config.Servers.IndexOf(server)];
             rows.Add(new(ExchangeId(server), DisplayName(server), server.ServerIp,
-                server.ControlPorts.Start, server.ControlPorts.End, server.RedirectProcesses,
-                server.RedirectIps, server.RedirectDomains, null));
+                server.ControlPorts.Start, server.ControlPorts.End, effective.RedirectProcesses,
+                effective.RedirectIps.Where(ip => !ip.Contains(':')).ToArray(), effective.RedirectDomains, null));
         }
 
         UserPackageCodec.Encode(new("windows", rows, routing));
@@ -381,7 +384,16 @@ internal static class UserPackageExchange
         return UserPackageCodec.Encode(new("windows", rows, routing));
     }
 
-    internal static IEnumerable<ExportRoute> ListRoutes(ServerEntry server) =>
+    internal static IEnumerable<ExportRoute> EffectiveRoutes(ClientConfig config)
+    {
+        var plan = RulePlan.Create(config);
+        plan.EnsureUnambiguous();
+        for (int i = 0; i < config.Servers.Count; i++)
+            foreach (var route in ListRoutes(plan.Routes[i]))
+                yield return route with { Server = config.Servers[i] };
+    }
+
+    private static IEnumerable<ExportRoute> ListRoutes(ServerEntry server) =>
         server.RedirectProcesses.Select(value => new ExportRoute(server, RedirectKind.Process, value))
             .Concat(server.RedirectIps.Select(value => new ExportRoute(server, RedirectKind.Ip, value)))
             .Concat(server.RedirectDomains.Select(value => new ExportRoute(server, RedirectKind.Domain, value)));
@@ -430,7 +442,8 @@ internal static class UserPackageExchange
     internal static byte[] ExportSelection(ClientConfig config, IReadOnlySet<ServerEntry> servers, IEnumerable<ExportRoute> routes,
         bool includeRouting, bool includeSettings, string theme)
     {
-        var rules = routes.ToLookup(route => route.Server);
+        var allowed = EffectiveRoutes(config).Where(r => r.Kind != RedirectKind.Ip || !r.Value.Contains(':')).ToHashSet();
+        var rules = routes.Where(allowed.Contains).ToLookup(route => route.Server);
         var primary = includeRouting ? ExportPrimary(config) : null;
         var rows = config.Servers.Where(server => servers.Contains(server) || rules.Contains(server) || server == primary)
             .Select(server => new SharedServer(ExchangeId(server), DisplayName(server), server.ServerIp,

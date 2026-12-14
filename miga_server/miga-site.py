@@ -69,7 +69,16 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
         self._serve(with_body=False)
 
     def do_POST(self) -> None:
-        self._method_not_allowed()
+        if not self._portal(True):
+            self.close_connection = True
+            self._method_not_allowed()
+
+    def _portal(self, with_body):
+        host_file = Path(__file__).with_name("portal-host")
+        if not host_file.is_file():
+            return False
+        from miga_fastcgi import dispatch
+        return dispatch(self, host_file, with_body)
 
     def do_PUT(self) -> None:
         self._method_not_allowed()
@@ -144,7 +153,8 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
             relative = relative / release.group(3)
             self._serve_file(self.root / relative, "public, max-age=31536000, immutable", with_body)
             return
-        self._not_found(with_body)
+        if not self._portal(with_body):
+            self._not_found(with_body)
 
     def _serve_file(self, file: Path, cache_control: str, with_body: bool) -> None:
         try:

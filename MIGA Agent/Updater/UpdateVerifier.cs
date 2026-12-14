@@ -16,7 +16,11 @@ namespace MIGA_Agent.Updater
         string ManifestSha256,
         string SigningKeyId,
         DateTimeOffset CheckedAt,
-        bool InstalledReleaseRevoked = false);
+        bool InstalledReleaseRevoked = false)
+    {
+        internal byte[]? Envelope { get; init; }
+        internal string? SourceOrigin { get; init; }
+    }
 
     /// <summary>Manifest that passed envelope, signature, canonical, schema, channel and time.</summary>
     public sealed record AuthenticManifest(

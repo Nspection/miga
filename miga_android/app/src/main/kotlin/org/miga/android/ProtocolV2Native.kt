@@ -11,6 +11,7 @@ internal object ProtocolV2Native {
                         warmupCount: Int, warmupSize: Int, warmupFill: Int,
                         warmupPause: Int, warmupContent: Int): Boolean
     external fun port(handle: Long): Int
+    external fun negotiatedRevision(handle: Long): Int
     external fun ready(handle: Long): Boolean
     external fun hasNegotiatedUpgrade(handle: Long): Boolean
     external fun refusalReason(handle: Long): Int

@@ -82,7 +82,7 @@ namespace MIGA_Agent.Updater
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
         };
 
-        public static string PathFor(UpdateOptions options) => Path.Combine(options.UpdatesRoot, "state.json");
+        public static string PathFor(UpdateOptions options) => Path.Combine(options.UserCache ? new UpdateOptions().UpdatesRoot : options.UpdatesRoot, "state.json");
 
         public static UpdateMarker? Read(UpdateOptions options) => ReadFile(PathFor(options));
 

@@ -25,6 +25,12 @@ internal static class UpdaterTests
     {
         using var fixture = new Fixture();
         var cases = 0;
+        var interactive = UpdateOptions.CreateDefault();
+        var machine = new UpdateOptions();
+        if (!interactive.UserCache || interactive.UpdatesRoot == machine.UpdatesRoot ||
+            !machine.HardenDownloadStaging || UpdateMarkerStore.PathFor(interactive) != UpdateMarkerStore.PathFor(machine))
+            throw new InvalidOperationException("GUI cache must be separate and observe machine recovery");
+        cases++;
         // Direct recovery-script harnesses must emulate the product's system-only
         // PSModulePath even when the test runner is PowerShell 7.
         var inheritedModulePath = Environment.GetEnvironmentVariable("PSModulePath") ?? "";

@@ -195,9 +195,20 @@ namespace MIGA_Agent.Updater
         string Source = "");
 
     /// <summary>
-    /// HKLM store (D3). The GUI runs with requireAdministrator, so no extra UAC prompt is needed.
+    /// The GUI saves user choices in HKCU and falls back to the existing machine selection and seed.
     /// A missing or unreadable key means "no choice" and never blocks MIGA from starting.
     /// </summary>
+    internal sealed class UserUpdateSourceStore : IUpdateSourceStore
+    {
+        private readonly RegistryUpdateSourceStore machine = new();
+        private readonly RegistryUpdateSourceStore user = new(hive: RegistryHive.CurrentUser);
+        public UpdateSourceChoice? ReadSelection() => user.ReadSelection() ?? machine.ReadSelection();
+        public UpdateSourceChoice? ReadSeed() => machine.ReadSeed();
+        public void SaveOfficial() => user.SaveOfficial();
+        public void SaveSite(string origin) => user.SaveSite(origin);
+        public void SaveAdoptedSeed(string origin) => user.SaveAdoptedSeed(origin);
+    }
+
     public sealed class RegistryUpdateSourceStore : IUpdateSourceStore
     {
         public const string SelectionKeyPath = @"SOFTWARE\MIGA\Client\UpdateSource";
@@ -208,7 +219,7 @@ namespace MIGA_Agent.Updater
         private readonly RegistryHive hive;
 
         /// <summary>
-        /// `hive` is LocalMachine in production. The tests use CurrentUser with a unique
+        /// Machine defaults and user choices have separate hives. The tests use CurrentUser with a unique
         /// subkey so the real registry-reading path is covered without touching HKLM.
         /// </summary>
         public RegistryUpdateSourceStore(string selectionKeyPath = SelectionKeyPath, string seedKeyPath = SeedKeyPath,

@@ -62,7 +62,12 @@ public partial class MainViewModel
     private PendingEdits GetPendingEdits()
     {
         if (_effectiveConfig is not { } active) return new(false, null, null, null);
-        bool rulesChanged = UsingRoutingLibrary != (active.RoutingLists?.Enabled == true) || SavedClientProfiles.Any(HasRuleChanges);
+        bool libraryChanged = !RuleLists.SequenceEqual(active.RuleLists) &&
+            !SameConfig(new() { RuleLists = RuleLists }, new() { RuleLists = active.RuleLists });
+        bool rulesChanged = UsingRoutingLibrary != (active.RoutingState?.Enabled == true) || libraryChanged || SavedClientProfiles.Any(tab =>
+            HasRuleChanges(tab) || FindRuleProfile(tab.ToServerEntry(false)) is { } original &&
+            (original.Binding.Manual != tab.RuleBinding.Manual || !original.Binding.Lists.OrderBy(x => x.Key)
+                .SequenceEqual(tab.RuleBinding.Lists.OrderBy(x => x.Key))));
         string mss = TunnelMaxMss;
         string log = LogLevel;
         bool dns = DnsResolverEnabled;
@@ -195,12 +200,13 @@ public partial class MainViewModel
         static ClientConfig WithoutOptions(ClientConfig config) => new()
         {
             ConfigVersion = config.ConfigVersion,
-            RoutingLists = config.RoutingLists,
+            RoutingState = config.RoutingState,
             KeepSplitAfterLastProfile = config.KeepSplitAfterLastProfile,
             RoutingMode = config.RoutingMode,
             FullRoutingProfileId = config.FullRoutingProfileId,
             PrimaryProfileId = config.PrimaryProfileId,
             PendingPackageRouting = config.PendingPackageRouting,
+            RuleLists = config.RuleLists,
             Servers = config.Servers
         };
     }
@@ -214,9 +220,13 @@ public partial class MainViewModel
         var conflictingOptions = PendingOptionConflicts(GetPendingEdits());
         if (conflictingOptions.Count > 0 && !_dialogService.ShowIssuesConfirmation("Общие настройки требуют подтверждения",
             "Заменить указанные значения текущими правками?", conflictingOptions)) return false;
-        var issues = GetConflictIssues();
-        if (issues.Count > 0 && !_dialogService.ShowIssuesConfirmation("Обнаружены пересечения настроек",
-            saveOnly ? "Правила пересекаются между серверами. Сохранить конфигурацию?" : "Правила пересекаются между серверами. Применить конфигурацию?", issues)) return false;
+        var issues = IsFullRouting ? new List<string>() : RulePlan.Create(CaptureClientConfig()).Warnings;
+        if (issues.Count > 0)
+        {
+            _dialogService.ShowWarning("Разрешите пересечения маршрутов перед применением. " +
+                string.Join(Environment.NewLine, issues.Take(5)));
+            return false;
+        }
         EnsureProfilesCanBeSaved();
 
         var desired = CaptureClientConfig();
@@ -273,6 +283,7 @@ public partial class MainViewModel
             }
 
             committed = true;
+            CatalogImports.Discard();
             _restoringEdits = true;
             try
             {

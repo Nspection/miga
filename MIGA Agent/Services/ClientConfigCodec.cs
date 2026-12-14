@@ -1,8 +1,43 @@
 using System.IO;
+using System.Net;
+using System.Numerics;
 using System.Text.Json;
 using MIGA_Agent.Models;
 
 namespace MIGA_Agent.Services;
+
+internal readonly record struct Ipv6Range(BigInteger First, BigInteger Last)
+{
+    internal static bool TryParse(string text, out Ipv6Range range)
+    {
+        range = default;
+        var parts = text.Split(['/', '-'], StringSplitOptions.TrimEntries);
+        if (parts.Length > 2 || !Read(parts[0], out var first)) return false;
+        var last = first;
+        if (text.Contains('/'))
+        {
+            if (parts[1].Length is < 1 or > 3 || !parts[1].All(char.IsAsciiDigit) ||
+                !int.TryParse(parts[1], out var bits) || bits is < 3 or > 128) return false;
+            first = first >> (128 - bits) << (128 - bits);
+            last = first + (BigInteger.One << (128 - bits)) - 1;
+        }
+        else if (parts.Length == 2 && (!Read(parts[1], out last) || last < first)) return false;
+        range = new(first, last);
+        return true;
+    }
+
+    private static bool Read(string value, out BigInteger address)
+    {
+        address = 0;
+        if (value.Contains('%') || value.Contains('[') || !IPAddress.TryParse(value, out var ip) ||
+            ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return false;
+        address = new BigInteger(ip.GetAddressBytes(), true, true);
+        return (address >> 125) == 1;
+    }
+
+    internal static string Format(BigInteger address) => new IPAddress(address.ToByteArray(true, true)).ToString();
+    public override string ToString() => First == Last ? Format(First) : $"{Format(First)}-{Format(Last)}";
+}
 
 public static class ClientConfigCodec
 {
@@ -43,8 +78,79 @@ public static class ClientConfigCodec
         }
         else if (version == 1) config.Servers.Add(ReadServer(root, version));
         else throw Invalid();
+        if (root.TryGetProperty("rule_lists", out var lists))
+        {
+            if (lists.ValueKind != JsonValueKind.Array || lists.GetArrayLength() > 1000) throw Invalid();
+            foreach (var list in lists.EnumerateArray()) CheckObject(list);
+            config.RuleLists = lists.Deserialize<List<RuleList>>() ?? throw Invalid();
+        }
+        else if (config.Servers.Count != 0) migrated = true;
+        if (root.TryGetProperty("nspection_routing", out var state))
+        {
+            Fields(state, ["Version", "Enabled", "Seeded"]);
+            config.RoutingState = state.Deserialize<RoutingState>() ?? throw Invalid();
+            if (config.RoutingState.Version != 1 || config.RoutingLists != null || !root.TryGetProperty("rule_lists", out _))
+                throw Invalid();
+        }
+        if (config.RoutingLists != null)
+        {
+            if (config.RuleLists.Count != 0 || config.Servers.Any(s => s.Binding.Lists.Count != 0 || !s.Binding.Manual))
+                throw new InvalidDataException("Найдены две библиотеки правил. Выберите исходную конфигурацию.");
+            MigrateLibrary(config);
+            migrated = true;
+        }
+        else if (config.RoutingState == null && (config.RuleLists.Count > 0 || config.Servers.Any(s => !s.Binding.Manual)))
+            config.RoutingState = new(1, true, true);
         Validate(config);
         return config;
+    }
+
+    internal static void MigrateLibrary(ClientConfig config)
+    {
+        if (config.RoutingLists is not { } library) return;
+        RoutingListsCompiler.Validate(config, library);
+        RoutingListsCompiler.BindOrdinaryToSharedIds(library, config.Servers);
+        if (library.Ordinary.GroupBy(row => row.Server).Any(group => group.Count() != 1) ||
+            library.Ordinary.Any(row => config.Servers.Count(s => RoutingListsCompiler.RuleKey(s) == row.Server) != 1))
+            throw new InvalidDataException("Нет однозначной привязки обычных правил к серверу.");
+
+        var original = RulePlan.Create(config, checkPaused: true);
+        if (library.Enabled)
+        {
+            // Only ordinary is manual. The top-level redirect arrays are the old compiled plan.
+            var ordinary = RoutingListsCompiler.Clone(library);
+            ordinary.Enabled = false;
+            RoutingListsCompiler.Compile(config, ordinary, library);
+        }
+        foreach (var server in config.Servers) server.Binding = new(false, new());
+        foreach (var row in library.Lists)
+        {
+            var server = row.Server == null ? null : config.Servers.SingleOrDefault(s =>
+                s.ProfileId != null && "vpn:" + s.ProfileId == row.Server);
+            if (server == null && row.Server != null)
+                throw new InvalidDataException($"У списка «{row.Name}» отсутствует сервер.");
+            if (server != null) server.Binding.Lists.Add(row.Id, row.Enabled);
+            config.RuleLists.Add(new(row.Id, row.Name, [.. row.Apps], [.. row.Domains], [.. row.Ipv4])
+            {
+                InactiveIpv6 = row.Ipv6.Count == 0 ? null : [.. row.Ipv6],
+                UnassignedEnabled = server == null ? row.Enabled : null
+            });
+        }
+        config.RoutingState = new(1, library.Enabled, library.Seeded);
+        config.RoutingLists = null;
+        RulePlan.Validate(config);
+        var next = RulePlan.Create(config, checkPaused: true);
+        original.EnsureUnambiguous();
+        next.EnsureUnambiguous();
+        for (int i = 0; i < next.Routes.Count; i++)
+        {
+            var a = original.Routes[i];
+            var b = next.Routes[i];
+            if (!Equal(a.RedirectProcesses, b.RedirectProcesses) || !Equal(a.RedirectDomains, b.RedirectDomains)
+                || !Equal(a.RedirectIps, b.RedirectIps))
+                throw new InvalidDataException($"После переноса меняются маршруты сервера «{config.Servers[i].ConnectionName}». Исходный файл сохранён.");
+        }
+        static bool Equal(List<string> a, List<string> b) => a.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(b);
     }
 
     private static ServerEntry ReadServer(JsonElement element, int version)
@@ -84,6 +190,19 @@ public static class ClientConfigCodec
             RedirectIps = ReadRules(element, "redirect_ips"),
             RedirectDomains = ReadRules(element, "redirect_domains")
         };
+        if (element.TryGetProperty("rule_binding", out var binding))
+        {
+            Fields(binding, ["Manual", "Lists"]);
+            CheckObject(binding.GetProperty("Lists"));
+            result.Binding = binding.Deserialize<RuleBinding>() ?? throw Invalid();
+        }
+        if (element.TryGetProperty("manual_rules", out var manual))
+        {
+            Fields(manual, ["redirect_processes", "redirect_domains", "redirect_ips"]);
+            result.RedirectProcesses = ReadRules(manual, "redirect_processes");
+            result.RedirectDomains = ReadRules(manual, "redirect_domains");
+            result.RedirectIps = ReadRules(manual, "redirect_ips");
+        }
         if (!legacy && element.TryGetProperty("control_ports", out var control))
             result.ControlPorts = JsonSerializer.Deserialize<PortRange>(control.GetRawText()) ?? throw Invalid();
         return result;
@@ -96,6 +215,7 @@ public static class ClientConfigCodec
             config.TunnelMaxMss is < 1 or > 65535 || config.Servers == null || config.Servers.Count > 1000) throw Invalid();
         if (config.RoutingMode is not ("split" or "full") || config.FullRoutingProfileId == null ||
             (config.RoutingMode == "split" && config.FullRoutingProfileId.Length != 0)) throw Invalid();
+        RulePlan.Validate(config);
         var sharedIds = new HashSet<string>(StringComparer.Ordinal);
         var importSources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var server in config.Servers)
@@ -119,7 +239,7 @@ public static class ClientConfigCodec
             if (server.CredentialId is { } credential &&
                 (credential.Length != 32 || credential.Any(c => !char.IsAsciiHexDigitLower(c)))) throw Invalid();
             if (server.RedirectIps != null && server.RedirectIps.Any(value => value == null || !IsValidIpRule(value)))
-                throw new InvalidDataException("Правило IP должно содержать IPv4-адрес или диапазон IPv4 от меньшего адреса к большему.");
+                throw new InvalidDataException("Укажите адрес IPv4 или IPv6 либо диапазон одного семейства от меньшего адреса к большему.");
             foreach (var rules in new[] { server.RedirectProcesses, server.RedirectIps, server.RedirectDomains })
                 if (rules == null || rules.Count > MaxRuleCount || rules.Any(string.IsNullOrWhiteSpace)) throw Invalid();
         }
@@ -133,6 +253,7 @@ public static class ClientConfigCodec
 
     public static bool IsValidIpRule(string value)
     {
+        if (value.Contains(':')) return Ipv6Range.TryParse(value, out _);
         var endpoints = value.Split('-');
         if (endpoints.Length is < 1 or > 2 || !TryReadIpv4(endpoints[0], out uint first)) return false;
         return endpoints.Length == 1 || TryReadIpv4(endpoints[1], out uint last) && first <= last;

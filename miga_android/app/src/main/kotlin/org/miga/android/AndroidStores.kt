@@ -44,13 +44,41 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
     private val fullProfile = stringPreferencesKey("full_profile")
     private val fullStrict = booleanPreferencesKey("full_strict")
     private val themeKey = stringPreferencesKey("theme")
-    override suspend fun read(): StoredSettings {
-        val preferences = context.settingsDataStore.data.first()
-        return StoredSettings(preferences[document], FullPreferences(preferences[fullEnabled] ?: false,
+    private val migrated = stringPreferencesKey("nspection_v9_sha256")
+    private fun stored(preferences: androidx.datastore.preferences.core.Preferences) =
+        StoredSettings(preferences[document], FullPreferences(preferences[fullEnabled] ?: false,
             preferences[fullProfile], preferences[fullStrict] ?: false), ThemeChoice.fromStored(preferences[themeKey]), preferences[routingKey])
+
+    private fun migrate(data: androidx.datastore.preferences.core.MutablePreferences) {
+        if (data[migrated] != null) {
+            check(data[routingKey] == null) { "Найдена вторая библиотека. Данные сохранены." }
+            return
+        }
+        val original = stored(data)
+        val updated = if (original.document == null && original.routing == null) original else original.upgrade()
+        // Keep this snapshot separate from older 1.4 backups. The DataStore edit is atomic.
+        fun snapshot(key: String, value: String?) {
+            if (value != null) data[stringPreferencesKey("before_v9_" + key)] = value
+        }
+        snapshot("document", original.document)
+        snapshot("routing_lists", original.routing)
+        snapshot("theme", original.theme.name)
+        snapshot("full_profile", original.full.profileId)
+        snapshot("full_enabled", original.full.enabled.toString())
+        snapshot("full_strict", original.full.strict.toString())
+        snapshot("sha256", original.snapshotHash())
+        backup(data)
+        updated.document?.let { data[document] = it }
+        data.remove(routingKey)
+        data[migrated] = updated.snapshotHash()
+    }
+    override suspend fun read(): StoredSettings {
+        val data = context.settingsDataStore.data.first()
+        return stored(if (data[migrated] != null && data[routingKey] == null) data
+            else context.settingsDataStore.edit { migrate(it) })
     }
     internal suspend fun writeTheme(theme: ThemeChoice) {
-        context.settingsDataStore.edit { backup(it); it[themeKey] = theme.name }
+        context.settingsDataStore.edit { migrate(it); backup(it); it[themeKey] = theme.name }
     }
 
     override suspend fun write(document: String, full: FullPreferences) = write(document, full, null)
@@ -60,6 +88,7 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
         persist(document, full, theme, expected, routing)
     private suspend fun persist(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String?) {
         context.settingsDataStore.edit {
+            migrate(it)
             val previous = it[routingKey]
             if (routing != null) check(previous == expected) { "Списки изменились. Повторите действие." }
             StoredSettings(it[this.document], routing = previous).checkWrite(SettingsCodec.decode(document), routing ?: previous)

@@ -17,6 +17,8 @@ namespace MIGA_Agent.Services
         Task<string> ExecuteCheckedAsync(string command, TimeSpan? timeout = null);
         Task<string> ExecuteCheckedAsync(string command, TimeSpan timeout,
             Func<string, CancellationToken, Task> onFirstLine, CancellationToken cancellationToken);
+        Task<string> ExecuteWithInputAsync(string command, byte[] data, TimeSpan timeout, CancellationToken token)
+            => throw new NotSupportedException();
         Task UploadFileAsync(Stream localStream, string remotePath);
         Task UploadFileAsync(string localPath, string remotePath);
         Task DownloadFileAsync(string remotePath, Stream localStream);

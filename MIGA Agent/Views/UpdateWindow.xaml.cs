@@ -447,6 +447,25 @@ namespace MIGA_Agent.Views
             InstallNote.Visibility = Visibility.Visible;
             CloseButton.Visibility = Visibility.Collapsed;
 
+            if (coordinator.Options.UserCache)
+            {
+                try
+                {
+                    bool ready = await ElevatedUpdate.StartAsync(selected, downloaded, helper =>
+                        CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true }) == null &&
+                        !System.Linq.Enumerable.Any(coordinator.Preflight.FindOtherSessionInstances(), p => p.ProcessId != helper));
+                    if (ready) { CloseForUpdate(); return; }
+                }
+                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
+                {
+                    FinishInstallFailure(selected, "Установка отменена. Подключение сохранено.");
+                    return;
+                }
+                catch (Exception error) { UpdateLog.Warn("Installation helper: " + error.GetType().Name); }
+                FinishInstallFailure(selected, "Установка не подтверждена. Проверьте состояние обновления и журнал.");
+                return;
+            }
+
             InstallLaunchResult result;
             try
             {

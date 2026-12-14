@@ -20,6 +20,22 @@ namespace MIGA_Agent.Views
     /// </summary>
     public partial class MainWindow : Window
     {
+        private void LibrarySwitch_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is not MainViewModel model) return;
+            try
+            {
+                bool enable = LibrarySwitch.IsChecked == true;
+                string prompt = enable
+                    ? "Включить маршруты по спискам? При первом включении правила будут скопированы в списки. К обычным правилам можно вернуться здесь."
+                    : "Вернуться к обычным правилам? Списки и их назначения сохранятся.";
+                if (MessageDialog.Confirm(this, prompt + " Правки останутся в черновике до применения.", "Маршрутизация", defaultYes: false))
+                    model.SwitchRoutingLibrary(enable);
+            }
+            catch (InvalidDataException error) { _dialogService.ShowWarning(error.Message); }
+            finally { LibrarySwitch.SetCurrentValue(ToggleButton.IsCheckedProperty, model.UsingRoutingLibrary); }
+        }
+
         private bool _forceClose;
         private string? _openedTunnelProfile;
         private AdminPanel? _adminPanel;
@@ -39,6 +55,8 @@ namespace MIGA_Agent.Views
             AppVersionText.Text = $"Версия {version}";
             _notificationCenter = notificationCenter;
             _dialogService = dialogService;
+            try { RulesUrl.Text = RuleCatalog.Source; }
+            catch (Exception error) { SourceStatus.Text = error.Message; }
             ThemeSelection.SelectedValue = ThemePreference.Selected;
             ThemeSelection.SelectionChanged += ThemeSelection_Changed;
             _adminConfig = adminConfig;
@@ -111,6 +129,17 @@ namespace MIGA_Agent.Views
                 _ => null
             };
             if (section is not null) SetSection(section);
+        }
+
+        private void SaveSource_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var value = RulesUrl.Text.Trim();
+                RulesUrl.Text = RuleCatalog.Save(value);
+                SourceStatus.Text = value.Length == 0 ? "Выбран источник по умолчанию." : "Источник сохранён.";
+            }
+            catch (Exception error) { SourceStatus.Text = error.Message; }
         }
 
         private void ThemeSelection_Changed(object sender, SelectionChangedEventArgs e)

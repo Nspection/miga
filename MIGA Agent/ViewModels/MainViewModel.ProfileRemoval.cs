@@ -94,8 +94,6 @@ public partial class MainViewModel
 
     private void DiscardProfileTab(ServerTabViewModel tab)
     {
-        if (_routingLibrary != null)
-            RoutingListsCompiler.DetachServer(_routingLibrary, tab.ToServerEntry(includeRules: false));
         UnhookTabHandlers(tab);
         Servers.Remove(tab);
         if (ReferenceEquals(SelectedServer, tab)) SelectedServer = Servers.FirstOrDefault();

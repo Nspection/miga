@@ -3,6 +3,7 @@
 #include "runtime/WindowsSnapshot.h"
 #include <algorithm>
 #include <sddl.h>
+#include "TunnelControl.h"
 
 namespace {
 uint32_t ProbeSequence(const uint8_t* p, size_t n) {
@@ -63,7 +64,7 @@ bool DiagnosticSession::RegisterDirectProbe(DWORD pid, const Json& request, bool
     auto process = controlEntry ? LoadInstalledMigaAgentIdentity(pid) : LoadWindowsProcessIdentity(pid);
     if (!process || !process->isAlive()) return false;
     miga::runtime::WindowsSnapshot snapshot;
-    if (snapshot.Read(true) != NO_ERROR) return false;
+    if (snapshot.Read(true, AF_INET) != NO_ERROR) return false;
     const auto ownsSocket = std::any_of(snapshot.entries.begin(), snapshot.entries.end(), [&](const auto& entry) {
         return entry.pid == pid && entry.tuple.protocol == 17 && entry.tuple.localPort == localPort &&
             (!entry.tuple.localIp || entry.tuple.localIp == localIp);
@@ -250,7 +251,7 @@ void DiagnosticSession::Sent(uint64_t session, bool success, uint32_t sequence) 
 
 void DiagnosticSession::Serve(Begin begin) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr)) return;
+    if (!miga::service::ControlDescriptor(false, &descriptor)) return;
     SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
     while (!stopping_.load()) {
         HANDLE pipe = CreateNamedPipeW(L"\\\\.\\pipe\\MigaDiagnostics-v1", PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,

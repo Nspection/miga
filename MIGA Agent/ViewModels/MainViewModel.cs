@@ -95,13 +95,14 @@ namespace MIGA_Agent.ViewModels
             _localService = localService;
             _configService = configService;
             _dialogService = dialogService;
-            _profileAccess = profileAccess ?? new ClientProfileAccess(configService);
+            _profileAccess = profileAccess ?? new ClientProfileAccess();
 
             Servers = new ObservableCollection<ServerTabViewModel>();
 
             Servers.CollectionChanged += OnServersCollectionChanged;
 
             Initialization = Application.Current.Dispatcher.InvokeAsync(LoadInitialDataAsync).Task.Unwrap();
+            // Catalog receipts stay local until device identifier sharing is explicitly enabled.
         }
 
         // ========== Публичные свойства ==========
@@ -118,6 +119,9 @@ namespace MIGA_Agent.ViewModels
 
         [ObservableProperty]
         private string _serviceStatus = "Неизвестно";
+
+        [ObservableProperty]
+        private string _windowsServiceText = "";
 
         /// <summary>Есть несохранённые изменения хотя бы на одной вкладке.</summary>
         public bool HasUnsavedChanges => NeedsCloseConfirmation;
@@ -201,6 +205,9 @@ namespace MIGA_Agent.ViewModels
             foreach (var tab in Servers) UnhookTabHandlers(tab);
             Servers.Clear();
             RestoreRoutingLibrary(config);
+
+            CatalogImports.Discard();
+            RuleLists = [.. config.RuleLists];
             _pendingPackageRouting = config.PendingPackageRouting;
             LogLevel = config.LogLevel;
             TunnelMaxMss = config.TunnelMaxMss.ToString();
@@ -373,6 +380,7 @@ namespace MIGA_Agent.ViewModels
                 RoutingMode = RoutingMode,
                 FullRoutingProfileId = FullRoutingProfileId,
                 PrimaryProfileId = PrimaryProfileId,
+                RuleLists = includeRules ? [.. RuleLists] : [],
                 Servers = SavedClientProfiles.Select(tab => tab.ToServerEntry(includeRules)).ToList()
             };
             if (_pendingPackageRouting is { } pending && config.Servers.Any(tab => tab.SharedId == pending.Primary))
@@ -505,7 +513,7 @@ namespace MIGA_Agent.ViewModels
                 }
             }
 
-            var enabledTabs = tabs.Where(tab => tab.Enabled).ToList();
+            var enabledTabs = tabs.Where(tab => tab.Enabled && (!UsingRoutingLibrary || tab.RuleBinding.Manual)).ToList();
             RecalculateCategory(RedirectKind.Process, enabledTabs);
             RecalculateCategory(RedirectKind.Ip, enabledTabs);
             RecalculateCategory(RedirectKind.Domain, enabledTabs);
@@ -588,6 +596,20 @@ namespace MIGA_Agent.ViewModels
             var request = ++_serviceStatusRequest;
             try
             {
+                if (_localService is LocalServiceManager manager)
+                {
+                    var windows = await Task.Run(manager.GetWindowsServiceStatus);
+                    if (request != _serviceStatusRequest) return;
+                    WindowsServiceText = windows switch
+                    {
+                        ServiceControllerStatus.Running => "Служба MigaClient работает",
+                        ServiceControllerStatus.Stopped => "Служба MigaClient остановлена",
+                        ServiceControllerStatus.StartPending => "Служба MigaClient запускается",
+                        ServiceControllerStatus.StopPending => "Служба MigaClient останавливается",
+                        null => "Служба MigaClient не установлена",
+                        _ => "Служба MigaClient недоступна"
+                    };
+                }
                 var status = await Task.Run(_localService.GetStatus);
                 if (request != _serviceStatusRequest) return;
                 _localState = status;
@@ -634,12 +656,12 @@ namespace MIGA_Agent.ViewModels
                 return Task.FromResult(false);
             }
             return ChangeServiceStateAsync(_localService.Start, ServiceControllerStatus.Running,
-                "Запускается…", "Локальная служба запущена", "Ошибка запуска локальной службы", revision);
+                "Запускается…", "Туннель запущен", "Ошибка запуска туннеля", revision);
         }
 
         private Task<bool> StopLocalServiceAsync() => ChangeServiceStateAsync(
             _localService.Stop, System.ServiceProcess.ServiceControllerStatus.Stopped,
-            "Останавливается…", "Локальная служба остановлена", "Ошибка остановки локальной службы");
+            "Останавливается…", "Туннель остановлен", "Ошибка остановки туннеля");
 
         private async Task<bool> ChangeServiceStateAsync(Action operation,
             System.ServiceProcess.ServiceControllerStatus expectedState, string pending, string success, string failure,
@@ -681,7 +703,7 @@ namespace MIGA_Agent.ViewModels
                 StopLocalServiceCommand.NotifyCanExecuteChanged();
             }
             if (error == null && _localState != expectedState)
-                error = "Локальная служба не осталась в ожидаемом состоянии.";
+                error = "Туннель не остался в ожидаемом состоянии.";
             if (error == null) _dialogService.ShowInfo(success);
             else _dialogService.ShowError(error, failure);
             return error == null;
@@ -693,7 +715,7 @@ namespace MIGA_Agent.ViewModels
             {
                 if (await Task.Run(() => _localService.GetStatus()) != System.ServiceProcess.ServiceControllerStatus.Running)
                 {
-                    if (!quietWhenStopped && reportOutcome) _dialogService.ShowInfo("Конфигурация сохранена и будет прочитана при запуске локальной службы.");
+                    if (!quietWhenStopped && reportOutcome) _dialogService.ShowInfo("Конфигурация сохранена и будет прочитана при запуске туннеля.");
                     return false;
                 }
 

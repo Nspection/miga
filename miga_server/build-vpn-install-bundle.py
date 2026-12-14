@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import tarfile
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ SERVER_FILES = (
     # MIGA-1 (D6/D7): the download-site mirror, its page generator and the static HTTPS
     # service unit. miga_manifest_verify.py is the shared stdlib-only verifier.
     "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service",
+    "miga_portal.py", "miga_fastcgi.py",
 )
 # Files that live outside miga_server/ but must be part of the verified bundle.
 EXTRA_FILES = {
@@ -47,6 +49,22 @@ def dependency_license(dependency, member):
             return canonical_text(license_file.read())
 
 
+def portal_bundle():
+    root = ROOT / "miga_rules"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        paths = [root / "public" / name for name in ("index.php", "api.php", "favicon.ico", "style.css")]
+        paths.extend(sorted((root / "src").glob("*.php")))
+        for path in paths:
+            data = path.read_bytes()
+            if path.suffix != ".ico":
+                data = canonical_text(data)
+            entry = zipfile.ZipInfo(path.relative_to(root).as_posix())
+            entry.create_system = 3
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+    return output.getvalue()
+
+
 def build(server):
     paths = {name: SERVER / name for name in SERVER_FILES}
     paths.update(EXTRA_FILES)
@@ -59,6 +77,7 @@ def build(server):
     files["Noise-C-LICENSE.txt"] = dependency_license(manifest["noise_c"], "COPYING")
     files["libsodium-LICENSE.txt"] = dependency_license(manifest["libsodium"], "LICENSE")
     files["miga_server"] = server
+    files["miga_rules.zip"] = portal_bundle()
     files["SHA256SUMS"] = "".join(
         f"{digest(data)}  {name}\n" for name, data in sorted(files.items())
     ).encode("ascii")

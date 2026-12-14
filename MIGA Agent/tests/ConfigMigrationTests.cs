@@ -228,19 +228,39 @@ internal static class ConfigMigrationTests
         };
         var json = System.Text.Json.JsonSerializer.Serialize(legacy);
         var read = ClientConfigCodec.Decode(json, out _);
-        Check(read.KeepSplitAfterLastProfile && RoutingListsCompiler.SameDocument(legacy.RoutingLists, read.RoutingLists),
-            "saved routing library and split preference must survive");
-        var copy = RoutingListsCompiler.Clone(read.RoutingLists!);
-        copy.Enabled = false;
-        RoutingListsCompiler.Compile(read, copy, read.RoutingLists);
+        Check(read.KeepSplitAfterLastProfile && read.RoutingState is { Enabled: true, Seeded: true } &&
+            read.RuleLists.Single().InactiveIpv6!.Single() == "2001:db8::/32", "stored IPv6 or mode lost");
         Check(read.Servers.Single().RedirectDomains.SequenceEqual(["manual.example"]), "restore ordinary rules");
         read.Servers.Single().RedirectDomains.Add("edited.example");
-        copy.Ordinary = RoutingListsCompiler.SnapshotOrdinary(read);
-        copy.Enabled = true;
-        RoutingListsCompiler.Compile(read, copy, null);
-        Check(read.Servers.Single().RedirectDomains.SequenceEqual(["active.example"]) &&
-              copy.Ordinary.Single().Domains.Contains("edited.example"), "switch back without destroying edits");
-        Console.WriteLine("MIGA-5: routing library, IPv6 storage, active and ordinary rules passed");
+        Check(RulePlan.Create(read).Routes.Single().RedirectDomains.SequenceEqual(["active.example"]), "manual rules duplicated");
+        read.RoutingState = new(1, false, true);
+        Check(RulePlan.Create(read).Routes.Single().RedirectDomains.Contains("edited.example"), "lost ordinary edits");
+
+        var fixture = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "lists-windows-config.json"));
+        var config = ClientConfigCodec.Decode(fixture, out var migrated);
+        Check(migrated && config.RuleLists.Count == 3 && config.RuleLists[2].InactiveIpv6!.Single() == "::1"
+            && config.PrimaryProfileId == config.Servers[0].ProfileId, "golden list migration");
+        for (int cycle = 0; cycle < 2; cycle++)
+        {
+            var active = RulePlan.Create(config).Routes;
+            Check(active[0].RedirectProcesses.SequenceEqual(["chatgpt.exe"]) && active[0].RedirectIps.Count == 1 &&
+                active[1].RedirectDomains.Count == 0 && !config.Servers[1].Binding.Lists[config.RuleLists[1].Id],
+                "inactive rules became active");
+            config.RoutingState = new(1, false, true);
+            var ordinary = RulePlan.Create(config).Routes;
+            Check(ordinary[0].RedirectProcesses.SequenceEqual(["legacy.exe"]) && ordinary[0].RedirectIps.SequenceEqual(["8.8.4.4"]) &&
+                ordinary[1].RedirectDomains.SequenceEqual(["legacy.example"]), "ordinary rules lost");
+            config.RoutingState = new(1, true, true);
+            config = ClientConfigCodec.Decode(System.Text.Encoding.UTF8.GetString(RulePlan.Encode(config, new())), out migrated);
+            Check(!migrated && config.RoutingLists == null, "repeated list migration");
+        }
+        foreach (var invalid in new[] { fixture.Replace("later", "OPENAI-WORK"), fixture.Replace("vpn:1111", "vpn:9999"),
+            fixture.Replace("chatgpt.exe", "not-a-process") })
+        {
+            try { ClientConfigCodec.Decode(invalid, out _); throw new Exception("invalid library accepted"); }
+            catch (InvalidDataException) { }
+        }
+        Console.WriteLine("MIGA-7: saved IPv6, golden list migration, two mode cycles and invalid libraries passed");
     }
 
     private static void Check(bool condition, string message)

@@ -25,7 +25,9 @@ internal fun HomeRouting(settings: SavedSettings, phase: Phase,
         onEdit(settings.full.copy(profileId = profile, enabled = enabled))
     }
     VariantPanel {
-        VariantRow(primary?.name ?: "Добавить сервер", "Основной сервер", enabled = editable,
+        val count = profiles.count { profile -> settings.activeLists(profile).any { it.count > 0 } }
+        VariantRow(if (!full && profiles.size > 1) "$count из " + profiles.size + " с правилами" else primary?.name ?: "Добавить сервер",
+            if (!full && profiles.size > 1) "Раздельное туннелирование" else "Основной сервер", enabled = editable,
             leadingIcon = R.drawable.ic_nav_servers, onClick = when {
                 profiles.isEmpty() -> onAdd
                 profiles.size > 1 -> onPick

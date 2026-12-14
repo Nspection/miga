@@ -106,6 +106,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         }
     }
 
+    override fun negotiatedRevision(): Int = synchronized(lock) {
+        if (handle == 0L) 0 else ProtocolV2Native.negotiatedRevision(handle)
+    }
+
     override fun refusal(): SessionRefusal? = synchronized(lock) {
         if (handle == 0L) return@synchronized null
         val reason = ProtocolV2Native.refusalReason(handle)
@@ -127,8 +131,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     override fun dataPathNoResponse(now: Long): Boolean = synchronized(lock) {
-        health.usePath(currentPath())
-        health.noResponse(now)
+        val path = currentPath()
+        health.usePath(path)
+        val passiveOnly = path != 0L && path != initialProbePath && ProtocolV2Native.legacyPath(handle, path)
+        health.noResponse(now, passiveOnly)
     }
 
     override fun physicalPathChanged(observed: PhysicalPath?): Boolean {

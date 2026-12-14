@@ -73,6 +73,11 @@ internal sealed class DownloadSiteWindow : Window
     private readonly TextBox _adminPort = new() { Width = 90, MaxLength = 5 };
     private readonly Button _installAdmin = new() { Content = "Установить службу…", Margin = new Thickness(8, 0, 0, 0) };
 
+    private readonly ComboBox _siteType = new() { ItemsSource = new[] { "Лёгкий сайт", "Полный портал с каталогом" }, SelectedIndex = 0 };
+    private readonly TextBox _login = new() { Width = 145, MaxLength = 64 };
+    private readonly PasswordBox _password = new() { Width = 150, MaxLength = 72 };
+    private readonly Button _applySite = new() { Content = "Применить режим…", Margin = new Thickness(8, 0, 0, 0) };
+
     public DownloadSiteWindow(ISshManager sshManager, string displayName, string host, string? origin)
     {
         _ssh = sshManager;
@@ -121,6 +126,23 @@ internal sealed class DownloadSiteWindow : Window
         source.Children.Add(new Label { Content = "Канал", Target = _channel });
         source.Children.Add(_channel);
         panel.Children.Add(source);
+        var modes = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        modes.Children.Add(new Label { Content = "Тип сайта", Target = _siteType });
+        modes.Children.Add(_siteType);
+        modes.Children.Add(_applySite);
+        panel.Children.Add(modes);
+        var owner = new WrapPanel { Visibility = Visibility.Collapsed };
+        owner.Children.Add(new Label { Content = "Первый владелец", Target = _login });
+        owner.Children.Add(_login);
+        owner.Children.Add(new Label { Content = "Пароль (12–72 байта)", Target = _password });
+        owner.Children.Add(_password);
+        panel.Children.Add(owner);
+        _siteType.SelectionChanged += (_, _) =>
+        {
+            owner.Visibility = _siteType.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            _password.Clear();
+        };
+        _applySite.Click += async (_, _) => await RunAsync("Проверяем готовность сайта…", ApplySiteModeAsync);
         var setup = new WrapPanel();
         setup.Children.Add(new Label { Content = "HTTPS-порт управления", Target = _adminPort });
         setup.Children.Add(_adminPort);
@@ -305,7 +327,7 @@ internal sealed class DownloadSiteWindow : Window
         _busy = busy;
         foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
             button.IsEnabled = !busy;
-        _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled = _adminPort.IsEnabled = !busy;
+        _applySite.IsEnabled = _siteType.IsEnabled = _login.IsEnabled = _password.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled = _adminPort.IsEnabled = !busy;
         _enable.IsEnabled = !busy && _configured && !_enabled && _httpsReady;
         _disable.IsEnabled = !busy && _configured && _enabled;
         _sync.IsEnabled = !busy && (!_configured || _enabled);
@@ -365,6 +387,43 @@ internal sealed class DownloadSiteWindow : Window
         ["nothing_to_enable"] = "Включать нечего: на VPS нет опубликованного выпуска.",
     };
 
+    private async Task ApplySiteModeAsync()
+    {
+        ReadPublicationSource();
+        var full = _siteType.SelectedIndex == 1;
+        var origin = Quote(_origin!);
+        var mode = full ? "full" : "light";
+        using var check = await ExecuteMirrorAsync($"site-preflight --mode {mode} --origin {origin} --json", StatusTimeout);
+        var status = check.RootElement;
+        var checks = status.GetProperty("checks");
+        if (!status.GetProperty("ready").GetBoolean())
+            throw new InvalidOperationException("Сайт не готов. " + string.Join(", ",
+                checks.EnumerateObject().Select(item => item.Name + " — " + item.Value)));
+        var tls = Text(checks, "tls") == "certbot"
+            ? " Для сертификата будет использован Certbot. Продолжая, вы принимаете условия Let's Encrypt (https://letsencrypt.org/repository/)."
+            : "";
+        bool create = full && status.GetProperty("owner_required").GetBoolean();
+        if (create && (_login.Text.Trim().Length < 3 || System.Text.Encoding.UTF8.GetByteCount(_password.Password) is < 12 or > 72))
+            throw new InvalidOperationException("Введите логин владельца и пароль длиной 12–72 байта.");
+        if (!Confirm("Изменить сайт?", (full
+            ? "На VPS будут установлены PHP, база данных и каталог. Регистрация и публикации настраиваются в кабинете."
+            : "Останутся загрузки и зеркало. Каталог будет недоступен.") + tls, "Применить")) return;
+        var data = create ? JsonSerializer.SerializeToUtf8Bytes(new { login = _login.Text.Trim(), password = _password.Password })
+                          : JsonSerializer.SerializeToUtf8Bytes(new { });
+        _password.Clear();
+        try
+        {
+            _operation.Text = "Настраиваем сайт…";
+            var result = await _ssh.ExecuteWithInputAsync($"{Module} site-mode --origin {origin} --mode {mode} --json",
+                data, ActionTimeout, _waiting!.Token);
+            using var response = JsonDocument.Parse(result);
+            if (!response.RootElement.GetProperty("ok").GetBoolean() || Text(response.RootElement, "mode") != mode)
+                throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
+            await RefreshAsync();
+        }
+        finally { Array.Clear(data); }
+    }
+
     private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
     {
         string? first = null;
@@ -397,6 +456,7 @@ internal sealed class DownloadSiteWindow : Window
             if (!UpdateOrigin.TryNormalize(value, out var origin, out var error)) throw new InvalidDataException(error);
             _siteOrigin.Text = _origin = origin;
         }
+        _siteType.SelectedIndex = Text(root, "site_mode") == "full" ? 1 : 0;
         var configured = root.TryGetProperty("configured", out var configuredElement) && configuredElement.GetBoolean();
         var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
         var release = Text(root, "release");
