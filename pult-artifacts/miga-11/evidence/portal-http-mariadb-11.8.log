@@ -1,0 +1,80 @@
+PASS catalog returns 200
+PASS catalog shows both cards
+PASS card address equals current request origin
+PASS guest header has no account link
+PASS no SMTP in public page
+PASS login page
+PASS CSP nonce kept
+PASS forgot page hints admin
+PASS forgot page has no email/SMTP form
+PASS registration has no email field
+PASS download empty state
+PASS download page shows cards
+PASS old empty text removed
+PASS alice login redirect
+PASS account page
+PASS password change form always visible
+PASS header has named account link
+PASS security alias redirect
+PASS second alice session
+PASS wrong current password message
+PASS repeat mismatch message
+PASS same password rejected
+PASS short password rejected
+PASS password changed redirect
+PASS success message and current session kept
+PASS other session invalidated
+PASS old password no longer works
+PASS new password works
+PASS password.change audited
+PASS admin login
+PASS all users section
+PASS user listed: owner
+PASS user listed: alice
+PASS user listed: pendinguser
+PASS user listed: pending2
+PASS user listed: rejecteduser
+PASS roles shown
+PASS states shown
+PASS no password hash in HTML
+PASS no SMTP section
+PASS search filters users
+PASS empty search state
+PASS reset link offered for active user
+PASS no reset link for admin/pending
+PASS reset panel present
+PASS admin reset of admin rejected
+PASS admin reset issued
+PASS reset link shown once
+PASS reset link not shown again
+PASS reset page
+PASS reset link works
+PASS reset password works
+PASS reset link is one-time
+PASS pending approved
+PASS pending rejected
+PASS invite created
+PASS invite link shown once
+PASS settings explain auto/manual links
+PASS no SMTP settings
+PASS registration without email
+PASS registered user can login
+PASS automatic windows link is direct MSI
+PASS release and channel label
+PASS full portal download page has no /miga/ link
+PASS android still shows empty state
+PASS manual links take priority
+PASS automatic row not used when manual override present
+PASS automatic android link
+PASS API catalog
+PASS API list visible
+PASS catalog list detail
+PASS 2FA login asks code
+PASS 2FA login verified
+PASS 2FA enabled shown
+PASS 2FA code required for password change
+PASS 2FA password change
+PASS 2FA seed preserved
+PASS new password still needs 2FA
+WEB CHECKS PASSED: 78
+exit=0

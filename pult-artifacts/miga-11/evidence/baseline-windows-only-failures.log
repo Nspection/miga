@@ -1,0 +1,49 @@
+FEFF
+======================================================================
+ERROR: test_sync_recovers_after_process_exit_before_manifest_commit (test_miga_mirror.MirrorTestCase.test_sync_recovers_after_process_exit_before_manifest_commit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\Build\miga11-base\miga_server\test_miga_mirror.py", line 529, in test_sync_recovers_after_process_exit_before_manifest_commit
+    pid = os.fork()
+          ^^^^^^^
+AttributeError: module 'os' has no attribute 'fork'
+
+======================================================================
+FAIL: test_publish_accepts_manage_service_and_prepares_runtime (test_miga_mirror.MirrorTestCase.test_publish_accepts_manage_service_and_prepares_runtime)
+B3/B4: `publish --manage-service` must work and prepare a runnable runtime.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\Build\miga11-base\miga_server\test_miga_mirror.py", line 648, in test_publish_accepts_manage_service_and_prepares_runtime
+    self.assertEqual(0o755, public.stat().st_mode & 0o777)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 493 != 511
+
+======================================================================
+FAIL: test_qa_then_stable_legacy_disable (test_miga_mirror.StaticSiteTests.test_qa_then_stable_legacy_disable)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\Build\miga11-base\miga_server\test_miga_mirror.py", line 905, in test_qa_then_stable_legacy_disable
+    self.check_channels("qa", "stable", legacy=True)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\miga-wt\miga-11\Build\miga11-base\miga_server\test_miga_mirror.py", line 1004, in check_channels
+    self.assertEqual(0o600, mirror.state_path(args.state_dir).stat().st_mode & 0o777)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 384 != 438
+
+======================================================================
+FAIL: test_stable_then_qa_disable (test_miga_mirror.StaticSiteTests.test_stable_then_qa_disable)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\Build\miga11-base\miga_server\test_miga_mirror.py", line 908, in test_stable_then_qa_disable
+    self.check_channels("stable", "qa", legacy=False)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\miga-wt\miga-11\Build\miga11-base\miga_server\test_miga_mirror.py", line 1004, in check_channels
+    self.assertEqual(0o600, mirror.state_path(args.state_dir).stat().st_mode & 0o777)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 384 != 438
+
+----------------------------------------------------------------------
+Ran 4 tests in 4.901s
+
+FAILED (failures=3, errors=1)
+exit=1

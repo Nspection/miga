@@ -1,0 +1,52 @@
+...............................sF...............E..........F.E.........................s....s..s.....
+======================================================================
+ERROR: test_sync_recovers_after_process_exit_before_manifest_commit (test_miga_mirror.MirrorTestCase.test_sync_recovers_after_process_exit_before_manifest_commit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\miga_server\test_miga_mirror.py", line 530, in test_sync_recovers_after_process_exit_before_manifest_commit
+    pid = os.fork()
+          ^^^^^^^
+AttributeError: module 'os' has no attribute 'fork'
+
+======================================================================
+ERROR: test_stable_then_qa_disable (test_miga_mirror.StaticSiteTests.test_stable_then_qa_disable)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\miga_server\test_miga_mirror.py", line 1051, in test_stable_then_qa_disable
+    self.check_channels("stable", "qa", legacy=False)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\miga-wt\miga-11\miga_server\test_miga_mirror.py", line 1056, in check_channels
+    self.www.rename(backup)
+    ~~~~~~~~~~~~~~~^^^^^^^^
+  File "C:\Python313\Lib\pathlib\_local.py", line 767, in rename
+    os.rename(self, target)
+    ~~~~~~~~~^^^^^^^^^^^^^^
+PermissionError: [WinError 5] �������� � �������: 'C:\\Users\\buglo\\AppData\\Local\\Temp\\miga-site-test-96lixhjd\\www' -> 'C:\\Users\\buglo\\AppData\\Local\\Temp\\miga-site-test-96lixhjd\\static-fixture'
+
+======================================================================
+FAIL: test_publish_accepts_manage_service_and_prepares_runtime (test_miga_mirror.MirrorTestCase.test_publish_accepts_manage_service_and_prepares_runtime)
+B3/B4: `publish --manage-service` must work and prepare a runnable runtime.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\miga_server\test_miga_mirror.py", line 766, in test_publish_accepts_manage_service_and_prepares_runtime
+    self.assertEqual(0o755, public.stat().st_mode & 0o777)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 493 != 511
+
+======================================================================
+FAIL: test_qa_then_stable_legacy_disable (test_miga_mirror.StaticSiteTests.test_qa_then_stable_legacy_disable)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\miga-wt\miga-11\miga_server\test_miga_mirror.py", line 1048, in test_qa_then_stable_legacy_disable
+    self.check_channels("qa", "stable", legacy=True)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\miga-wt\miga-11\miga_server\test_miga_mirror.py", line 1147, in check_channels
+    self.assertEqual(0o600, mirror.state_path(args.state_dir).stat().st_mode & 0o777)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 384 != 438
+
+----------------------------------------------------------------------
+Ran 101 tests in 20.672s
+
+FAILED (failures=2, errors=2, skipped=4)
+exit=1

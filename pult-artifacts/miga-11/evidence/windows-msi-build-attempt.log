@@ -1,0 +1,7 @@
+Exception: D:\miga-wt\miga-11\MigaInstaller.Wix\build.ps1:33
+Line |
+  33 |      throw 'Build the Linux server first, or specify -ServerBinary wit …
+     |      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Build the Linux server first, or specify -ServerBinary with its ELF executable.
+
+exit=1

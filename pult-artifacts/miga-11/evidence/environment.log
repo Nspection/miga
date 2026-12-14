@@ -1,0 +1,8 @@
+HEAD before commit: 8e71ffee56ddf50785375c67940cca05dc917f58
+branch: codex/miga-11-site-ux
+python: Python 3.13.7
+dotnet: 10.0.402
+java: openjdk version "17.0.13" 2024-10-15 LTS
+php container: PHP 8.4.28 (cli) (built: Nov 24 2026 04:26:16) (NTS)
+mariadb: mariadb from 11.8.10-MariaDB, client 15.2 for debian-linux-gnu (x86_64) using  EditLine wrapper
+mysql8: mysql  Ver 8.4.13 for Linux on x86_64 (MySQL Community Server - GPL)

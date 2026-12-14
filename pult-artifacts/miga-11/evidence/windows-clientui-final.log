@@ -1,0 +1,52 @@
+Bound VPS build: mismatch, matched build, failed checksum and stale result checked
+Bound VPS SSH: one login, duplicate coalescing, fresh rights and both fingerprints checked
+Administration mutations keep their IDs across ambiguous replies, small response budgets and local send errors
+Port update: the selected profile was written without saving the unrelated draft
+Clockless VPN: tunnel actions target the active profile, preserve config and follow service decisions
+K2 PASS: routing-only import and two persisted mode cycles
+K6 PASS: detached list and removed ordinary snapshot after reopening
+Package mapping: ID, access, IP and conflicting keys; 2-to-1 merge/replace, distinct-target conflict, cancel and repeat passed
+Package WPF: QR selection, disabled and unavailable access, long-host QR decode/import, file preview scope and confirmation passed
+First invitation and routing: staged access, first rule prompt, empty rule list and profile removal passed
+Running import passed (empty receipt=True, reload rejected=False, existing profile=False)
+Running import passed (empty receipt=True, reload rejected=True, existing profile=False)
+Running import passed (empty receipt=False, reload rejected=False, existing profile=False)
+Running import passed (empty receipt=False, reload rejected=False, existing profile=True)
+User package: Android fixture, selective access, scoped replacement, dedup, deferred routing, strict schema passed
+A second process opened a .miga file in the running WPF window
+MIGA inputs: settings/VPN .miga, VPN PNG QR, correct WPF previews, Add Server file and QR choices, non-QR and cancellation passed
+Routing edits: embedded editor, mode isolation, rollback, discard on close, concurrent edits and start passed
+Online port update: credential binding, write failures, replay, reopen before config commit, conflict and next import passed
+Pending changes: apply and start, MSS/log conflicts, independent fields, DNS convergence, save on close, discard and cancellation passed
+Config replacement: transient and persistent reader locks, revision check and ACL preservation passed
+Profile removal: renamed legacy row, disabled shared credential and unsaved import passed
+Damaged VPS settings: null, null row, malformed JSON and missing host preserved the open WPF window, access, rules and files
+Profile removal: stable row routing, exact VPS identity, mixed roles, cancellation and split/full scope passed
+VPS SSH: row and card statuses, one login, read-only automatic check, and no extra privileges passed
+SSH settings repeat the original patch after a lost reply, preserve unrelated fields and detect same-field conflicts
+SSH and VPN invitation editors accept UInt32 limits and reject out-of-range input
+VPS row menu: long caption wraps, fixed hit zone, keyboard focus and invocation at 1000 and minimum width passed
+Saved SSH password: explicit opt-in, DPAPI, reopen, per-row host/user/port/key, replacement, cancellation and deletion passed
+Unified Servers: one WPF window, preserved VPN and Admin data, no SSH for VPN-only profiles, and per-server rights passed
+Legacy VPS binding: old JSON, match and explicit read-only confirmation, automatic reopen, fresh and re-added rows, SSH/MIGA rotation, clean and rights denial passed
+Quick VPS: revocation restores local connect, reissue preserves the server and its rules, and removal preserves the neighbor and live VPN
+VPS issuance resumes with the original request ID and WPF navigation preserves the live profile
+Administration cards: live access refresh, SSH pagination, compatible settings and ports, client restrictions, time sync, invitation rebase and late issuance passed
+Home routing: 0/1/2 VPN profiles, circular hit area and focus, full/split receipt, rollback and routing lists passed
+Message dialog: Light/Dark, native title bar and Yes/No decisions passed
+WPF theme: Light/Dark/System, Fluent roles, title icon and selection indicators passed
+Home: .miga, duplicate handling, multiserver split, and automatic session transition passed
+Routing assignments: transfer confirmation, CIDR/IP/IDN, deduplication, narrowing, clearing and save/reopen passed
+Client UI: draft validation, server activation, save/reopen, responsive service start and timeout passed
+clientui exit=0
+MSI identity: SKIPPED (no built MIGA MSI in Build)
+Updater core: 109 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
+Agent invitation: valid hostname + 9 rejection cases passed
+MIGA-7: saved IPv6, golden list migration, two mode cycles and invalid libraries passed
+Windows migration: rules, invitation states, atomic persistence and 19 rejection cases passed
+Diagnostic certificate pin: matching, substitution, malformed and short fingerprint cases passed
+Invitation QR: synthetic miga2 payload generates PNG successfully
+SSH directory: exclusive editor and explicit save passed
+Admin migration: independent list, one-time import, no password/profile/rules, corrupt preservation passed
+QR image: full synthetic invitation encode/decode roundtrip passed
+invitation exit=0
