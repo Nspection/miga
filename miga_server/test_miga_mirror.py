@@ -545,6 +545,12 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(str(script), prepared["service_script"])
         self.assertEqual("miga-site", prepared["run_user"])
 
+        arguments.nginx = True
+        public = self.site_root / "miga"
+        public.chmod(0o700)
+        mirror.prepare_site_runtime(arguments)
+        self.assertEqual(0o755, public.stat().st_mode & 0o777)
+
     def test_run_user_access_is_fail_closed(self):
         """P2 §5.3: the service account must be able to traverse/read the script and TLS key."""
         key = self.root / "tls-access" / "key.pem"

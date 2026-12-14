@@ -104,7 +104,9 @@ internal static class UpdateIntegrationTests
         var fake = (SiteSsh)ssh;
         fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"channel":null,"origin":null}""";
         Click("_refresh");
-        if (Field<ComboBox>("_siteType").SelectedIndex != 1 || Field<ComboBox>("_channel").SelectedItem as string != UpdateOptions.BuildChannel ||
+        const string removalNotice = "После успешной проверки удалим прежнюю страницу и пакеты MIGA";
+        if (!Field<TextBlock>("_summary").Text.Contains(removalNotice) ||
+            Field<ComboBox>("_siteType").SelectedIndex != 1 || Field<ComboBox>("_channel").SelectedItem as string != UpdateOptions.BuildChannel ||
             Field<TextBlock>("_moduleNote").Visibility != Visibility.Visible ||
             !Equals(Field<Button>("_primary").Content, "Настроить или заменить сайт MIGA"))
             throw new Exception("new deployment defaults not selected");
@@ -186,6 +188,19 @@ internal static class UpdateIntegrationTests
                 if (frame.Background is not System.Windows.Media.SolidColorBrush { Color.A: 255 } background ||
                     (background.Color.R < 128) != (theme == "Dark"))
                     throw new Exception("window did not follow the selected theme");
+                if (mode == "simple")
+                {
+                    var remove = Field<Button>("_remove");
+                    if (remove.Foreground is not System.Windows.Media.SolidColorBrush critical ||
+                        remove.TryFindResource("SystemFillColorCriticalBrush") is not System.Windows.Media.SolidColorBrush expected ||
+                        expected.Color != critical.Color) throw new Exception($"{theme} missing critical color");
+                    static double Light(System.Windows.Media.Color c) => .2126 * c.ScR + .7152 * c.ScG + .0722 * c.ScB;
+                    var fg = Light(critical.Color);
+                    var bg = Light(background.Color);
+                    var ratio = (Math.Max(fg, bg) + .05) / (Math.Min(fg, bg) + .05);
+                    Console.WriteLine($"{theme} site removal {critical.Color} contrast {ratio:F2}");
+                    if (!SystemParameters.HighContrast && ratio < 4.5) throw new Exception("insufficient site removal contrast");
+                }
                 Snapshot(frame, theme, mode);
                 Click("_toggle");
             }
@@ -230,6 +245,7 @@ internal static class UpdateIntegrationTests
             });
         }
         if (!Equals(Field<Button>("_primary").Content, "Заменить сайт MIGA") ||
+            !Field<TextBlock>("_summary").Text.Contains(removalNotice) ||
             !Field<TextBlock>("_operation").Text.Contains("прежний сайт MIGA")) throw new Exception("replacement not explicit");
         Click("_primary");
         if (fake.Input == null || fake.Input.Any(b => b != 0) || !fake.AttemptedGitHub ||

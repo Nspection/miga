@@ -100,7 +100,7 @@ internal sealed partial class DownloadSiteWindow
         var origin = _publishedOrigin;
         if (origin.Length == 0) throw new InvalidOperationException("Сначала проверьте адрес сайта.");
         var input = new TextBox();
-        var remove = ActionButton("Удалить сайт");
+        var remove = RemovalButton("Удалить сайт");
         remove.IsEnabled = false;
         var cancel = ActionButton("Отмена");
         cancel.IsCancel = cancel.IsDefault = true;

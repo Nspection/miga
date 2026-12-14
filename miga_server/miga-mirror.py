@@ -872,6 +872,12 @@ def prepare_site_runtime(arguments) -> dict:
         site_root.mkdir(parents=True, exist_ok=True)
         _ensure_mode(site_root.parent, 0o755, strict=True)
         _ensure_mode(site_root, 0o755)
+        # The bootstrap page may have been created by root with umask 077.
+        public = site_root / "miga"
+        if public.is_symlink():
+            raise MirrorError("site_permissions_invalid", "unexpected public directory link")
+        if public.is_dir():
+            _ensure_mode(public, 0o755)
         template = SITE_UNIT_TEMPLATE.read_text()
         unit = (template.replace("@RUN_USER@", run_user).replace("@ROOT@", str(site_root))
                 .replace("@SERVICE_SCRIPT@", str(script)).replace("@SERVICE_DIR@", str(service_dir))

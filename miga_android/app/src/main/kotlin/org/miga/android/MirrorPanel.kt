@@ -383,8 +383,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 if (ready && !modern)
                     Text("При применении MIGA автоматически обновит модуль сайта. VPN не перезапустится.")
                 if (!manual && installing && ready) {
-                    if (legacy || !modern || origin.isNotBlank())
-                        Text("Заменим главную страницу и загрузки, если сайт MIGA уже есть. VPN продолжит работать.")
+                    if (legacy || !modern || origin.isNotBlank()) {
+                        Text(if (!modern && origin.isBlank()) "Если сайт MIGA уже есть, заменим его главную страницу и загрузки."
+                            else "Заменим главную страницу и загрузки.")
+                        Text("После успешной проверки удалим прежнюю страницу и пакеты MIGA. VPN продолжит работать.")
+                    }
                     SelectionContainer { Text(if (planAddress.isBlank()) "Укажите адрес в полной настройке."
                         else "$planAddress/miga/") }
                     Text(if (lightSite) "Только загрузки" else "Портал с каталогом правил")
@@ -392,6 +395,17 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                     Text(if (selectedChannel == "qa") "Тестовая версия (qa)" else "Стабильная версия (stable)")
                     Text("Установим компоненты и настроим HTTPS для Windows и Android.")
                     if (!lightSite) Text("Для нового портала создадим владельца и покажем пароль.")
+                    var expanded by remember { mutableStateOf(false) }
+                    TextButton({ expanded = !expanded }) {
+                        Text(if (expanded) "Что изменится на сервере  ▴" else "Что изменится на сервере  ▾")
+                    }
+                    if (expanded) {
+                        Text(if (legacy) "Проверим nginx на портах 80 и 443, сертификат HTTPS и его продление."
+                            else "Проверим порты 80 и 443, настроим веб-сервер и сертификат HTTPS.")
+                        Text("При выпуске сертификата вы принимаете условия Let's Encrypt (https://letsencrypt.org/repository/).")
+                        if (!lightSite) Text("Для портала установим PHP и базу данных.")
+                        Text("Проверим подпись выпуска и загрузки. При ошибке подключения вернём прежние настройки сайта.")
+                    }
                     Button({ run("setup") }, enabled = canChange && planAddress.isNotBlank() &&
                         (!sourceFolder || folder != null)) { Text(siteSetupLabel(state.reply)) }
                 }

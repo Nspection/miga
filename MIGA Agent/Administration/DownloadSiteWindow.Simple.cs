@@ -23,7 +23,15 @@ internal sealed partial class DownloadSiteWindow
     private readonly Expander _changes = new() { Header = "Что изменится на сервере" };
     private readonly TextBlock _details = Paragraph("");
     private readonly Button _access = ActionButton("Получить доступ");
-    private readonly Button _remove = ActionButton("Удалить сайт…");
+    private readonly Button _remove = RemovalButton("Удалить сайт…");
+
+    private static Button RemovalButton(string caption)
+    {
+        var button = ActionButton(caption);
+        button.SetResourceReference(ForegroundProperty, "SystemFillColorCriticalBrush");
+        button.SetResourceReference(BorderBrushProperty, "SystemFillColorCriticalBrush");
+        return button;
+    }
     private string _publishedOrigin = "";
     private string _publishedChannel = "stable";
     private SiteOwner? _pending;
@@ -254,10 +262,11 @@ internal sealed partial class DownloadSiteWindow
         _primary.Content = _checkResult ? "Проверить результат" : !_verified ? "Проверить снова" :
             !_setupV2 && !replace ? "Настроить или заменить сайт MIGA" : replace ? "Заменить сайт MIGA" : "Создать сайт";
         _primary.IsEnabled = !_busy && (ShouldRefresh || address.Length > 0 && (!local || _files != null));
+        const string removalNotice = "После успешной проверки удалим прежнюю страницу и пакеты MIGA. VPN продолжит работать.";
         _summary.Text = !_verified ? "Проверьте состояние сайта." : live
             ? (!_enabled ? "Сайт отключён. Загрузки временно недоступны." : "Сайт включён. " + _https.Text)
-            : !_setupV2 && !replace ? "Если на этом адресе уже есть сайт MIGA, заменим его главную страницу и загрузки. VPN продолжит работать."
-            : replace ? "На этом адресе уже есть сайт MIGA. Заменим главную страницу и загрузки. VPN продолжит работать."
+            : !_setupV2 && !replace ? "Если на этом адресе уже есть сайт MIGA, заменим его. " + removalNotice
+            : replace ? "На этом адресе уже есть сайт MIGA. " + removalNotice
             : "Настроим HTTPS, установим компоненты и загрузим приложения.";
         _moduleNote.Text = LegacyHint;
         _moduleNote.Visibility = _verified && !_setupV2 ? Visibility.Visible : Visibility.Collapsed;
