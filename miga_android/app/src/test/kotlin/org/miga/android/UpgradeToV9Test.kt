@@ -64,6 +64,16 @@ class UpgradeToV9Test {
         assertThrows(IllegalArgumentException::class.java) { siteArguments("https://example.org", "other") }
     }
 
+    @Test fun accessIsExplicitAndRestrictedToOneSelectedServer() {
+        val pack = fixture.saved().exportablePackage(ThemeChoice.SYSTEM)
+        assertTrue(pack.servers.all { it.invitation == null })
+        val subset = pack.select(PackageSelection(servers = setOf(fixture.FIRST), rules = pack.selectableRules()))
+        val withAccess = subset.includeAccess(fixture.FIRST, "fixture")
+        assertEquals(fixture.FIRST, withAccess.servers.single { it.invitation != null }.id)
+        assertThrows(IllegalArgumentException::class.java) { subset.includeAccess(fixture.SECOND, "fixture") }
+        assertThrows(IllegalArgumentException::class.java) { withAccess.includeAccess(fixture.FIRST, "replacement") }
+    }
+
     @Test fun exportOnlyIncludesActiveCompatibleRules() {
         val saved = old.upgrade().decode()
         val exported = saved.exportablePackage(ThemeChoice.SYSTEM)

@@ -46,3 +46,9 @@ internal fun SavedSettings.exportablePackage(theme: ThemeChoice): UserPackage {
     val mode = primary?.takeIf { id -> rows.any { it.id == id } }?.let { SharedRouting(it, !full.enabled) }
     return UserPackage(rows, "android", mode, settings = SharedAndroidSettings(theme, full.strict))
 }
+
+internal fun UserPackage.includeAccess(id: String, invitation: String): UserPackage {
+    require(servers.none { it.invitation != null })
+    require(servers.singleOrNull { it.id == id }?.routesOnly == false)
+    return copy(servers = servers.map { if (it.id == id) it.copy(invitation = invitation) else it })
+}

@@ -174,12 +174,13 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     val qrImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readQr { readInvitationQrImage(resolver, uri) }
     }
-    fun saveSettings(outgoing: UserPackage) {
+    fun saveSettings(outgoing: UserPackage, access: ServerProfile?) {
         scope.launch {
             busy = true
             try {
                 model.pendingPackageExport = withContext(Dispatchers.IO) {
-                    UserPackageCodec.encode(outgoing).also { UserPackageCodec.read(it.inputStream()) }
+                    val selected = if (access == null) outgoing else model.includeAccess(outgoing, access)
+                    UserPackageCodec.encode(selected).also { UserPackageCodec.read(it.inputStream()) }
                 }
                 save.launch("miga-user.miga")
             } catch (ex: CancellationException) { throw ex }
@@ -236,10 +237,28 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             var selection by remember(available) { mutableStateOf(available.allSelected()) }
             ExchangeOptions(available, selection, !busy && !locked) { selection = it }
             val outgoing = available.select(selection)
+            var access by remember(saved, selection.servers) { mutableStateOf<ServerProfile?>(null) }
+            var confirmAccess by remember(outgoing, access) { mutableStateOf(false) }
+            val eligible = saved.vpnProfiles.filter { it.id in selection.servers && !it.hiddenFromRoutes }
+            if (eligible.isNotEmpty()) {
+                Text("Копия доступа · по умолчанию ключи не передаются")
+                eligible.forEach { profile ->
+                    Option(profile.name, access == profile, !busy && !locked) { checked ->
+                        access = if (checked) profile else null
+                    }
+                }
+                if (access != null) Text("В файл попадёт одно действующее приглашение. Получатель сможет использовать этот доступ.")
+            }
+            if (confirmAccess) AlertDialog(onDismissRequest = { confirmAccess = false },
+                title = { Text("Передать доступ «" + access?.name.orEmpty() + "»?") },
+                text = { Text("Сохраните файл в защищённом месте. Это копия существующего доступа с теми же правами.") },
+                confirmButton = { TextButton({ confirmAccess = false; saveSettings(outgoing, access) },
+                    enabled = !busy && !locked && access != null) { Text("Сохранить с доступом") } },
+                dismissButton = { TextButton({ confirmAccess = false }) { Text("Отмена") } })
             val v1 = outgoing.servers.isNotEmpty() && outgoing.servers.none { it.routesOnly || it.first < 1024 }
             Text(if (v1 && outgoing.settings == null) "Формат miga-user 1 · Совместим с прежними версиями"
                 else "Формат miga-user 2 · Для старых версий выберите серверы с портами от 1024 вместе с их правилами и снимите настройки.")
-            Button(onClick = { saveSettings(outgoing) },
+            Button(onClick = { if (access == null) saveSettings(outgoing, null) else confirmAccess = true },
                 enabled = plan.conflicts.isEmpty() && !selection.isEmpty && !busy && !locked) { Text("Выгрузить") }
         }
     }

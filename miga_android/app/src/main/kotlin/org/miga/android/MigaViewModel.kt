@@ -340,6 +340,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun exportInvitation(id: String, expectedHiddenSecretRef: String? = null) =
         repository.exportInvitation(id, expectedHiddenSecretRef)
+    internal suspend fun includeAccess(pack: UserPackage, selected: ServerProfile): UserPackage = editLock.withLock {
+        check(!selected.hiddenFromRoutes && editor.read().decode().vpnProfiles.single { it.id == selected.id } == selected)
+        pack.includeAccess(selected.id, repository.exportInvitation(selected.id))
+    }
+
     internal var pendingPackageExport: ByteArray? = null
     internal suspend fun suggestPackageTargets(pack: UserPackage) = repository.suggestPackageTargets(pack)
     internal suspend fun previewPackage(pack: UserPackage, replace: Boolean, routing: Boolean,
