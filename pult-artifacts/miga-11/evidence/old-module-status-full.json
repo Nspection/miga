@@ -1,0 +1,44 @@
+{
+  "configured": true,
+  "enabled": true,
+  "origin": "https://45.90.16.221",
+  "host": "45.90.16.221",
+  "channel": "qa",
+  "release": "1.4.2",
+  "previous_release": "1.4.1",
+  "sequence": 42,
+  "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mode": "pull",
+  "site_mode": "full",
+  "github_supported": true,
+  "site_setup_v2": true,
+  "legacy_site": false,
+  "suggested_channel": "qa",
+  "source": "github",
+  "checked_at": "2026-12-14T18:00:00Z",
+  "last_error": null,
+  "owner_request_id": null,
+  "upstream": "https://github.com",
+  "site_url": "https://45.90.16.221/miga/",
+  "update_url": "https://45.90.16.221/update/qa/v2/manifest.json",
+  "installers": [
+    {
+      "platform": "windows",
+      "name": "MIGA-1.4.2-site.msi",
+      "release": "1.4.2",
+      "size": 100,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "path": "/update/releases/1.4.2/site/MIGA-1.4.2-site.msi",
+      "url": "https://45.90.16.221/update/releases/1.4.2/site/MIGA-1.4.2-site.msi"
+    }
+  ],
+  "updated_at": null,
+  "https": {
+    "state": "missing",
+    "not_after": null,
+    "detail": "certificate or private key is missing"
+  },
+  "service_script": "C:\\Users\\buglo\\AppData\\Local\\Temp\\old-status-ex2hbl_w\\service\\miga-site.py",
+  "run_user": "miga-site",
+  "service_active": null
+}

@@ -1,0 +1,13 @@
+  Определение проектов для восстановления...
+  Все проекты обновлены для восстановления.
+  Miga.UpdateManifest -> D:\miga-wt\miga-11\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
+  miga_diagnostics -> D:\miga-wt\miga-11\Build\miga_diagnostics\bin\Release\net10.0-windows\miga_diagnostics.dll
+  MIGA Agent -> D:\miga-wt\miga-11\Build\MIGA Agent\bin\Release\net10.0-windows\MIGA.dll
+  ClientUiTests -> D:\miga-wt\miga-11\Build\ClientUiTests\bin\Release\net10.0-windows\ClientUiTests.dll
+
+Сборка успешно завершена.
+    Предупреждений: 0
+    Ошибок: 0
+
+Прошло времени 00:00:03.09
+clientuibuild=0

@@ -164,7 +164,7 @@ internal sealed partial class DownloadSiteWindow
         {
             if (_busy || !_primary.IsEnabled || _primary.Visibility != Visibility.Visible) return;
             if (ShouldRefresh) await RunAsync("Проверяем состояние сайта…", RefreshAsync);
-            else await RunAsync("Проверяем адрес и порты…", PublishSourceAsync);
+            else await RunAsync("Проверяем адрес и порты…", () => PublishSourceAsync());
         };
     }
 
@@ -228,7 +228,7 @@ internal sealed partial class DownloadSiteWindow
         {
             if (_busy || !_apply.IsEnabled) return;
             if (ShouldRefresh) await RunAsync("Проверяем состояние сайта…", RefreshAsync);
-            else await RunAsync("Проверяем адрес и порты…", PublishSourceAsync);
+            else await RunAsync("Применяем настройки сайта…", ApplySiteSettingsAsync);
         };
         AutomationProperties.SetName(_apply, "Применить настройки сайта");
         AutomationProperties.SetName(_checkHttps, "Проверить HTTPS");
@@ -553,7 +553,7 @@ internal sealed partial class DownloadSiteWindow
         _openOwner.IsEnabled = !_busy && live && _portal;
         _access.IsEnabled = _remove.IsEnabled = ready && _modern && _publishedOrigin.Length > 0;
         _toggle.IsEnabled = !_busy;
-        _apply.IsEnabled = !_busy && (ShouldRefresh || address.Length > 0 && (!local || _files != null));
+        _apply.IsEnabled = !_busy && (ShouldRefresh || address.Length > 0);
         _apply.Content = ShouldRefresh ? "Проверить снова" : "Применить";
         _primary.Visibility = _simple.Visibility == Visibility.Visible && (ShouldRefresh || !live) && _secret == null
             ? Visibility.Visible : Visibility.Collapsed;
@@ -592,15 +592,20 @@ internal sealed partial class DownloadSiteWindow
               (full ? " Для портала установим PHP и базу данных." : "");
         _updates.Visibility = _verified && _configured ? Visibility.Visible : Visibility.Collapsed;
         _checkNow.Visibility = _configured && !_legacySite && !_componentsOutdated ? Visibility.Visible : Visibility.Collapsed;
-        _manualCheck.Visibility = local && _configured && !_legacySite ? Visibility.Visible : Visibility.Collapsed;
-        _publish.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+        _manualCheck.Visibility = _configured && !_legacySite ? Visibility.Visible : Visibility.Collapsed;
+        _publish.Visibility = _configured && !_legacySite ? Visibility.Visible : Visibility.Collapsed;
+        _publish.Content = local ? "Опубликовать из папки…" : "Опубликовать с GitHub…";
         _checkNow.IsEnabled = !_busy && !ShouldRefresh && _modern && _configured && !_legacySite && !_componentsOutdated;
-        _manualCheck.IsEnabled = !_busy && !ShouldRefresh && _modern && local && _configured && !_legacySite;
+        _manualCheck.IsEnabled = !_busy && !ShouldRefresh && _modern && _configured && !_legacySite && !_componentsOutdated;
+        _publish.IsEnabled = !_busy && !ShouldRefresh && _modern && _configured && !_legacySite;
         _browse.Visibility = _folderDetails.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
         _browse.IsEnabled = !_busy;
         _automatic.IsEnabled = _local.IsEnabled = !_busy;
         _checkNow.ToolTip = "Проверить доступный подписанный выпуск без публикации";
         _manualCheck.ToolTip = "Проверить выпуск GitHub без публикации";
+        _publish.ToolTip = local
+            ? "Опубликовать подписанный выпуск из выбранной папки"
+            : "Опубликовать подписанный выпуск GitHub после подтверждения";
         _sourceDetails.Text = local
             ? "Выберите папку с одним MSI для Windows и одним APK для Android. После публикации автоматическая замена отключится."
             : "GitHub Releases · Nspection/miga. Выбор сохранится при возврате. Публикация начнётся после подтверждения.";

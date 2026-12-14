@@ -898,6 +898,63 @@ class MirrorTestCase(unittest.TestCase):
         with self.assertRaises((mirror.MirrorError, mv.VerifyError)):
             mirror.verify_signed_manifest(tampered, keyring, now, CHANNEL)
 
+    def test_push_full_portal_saves_full_portal_and_refreshes_runtime(self):
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        for name in mirror.SERVICE_SCRIPT_FILES:
+            (service / name).write_text("old runtime without script-src")
+        self.deploy(service_dir=service)
+        state = mirror.load_state(self.state_dir)
+        self.assertTrue(state["full_portal"])
+        page_html = (self.site_root / "miga" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('aria-label="Адрес каталога правил" value="https://vps.miga.test"', page_html)
+        self.assertNotIn("Официальный каталог правил", page_html)
+        for name in mirror.SERVICE_SCRIPT_FILES:
+            self.assertEqual((HERE / name).read_bytes(), (service / name).read_bytes())
+        runtime = (service / "miga-site.py").read_text(encoding="utf-8")
+        self.assertIn("SCRIPT_SOURCE", runtime)
+        self.assertIn("<script>" + page.COPY_SCRIPT + "</script>", page_html)
+        spec = importlib.util.spec_from_file_location("refreshed_site", service / "miga-site.py")
+        refreshed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(refreshed)
+        self.assertEqual(refreshed.SCRIPT_SOURCE, page.script_source())
+        self.assertIn("script-src", (service / "miga-site.py").read_text(encoding="utf-8"))
+
+    def test_pull_msp_manifest_does_not_duplicate_windows_rows(self):
+        msi, apk, msp = b"MSI" * 64, b"APK" * 64, b"MSP" * 64
+        manifest = {
+            "channel": CHANNEL, "sequence": SEQUENCE + 1, "manifest_sha256": "e" * 64,
+            "windows_path": "/update/releases/1.3.41/MIGA-1.3.41-x64.msi",
+            "windows_size": len(msi), "windows_sha256": hashlib.sha256(msi).hexdigest(),
+            "android_path": "/update/releases/1.3.41/MIGA-1.3.41.apk",
+            "android_size": len(apk), "android_sha256": hashlib.sha256(apk).hexdigest(),
+            "msp_path": "/update/releases/1.3.41/MIGA-1.3.41.msp",
+            "msp_size": len(msp), "msp_sha256": hashlib.sha256(msp).hexdigest(),
+            "window_notes": "msp release",
+        }
+        def fetch(url, destination, limit, timeout=60):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(msi if url.endswith(".msi") else apk if url.endswith(".apk") else msp)
+        args = self.arguments((mirror.op_sync, {
+            "folder": None, "scheduled": False, "check_only": False}))
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(manifest, b"signed-msp", "https://example.org/",
+                                             {"MIGA-1.3.41-x64.msi", "MIGA-1.3.41.apk",
+                                              "MIGA-1.3.41.msp"})), \
+                mock.patch.object(mirror, "github_fetch", side_effect=fetch), \
+                mock.patch.object(mirror, "ensure_timer"):
+            result = mirror.sync_locked(args, ORIGIN, mirror.GITHUB_ORIGIN, github=True)
+        self.assertEqual("1.3.41", result["release"])
+        state = mirror.load_state(self.state_dir)
+        self.assertEqual(["windows", "android", "windows"],
+                         [item["platform"] for item in state["installers"]])
+        import miga_portal as portal_module
+        rows = portal_module.download_rows(state)
+        self.assertEqual(["windows", "android"], [row["platform"] for row in rows])
+        self.assertTrue(rows[0]["url"].endswith(".msi"))
+        self.assertTrue(rows[1]["url"].endswith(".apk"))
+
 
 class PageTests(unittest.TestCase):
     def state(self, **overrides) -> dict:

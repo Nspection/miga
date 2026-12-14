@@ -44,7 +44,12 @@ class PortalTests(unittest.TestCase):
     def test_owner_stdin(self):
         owner = {"login": "owner", "password": "0123456789ab"}
         self.assertEqual(owner, portal.credentials(io.StringIO(json.dumps(owner))))
-        for invalid in ("", "{}", '{"password":"short","login":"abc"}', '{"password":1,"login":0}'):
+        unicode_owner = {"login": "Владелец-1", "password": "0123456789ab"}
+        self.assertEqual(unicode_owner, portal.credentials(io.StringIO(json.dumps(unicode_owner))))
+        for invalid in ("", "{}", '{"password":"short","login":"abc"}', '{"password":1,"login":0}',
+                        '{"password":"0123456789ab","login":"owner😀"}',
+                        '{"password":"0123456789ab","login":"bad login"}',
+                        '{"password":"0123456789ab","login":"ab"}'):
             with self.assertRaises(portal.PortalError):
                 portal.credentials(io.StringIO(invalid))
 
@@ -427,6 +432,11 @@ class PortalTests(unittest.TestCase):
     def test_owner_check_read_only_states(self):
         self.assertEqual("invalid", portal.owner_check(
             type("A", (), {"service_dir": self.args.service_dir, "login": "x"})(), mirror)["state"])
+        for login in ("owner😀", "bad login", "ab", "a" * 65):
+            self.assertEqual("invalid", portal.owner_check(
+                type("A", (), {"service_dir": self.args.service_dir, "login": login})(), mirror)["state"])
+        self.assertEqual("available", portal.owner_check(
+            type("A", (), {"service_dir": self.args.service_dir, "login": "Владелец-1"})(), mirror)["state"])
         result = portal.owner_check(
             type("A", (), {"service_dir": self.args.service_dir, "login": "owner_1"})(), mirror)
         self.assertEqual("available", result["state"])
@@ -494,6 +504,75 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(statements[0].startswith("GRANT CREATE"))
         self.assertTrue(statements[1].startswith("REVOKE CREATE"))
         self.assertFalse((self.base / ".miga-database-backup").exists())
+
+    def test_migration_failure_journals_restore_failure(self):
+        self.base.mkdir()
+        backup = self.root / "database.sql"
+        backup.write_text("-- dump")
+        def php(directory, code, data="null"):
+            if code is portal.PORTAL_INSPECT:
+                return json.dumps({"schema": 6, "target": 7, "database": "miga" + "c" * 16,
+                                   "user": "miga" + "c" * 16})
+            if code is portal.PORTAL_MIGRATE:
+                return "MIGA_MIGRATION_FAILED"
+            self.fail("unexpected php")
+        with mock.patch.object(portal, "portal_php", side_effect=php), \
+                mock.patch.object(portal, "sql"), \
+                mock.patch.object(portal, "restore_database",
+                                  side_effect=portal.PortalError("restore_failed")):
+            with self.assertRaisesRegex(portal.PortalError, "portal_migration_failed"):
+                portal.migrate_existing_portal(self.args, mirror, self.base, backup)
+        journal = (self.args.state_dir / "journal.log").read_text(encoding="utf-8")
+        self.assertIn("portal_rollback database_restore_failed", journal)
+
+    def test_revoke_failure_is_journaled_and_restored(self):
+        self.base.mkdir()
+        backup = self.root / "database.sql"
+        backup.write_text("-- dump")
+        inspect = [json.dumps({"schema": 6, "target": 7, "database": "miga" + "d" * 16,
+                               "user": "miga" + "d" * 16}),
+                   json.dumps({"schema": 7, "target": 7, "database": "miga" + "d" * 16,
+                               "user": "miga" + "d" * 16})]
+        def php(directory, code, data="null"):
+            if code is portal.PORTAL_INSPECT:
+                return inspect.pop(0)
+            if code is portal.PORTAL_MIGRATE:
+                return "MIGA_MIGRATED"
+            self.fail("unexpected php")
+        calls = []
+        def sql(statement):
+            calls.append(statement)
+            if statement.startswith("REVOKE"):
+                raise portal.PortalError("sql_failed")
+        with mock.patch.object(portal, "portal_php", side_effect=php), \
+                mock.patch.object(portal, "sql", side_effect=sql), \
+                mock.patch.object(portal, "restore_database") as restore:
+            with self.assertRaisesRegex(portal.PortalError, "portal_migration_failed"):
+                portal.migrate_existing_portal(self.args, mirror, self.base, backup)
+        restore.assert_called_once_with("miga" + "d" * 16, backup)
+        journal = (self.args.state_dir / "journal.log").read_text(encoding="utf-8")
+        self.assertIn("portal_privileges revoke_failed", journal)
+        self.assertTrue(any(item.startswith("GRANT CREATE") for item in calls))
+        self.assertTrue(any(item.startswith("REVOKE CREATE") for item in calls))
+
+    def test_download_rows_dedupes_platforms_preferring_msi(self):
+        state = {
+            "origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
+            "installers": [
+                {"platform": "windows", "name": "MIGA-1.4.4.msp", "release": "1.4.4",
+                 "url": fixtures.ORIGIN + "/update/releases/1.4.4/MIGA-1.4.4.msp"},
+                {"platform": "windows", "name": "MIGA-1.4.4.msi", "release": "1.4.4",
+                 "url": fixtures.ORIGIN + "/update/releases/1.4.4/MIGA-1.4.4.msi"},
+                {"platform": "android", "name": "MIGA-1.4.4.apk", "release": "1.4.4",
+                 "url": fixtures.ORIGIN + "/update/releases/1.4.4/MIGA-1.4.4.apk"},
+            ]}
+        rows = portal.download_rows(state)
+        self.assertEqual(["windows", "android"], [row["platform"] for row in rows])
+        self.assertTrue(rows[0]["url"].endswith(".msi"))
+        only_msp = {"origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
+                    "installers": [state["installers"][0]]}
+        self.assertEqual("windows", portal.download_rows(only_msp)[0]["platform"])
+        self.assertTrue(portal.download_rows(only_msp)[0]["url"].endswith(".msp"))
 
     def test_gateway(self):
         response = b"Status: 302 Found\r\nLocation: /\r\nSet-Cookie: a=b\r\nSet-Cookie: c=d\r\n\r\n"

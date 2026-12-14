@@ -17,10 +17,23 @@ internal fun siteLinks(reply: JSONObject?): SiteLinks {
     val base = origin.ifBlank { null }
     val full = reply?.optString("site_mode") == "full"
     fun field(name: String) = (reply?.opt(name) as? String)?.takeIf { it.isNotBlank() }
-    // Older modules have no explicit URL fields: derive them from the site type.
-    val siteUrl = field("site_url") ?: base?.let { if (full) "$it/" else "$it/miga/" }
-    val loginUrl = field("login_url") ?: if (full && base != null) "$base/?p=login" else null
-    val downloadUrl = field("download_url") ?: base?.let { if (full) "$it/?p=download" else "$it/miga/" }
+    // Older full-portal modules advertise the light-site URL in `site_url` (origin + "/miga/").
+    // For a full portal the public addresses are fixed by the site type until the new fields
+    // are present; light sites keep using the normalized origin + "/miga/".
+    val siteUrl = when {
+        full && base != null -> "$base/"
+        else -> field("site_url") ?: base?.let { "$it/miga/" }
+    }
+    val loginUrl = when {
+        full && base != null -> "$base/?p=login"
+        full -> field("login_url")
+        else -> null
+    }
+    val downloadUrl = when {
+        full && base != null -> "$base/?p=download"
+        !full && base != null -> field("download_url") ?: "$base/miga/"
+        else -> field("download_url")
+    }
     return SiteLinks(origin, full, siteUrl, loginUrl, downloadUrl)
 }
 
@@ -29,7 +42,9 @@ internal fun plannedSiteUrl(origin: String, light: Boolean): String? =
 
 /** First-owner credentials validation shared with the server (`credentials` in miga_portal.py). */
 internal object SiteOwnerRules {
-    private val loginPattern = Regex("[\\w.-]{3,64}")
+    // Same contract as PHP checkAccount / miga_portal.credentials: Unicode letters and
+    // digits plus underscore, dot and hyphen; no spaces or emoji.
+    private val loginPattern = Regex("[\\p{L}\\p{N}_.-]{3,64}")
 
     fun validLogin(value: String): Boolean = loginPattern.matches(value)
 
@@ -40,7 +55,7 @@ internal object SiteOwnerRules {
 
     fun loginError(value: String): String? = when {
         value.isEmpty() -> "Введите логин."
-        !validLogin(value) -> "Логин: от 3 до 64 символов: латинские буквы, цифры, точка, дефис, подчёркивание."
+        !validLogin(value) -> "Логин: от 3 до 64 символов: буквы, цифры, точка, дефис, подчёркивание."
         else -> null
     }
 
@@ -113,15 +128,21 @@ private fun parsedRelease(reply: JSONObject?): SiteReleaseRef? {
 }
 
 internal fun siteComponentsOutdated(reply: JSONObject?): Boolean {
-    if (reply == null || reply.opt("configured") != true) return false
+    if (reply == null) return false
     if (reply.opt("site_update_supported") != true) return true
-    if (reply.optString("site_mode") == "full") {
+    // Portal schema only exists once a portal is configured. A new/legacy site with a
+    // supported module is not "outdated" just because it has nothing to migrate yet.
+    if (reply.opt("configured") == true && reply.optString("site_mode") == "full") {
         val schema = (reply.opt("portal_schema") as? Number)?.toInt() ?: return true
         val required = (reply.opt("portal_schema_required") as? Number)?.toInt() ?: return false
         if (required > 0 && schema < required) return true
     }
     return false
 }
+
+/** A module is current only with the new capability marker and no pending portal migration. */
+internal fun siteModuleModern(reply: JSONObject?): Boolean =
+    reply != null && reply.opt("site_update_supported") == true && !siteComponentsOutdated(reply)
 
 internal fun componentsOutdatedCheck(reply: JSONObject?, channel: String): SiteUpdateCheck {
     val schema = (reply?.opt("portal_schema") as? Number)?.toInt()

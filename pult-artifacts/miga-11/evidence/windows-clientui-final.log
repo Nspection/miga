@@ -38,15 +38,4 @@ WPF theme: Light/Dark/System, Fluent roles, title icon and selection indicators 
 Home: .miga, duplicate handling, multiserver split, and automatic session transition passed
 Routing assignments: transfer confirmation, CIDR/IP/IDN, deduplication, narrowing, clearing and save/reopen passed
 Client UI: draft validation, server activation, save/reopen, responsive service start and timeout passed
-clientui exit=0
-MSI identity: SKIPPED (no built MIGA MSI in Build)
-Updater core: 109 cases passed (manifest, policy, state, MSI identity, args, marker, recovery, preflight, v2 source/scheduler)
-Agent invitation: valid hostname + 9 rejection cases passed
-MIGA-7: saved IPv6, golden list migration, two mode cycles and invalid libraries passed
-Windows migration: rules, invitation states, atomic persistence and 19 rejection cases passed
-Diagnostic certificate pin: matching, substitution, malformed and short fingerprint cases passed
-Invitation QR: synthetic miga2 payload generates PNG successfully
-SSH directory: exclusive editor and explicit save passed
-Admin migration: independent list, one-time import, no password/profile/rules, corrupt preservation passed
-QR image: full synthetic invitation encode/decode roundtrip passed
-invitation exit=0
+clientui=0

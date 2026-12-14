@@ -10,15 +10,15 @@ Daemon will be stopped at the end of the build
 > Task :app:packageDebugResources
 > Task :app:processDebugNavigationResources
 > Task :app:javaPreCompileDebug
-> Task :app:mapDebugSourceSetPaths
 > Task :app:checkDebugAarMetadata
-> Task :app:compileDebugNavigationResources
 > Task :app:parseDebugLocalResources
+> Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugRFile
+> Task :app:compileDebugNavigationResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
-> Task :app:generateDebugRFile
 > Task :app:prepareDirectDeviceTests
 > Task :app:preDebugAndroidTestBuild SKIPPED
 > Task :app:extractProguardFiles
@@ -41,13 +41,13 @@ Daemon will be stopped at the end of the build
 > Task :app:lintAnalyzeDebugUnitTest
 
 > Task :app:lintReportDebug
-Wrote HTML report to file:///D:/miga-wt/miga-11/Build/.work/8ad464fb90df4dfcb7cd700f1e485c29/app/reports/lint-results-debug.html
-Wrote SARIF report to file:///D:/miga-wt/miga-11/Build/.work/8ad464fb90df4dfcb7cd700f1e485c29/app/reports/lint-results-debug.sarif
+Wrote HTML report to file:///D:/miga-wt/miga-11/Build/.work/94509ffd16404bb8915ceac5d1462ebe/app/reports/lint-results-debug.html
+Wrote SARIF report to file:///D:/miga-wt/miga-11/Build/.work/94509ffd16404bb8915ceac5d1462ebe/app/reports/lint-results-debug.sarif
 
 > Task :app:lintDebug
 
-BUILD SUCCESSFUL in 4m 21s
+BUILD SUCCESSFUL in 3m 59s
 33 actionable tasks: 33 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-11\Build\android
-lint exit=0
+exit=0

@@ -158,7 +158,13 @@ internal sealed partial class DownloadSiteWindow : Window
         BuildFooter(footer, close);
         _refresh.Click += async (_, _) => await RunAsync("Проверяем состояние сайта…", RefreshAsync);
         _checkHttps.Click += async (_, _) => await RunAsync("Проверяем HTTPS…", CheckHttpsAsync);
-        _publish.Click += async (_, _) => await RunAsync("Публикуем из папки…", PublishFromFolderAsync);
+        _publish.Click += async (_, _) =>
+        {
+            if (_local.IsChecked == true)
+                await RunAsync("Публикуем из папки…", PublishFromFolderAsync);
+            else
+                await RunAsync("Публикуем выпуск с GitHub…", PublishGitHubAsync);
+        };
         _disable.Click += async (_, _) => await RunAsync("Отключаем сайт…", DisableAsync);
         _enable.Click += async (_, _) => await RunAsync("Включаем сайт…", EnableAsync);
         _journal.Click += async (_, _) => await RunAsync("Читаем журнал…", JournalAsync);
@@ -675,6 +681,7 @@ internal sealed partial class DownloadSiteWindow : Window
             throw new InvalidOperationException("В папке нет подписанного набора сайта (site-bundle.json). Выберите папку, подготовленную системой подписи MIGA.");
         if (!File.Exists(Path.Combine(folder, "update", (string)_channel.SelectedItem, "v2", "manifest.json")))
             throw new InvalidOperationException("В папке нет подписанного манифеста обновлений. Выберите папку, подготовленную системой подписи MIGA.");
+        await EnsureComponentSupportAsync();
         _cancelRequested = false;
         ResetChecklist("Набор сайта найден", "Манифест обновлений найден",
             "Файлы загружены на VPS", "Публикация проверена на VPS");

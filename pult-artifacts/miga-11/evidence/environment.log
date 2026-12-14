@@ -1,8 +1,21 @@
-HEAD before commit: 8e71ffee56ddf50785375c67940cca05dc917f58
-branch: codex/miga-11-site-ux
+MIGA-11 review attempt 3d069713: base commit a7b4a4f; worktree D:\miga-wt\miga-11; branch codex/miga-11-site-ux
 python: Python 3.13.7
 dotnet: 10.0.402
 java: openjdk version "17.0.13" 2024-10-15 LTS
-php container: PHP 8.4.28 (cli) (built: Nov 24 2026 04:26:16) (NTS)
-mariadb: mariadb from 11.8.10-MariaDB, client 15.2 for debian-linux-gnu (x86_64) using  EditLine wrapper
-mysql8: mysql  Ver 8.4.13 for Linux on x86_64 (MySQL Community Server - GPL)
+php test image: PHP 8.4.28 (pdo_mysql built from pinned php:8.4-fpm-bookworm)
+mariadb: 11.8.10 (pinned miga_runtime.DB image)
+mysql8: 8.4.13
+docker: Docker version 29.3.1, build c2be9cc
+
+Commands:
+python -m unittest test_miga_portal test_miga_mirror test_miga_github test_miga_nginx test_miga_runtime  (Linux container: 106 OK, 3 skipped; Windows host: same 4 POSIX-only failures as on base a7b4a4f for fork/chmod/rename)
+python AdminInstallTests.py (Linux container: 12 OK)
+php security.php on MariaDB 11.8.10 and MySQL 8.4.13 (Security checks passed)
+pwsh tools/miga11-http-stand/run-stand.ps1 -LogPath ... (HTTP portal stand: 79 PASS)
+dotnet build MIGA Agent.csproj / ClientUiTests.csproj / InvitationTests.csproj -c Release (exit 0)
+dotnet run ClientUiTests (--updater-ui, --rule-lists, full) and InvitationTests (exit 0; MSI identity SKIPPED, no MSI in Build)
+gradlew :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets (BUILD SUCCESSFUL)
+gradlew :app:lintDebug -x verifyProtocolV2Libraries -x generateServerAssets (BUILD SUCCESSFUL)
+gradlew :app:testDebugUnitTest --tests MirrorStateTest/SiteUpdateTest/RoutingCounterTest/UpdateGatingTest --rerun-tasks -x ... (BUILD SUCCESSFUL)
+gradlew :app:assembleDebug (BLOCKED at verifyProtocolV2Libraries: Run build-hev.ps1 ... arm64-v8a; no Build/android/jni or Linux server ELF)
+pwsh build.ps1 -Target Installer (BLOCKED: Build the Linux server first ... no ELF)

@@ -2,7 +2,6 @@ To honour the JVM settings for this build a single-use Daemon process will be fo
 Daemon will be stopped at the end of the build 
 > Task :app:prepareLifecycle
 > Task :app:verifyProtocolV2Libraries FAILED
-2 actionable tasks: 2 executed
 
 FAILURE: Build failed with an exception.
 
@@ -16,5 +15,6 @@ Execution failed for task ':app:verifyProtocolV2Libraries' (registered in build 
 > Run with --scan to get full insights from a Build Scan (powered by Develocity).
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 12s
+BUILD FAILED in 13s
+2 actionable tasks: 2 executed
 exit=1

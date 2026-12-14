@@ -1,0 +1,18 @@
+Light Применить изменения hover=False pressed=False: #FFFFFFFF/#FF075EA8
+Light Применить изменения hover=True pressed=False: #FFFFFFFF/#FF054E8B
+Light Применить изменения hover=True pressed=True: #FFFFFFFF/#FF043865
+Light Из каталога… hover=False pressed=False: #FFFFFFFF/#FF075EA8
+Light Из каталога… hover=True pressed=False: #FFFFFFFF/#FF054E8B
+Light Из каталога… hover=True pressed=True: #FFFFFFFF/#FF043865
+Dark Применить изменения hover=False pressed=False: #FFFFFFFF/#FF075EA8
+Dark Применить изменения hover=True pressed=False: #FFFFFFFF/#FF054E8B
+Dark Применить изменения hover=True pressed=True: #FFFFFFFF/#FF043865
+Dark Из каталога… hover=False pressed=False: #FFFFFFFF/#FF075EA8
+Dark Из каталога… hover=True pressed=False: #FFFFFFFF/#FF054E8B
+Dark Из каталога… hover=True pressed=True: #FFFFFFFF/#FF043865
+Update window: MSI version, manual origin priority, cancellation, HTTP rejection and named autoscroll target passed
+Site apply/publish: Apply is settings-only, GitHub publish requires confirmation, old-module light/full components update before apply/publish passed
+Download site: cancelled close requested once
+Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed
+Site window: inferred address, simple/full navigation and package pair checks passed
+updaterui=0

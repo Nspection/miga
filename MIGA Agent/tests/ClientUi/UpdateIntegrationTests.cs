@@ -52,7 +52,7 @@ internal static class UpdateIntegrationTests
         {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"legacy_site":true,"suggested_channel":"qa","site_update_supported":true}
         """;
     private const string LegacyAfterOwner = """
-        {"configured":false,"enabled":false,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa"}
+        {"configured":false,"enabled":false,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7}
         """;
     private const string ExistingAfterApply = """
         {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"site_url":"https://mirror.example.org/","download_url":"https://mirror.example.org/?p=download"}
@@ -61,13 +61,19 @@ internal static class UpdateIntegrationTests
         {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"folder","release":"1.4.3","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"site_url":"https://mirror.example.org/","download_url":"https://mirror.example.org/?p=download"}
         """;
     private const string OldModuleStatus = """
-        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_url":"https://mirror.example.org/miga/","https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
         """;
     private const string ModuleUpdatedStatus = """
         {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":6,"portal_schema_required":7,"https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
         """;
     private const string ComponentsUpdatedStatus = """
         {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
+        """;
+    private const string OldLightModuleStatus = """
+        {"configured":true,"enabled":true,"site_mode":"light","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_url":"https://mirror.example.org/miga/","https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
+        """;
+    private const string ModernLightStatus = """
+        {"configured":true,"enabled":true,"site_mode":"light","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_url":"https://mirror.example.org/miga/","download_url":"https://mirror.example.org/miga/","site_update_supported":true,"module_revision":"3.4.0","https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
         """;
     private const string UpToDate142 = """
         {"ok":true,"state":"up_to_date","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"},"latest":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"}}
@@ -194,28 +200,50 @@ internal static class UpdateIntegrationTests
                   links.UpdateUrl == "https://mirror.example.org/update/stable/v2/manifest.json",
                 "MIGA-11 §2.1: light site has no login address");
         }
-        using (var oldFull = System.Text.Json.JsonDocument.Parse("""{"site_mode":"full","origin":"https://old.example.org"}"""))
+        // Real old-module JSON: site_url is origin + "/miga/" even for a full portal and the
+        // new login_url/download_url/site_update_supported fields are absent.
+        using (var oldFull = System.Text.Json.JsonDocument.Parse("""
+            {"configured":true,"enabled":true,"site_mode":"full","origin":"https://old.example.org","site_url":"https://old.example.org/miga/","update_url":"https://old.example.org/update/stable/v2/manifest.json","channel":"stable","release":"1.4.2","github_supported":true,"site_setup_v2":true}
+            """))
         {
             var links = SiteLinks.Resolve(oldFull.RootElement, "https://old.example.org", "stable", false);
             Check(links.SiteUrl == "https://old.example.org/" &&
                   links.LoginUrl == "https://old.example.org/?p=login" &&
                   links.DownloadUrl == "https://old.example.org/?p=download" &&
                   links.UpdateUrl == "https://old.example.org/update/stable/v2/manifest.json",
-                "MIGA-11 §2.1: old full module falls back to portal addresses");
+                "MIGA-11 B3: old full module ignores site_url=/miga/ and uses portal addresses; update_url is kept");
         }
-        using (var oldLight = System.Text.Json.JsonDocument.Parse("""{"site_mode":"light","origin":"https://old.example.org"}"""))
+        using (var oldLight = System.Text.Json.JsonDocument.Parse("""
+            {"configured":true,"enabled":true,"site_mode":"light","origin":"https://old.example.org","site_url":"https://old.example.org/miga/","update_url":"https://old.example.org/update/qa/v2/manifest.json","channel":"qa","release":"1.4.2","github_supported":true,"site_setup_v2":true}
+            """))
         {
             var links = SiteLinks.Resolve(oldLight.RootElement, "https://old.example.org", "qa", false);
             Check(links.SiteUrl == "https://old.example.org/miga/" && links.LoginUrl == "" &&
-                  links.DownloadUrl == "https://old.example.org/miga/",
-                "MIGA-11 §2.1: old light module falls back to /miga/");
+                  links.DownloadUrl == "https://old.example.org/miga/" &&
+                  links.UpdateUrl == "https://old.example.org/update/qa/v2/manifest.json",
+                "MIGA-11 B3: old light module keeps /miga/ and update_url");
         }
 
         Check(SiteOwnerRules.ValidLogin(SiteOwnerRules.GenerateLogin()), "generated login must be valid");
         Check(SiteOwnerRules.ValidPassword(SiteOwnerRules.GeneratePassword()), "generated password must be valid");
         Check(SiteOwnerRules.PasswordByteCount(SiteOwnerRules.GeneratePassword()) == 32, "generated password is 32 bytes");
-        Check(!SiteOwnerRules.ValidLogin("ab") && !SiteOwnerRules.ValidLogin("bad login") &&
-              SiteOwnerRules.ValidLogin("owner.user-1_x"), "login format validation");
+        Check(SiteOwnerRules.ValidLogin("owner.user-1_x") &&
+              SiteOwnerRules.ValidLogin("владелец") &&
+              SiteOwnerRules.ValidLogin("Владелец-1_2") &&
+              SiteOwnerRules.ValidLogin("用户123") &&
+              SiteOwnerRules.ValidLogin(new string('a', 64)) &&
+              SiteOwnerRules.LoginCharacterCount("владелец") == 8 &&
+              SiteOwnerRules.LoginCharacterCount("😀😀😀") == 3 &&
+              !SiteOwnerRules.ValidLogin("ab") &&
+              !SiteOwnerRules.ValidLogin("bad login") &&
+              !SiteOwnerRules.ValidLogin("owner😀") &&
+              !SiteOwnerRules.ValidLogin("owner!") &&
+              !SiteOwnerRules.ValidLogin("😀😀😀") &&
+              !SiteOwnerRules.ValidLogin(new string('a', 65)) &&
+              SiteOwnerRules.LoginError("bad login")!.Contains("Логин может содержать") &&
+              SiteOwnerRules.LoginError("ab") == "Логин: от 3 до 64 символов." &&
+              SiteOwnerRules.LoginError("😀😀😀")!.Contains("Логин может содержать"),
+            "MIGA-11 N6: unified owner login contract (Unicode letters/digits + _.-, 3–64 characters, no emoji/spaces)");
         Check(SiteOwnerRules.PasswordByteCount("парольпароль") == 24 &&
               SiteOwnerRules.ValidPassword("парольпароль"), "password length is measured in UTF-8 bytes");
         Check(!SiteOwnerRules.ValidPassword("12345") && !SiteOwnerRules.ValidPassword(new string('a', 73)) &&
@@ -306,7 +334,7 @@ internal static class UpdateIntegrationTests
         login.Text = "bad login";
         password.Password = "12345";
         submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Check(loginError.Text.Contains("латинские") && passwordError.Text.Contains("12 до 72 байт") &&
+        Check(loginError.Text.Contains("Логин может содержать") && passwordError.Text.Contains("12 до 72 байт") &&
               checkedLogins.Count == 0, "first owner dialog local validation");
         var generated = password.Password;
         password.Password = "";
@@ -561,6 +589,7 @@ internal static class UpdateIntegrationTests
         site.MaxHeight = siteMaxHeight;
         site.Close();
         await CheckOwnerFlowAsync();
+        await CheckApplyAndGitHubPublishAsync();
         await CheckCanceledCloseAsync();
         Console.WriteLine("Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed");
     }
@@ -610,6 +639,7 @@ internal static class UpdateIntegrationTests
             Field<PasswordBox>(dialog, "_password").Password = sentinelPassword;
             Field<Button>(dialog, "_submit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         });
+        ConfirmNext(site, "Опубликовать");
         Click("_primary");
         await WaitFor(() => F<TextBlock>("_operation").Text.Contains("GitHub недоступен"), "partial publication failure");
         Check(fake.Login == sentinelLogin && fake.Password == sentinelPassword &&
@@ -710,6 +740,218 @@ internal static class UpdateIntegrationTests
         site.Close();
     }
 
+    private static async Task CheckApplyAndGitHubPublishAsync()
+    {
+        var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var fake = (SiteSsh)ssh;
+        fake.CustomStatus = InitialStatus;
+        fake.UpdateCheckResponse = UpToDate142;
+        fake.FailGitHubPublication = false;
+        fake.OwnerRequired = false;
+        var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+        T F<T>(string name) => (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
+        T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
+        void Click(string name) => F<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        async Task WaitFor(Func<bool> condition, string message)
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                if (condition()) return;
+                await Task.Delay(10);
+            }
+            throw new Exception(message);
+        }
+        int PublishCount() => fake.Commands.Count(command =>
+            command.Contains("github --origin") && command.EndsWith(" --json") &&
+            !command.Contains("--check-only"));
+
+        site.MaxHeight = 760;
+        site.Show();
+        await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"), "modern configured site check");
+
+        // MIGA-11 N5: read-only check and explicit GitHub publish are available for the GitHub
+        // source, not only for the folder source; the publish button is controlled by UpdateControls.
+        Check(F<Button>("_manualCheck").Visibility == Visibility.Visible && F<Button>("_manualCheck").IsEnabled,
+            "MIGA-11 N5: manual check must be visible and enabled for GitHub source");
+        Check(F<Button>("_publish").Visibility == Visibility.Visible && F<Button>("_publish").IsEnabled,
+            "MIGA-11 N5: publish button must be visible and enabled for GitHub source");
+        var beforeManualCheck = PublishCount();
+        Click("_manualCheck");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("актуальная версия 1.4.2"),
+            "GitHub read-only release check");
+        Check(PublishCount() == beforeManualCheck && !fake.AttemptedGitHub,
+            "MIGA-11 N5: manual check is read-only for GitHub source");
+
+        // MIGA-11 B2: «Применить» on the «Сайт» tab only applies settings. It must not publish a
+        // GitHub release, even when the site is configured and the source is GitHub.
+        var beforeApplyPublish = PublishCount();
+        var beforeApplySiteMode = fake.SiteModeCalls;
+        Click("_apply");
+        await WaitFor(() => F<TextBlock>("_operation").Text == "Настройки сайта применены. Публикация не выполнялась.",
+            "Apply settings-only result");
+        Check(PublishCount() == beforeApplyPublish && fake.SiteModeCalls == beforeApplySiteMode &&
+              !fake.AttemptedGitHub,
+            "MIGA-11 B2: Apply on the Site tab must not publish a GitHub release");
+
+        // Apply actually applies changed settings (channel) through site-mode, still without
+        // publishing a GitHub release.
+        fake.SiteModeStatusAfter = InitialStatus.Replace("\"channel\":\"qa\"", "\"channel\":\"stable\"");
+        var beforeChannelPublish = PublishCount();
+        var beforeChannelSiteMode = fake.SiteModeCalls;
+        F<ComboBox>("_channel").SelectedItem = "stable";
+        Click("_apply");
+        await WaitFor(() => F<TextBlock>("_operation").Text == "Настройки сайта применены. Публикация не выполнялась.",
+            "Apply changed settings");
+        Check(fake.SiteModeCalls == beforeChannelSiteMode + 1 && fake.EmptySiteMode &&
+              PublishCount() == beforeChannelPublish && !fake.AttemptedGitHub,
+            "MIGA-11 B2: Apply applies settings via site-mode without publishing");
+        fake.CustomStatus = InitialStatus;
+        fake.SiteModeStatusAfter = null;
+        fake.EmptySiteMode = false;
+        fake.UpdateCheckResponse = UpToDate142;
+        Click("_refresh");
+        await WaitFor(() => F<ComboBox>("_channel").SelectedItem as string == "qa" &&
+                             F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"),
+            "status restored after channel apply");
+
+        // MIGA-11 B2/N5: the GitHub publish button requires confirmation; cancelling publishes nothing.
+        var beforeCancelPublish = PublishCount();
+        WhenOwned<Window>(site, prompt =>
+        {
+            var cancel = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Отмена"));
+            cancel?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        Click("_publish");
+        await WaitFor(() => F<TextBlock>("_operation").Text == "Публикация отменена.", "GitHub publish cancellation");
+        Check(PublishCount() == beforeCancelPublish && !fake.AttemptedGitHub,
+            "MIGA-11 N5: cancelling the GitHub publish confirmation must not publish");
+        ConfirmNext(site, "Опубликовать");
+        Click("_publish");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Опубликована версия 1.4.2"), "confirmed GitHub publish");
+        Check(PublishCount() == beforeCancelPublish + 1 && fake.AttemptedGitHub &&
+              fake.Commands.Any(command => command.Contains($"github --origin '{Origin}'") &&
+                                           command.Contains("--channel qa") &&
+                                           command.EndsWith(" --json") &&
+                                           !command.Contains("--check-only")),
+            "MIGA-11 B2/N5: GitHub publication is reachable through the explicit confirmed button");
+
+        var fixtures = new List<string>();
+        foreach (var file in new[] { "miga-server-linux-x86_64.tar.gz", "miga_server" })
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, file);
+            if (File.Exists(path)) continue;
+            using var stream = new FileStream(path, FileMode.CreateNew);
+            fixtures.Add(path);
+            stream.WriteByte(1);
+        }
+        try
+        {
+            // MIGA-11 N1/B2: Apply on an old module updates the module + site-mode before
+            // applying, and still must not publish a GitHub release.
+            fake.CustomStatus = OldModuleStatus;
+            fake.MirrorOnlyStatus = ModuleUpdatedStatus;
+            fake.SiteModeStatusAfter = ComponentsUpdatedStatus;
+            fake.ClearOwner();
+            fake.MirrorOnly = false;
+            fake.Cleaned = false;
+            fake.EmptySiteMode = false;
+            Click("_refresh");
+            await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text == "Компоненты сайта устарели",
+                "old full module components banner");
+            Check(F<string>("_siteUrl") == Origin + "/" &&
+                  F<string>("_loginUrl") == Origin + "/?p=login" &&
+                  F<string>("_downloadUrl") == Origin + "/?p=download",
+                "MIGA-11 B3: old full module with site_url=/miga/ uses portal addresses in the UI");
+            var beforeOldApplyPublish = PublishCount();
+            var beforeOldApplySiteMode = fake.SiteModeCalls;
+            Click("_apply");
+            await WaitFor(() => F<TextBlock>("_operation").Text == "Настройки сайта применены. Публикация не выполнялась.",
+                "old module Apply result");
+            Check(fake.MirrorOnly && fake.Cleaned && fake.EmptySiteMode &&
+                  fake.SiteModeCalls == beforeOldApplySiteMode + 1 &&
+                  PublishCount() == beforeOldApplyPublish,
+                "MIGA-11 N1/B2: old-module Apply updates components and site-mode without publishing");
+
+            // MIGA-11 N1: old-module GitHub publication updates the module + site-mode before
+            // publishing; the publication itself still requires explicit confirmation.
+            fake.CustomStatus = OldModuleStatus;
+            fake.MirrorOnlyStatus = ModuleUpdatedStatus;
+            fake.SiteModeStatusAfter = ComponentsUpdatedStatus;
+            fake.ClearOwner();
+            fake.MirrorOnly = false;
+            fake.Cleaned = false;
+            fake.EmptySiteMode = false;
+            Click("_refresh");
+            await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text == "Компоненты сайта устарели",
+                "old full module before publish");
+            var beforeOldPublish = PublishCount();
+            ConfirmNext(site, "Опубликовать");
+            Click("_publish");
+            await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Опубликована версия 1.4.2"),
+                "old module GitHub publish");
+            Check(fake.MirrorOnly && fake.Cleaned && fake.EmptySiteMode &&
+                  PublishCount() == beforeOldPublish + 1,
+                "MIGA-11 N1: publishing from GitHub on an old module updates components first");
+
+            // MIGA-11 N1: old module light site — components action updates module and applies
+            // light site-mode without asking for the owner or publishing anything.
+            fake.CustomStatus = OldLightModuleStatus;
+            fake.MirrorOnlyStatus = ModernLightStatus;
+            fake.SiteModeStatusAfter = ModernLightStatus;
+            fake.UpdateCheckResponse = UpToDate142;
+            fake.ClearOwner();
+            fake.MirrorOnly = false;
+            fake.Cleaned = false;
+            fake.EmptySiteMode = false;
+            Click("_refresh");
+            await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text == "Компоненты сайта устарели",
+                "old light module components banner");
+            Check(F<string>("_siteUrl") == Origin + "/miga/" &&
+                  F<string>("_loginUrl") == "" &&
+                  F<string>("_downloadUrl") == Origin + "/miga/",
+                "MIGA-11 B3: old light module keeps /miga/");
+            var beforeLightPublish = PublishCount();
+            ConfirmNext(site, "Обновить компоненты");
+            F<SiteBanner>("_summaryBanner").ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => F<TextBlock>("_operation").Text == "Компоненты сайта обновлены.",
+                "old light components update");
+            Check(fake.MirrorOnly && fake.Cleaned && fake.EmptySiteMode &&
+                  fake.InputActions.Any(action => action.Contains("--mode light")) &&
+                  PublishCount() == beforeLightPublish,
+                "MIGA-11 N1: light components update updates module + light site-mode without publication");
+            await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"),
+                "light check after components update");
+
+            // MIGA-11 N1 + old-module banner: even an unconfigured/new site must expose the
+            // components-outdated banner and update action instead of failing later on a missing
+            // site-owner-check/site-update command.
+            fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"site_setup_v2":true,"origin":null}""";
+            fake.MirrorOnlyStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"suggested_channel":"qa","origin":null,"site_update_supported":true}""";
+            fake.UpdateCheckResponse = UpToDate142;
+            fake.ClearOwner();
+            fake.MirrorOnly = false;
+            fake.Cleaned = false;
+            fake.EmptySiteMode = false;
+            Click("_refresh");
+            await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text == "Компоненты сайта устарели",
+                "old module new-site components banner");
+            ConfirmNext(site, "Обновить компоненты");
+            F<SiteBanner>("_summaryBanner").ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => F<TextBlock>("_operation").Text == "Компоненты сайта обновлены.",
+                "old module new-site components update");
+            Check(fake.MirrorOnly && fake.Cleaned && !fake.EmptySiteMode &&
+                  F<SiteBanner>("_summaryBanner").Root.Visibility == Visibility.Collapsed &&
+                  F<Button>("_primary").Content as string == "Создать сайт",
+                "MIGA-11 N1: new-site components action updates the module without owner/site-mode and keeps creation available");
+        }
+        finally
+        {
+            foreach (var path in fixtures) File.Delete(path);
+        }
+        site.Close();
+        Console.WriteLine("Site apply/publish: Apply is settings-only, GitHub publish requires confirmation, old-module light/full components update before apply/publish passed");
+    }
+
     private static async Task CheckCanceledCloseAsync()
     {
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
@@ -762,13 +1004,22 @@ internal static class UpdateIntegrationTests
 
     private static void ConfirmNext(Window owner, string expected, Action? seen = null)
     {
-        WhenOwned<Window>(owner, prompt =>
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) =>
         {
-            var button = Buttons(prompt.Content).FirstOrDefault(candidate => Equals(candidate.Content, expected));
-            if (button == null) { prompt.Close(); return; }
-            seen?.Invoke();
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        });
+            foreach (var prompt in owner.OwnedWindows.OfType<Window>())
+            {
+                var button = Buttons(prompt.Content).FirstOrDefault(candidate => Equals(candidate.Content, expected));
+                if (button == null) continue;
+                timer.Stop();
+                seen?.Invoke();
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                return;
+            }
+            if (DateTime.UtcNow > deadline) timer.Stop();
+        };
+        timer.Start();
     }
 
     private static IEnumerable<Button> Buttons(object? root)
@@ -945,7 +1196,7 @@ internal static class UpdateIntegrationTests
                     : System.Text.Json.JsonSerializer.Serialize(new { ok = true, ready = true, checks = new { }, owner_required = OwnerRequired }));
             if (command.EndsWith("site-preflight --mode light --origin 'https://mirror.example.org' --json"))
                 return Task.FromResult("""{"ok":true,"ready":true,"checks":{},"owner_required":false}""");
-            if (command.Contains("site-update-check --origin 'https://mirror.example.org' --channel 'qa' --json"))
+            if (command.Contains("site-update-check --origin 'https://mirror.example.org'"))
             {
                 UpdateCheckCalls++;
                 if (UpdateCheckError != null) throw new SshCommandFailure(UpdateCheckError, 1);

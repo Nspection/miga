@@ -60,7 +60,14 @@ class SiteUpdateTest {
         assertFalse(SiteOwnerRules.validLogin("ab"))
         assertFalse(SiteOwnerRules.validLogin("a".repeat(65)))
         assertFalse(SiteOwnerRules.validLogin("owner name"))
-        assertFalse(SiteOwnerRules.validLogin("владелец"))
+        // Unified PHP/Android contract: Unicode letters/digits plus `_ . -`.
+        assertTrue(SiteOwnerRules.validLogin("владелец"))
+        assertTrue(SiteOwnerRules.validLogin("用户123"))
+        assertTrue(SiteOwnerRules.validLogin("имя.owner-1"))
+        assertTrue(SiteOwnerRules.validLogin("я".repeat(64)))
+        assertFalse(SiteOwnerRules.validLogin("owner😀"))
+        assertFalse(SiteOwnerRules.validLogin(" два"))
+        assertFalse(SiteOwnerRules.validLogin("owner!"))
         assertNull(SiteOwnerRules.loginError("owner"))
         assertNotNull(SiteOwnerRules.loginError("ab"))
 
@@ -239,8 +246,13 @@ class SiteUpdateTest {
 
     @Test fun componentsOutdatedRequiresSupportedServerAndCurrentFullSchema() {
         assertFalse(siteComponentsOutdated(null))
-        assertFalse(siteComponentsOutdated(JSONObject().put("configured", false)))
+        // An old module has no site_update_supported even before a site is configured.
+        assertTrue(siteComponentsOutdated(JSONObject().put("configured", false)))
         assertTrue(siteComponentsOutdated(JSONObject().put("configured", true).put("site_mode", "full")))
+        val newUnconfigured = JSONObject().put("configured", false).put("site_mode", "full")
+            .put("site_update_supported", true).put("portal_schema", JSONObject.NULL)
+            .put("portal_schema_required", 7)
+        assertFalse(siteComponentsOutdated(newUnconfigured))
         val supportedFull = JSONObject().put("configured", true).put("site_mode", "full")
             .put("site_update_supported", true).put("portal_schema", 7).put("portal_schema_required", 7)
         assertFalse(siteComponentsOutdated(supportedFull))
@@ -252,6 +264,57 @@ class SiteUpdateTest {
         assertFalse(siteComponentsOutdated(light))
         val oldLight = JSONObject().put("configured", true).put("site_mode", "light")
         assertTrue(siteComponentsOutdated(oldLight))
+    }
+
+    @Test fun realOldModuleJsonUsesFullPortalAddressesAndOffersComponentUpdate() {
+        // Representative status of the b53dc4e module: it claims site_setup_v2 but has no
+        // site_update_supported/site-owner-check and advertises /miga/ for a full portal.
+        val old = JSONObject("""
+            {"configured":true,"enabled":true,"origin":"https://45.90.16.221",
+             "channel":"qa","release":"1.4.2","site_mode":"full","source":"github",
+             "github_supported":true,"site_setup_v2":true,"legacy_site":false,
+             "site_url":"https://45.90.16.221/miga/",
+             "update_url":"https://45.90.16.221/update/qa/v2/manifest.json"}
+        """.trimIndent())
+        val links = siteLinks(old)
+        assertEquals("https://45.90.16.221/", links.siteUrl)
+        assertEquals("https://45.90.16.221/?p=login", links.loginUrl)
+        assertEquals("https://45.90.16.221/?p=download", links.downloadUrl)
+        assertTrue(siteComponentsOutdated(old))
+        assertFalse(siteModuleModern(old))
+        val check = componentsOutdatedCheck(old, "qa")
+        assertEquals(SiteUpdateState.COMPONENTS_OUTDATED, check.state)
+        val banner = siteUpdateBanner(check, enabled = true, publishedFallback = null)!!
+        assertEquals("Компоненты сайта устарели", banner.title)
+        assertEquals("Обновить компоненты сайта", banner.action)
+
+        val oldLight = JSONObject(old.toString()).put("site_mode", "light")
+        assertEquals("https://45.90.16.221/miga/", siteLinks(oldLight).siteUrl)
+        assertNull(siteLinks(oldLight).loginUrl)
+        assertEquals("https://45.90.16.221/miga/", siteLinks(oldLight).downloadUrl)
+        assertTrue(siteComponentsOutdated(oldLight))
+    }
+
+    @Test fun oldModuleNewFullPortalRequiresComponentUpdateBeforeOwnerSelection() {
+        val newSiteOldModule = JSONObject("""
+            {"configured":false,"enabled":false,"origin":null,"site_mode":"full",
+             "github_supported":true,"site_setup_v2":true,"legacy_site":false,
+             "site_url":null,"suggested_channel":"qa"}
+        """.trimIndent())
+        assertTrue(siteComponentsOutdated(newSiteOldModule))
+        assertFalse(siteModuleModern(newSiteOldModule))
+        val check = componentsOutdatedCheck(newSiteOldModule, "qa")
+        assertEquals(SiteUpdateState.COMPONENTS_OUTDATED, check.state)
+        assertEquals("Компоненты сайта устарели",
+            siteUpdateBanner(check, enabled = false, publishedFallback = null)?.title)
+
+        val modernUnconfigured = JSONObject("""
+            {"configured":false,"enabled":false,"origin":null,"site_mode":"light",
+             "github_supported":true,"site_setup_v2":true,"legacy_site":false,
+             "site_update_supported":true,"suggested_channel":"qa"}
+        """.trimIndent())
+        assertFalse(siteComponentsOutdated(modernUnconfigured))
+        assertTrue(siteModuleModern(modernUnconfigured))
     }
 
     @Test fun failureReasonsMapCodesAndKeepDiagnosticDetail() {

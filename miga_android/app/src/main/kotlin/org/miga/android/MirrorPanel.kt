@@ -25,10 +25,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.miga.android.update.UpdateDefaults
 import org.miga.android.update.UpdateOrigin
+import java.util.UUID
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 internal fun siteArguments(origin: String, mode: String?, lightCheck: Boolean = false,
                            channel: String? = null, replaceLegacy: Boolean = false,
@@ -75,44 +82,151 @@ internal data class OwnerDialog(
 internal data class SiteUpdateResult(val title: String, val message: String, val error: Boolean)
 
 /**
- * Hoisted state and operations of the site management panel. All fields live for the
- * lifetime of the panel (not inside conditional `remember`), so Back/tab changes keep
- * user input. Passwords are only kept in memory and are never put into saved state.
+ * Hoisted state and operations of the site management panel. This is a ViewModel, so rotation
+ * and Activity recreation keep the whole panel state and any in-flight operation. Non-secret
+ * form fields are also written to SavedStateHandle; passwords and pending owner credentials
+ * are only ever held in memory in this ViewModel.
  */
-internal class MirrorController(
-    val context: Context,
-    val connection: VpsAccess.Connection,
-    val identity: VpnIdentity,
-    val scope: CoroutineScope,
-    private val journal: SiteSyncJournal,
-    private val sync: MirrorSync,
-) {
-    var opened by mutableStateOf(false)
-    var page by mutableStateOf(MirrorPage.SUMMARY)
-    var tab by mutableStateOf(MirrorTab.SITE)
-    var panel by mutableStateOf(SitePanelState())
+internal class MirrorController(private val savedState: SavedStateHandle) : ViewModel() {
+    private var boundContext: Context? = null
+    private var boundConnection: VpsAccess.Connection? = null
+    private var boundIdentity by mutableStateOf<VpnIdentity?>(null)
+    private var boundJournal: SiteSyncJournal? = null
+    private var boundSync: MirrorSync? = null
+    private val context get() = boundContext ?: error("MirrorController is not bound")
+    private val connection get() = boundConnection ?: error("MirrorController is not bound")
+    private val identity get() = boundIdentity ?: error("MirrorController is not bound")
+    private val journal get() = boundJournal ?: error("MirrorController is not bound")
+    private val sync get() = boundSync ?: error("MirrorController is not bound")
+    private val scope get() = viewModelScope
+    val host get() = boundIdentity?.host.orEmpty()
+
+    private fun <T> saved(key: String, default: T): ReadWriteProperty<Any?, T> {
+        val live = mutableStateOf(savedState.get<T>(key) ?: default)
+        return object : ReadWriteProperty<Any?, T> {
+            override fun getValue(thisRef: Any?, property: KProperty<*>): T = live.value
+            override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+                live.value = value
+                if (value == null) removeKey(key) else savedState[key] = value
+            }
+        }
+    }
+
+    private fun removeKey(key: String) {
+        savedState.remove<Any?>(key)
+    }
+
+    private fun <T : Enum<T>> savedEnum(key: String, fallback: T, parse: (String) -> T?): ReadWriteProperty<Any?, T> {
+        val initial = savedState.get<String>(key)?.let(parse) ?: fallback
+        val live = mutableStateOf(initial)
+        return object : ReadWriteProperty<Any?, T> {
+            override fun getValue(thisRef: Any?, property: KProperty<*>): T = live.value
+            override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+                live.value = value
+                savedState[key] = value.name
+            }
+        }
+    }
+
+    private fun readPanel(): SitePanelState {
+        val reply = savedState.get<String>("mirror.panel.reply")?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        }
+        val httpsState = savedState.get<String>("mirror.panel.https.state").orEmpty()
+        val https = if (httpsState.isNotEmpty()) {
+            SiteHttpsStatus(httpsState, savedState.get<String>("mirror.panel.https.until"),
+                savedState.get<Int>("mirror.panel.https.days") ?: -1)
+        } else null
+        return SitePanelState(
+            reply = reply,
+            statusText = savedState.get<String>("mirror.panel.status") ?: "Проверяем состояние сайта…",
+            https = https,
+            syncResult = savedState.get<String>("mirror.panel.sync"),
+        )
+    }
+
+    private val panelLive = mutableStateOf(readPanel())
+    var panel: SitePanelState
+        get() = panelLive.value
+        set(value) {
+            panelLive.value = value
+            val reply = value.reply
+            if (reply == null) removeKey("mirror.panel.reply") else savedState["mirror.panel.reply"] = reply.toString()
+            savedState["mirror.panel.status"] = value.statusText
+            val syncResult = value.syncResult
+            if (syncResult == null) removeKey("mirror.panel.sync") else savedState["mirror.panel.sync"] = syncResult
+            val https = value.https
+            if (https != null && https.state.isNotEmpty()) {
+                savedState["mirror.panel.https.state"] = https.state
+                val until = https.expiresAt
+                if (until == null) removeKey("mirror.panel.https.until") else savedState["mirror.panel.https.until"] = until
+                savedState["mirror.panel.https.days"] = https.daysLeft
+            } else {
+                removeKey("mirror.panel.https.state")
+                removeKey("mirror.panel.https.until")
+                removeKey("mirror.panel.https.days")
+            }
+        }
+
+    private fun readFolder(): SiteFolder? {
+        val msiName = savedState.get<String>("mirror.folder.msi.name") ?: return null
+        val msiUri = savedState.get<String>("mirror.folder.msi.uri") ?: return null
+        val apkName = savedState.get<String>("mirror.folder.apk.name") ?: return null
+        val apkUri = savedState.get<String>("mirror.folder.apk.uri") ?: return null
+        return runCatching {
+            SiteFolder(SiteDocument(msiName, Uri.parse(msiUri)), SiteDocument(apkName, Uri.parse(apkUri)))
+        }.getOrNull()
+    }
+
+    private val folderLive = mutableStateOf(readFolder())
+    var folder: SiteFolder?
+        get() = folderLive.value
+        set(value) {
+            folderLive.value = value
+            if (value == null) {
+                listOf("mirror.folder.msi.name", "mirror.folder.msi.uri",
+                    "mirror.folder.apk.name", "mirror.folder.apk.uri").forEach { removeKey(it) }
+            } else {
+                savedState["mirror.folder.msi.name"] = value.msi.name
+                savedState["mirror.folder.msi.uri"] = value.msi.uri.toString()
+                savedState["mirror.folder.apk.name"] = value.apk.name
+                savedState["mirror.folder.apk.uri"] = value.apk.uri.toString()
+            }
+        }
+
+    private val reportLive = mutableStateOf(savedState.get<String>("mirror.report")?.let {
+        runCatching { JSONObject(it) }.getOrNull()
+    })
+    var report: JSONObject?
+        get() = reportLive.value
+        set(value) {
+            reportLive.value = value
+            if (value == null) removeKey("mirror.report") else savedState["mirror.report"] = value.toString()
+        }
+
+    var opened by saved("mirror.opened", false)
+    var page by savedEnum("mirror.page", MirrorPage.SUMMARY) { runCatching { MirrorPage.valueOf(it) }.getOrNull() }
+    var tab by savedEnum("mirror.tab", MirrorTab.SITE) { runCatching { MirrorTab.valueOf(it) }.getOrNull() }
     var pending by mutableStateOf<PendingSiteSync?>(null)
-    var action by mutableStateOf<String?>(null)
+    var action by saved<String?>("mirror.action", null)
     var task by mutableStateOf<Job?>(null)
     var log by mutableStateOf("")
-    var notice by mutableStateOf("")
-    var stableMissing by mutableStateOf(false)
+    var notice by saved("mirror.notice", "")
+    var stableMissing by saved("mirror.stableMissing", false)
     var ready by mutableStateOf(false)
-    var missingTool by mutableStateOf(false)
-    var domain by mutableStateOf("")
-    var lightCheck by mutableStateOf(false)
-    var report by mutableStateOf<JSONObject?>(null)
-    var sourceFolder by mutableStateOf(false)
-    var folder by mutableStateOf<SiteFolder?>(null)
-    var chosenChannel by mutableStateOf<String?>(null)
-    var lightSite by mutableStateOf(false)
+    var missingTool by saved("mirror.missingTool", false)
+    var domain by saved("mirror.domain", "")
+    var lightCheck by saved("mirror.lightCheck", false)
+    var sourceFolder by saved("mirror.sourceFolder", false)
+    var chosenChannel by saved<String?>("mirror.chosenChannel", null)
+    var lightSite by saved("mirror.lightSite", false)
     var waitingAccess by mutableStateOf<SiteAccess?>(null)
     var access by mutableStateOf<SiteAccess?>(null)
-    var existingLogin by mutableStateOf("")
-    var showDetails by mutableStateOf(false)
-    var domainEdited = false
-    var typeEdited = false
-    var sourceEdited = false
+    var existingLogin by saved("mirror.existingLogin", "")
+    var showDetails by saved("mirror.showDetails", false)
+    var domainEdited by saved("mirror.domainEdited", false)
+    var typeEdited by saved("mirror.typeEdited", false)
+    var sourceEdited by saved("mirror.sourceEdited", false)
 
     var ownerDialog by mutableStateOf<OwnerDialog?>(null)
     var ownerWasReset by mutableStateOf(false)
@@ -129,12 +243,84 @@ internal class MirrorController(
     var siteUpdateResult by mutableStateOf<SiteUpdateResult?>(null)
     var adminService by mutableStateOf<Boolean?>(null)
 
+    fun bind(context: Context, connection: VpsAccess.Connection, identity: VpnIdentity,
+             journal: SiteSyncJournal, sync: MirrorSync) {
+        val previous = boundIdentity
+        if (previous != null && previous != identity) {
+            resetForServer()
+        }
+        boundContext = context
+        boundConnection = connection
+        boundIdentity = identity
+        boundJournal = journal
+        boundSync = sync
+        if (previous == null && opened && !ready && task == null) {
+            // Process death restored the open panel; refresh the server state.
+            run("status")
+        }
+    }
+
+    private fun resetForServer() {
+        task?.cancel()
+        updateCheckJob?.cancel()
+        updateCheckJob = null
+        opened = false
+        page = MirrorPage.SUMMARY
+        tab = MirrorTab.SITE
+        panel = SitePanelState()
+        pending = null
+        action = null
+        log = ""
+        notice = ""
+        stableMissing = false
+        ready = false
+        missingTool = false
+        domain = ""
+        lightCheck = false
+        report = null
+        sourceFolder = false
+        folder = null
+        chosenChannel = null
+        lightSite = false
+        waitingAccess = null
+        access = null
+        existingLogin = ""
+        showDetails = false
+        domainEdited = false
+        typeEdited = false
+        sourceEdited = false
+        ownerDialog = null
+        ownerWasReset = false
+        ownerShowPassword = false
+        ownerCloseWarning = false
+        ownerCopyStatus = null
+        closePanelAfterOwner = false
+        updateCheck = SiteUpdateCheck()
+        updateConfirm = null
+        siteUpdateProgress = false
+        progressTitle = "Обновляем сайт…"
+        siteUpdateResult = null
+        adminService = null
+    }
+
+    override fun onCleared() {
+        updateCheckJob?.cancel()
+        task?.cancel()
+        access = null
+        waitingAccess = null
+        ownerDialog = null
+        super.onCleared()
+    }
+
     val reply get() = panel.reply
     val configured get() = reply?.opt("configured") == true
     val legacy get() = reply?.opt("legacy_site") == true
     val installing get() = !configured || legacy
     val enabled get() = reply?.opt("enabled") == true
-    val modern get() = reply?.opt("site_setup_v2") == true
+    // `site_setup_v2` was introduced before site-update/site-owner-check. Old b53dc4e
+    // modules advertise it without the new capabilities, so only the new marker (and a
+    // current portal schema) makes the module modern.
+    val modern get() = siteModuleModern(reply)
     val supported get() = reply?.opt("github_supported") == true
     val origin get() = reply?.siteOrigin().orEmpty()
     val links get() = siteLinks(reply)
@@ -144,15 +330,9 @@ internal class MirrorController(
     val selectedChannel get() = siteChannel(reply, chosenChannel, BuildConfig.UPDATE_CHANNEL)
     val planAddress get() = UpdateOrigin.normalizeOrNull(domain).orEmpty()
     val siteAddress get() = origin.ifBlank {
-        if (!configured && (reply?.opt("origin") as? String).isNullOrBlank()) publicSiteOrigin(identity.host).orEmpty() else ""
+        if (!configured && (reply?.opt("origin") as? String).isNullOrBlank()) publicSiteOrigin(host).orEmpty() else ""
     }
     val canChange get() = ready && pending == null && task == null
-
-    fun dispose() {
-        updateCheckJob?.cancel()
-        updateCheckJob = null
-        task?.cancel()
-    }
 
     fun togglePanel() {
         if (!opened) {
@@ -240,12 +420,18 @@ internal class MirrorController(
         val isLegacy = current?.opt("legacy_site") == true
         val targetOrigin = current?.siteOrigin()
         val targetChannel = siteChannel(current, null, BuildConfig.UPDATE_CHANNEL)
-        if (current == null || !isConfigured || isLegacy || targetOrigin == null) {
+        if (current == null) {
             updateCheck = SiteUpdateCheck()
             return
         }
+        // The component check applies to new/legacy sites too: an old module without
+        // site-update/site-owner-check must offer the update before the owner is chosen.
         if (siteComponentsOutdated(current)) {
             updateCheck = componentsOutdatedCheck(current, targetChannel)
+            return
+        }
+        if (!isConfigured || isLegacy || targetOrigin == null) {
+            updateCheck = SiteUpdateCheck()
             return
         }
         val published = siteReleaseRef(current)
@@ -335,7 +521,18 @@ internal class MirrorController(
         scheduleUpdateCheck()
     }
 
+    /** Old modules (no site-update/site-owner-check or outdated portal schema) must be
+     * updated before owner selection, owner check, publication or type changes. */
+    private suspend fun ensureCurrentModule() {
+        if (modern) return
+        notice = "Обновляем модуль сайта без перезапуска VPN…"
+        connection.updateSiteTool(context, identity)
+        refresh()
+    }
+
     private suspend fun publish(site: String, releaseChannel: String, preview: Boolean = false, pair: SiteFolder? = null) {
+        // Publication must never reuse an old module/runtime (N1).
+        if (!preview) ensureCurrentModule()
         notice = if (pair == null) "Проверяем GitHub и подписи пакетов…" else "Отправляем MSI и APK для проверки подписей…"
         val result = connection.publishSite(context, identity, site, releaseChannel, preview, pair)
         if (preview) {
@@ -351,10 +548,7 @@ internal class MirrorController(
 
     private suspend fun performSetupFlow() {
         check(ready && pending == null && planAddress.isNotBlank() && installing)
-        if (!modern) {
-            notice = "Обновляем модуль сайта без перезапуска VPN…"
-            connection.updateSiteTool(context, identity)
-        }
+        ensureCurrentModule()
         notice = "Проверяем сервер, адрес и порты…"
         val current = connection.site(identity, "status")
         val replace = confirmSiteTarget(panel.reply, current, planAddress)
@@ -375,10 +569,7 @@ internal class MirrorController(
     private suspend fun performSetup(owner: SiteAccess?) {
         val target = planAddress
         val pair = if (sourceFolder) checkNotNull(folder) else null
-        if (!modern) {
-            notice = "Обновляем модуль сайта без перезапуска VPN…"
-            connection.updateSiteTool(context, identity)
-        }
+        ensureCurrentModule()
         notice = "Проверяем сервер, адрес и порты…"
         val current = connection.site(identity, "status")
         val replace = confirmSiteTarget(panel.reply, current, target)
@@ -409,10 +600,7 @@ internal class MirrorController(
 
     private suspend fun performApplyPreflight() {
         check(ready && pending == null && planAddress.isNotBlank() && configured)
-        if (!modern) {
-            notice = "Обновляем модуль сайта без перезапуска VPN…"
-            connection.updateSiteTool(context, identity)
-        }
+        ensureCurrentModule()
         notice = "Проверяем сервер, адрес и порты…"
         val conditions = connection.manageSite(identity, planAddress, lightCheck = lightSite)
         report = conditions
@@ -426,10 +614,7 @@ internal class MirrorController(
 
     private suspend fun performApplyConfirmed() {
         check(ready && pending == null && planAddress.isNotBlank() && configured)
-        if (!modern) {
-            notice = "Обновляем модуль сайта без перезапуска VPN…"
-            connection.updateSiteTool(context, identity)
-        }
+        ensureCurrentModule()
         val conditions = connection.manageSite(identity, planAddress, lightCheck = lightSite)
         report = conditions
         if (conditions.opt("ready") != true) {
@@ -522,6 +707,21 @@ internal class MirrorController(
         ownerDialog = dialog.copy(login = login, loginError = null, passwordError = null,
             availabilityError = null, busy = true)
         startTask("ownerSubmit") {
+            // A dialog opened from restored state must still update an old module before
+            // calling the new site-owner-check command.
+            try {
+                ensureCurrentModule()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: AdminCommandFailure) {
+                ownerDialog = ownerDialog?.copy(busy = false,
+                    availabilityError = "Не удалось обновить модуль сайта: ${siteFailure(failure.reason)}")
+                return@startTask
+            } catch (_: Exception) {
+                ownerDialog = ownerDialog?.copy(busy = false,
+                    availabilityError = "Не удалось обновить модуль сайта. Проверьте соединение и повторите.")
+                return@startTask
+            }
             val availability = try {
                 connection.siteOwnerCheck(identity, dialog.origin, login)
             } catch (cancelled: CancellationException) {
@@ -538,26 +738,41 @@ internal class MirrorController(
             if (availability != "available") {
                 ownerDialog = ownerDialog?.copy(busy = false, loginError = when (availability) {
                     "taken" -> "Этот логин уже занят. Выберите другой."
-                    else -> "Логин: от 3 до 64 символов: латинские буквы, цифры, точка, дефис, подчёркивание."
+                    else -> SiteOwnerRules.loginError(login) ?: "Проверьте логин."
                 })
                 return@startTask
             }
             val credentials = SiteAccess.of(login, dialog.password, dialog.request)
             try {
-                ownerDialog = null
-                ownerCopyStatus = null
                 when (dialog.purpose) {
                     OwnerPurpose.FIRST_SETUP -> performSetup(credentials)
                     OwnerPurpose.FIRST_APPLY -> performApply(credentials, "full")
                 }
+                ownerDialog = null
+                ownerCopyStatus = null
             } catch (failure: AdminCommandFailure) {
                 waitingAccess = null
-                if (failure.reason == "owner_taken" || failure.reason == "owner_invalid") {
-                    ownerDialog = dialog.copy(busy = false, loginError = when (failure.reason) {
+                // The owner was already created and its password is shown; a later status
+                // refresh failure must not discard it as if it were a refusal.
+                if (access != null) throw failure
+                // The server refused the operation (or one of the credentials). Never keep
+                // the secret in memory after an explicit refusal; keep the non-secret
+                // address/login and ask for the password again with a fresh request id.
+                val reason = siteFailure(failure.reason)
+                ownerDialog = (ownerDialog ?: dialog).copy(
+                    busy = false, password = "", passwordError = null,
+                    request = UUID.randomUUID().toString().replace("-", ""),
+                    loginError = when (failure.reason) {
                         "owner_taken" -> "Этот логин уже занят. Выберите другой."
-                        else -> "Проверьте логин и пароль владельца: логин 3–64 символа, пароль 12–72 байта."
-                    })
-                } else throw failure
+                        "owner_invalid" -> "Проверьте логин и пароль владельца: логин 3–64 символа, пароль 12–72 байта."
+                        else -> null
+                    },
+                    availabilityError = if (failure.reason == "owner_taken" || failure.reason == "owner_invalid")
+                        null else "Сайт не изменён: $reason",
+                )
+                notice = reason
+                ready = false
+                runCatching { refresh() }.onFailure { if (it is CancellationException) throw it }
             }
         }
     }
@@ -607,6 +822,7 @@ internal class MirrorController(
         val currentPublication = if (published.isNullOrBlank()) "Текущая публикация не изменена; сайт продолжает работать."
         else "Текущая публикация $published (канал $targetChannel) не изменена; сайт продолжает работать."
         try {
+            ensureCurrentModule()
             val result = connection.updateSite(identity, targetOrigin, targetChannel, expectedRelease, expectedSha)
             siteUpdateProgress = false
             if (result.opt("ok") == true) {
@@ -677,6 +893,28 @@ internal class MirrorController(
             notice = "Обновляем модуль сайта без перезапуска VPN…"
             connection.updateSiteTool(context, identity)
             val status = connection.site(identity, "status")
+            if (status.opt("configured") != true) {
+                // A new/legacy site has no portal to migrate yet; the module update is the
+                // whole action. Creation/replacement will use the new module afterwards.
+                siteUpdateProgress = false
+                siteUpdateResult = SiteUpdateResult(
+                    "Компоненты сайта обновлены",
+                    "Модуль сайта обновлён. Сайт ещё не создан, поэтому переносить нечего. " +
+                        "Владелец и пароль не изменялись, VPN не перезапускался.",
+                    error = false,
+                )
+                notice = "Модуль сайта обновлён."
+                try {
+                    refresh()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: AdminCommandFailure) {
+                    notice = siteFailure(failure.reason)
+                } catch (_: Exception) {
+                    panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
+                }
+                return
+            }
             val target = status.siteOrigin() ?: throw AdminCommandFailure("not_configured")
             val mode = if (status.optString("site_mode") == "full") "full" else "light"
             val targetChannel = siteChannel(status, null, BuildConfig.UPDATE_CHANNEL)
@@ -729,6 +967,7 @@ internal class MirrorController(
                 "apply" -> performApplyConfirmed()
                 "preview" -> publish(UpdateOrigin.normalizeOrNull(domain) ?: siteAddress, selectedChannel, preview = true)
                 "check" -> {
+                    ensureCurrentModule()
                     notice = "Проверяем GitHub и подписи пакетов…"
                     val result = connection.checkActiveSite(identity)
                     refresh()
@@ -737,9 +976,7 @@ internal class MirrorController(
                 }
                 "github", "folder" -> {
                     if (!modern) {
-                        notice = "Обновляем модуль сайта без перезапуска VPN…"
-                        connection.updateSiteTool(context, identity)
-                        refresh()
+                        ensureCurrentModule()
                         if (panel.reply?.siteOrigin() != origin || panel.reply?.opt("site_setup_v2") != true)
                             throw AdminCommandFailure("site_changed")
                     }
@@ -788,10 +1025,7 @@ internal class MirrorController(
                 "preflight", "preflight-light" -> {
                     val site = requireNotNull(UpdateOrigin.normalizeOrNull(domain))
                     lightCheck = operation == "preflight-light"
-                    if (!modern) {
-                        notice = "Обновляем модуль сайта без перезапуска VPN…"
-                        connection.updateSiteTool(context, identity)
-                    }
+                    ensureCurrentModule()
                     report = connection.manageSite(identity, site, mode = null, lightCheck = lightCheck)
                 }
                 "journal" -> {
@@ -863,13 +1097,25 @@ internal class MirrorController(
                 ready = false
                 notice = "Ожидание прекращено. Проверьте результат на сервере."
                 siteUpdateProgress = false
-                ownerDialog = null
+                val dialog = ownerDialog
+                ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
+                    dialog.copy(busy = false, password = "", passwordError = null,
+                        request = UUID.randomUUID().toString().replace("-", ""),
+                        availabilityError = "Ожидание прекращено. Проверьте состояние сайта на сервере.")
+                } else null
+                waitingAccess = null
                 throw cancelled
             } catch (failure: AdminCommandFailure) {
                 stableMissing = failure.reason == "github_release_missing" && selectedChannel == "stable"
                 notice = if (stableMissing) "В стабильном канале пока нет подписанного выпуска."
                 else siteFailure(failure.reason)
-                ownerDialog = null
+                val dialog = ownerDialog
+                ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
+                    dialog.copy(busy = false, password = "", passwordError = null,
+                        request = UUID.randomUUID().toString().replace("-", ""),
+                        availabilityError = "Сайт не изменён: ${siteFailure(failure.reason)}")
+                } else null
+                waitingAccess = null
                 if (operation == "status") panel = panel.refreshFailed("Проверьте версию службы сайта.")
                 if (operation !in setOf("preview", "status")) {
                     ready = false
@@ -877,7 +1123,13 @@ internal class MirrorController(
                 }
             } catch (_: Exception) {
                 ready = false
-                ownerDialog = null
+                val dialog = ownerDialog
+                ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
+                    dialog.copy(busy = false, password = "", passwordError = null,
+                        request = UUID.randomUUID().toString().replace("-", ""),
+                        availabilityError = "Результат неизвестен. Проверьте состояние сайта и повторите.")
+                } else null
+                waitingAccess = null
                 siteUpdateProgress = false
                 if (operation in setOf("apply", "applyPreflight", "setup", "ownerSubmit", "reset", "remove",
                         "check", "github", "folder", "components", "site-update", "ownerLogin", "checkAdminService")) {
@@ -890,6 +1142,9 @@ internal class MirrorController(
                 panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
             } finally {
                 siteUpdateProgress = false
+                // Pending owner credentials are only meaningful during the operation that
+                // submits them; never keep them in memory after success, refusal or cancel.
+                waitingAccess = null
                 task = null
             }
         }
@@ -1096,7 +1351,7 @@ private fun MirrorSummary(c: MirrorController, onOpen: (String?) -> Unit) {
             Text("Тип: ${if (c.lightSite) "Лёгкий сайт" else "Полный портал"} · канал ${c.selectedChannel.uppercase()}",
                 style = MaterialTheme.typography.bodySmall)
             if (!c.legacy) {
-                Text("Сервер ${c.identity.host}. Тип и адрес меняются в полной настройке.",
+                Text("Сервер ${c.host}. Тип и адрес меняются в полной настройке.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             val setupLabel = if (c.legacy) "Заменить сайт MIGA" else siteSetupLabel(reply)
@@ -1107,6 +1362,11 @@ private fun MirrorSummary(c: MirrorController, onOpen: (String?) -> Unit) {
                 c.page = MirrorPage.SETTINGS
                 c.tab = MirrorTab.SITE
             }, enabled = c.canChange)
+        }
+        if (c.updateCheck.state == SiteUpdateState.COMPONENTS_OUTDATED) {
+            // New and legacy sites on an old module also need the component update
+            // (site_update_supported / site-owner-check) before a full portal can be created.
+            SiteUpdateBannerView(c, c.updateCheck, c.enabled, null, onOpen)
         }
         SiteNotice(c)
         SiteBusy(c)
@@ -1299,6 +1559,9 @@ private fun MirrorUpdatesTab(c: MirrorController, onPickFolder: () -> Unit, onOp
             SiteAction("Проверить выпуск без публикации", { c.run("preview") },
                 enabled = c.canChange && c.planAddress.isNotBlank())
         }
+        if (c.updateCheck.state == SiteUpdateState.COMPONENTS_OUTDATED) {
+            SiteUpdateBannerView(c, c.updateCheck, c.enabled, null, onOpen)
+        }
         if (c.sourceFolder) {
             Text("Папка будет проверена при создании сайта.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1457,7 +1720,7 @@ private fun MirrorSettings(c: MirrorController, onPickFolder: () -> Unit, onOpen
         Text("‹ Сайт загрузок")
     }
     Text("Полная настройка", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-    Text("Сервер ${c.identity.host} · ${if (full) "полный портал" else "лёгкий сайт"}",
+    Text("Сервер ${c.host} · ${if (full) "полный портал" else "лёгкий сайт"}",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val tabs = buildList {
         add(MirrorTab.SITE to "Сайт")
@@ -1505,7 +1768,7 @@ private fun OwnerFirstDialog(c: MirrorController) {
                 OutlinedTextField(dialog.login, { c.updateOwnerLogin(it) }, singleLine = true,
                     enabled = !dialog.busy, isError = dialog.loginError != null,
                     modifier = Modifier.fillMaxWidth(), label = { Text("Логин") })
-                Text("От 3 до 64 символов: латинские буквы, цифры, точка, дефис, подчёркивание.",
+                Text("От 3 до 64 символов: буквы, цифры, точка, дефис, подчёркивание.",
                     style = MaterialTheme.typography.bodySmall)
                 dialog.loginError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -1658,8 +1921,10 @@ private fun MirrorActionDialog(c: MirrorController) {
                     "folder" -> "Опубликовать выбранные MSI и APK на ${c.origin} (${c.selectedChannel})? Автоматическая замена отключится."
                     "check" -> "Проверить обновления сайта ${c.origin} на сервере и опубликовать новый подписанный выпуск, если он доступен? " +
                         "Текущая публикация сохранится при ошибке."
-                    "components" -> "Обновить компоненты сайта на ${c.origin}? MIGA обновит модуль сайта и портал. " +
-                        "Пользователи, 2FA, списки, настройки, адрес и канал сохранятся. Владелец и пароль не изменятся."
+                    "components" -> "Обновить компоненты сайта" +
+                        (c.origin.ifBlank { c.planAddress.ifBlank { c.host } }.takeIf { it.isNotBlank() }?.let { " на $it" } ?: "") +
+                        "? MIGA обновит модуль сайта" + (if (c.configured || c.legacy) " и портал" else "") +
+                        ". Пользователи, 2FA, списки, настройки, адрес и канал сохранятся. Владелец и пароль не изменятся."
                     "sync" -> "Обновить зеркало ${c.origin} с официального источника? Канал ${c.channel}."
                     "ack" -> "Результат остался неизвестным. Снять блокировку повтора после проверки журнала?"
                     "disable" -> "Отключить сайт ${c.origin}? VPN продолжит работать."
@@ -1795,18 +2060,15 @@ private fun MirrorSiteUpdateResultDialog(c: MirrorController, onOpen: (String?) 
 @Composable
 internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity) {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
     val journal = remember(identity) { SiteSyncJournal(context, identity) }
     val sync = remember(connection, identity) {
         MirrorSync(journal, { connection.site(identity, "status") },
             { connection.syncMirror(context, identity, it) },
             { connection.recoverMirror(context, identity, it) })
     }
-    val controller = remember(connection, identity) {
-        MirrorController(context, connection, identity, scope, journal, sync)
-    }
+    val controller: MirrorController = viewModel()
+    SideEffect { controller.bind(context, connection, identity, journal, sync) }
     val uri = LocalUriHandler.current
-    DisposableEffect(controller) { onDispose { controller.dispose() } }
     fun open(url: String?) {
         if (url.isNullOrBlank()) return
         runCatching { uri.openUri(url) }.onFailure { controller.notice = "Не удалось открыть браузер." }

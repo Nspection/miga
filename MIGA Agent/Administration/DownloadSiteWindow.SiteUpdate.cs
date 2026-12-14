@@ -19,9 +19,10 @@ internal sealed partial class DownloadSiteWindow
 
     private SiteUpdatePresentation CurrentSiteUpdatePresentation()
     {
-        if (!_verified || !_configured || _legacySite) return SiteUpdatePresentation.Hidden;
+        if (!_verified) return SiteUpdatePresentation.Hidden;
         if (_componentsOutdated)
             return SiteUpdateTexts.Components(_moduleRevision, _portalSchema, _portalSchemaRequired);
+        if (!_configured || _legacySite) return SiteUpdatePresentation.Hidden;
         if (_siteUpdateCheckPending)
             return SiteUpdateTexts.Checking(_release, _publishedChannel);
         if (_siteUpdateCheck != null)

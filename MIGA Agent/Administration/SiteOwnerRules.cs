@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace MIGA_Agent.Views.Dialogs;
 
@@ -19,11 +18,8 @@ internal enum OwnerLoginState
 /// </summary>
 internal static class SiteOwnerRules
 {
-    private static readonly Regex LoginPattern =
-        new(@"\A[A-Za-z0-9_.-]{3,64}\z", RegexOptions.CultureInvariant);
-
     internal const string LoginHint =
-        "От 3 до 64 символов: латинские буквы, цифры, точка, дефис, подчёркивание.";
+        "От 3 до 64 символов: буквы, цифры, точка, дефис, подчёркивание.";
 
     internal const string PasswordHint =
         "От 12 до 72 байт. Пароль не попадёт в журнал, трекер и команды и не сохраняется в приложении.";
@@ -35,8 +31,27 @@ internal static class SiteOwnerRules
     internal static string GeneratePassword() =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
 
-    internal static bool ValidLogin(string? login) =>
-        !string.IsNullOrEmpty(login) && LoginPattern.IsMatch(login);
+    internal static int LoginCharacterCount(string? login)
+    {
+        if (string.IsNullOrEmpty(login)) return 0;
+        var count = 0;
+        foreach (var _ in login.EnumerateRunes()) count++;
+        return count;
+    }
+
+    internal static bool ValidLogin(string? login)
+    {
+        if (string.IsNullOrEmpty(login)) return false;
+        var count = 0;
+        foreach (var rune in login.EnumerateRunes())
+        {
+            count++;
+            if (count > 64) return false;
+            if (!Rune.IsLetter(rune) && !Rune.IsNumber(rune) &&
+                rune.Value != '_' && rune.Value != '.' && rune.Value != '-') return false;
+        }
+        return count is >= 3 and <= 64;
+    }
 
     internal static int PasswordByteCount(string? password) =>
         string.IsNullOrEmpty(password) ? 0 : Encoding.UTF8.GetByteCount(password);
@@ -46,10 +61,10 @@ internal static class SiteOwnerRules
 
     internal static string? LoginError(string? login)
     {
-        if (string.IsNullOrEmpty(login)) return "Логин: от 3 до 64 символов.";
-        if (login.Length is < 3 or > 64) return "Логин: от 3 до 64 символов.";
+        var length = LoginCharacterCount(login);
+        if (length is < 3 or > 64) return "Логин: от 3 до 64 символов.";
         if (!ValidLogin(login))
-            return "Логин может содержать только латинские буквы, цифры, точку, дефис и подчёркивание.";
+            return "Логин может содержать только буквы, цифры, точку, дефис и подчёркивание.";
         return null;
     }
 
@@ -77,7 +92,7 @@ internal static class SiteOwnerRules
     {
         OwnerLoginState.Taken => "Этот логин уже занят. Выберите другой.",
         OwnerLoginState.Invalid =>
-            "Логин может содержать только латинские буквы, цифры, точку, дефис и подчёркивание.",
+            "Логин может содержать только буквы, цифры, точку, дефис и подчёркивание.",
         _ => "Не удалось проверить логин. Повторите.",
     };
 }

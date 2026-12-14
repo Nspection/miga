@@ -109,6 +109,16 @@ esac""")
         self.assertEqual((current / "miga-mirror.py").read_text(), "new")
         self.assertEqual((old / "miga-mirror.py").read_text(), "fixture")
 
+    def test_ssh_mirror_only_refreshes_site_runtime(self):
+        site = self.base / "usr/local/lib/miga-site"
+        site.mkdir(parents=True)
+        for name in ("miga-site.py", "miga_site_page.py", "miga_fastcgi.py"):
+            (site / name).write_text("old runtime")
+        result = self.run_install("--mirror-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("miga-site.py", "miga_site_page.py", "miga_fastcgi.py"):
+            self.assertEqual((site / name).read_text(), "fixture")
+
     def test_update_existing_preserves_identity_and_grants(self):
         self.assertEqual(self.run_install("--update-existing").returncode, 0)
         self.assertFalse(self.state.exists())

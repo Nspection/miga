@@ -64,6 +64,17 @@ if [[ $1 = --mirror-only ]]; then
     done
     ln -sfnT -- "$target" "$mirror/.next"
     mv -Tf -- "$mirror/.next" "$mirror/current"
+    # The static HTTPS service runs from its own readable copy. Refresh it together with
+    # the module so a new page script is not blocked by the previous CSP hash.
+    site=/usr/local/lib/miga-site
+    if [[ -f "$site/miga-site.py" ]]; then
+        for file in miga-site.py miga_site_page.py miga_fastcgi.py; do
+            install -m 0644 "$mirror/current/$file" "$site/$file"
+        done
+        if [[ -f /etc/systemd/system/miga-site.service ]]; then
+            systemctl try-restart miga-site.service || true
+        fi
+    fi
     exit 0
 fi
 for tool in openssl systemctl; do command -v "$tool" >/dev/null; done

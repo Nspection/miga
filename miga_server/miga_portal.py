@@ -274,11 +274,18 @@ def preflight(args, mirror, full=True):
             "mode": "full" if marker.is_file() else "light", "owner_required": not CURRENT.is_symlink()}
 
 
+def valid_owner_login(login):
+    """Owner login contract shared with PHP checkAccount (\\pL\\pN_.-), 3..64 characters."""
+    return (isinstance(login, str) and 3 <= len(login) <= 64
+            and all(ch.isalnum() or ch in "_.-" for ch in login))
+
+
 def credentials(stream):
     try:
         owner = json.loads(stream.readline(4097))
         login, password = owner["login"], owner["password"]
-        if not re.fullmatch(r"[\w.-]{3,64}", login) or "\0" in password or not 12 <= len(password.encode()) <= 72:
+        if not valid_owner_login(login) or not isinstance(password, str) or \
+                "\0" in password or not 12 <= len(password.encode()) <= 72:
             raise ValueError()
         result = {"login": login, "password": password}
         if "owner_request_id" in owner:
@@ -324,7 +331,7 @@ def owner_access(arguments, mirror):
         raise PortalError("owner_access_failed") from exc
     if owner and login != owner["login"]:
         raise PortalError("owner_mismatch")
-    if not re.fullmatch(r"[\w.-]{3,64}", login):
+    if not valid_owner_login(login):
         raise PortalError("owner_access_failed")
     if owner:
         mirror.write_atomic(arguments.service_dir / "owner-request-id", owner["owner_request_id"].encode(), 0o600)
@@ -389,14 +396,17 @@ if (schema($db) !== SCHEMA) { echo 'portal_schema_incomplete'; exit(0); }
 $db->beginTransaction();
 try {
     sql($db, 'DELETE FROM miga_downloads');
+    $seen = [];
     foreach ($data['rows'] as $row) {
         if (!in_array($row['platform'], ['windows','android'], true)) continue;
+        if (isset($seen[$row['platform']])) continue;
         if (!is_string($row['url']) || strlen($row['url']) > 1024 || !str_starts_with($row['url'], 'https://')) continue;
         if (!preg_match('/^[0-9]{1,5}(\.[0-9]{1,5}){1,3}$/D', $row['release'])) continue;
         if (!in_array($row['channel'], ['qa','stable'], true)) continue;
         sql($db, 'INSERT INTO miga_downloads(platform,`release`,channel,url,updated)
             VALUES(?,?,?,?,UTC_TIMESTAMP())',
             [$row['platform'], $row['release'], $row['channel'], $row['url']]);
+        $seen[$row['platform']] = true;
     }
     $db->commit();
 } catch (Throwable $e) {
@@ -440,17 +450,10 @@ def restore_database(name, dump_path):
         run("mysql", "--protocol=socket", name, data=text, timeout=300)
 
 
-def update_download_links(arguments, mirror):
-    service_dir = Path(getattr(arguments, "service_dir", mirror.DEFAULT_SERVICE_DIR))
-    if not (service_dir / "portal-host").is_file() or not CURRENT.is_symlink() or \
-            not (CURRENT / "config.php").is_file():
-        return "light"
-    try:
-        state = mirror.load_state(arguments.state_dir)
-    except Exception:
-        return "portal_links_failed"
+def download_rows(state):
+    """Automatic portal rows, one per platform with MSI/APK preferred over MSP."""
     origin = (state.get("origin") or "").rstrip("/")
-    rows = []
+    selected = {}
     for installer in state.get("installers", []):
         platform = installer.get("platform")
         if platform not in ("windows", "android"):
@@ -462,7 +465,25 @@ def update_download_links(arguments, mirror):
             continue
         if not isinstance(url, str) or not url.startswith("https://") or len(url) > 1024:
             continue
-        rows.append({"platform": platform, "release": release, "channel": channel, "url": url})
+        name = str(installer.get("name") or installer.get("path") or url).lower()
+        rank = 1 if name.endswith(".msp") else 0
+        row = {"platform": platform, "release": release, "channel": channel, "url": url}
+        current = selected.get(platform)
+        if current is None or rank < current[0]:
+            selected[platform] = (rank, row)
+    return [selected[platform][1] for platform in ("windows", "android") if platform in selected]
+
+
+def update_download_links(arguments, mirror):
+    service_dir = Path(getattr(arguments, "service_dir", mirror.DEFAULT_SERVICE_DIR))
+    if not (service_dir / "portal-host").is_file() or not CURRENT.is_symlink() or \
+            not (CURRENT / "config.php").is_file():
+        return "light"
+    try:
+        state = mirror.load_state(arguments.state_dir)
+    except Exception:
+        return "portal_links_failed"
+    rows = download_rows(state)
     try:
         output = portal_php(CURRENT, PORTAL_LINKS, json.dumps({"rows": rows}))
     except PortalError:
@@ -477,7 +498,7 @@ def update_download_links(arguments, mirror):
 
 def owner_check(arguments, mirror):
     login = getattr(arguments, "login", "")
-    if not isinstance(login, str) or not re.fullmatch(r"[\w.-]{3,64}", login):
+    if not valid_owner_login(login):
         return {"ok": True, "state": "invalid", "available": False}
     if not (arguments.service_dir / "portal-host").is_file() or not CURRENT.is_symlink() or \
             not (CURRENT / "config.php").is_file():
@@ -533,12 +554,15 @@ def migrate_existing_portal(arguments, mirror, directory, backup=None):
             sql(revoke)
         except PortalError:
             migrated = False
+            mirror.journal(arguments.state_dir, "portal_privileges", "revoke_failed")
         if not migrated:
             if backup and Path(backup).is_file():
                 try:
                     restore_database(database, backup)
-                except PortalError:
-                    pass
+                except (PortalError, OSError, ValueError):
+                    mirror.journal(arguments.state_dir, "portal_rollback", "database_restore_failed")
+            else:
+                mirror.journal(arguments.state_dir, "portal_rollback", "database_backup_missing")
             raise PortalError("portal_migration_failed")
         # The migration already committed; record the dump that a later failure of this
         # apply must restore before the previous release is put back.

@@ -1,0 +1,4 @@
+init 0 7 
+links 0 updated 
+rows [{"platform":"android","release":"1.4.4","url":"https:\/\/mirror.example\/MIGA-1.4.4.apk"},{"platform":"windows","release":"1.4.4","url":"https:\/\/mirror.example\/MIGA-1.4.4.msp"}] 
+exit=0

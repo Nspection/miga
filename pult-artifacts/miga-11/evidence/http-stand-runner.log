@@ -1,0 +1,6 @@
+PASS 2FA code required for password change
+PASS 2FA password change
+PASS 2FA seed preserved
+PASS new password still needs 2FA
+WEB CHECKS PASSED: 79
+exit=0

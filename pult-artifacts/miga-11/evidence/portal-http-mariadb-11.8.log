@@ -48,6 +48,7 @@ PASS admin reset issued
 PASS reset link shown once
 PASS reset link not shown again
 PASS reset page
+PASS reset token input markup
 PASS reset link works
 PASS reset password works
 PASS reset link is one-time
@@ -76,5 +77,5 @@ PASS 2FA code required for password change
 PASS 2FA password change
 PASS 2FA seed preserved
 PASS new password still needs 2FA
-WEB CHECKS PASSED: 78
+WEB CHECKS PASSED: 79
 exit=0

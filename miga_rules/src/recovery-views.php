@@ -26,7 +26,7 @@ function recoveryPage(PDO $db, string $page): void {
     form('reset');
     $token = $_POST['token'] ?? '';
     echo '<input type="hidden" name="token" value="',
-        is_string($token) && preg_match('/^[a-f0-9]{64}$/D',$token) ? $token : '','"">';
+        is_string($token) && preg_match('/^[a-f0-9]{64}$/D',$token) ? $token : '','">';
     newPasswordFields();
     submit('Сохранить новый пароль');
 }

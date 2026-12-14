@@ -23,13 +23,20 @@ internal sealed record SiteLinks(string SiteUrl, string LoginUrl, string Downloa
             UpdateOrigin.TryNormalize(reported, out var normalized, out _))
             baseOrigin = normalized;
 
-        var site = Text(root, "site_url");
+        // Old modules (before MIGA-11) always report site_url = origin + "/miga/", even for a
+        // full portal. Only trust site_url for a full portal when the module also reports the
+        // new address fields; otherwise derive the real portal root from origin + site_mode.
+        var hasNewAddressFields = root.TryGetProperty("login_url", out _) ||
+                                  root.TryGetProperty("download_url", out _);
+        var reportedSite = Text(root, "site_url");
+        var site = full && !hasNewAddressFields ? null : reportedSite;
         if (string.IsNullOrWhiteSpace(site) && baseOrigin.Length > 0)
             site = full ? baseOrigin + "/" : baseOrigin + "/miga/";
 
         var login = Text(root, "login_url");
-        if (string.IsNullOrWhiteSpace(login) && !root.TryGetProperty("login_url", out _) &&
-            full && baseOrigin.Length > 0)
+        if (!full)
+            login = "";
+        else if (string.IsNullOrWhiteSpace(login) && baseOrigin.Length > 0)
             login = baseOrigin + "/?p=login";
 
         var download = Text(root, "download_url");

@@ -168,6 +168,10 @@ function testSecurity(PDO $db): void {
     check(tablePrefix('Test42_') === 'Test42_');
     foreach (['', '123', 'bad-name', 'bad prefix', 'a;', str_repeat('a',33)] as $invalid)
         rejected(fn()=>tablePrefix($invalid));
+    checkAccount('Владелец-1', str_repeat('a',12));
+    checkAccount('owner.name_1', str_repeat('a',12));
+    foreach (['owner😀', 'bad login', 'ab', str_repeat('я',65)] as $invalidLogin)
+        rejected(fn()=>checkAccount($invalidLogin, str_repeat('a',12)));
     migrate($db, 0);
     check(schema($db) === SCHEMA);
     check(SCHEMA === 7 && tableExists($db,'resets') && tableExists($db,'downloads'));

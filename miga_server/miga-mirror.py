@@ -718,6 +718,7 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         artifacts[path] = (source, installer["size"], installer["sha256"])
         installers.append({"platform": installer["platform"], "name": installer["name"],
                            "path": path, "size": installer["size"], "sha256": installer["sha256"]})
+    portal = (Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "portal-host").is_file()
     state = {
         "schema": 1,
         "origin": origin,
@@ -734,8 +735,11 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         "notes_ru": manifest.get("window_notes") or bundle.get("notes_ru"),
         "shared": shared,
         "installers": installers,
+        "full_portal": portal,
+        "site_asset": current.get("site_asset"),
     }
     try:
+        refresh_service_scripts(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes, artifacts,
                                 page_entries(origin, release, mode, installers, shared), mode)
     except MirrorError as error:
@@ -750,6 +754,52 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
 
 def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+SERVICE_SCRIPT_FILES = ("miga-site.py", "miga_site_page.py", "miga_fastcgi.py")
+
+
+def refresh_service_scripts(arguments):
+    """Makes the static HTTPS service use the scripts shipped in this module.
+
+    A module-only update (install-admin.sh --mirror-only) replaces the mirror code first.
+    Without this step the running service would keep the previous CSP (without the copy
+    script hash) and block the new page script until the next site-mode apply.
+    """
+    service_dir = Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR))
+    if not (service_dir / "miga-site.py").is_file():
+        return "absent"
+    changed = False
+    for name in SERVICE_SCRIPT_FILES:
+        source = HERE / name
+        if not source.is_file():
+            continue
+        target = service_dir / name
+        data = source.read_bytes()
+        try:
+            if target.is_file() and not target.is_symlink() and target.read_bytes() == data:
+                continue
+        except OSError:
+            pass
+        if target.is_symlink():
+            raise MirrorError("site_permissions_invalid", target.name)
+        write_atomic(target, data, 0o644)
+        try:
+            os.chmod(target, 0o644)
+        except OSError:
+            pass
+        changed = True
+    if changed and _is_root() and Path("/run/systemd/system").is_dir():
+        import subprocess
+
+        try:
+            result = subprocess.run(["systemctl", "try-restart", SERVICE_NAME], check=False,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if result.returncode != 0:
+                journal(arguments.state_dir, "site_runtime", "restart_failed")
+        except (OSError, subprocess.SubprocessError):
+            journal(arguments.state_dir, "site_runtime", "restart_failed")
+    return "updated" if changed else "current"
 
 
 def op_deploy(arguments) -> dict:
@@ -1519,6 +1569,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                     current.update(full_portal=portal, site_asset=asset if entries else None)
                     links = page_entries(origin, current["release"], "push" if entries else "pull",
                                          entries, current["shared"])
+                    refresh_service_scripts(arguments)
                     publish_release(arguments.state_dir, arguments.site_root, current,
                                     manifest_bytes, artifacts, links, "pull")
             if github or current.get("upstream") != upstream:
@@ -1577,6 +1628,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         state.update(source)
         if github and not arguments.folder and not arguments.scheduled:
             ensure_timer(arguments)
+        refresh_service_scripts(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
                                 artifacts, page_entries(origin, release, "push" if entries else "pull", entries, shared), "pull")
         journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"

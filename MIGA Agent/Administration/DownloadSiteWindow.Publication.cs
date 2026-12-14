@@ -23,9 +23,12 @@ internal sealed partial class DownloadSiteWindow
         _moduleRevision = Text(root, "module_revision");
         _portalSchema = Number(root, "portal_schema");
         _portalSchemaRequired = Number(root, "portal_schema_required");
-        var schemaOld = _portal && (!_portalSchema.HasValue ||
+        var schemaOld = _configured && _portal && (!_portalSchema.HasValue ||
             ((_portalSchemaRequired ?? 0) > 0 && _portalSchema!.Value < _portalSchemaRequired!.Value));
-        _componentsOutdated = _configured && !_legacySite && (!_siteUpdateSupported || schemaOld);
+        // Old modules have no site_update_supported and may also lack portal_schema. Show the
+        // component-update action for new/legacy sites too, so those operations never get stuck
+        // on a missing site-owner-check/site-update command.
+        _componentsOutdated = !_siteUpdateSupported || schemaOld;
 
         // MIGA-11 §2.1: use the server's addresses, falling back to origin + site_mode for old modules.
         var links = SiteLinks.Resolve(root, _origin, _publishedChannel, _portal);
@@ -224,7 +227,98 @@ internal sealed partial class DownloadSiteWindow
             : $"Доступна версия {version}. Публикация не изменена.";
     }
 
-    private async Task PublishSourceAsync()
+    /// <summary>
+    /// MIGA-11 N1: an old mirror module lacks site-update-support fields. Update the module
+    /// (and for an existing configured site apply site-mode so the portal/runtime and schema
+    /// catch up) before an apply or publication. Light and full sites take the same path.
+    /// </summary>
+    private async Task EnsureComponentSupportAsync()
+    {
+        if (_setupV2 && _siteUpdateSupported && !_componentsOutdated) return;
+        var address = _origin;
+        var selectedChannel = _channel.SelectedItem as string ?? _publishedChannel;
+        var selectedFull = _siteType.SelectedIndex == 1;
+        var local = _local.IsChecked == true;
+        var configured = _configured;
+        var publishedFull = _portal;
+        var publishedChannel = _publishedChannel;
+        await InstallMirrorAsync();
+        _siteOrigin.Text = address;
+        ReadPublicationSource();
+        if (selectedChannel is "qa" or "stable") _channel.SelectedItem = selectedChannel;
+        _siteType.SelectedIndex = selectedFull ? 1 : 0;
+        _local.IsChecked = local;
+        _automatic.IsChecked = !local;
+        if (configured && address.Length > 0)
+        {
+            // Apply the currently published site settings (not pending UI edits) so the
+            // component update never bypasses the normal owner/preflight apply path.
+            var mode = publishedFull ? "full" : "light";
+            _operation.Text = "Применяем настройки сайта и обновляем компоненты…";
+            using var response = await WithOwnerAsync(
+                $"site-mode --origin {Quote(address)} --mode {mode} --channel {publishedChannel} --json",
+                null, MergeTimeout);
+            if (Text(response.RootElement, "mode") != mode)
+                throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
+            await RefreshAsync();
+            _siteOrigin.Text = address;
+            ReadPublicationSource();
+            if (selectedChannel is "qa" or "stable") _channel.SelectedItem = selectedChannel;
+            _siteType.SelectedIndex = selectedFull ? 1 : 0;
+            _local.IsChecked = local;
+            _automatic.IsChecked = !local;
+        }
+    }
+
+    /// <summary>
+    /// MIGA-11 B2: «Применить» on the «Сайт» tab only applies site settings (address, type,
+    /// channel through site-mode). It never publishes a GitHub release; publication requires
+    /// the confirmed site-update or the explicit «Опубликовать» action.
+    /// </summary>
+    private async Task ApplySiteSettingsAsync()
+    {
+        ReadPublicationSource();
+        var address = _origin;
+        var channel = _channel.SelectedItem as string ?? "stable";
+        var full = _siteType.SelectedIndex == 1;
+        var replaceLegacy = _legacySite || !_setupV2;
+        await EnsureComponentSupportAsync();
+        var needsApply = _legacySite || !_configured || _publishedOrigin.Length == 0 ||
+            _portal != full || _publishedChannel != channel || _origin != address;
+        if (needsApply)
+        {
+            if (!await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, null)) return;
+            await RefreshAsync();
+            if (_portal != full || _publishedOrigin != address)
+                throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
+        }
+        _operation.Text = "Настройки сайта применены. Публикация не выполнялась.";
+    }
+
+    /// <summary>
+    /// MIGA-11 B2/N5: explicit «Опубликовать с GitHub…» button on the «Обновления» tab. A
+    /// confirmation naming the address, type and channel is mandatory before publishing.
+    /// </summary>
+    private async Task PublishGitHubAsync()
+    {
+        ReadPublicationSource();
+        var address = _origin;
+        var channel = _channel.SelectedItem as string ?? "stable";
+        var type = _siteType.SelectedIndex == 1 ? "Полный портал" : "Лёгкий сайт";
+        var siteAddress = _siteUrl.Length > 0 ? _siteUrl : address + "/";
+        if (!Confirm("Опубликовать выпуск с GitHub?",
+                "MIGA проверит подпись и целостность последнего подписанного выпуска GitHub, загрузит и опубликует его на сайте.\n\n" +
+                $"Адрес сайта: {siteAddress}\nТип сайта: {type}\nКанал: {channel}\n\n" +
+                "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
+                "Опубликовать", defaultAccept: false))
+        {
+            _operation.Text = "Публикация отменена.";
+            return;
+        }
+        await PublishSourceAsync(githubConfirmed: true);
+    }
+
+    private async Task PublishSourceAsync(bool githubConfirmed = false)
     {
         var local = _local.IsChecked == true;
         var pair = local ? _files : null;
@@ -234,16 +328,7 @@ internal sealed partial class DownloadSiteWindow
         var channel = _channel.SelectedItem as string ?? "stable";
         var full = _siteType.SelectedIndex == 1;
         var replaceLegacy = _legacySite || !_setupV2;
-        if (!_setupV2 || !_siteUpdateSupported)
-        {
-            await InstallMirrorAsync();
-            _siteOrigin.Text = address;
-            ReadPublicationSource();
-            _channel.SelectedItem = channel;
-            _siteType.SelectedIndex = full ? 1 : 0;
-            _local.IsChecked = local;
-            _automatic.IsChecked = !local;
-        }
+        await EnsureComponentSupportAsync();
 
         async Task<bool> PublishAsync(string? staging)
         {
@@ -257,6 +342,22 @@ internal sealed partial class DownloadSiteWindow
                     throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
                 if (first && _configured && _enabled && _release != null && _publishedChannel == channel &&
                     (local ? _folderActive : _githubActive)) return true;
+            }
+            if (!local && !githubConfirmed)
+            {
+                // Any other path that reaches GitHub publication (for example «Создать/Заменить
+                // сайт MIGA» in the summary) still needs an explicit publication confirmation.
+                var confirmType = _portal ? "Полный портал" : "Лёгкий сайт";
+                var confirmAddress = _siteUrl.Length > 0 ? _siteUrl : address + "/";
+                if (!Confirm("Опубликовать выпуск с GitHub?",
+                        "MIGA проверит подпись и целостность последнего подписанного выпуска GitHub, загрузит и опубликует его на сайте.\n\n" +
+                        $"Адрес сайта: {confirmAddress}\nТип сайта: {confirmType}\nКанал: {channel}\n\n" +
+                        "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
+                        "Опубликовать", defaultAccept: false))
+                {
+                    _operation.Text = "Публикация отменена.";
+                    return false;
+                }
             }
             _operation.Text = local ? "Проверяем подписи и публикуем обе сборки…" :
                 "Получаем выпуск Nspection/miga на GitHub и проверяем подписи…";
