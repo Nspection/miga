@@ -238,6 +238,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     var ownerShowPassword by mutableStateOf(false)
     var ownerCloseWarning by mutableStateOf(false)
     var ownerCopyStatus by mutableStateOf<String?>(null)
+    var ownerSecretNotice by saved<String?>("mirror.ownerSecretNotice", null)
     private var closePanelAfterOwner by mutableStateOf(false)
 
     var updateCheck by mutableStateOf(SiteUpdateCheck())
@@ -264,7 +265,18 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             needsResume = false
             run("status")
         }
+        applyPendingSecretNotice()
     }
+
+    /** Shows the non-secret notice about the password cleared when the panel was left. */
+    internal fun applyPendingSecretNotice() {
+        val text = ownerSecretNotice ?: return
+        ownerSecretNotice = null
+        notice = text
+    }
+
+    private fun hasOwnerSecret(): Boolean =
+        access != null || waitingAccess != null || ownerDialog?.password?.isNotEmpty() == true
 
     /**
      * Called when the panel leaves the composition without a configuration change
@@ -272,6 +284,15 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
      * in-flight operation; leaving the screen must not keep passwords in memory.
      */
     fun onPanelLeft() {
+        val hadAccess = access != null || waitingAccess != null
+        val hadDialogPassword = ownerDialog?.password?.isNotEmpty() == true
+        if (hadAccess) {
+            ownerSecretNotice = "Пароль владельца очищен при уходе с экрана; получите доступ заново."
+        } else if (hadDialogPassword) {
+            ownerSecretNotice = "Пароль владельца очищен при уходе с экрана. Создание сайта нужно начать заново."
+        } else {
+            ownerSecretNotice = null
+        }
         generation++
         updateCheckGeneration++
         task?.cancel()
@@ -333,7 +354,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             page = MirrorPage.SUMMARY
             if (task != null) needsResume = true else run("status")
         } else {
-            if (access != null) {
+            if (hasOwnerSecret()) {
                 closePanelAfterOwner = true
                 ownerCloseWarning = true
             } else closePanel()
@@ -830,6 +851,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     fun ownerForceClose() {
         access = null
+        waitingAccess = null
+        ownerDialog = null
         ownerShowPassword = false
         ownerCloseWarning = false
         ownerCopyStatus = null
@@ -1919,21 +1942,24 @@ private fun OwnerSuccessDialog(c: MirrorController, onOpen: (String?) -> Unit) {
                 modifier = Modifier.heightIn(min = 48.dp)) { Text("Войти на сайт") }
         },
     )
-    if (c.ownerCloseWarning) {
-        AlertDialog(
-            onDismissRequest = { c.ownerStay() },
-            title = { Text("Пароль не сохранён") },
-            text = { Text("Пароль ещё не сохранён. Закрыть без сохранения? После закрытия пароль больше не покажем.") },
-            confirmButton = {
-                Button({ c.ownerStay() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Остаться") }
-            },
-            dismissButton = {
-                TextButton({ c.ownerForceClose() }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Закрыть без сохранения")
-                }
-            },
-        )
-    }
+}
+
+@Composable
+private fun OwnerCloseWarningDialog(c: MirrorController) {
+    if (!c.ownerCloseWarning) return
+    AlertDialog(
+        onDismissRequest = { c.ownerStay() },
+        title = { Text("Пароль не сохранён") },
+        text = { Text("Пароль ещё не сохранён. Закрыть без сохранения? После закрытия пароль больше не покажем.") },
+        confirmButton = {
+            Button({ c.ownerStay() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Остаться") }
+        },
+        dismissButton = {
+            TextButton({ c.ownerForceClose() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Закрыть без сохранения")
+            }
+        },
+    )
 }
 
 @Composable
@@ -2156,6 +2182,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     }
     OwnerFirstDialog(controller)
     OwnerSuccessDialog(controller, ::open)
+    OwnerCloseWarningDialog(controller)
     MirrorActionDialog(controller)
     MirrorUpdateConfirmDialog(controller)
     MirrorProgressDialog(controller)

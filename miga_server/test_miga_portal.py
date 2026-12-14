@@ -610,6 +610,15 @@ class PortalTests(unittest.TestCase):
         journal = (self.args.state_dir / "journal.log").read_text(encoding="utf-8")
         self.assertIn("portal_backup dump_failed", journal)
 
+    def test_backfill_save_failure_is_journaled(self):
+        mirror.save_state(self.args.state_dir, {
+            "schema": 1, "origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
+            "enabled": True, "installers": []})
+        with mock.patch.object(mirror, "save_state", side_effect=OSError("disk full")):
+            self.assertEqual("save_failed", portal.backfill_portal_state(self.args, mirror, True))
+        journal = (self.args.state_dir / "journal.log").read_text(encoding="utf-8")
+        self.assertIn("portal_state save_failed", journal)
+
     def test_gateway(self):
         response = b"Status: 302 Found\r\nLocation: /\r\nSet-Cookie: a=b\r\nSet-Cookie: c=d\r\n\r\n"
         status, headers, body = cgi.parse_response(response)

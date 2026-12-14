@@ -183,6 +183,11 @@ class MirrorStateTest {
         assertEquals("qa", controller.chosenChannel)
         assertTrue(controller.opened)
         assertTrue(controller.notice.isEmpty())
+        assertTrue(controller.ownerSecretNotice?.contains("очищен") == true)
+        controller.applyPendingSecretNotice()
+        assertTrue(controller.notice.contains("Пароль владельца очищен"))
+        assertTrue(controller.notice.contains("получите доступ заново"))
+        assertNull(controller.ownerSecretNotice)
 
         // Explicit owner-save and cancel paths also drop their secrets.
         controller.access = access
@@ -208,15 +213,26 @@ class MirrorStateTest {
         val staleJob = controller.task
         assertNotNull(staleJob)
         controller.onPanelLeft()
+        val freshGate = CompletableDeferred<Unit>()
+        controller.startTask("fresh") {
+            controller.notice = "new"
+            freshGate.await()
+            controller.notice = "new-done"
+        }
+        val freshJob = controller.task
+        assertNotNull(freshJob)
         gate.complete(Unit)
         staleJob?.join()
-        assertNull(controller.task)
+        // The old canceled task must not clear the new task reference or overwrite its state.
+        assertEquals(freshJob, controller.task)
+        assertEquals("new", controller.notice)
         assertNotEquals("stale", controller.notice)
         assertEquals("https://example.org", controller.domain)
 
-        controller.startTask("fresh") { controller.notice = "new" }
-        assertEquals("new", controller.notice)
+        freshGate.complete(Unit)
+        freshJob?.join()
         assertNull(controller.task)
+        assertEquals("new-done", controller.notice)
         testScope.cancel()
     }
 
@@ -234,6 +250,13 @@ class MirrorStateTest {
         controller.notice = "Проверяем"
 
         controller.togglePanel()
+        // Closing the panel by button with an unsaved owner password warns and keeps it open.
+        assertTrue(controller.opened)
+        assertTrue(controller.ownerCloseWarning)
+        assertNotNull(controller.ownerDialog)
+        assertNotNull(controller.waitingAccess)
+
+        controller.ownerForceClose()
         assertFalse(controller.opened)
         assertNull(controller.access)
         assertNull(controller.waitingAccess)
@@ -244,5 +267,45 @@ class MirrorStateTest {
         // Non-secret form input is not discarded by closing the panel.
         assertEquals("https://example.org", controller.domain)
         assertEquals("qa", controller.chosenChannel)
+    }
+
+    @Test fun leavingWithEnteredFirstOwnerPasswordNotifiesOnReturn() {
+        val controller = MirrorController(SavedStateHandle())
+        val access = SiteAccess.of("owner-abc", "sentinel-password-1234567890", "a".repeat(32))
+        controller.opened = true
+        controller.domain = "https://example.org"
+        controller.chosenChannel = "qa"
+        controller.ownerDialog = OwnerDialog(OwnerPurpose.FIRST_SETUP, controller.domain,
+            access.login, access.password, access.request)
+        controller.ownerShowPassword = true
+
+        controller.onPanelLeft()
+        assertNull(controller.ownerDialog)
+        assertFalse(controller.ownerShowPassword)
+        assertTrue(controller.ownerSecretNotice?.contains("Пароль владельца очищен") == true)
+        assertTrue(controller.ownerSecretNotice?.contains("Создание сайта") == true)
+        assertNull(controller.access)
+        assertNull(controller.waitingAccess)
+        assertEquals("https://example.org", controller.domain)
+
+        controller.applyPendingSecretNotice()
+        assertNull(controller.ownerSecretNotice)
+        assertTrue(controller.notice.contains("Пароль владельца очищен"))
+        assertTrue(controller.notice.contains("Создание сайта"))
+    }
+
+    @Test fun closingPanelWithoutSecretsKeepsNonSecretInput() {
+        val controller = MirrorController(SavedStateHandle())
+        controller.opened = true
+        controller.domain = "https://example.org"
+        controller.chosenChannel = "stable"
+        controller.notice = "Проверяем"
+        controller.togglePanel()
+        assertFalse(controller.opened)
+        assertTrue(controller.notice.isEmpty())
+        assertEquals("https://example.org", controller.domain)
+        assertEquals("stable", controller.chosenChannel)
+        assertFalse(controller.ownerCloseWarning)
+        assertNull(controller.access)
     }
 }

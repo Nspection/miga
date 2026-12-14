@@ -1,0 +1,18 @@
+Bound VPS build: mismatch, matched build, failed checksum and stale result checked
+Bound VPS SSH: one login, duplicate coalescing, fresh rights and both fingerprints checked
+Administration mutations keep their IDs across ambiguous replies, small response budgets and local send errors
+Port update: the selected profile was written without saving the unrelated draft
+Clockless VPN: tunnel actions target the active profile, preserve config and follow service decisions
+K2 PASS: routing-only import and two persisted mode cycles
+K6 PASS: detached list and removed ordinary snapshot after reopening
+Package mapping: ID, access, IP and conflicting keys; 2-to-1 merge/replace, distinct-target conflict, cancel and repeat passed
+System.IO.IOException: The process cannot access the file 'CONFIG.JSON~RF13AB6BFE.TMP.tmp' because it is being used by another process.
+   at System.IO.FileSystem.RemoveDirectoryRecursive(String fullPath, WIN32_FIND_DATA& findData, Boolean topLevel)
+   at System.IO.FileSystem.RemoveDirectory(String fullPath, Boolean recursive)
+   at System.IO.DirectoryInfo.Delete(Boolean recursive)
+   at UserPackageTests.TemporaryConfig.Dispose()
+   at UserPackageTests.CheckMappedSourcesAsync(Byte[] fixture, UserPackage originalPackage, ServerEntry first, ServerEntry outside, ClientConfig original, Func`2 read)
+   at UserPackageTests.CheckMappedSourcesAsync(Byte[] fixture, UserPackage originalPackage, ServerEntry first, ServerEntry outside, ClientConfig original, Func`2 read)
+   at UserPackageTests.RunAsync()
+   at Program.<>c__DisplayClass0_0.<<Main>b__0>d.MoveNext()
+clientui=1

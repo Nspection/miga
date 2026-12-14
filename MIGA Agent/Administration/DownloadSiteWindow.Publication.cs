@@ -274,14 +274,19 @@ internal sealed partial class DownloadSiteWindow
     /// MIGA-11 A3: site-mode on a new/legacy site with a channel publishes the signed release
     /// on the server. Callers must confirm this publication before invoking site-mode.
     /// </summary>
-    private bool ConfirmSiteModePublication(string? origin, bool full, string channel)
+    private bool ConfirmSiteModePublication(string? origin, bool full, string channel, bool folderSource)
     {
         var site = string.IsNullOrWhiteSpace(origin) ? "указанный адрес" : origin.TrimEnd('/') + "/";
         var type = full ? "Полный портал" : "Лёгкий сайт";
+        var source = folderSource
+            ? "подписанный выпуск из папки (MSI и APK)"
+            : "подписанный выпуск GitHub Releases";
+        var explanation = folderSource
+            ? "Для нового или заменяемого сайта применение настроек с папкой запускает публикацию из папки на сервере (site-mode с --folder)."
+            : "Для нового или заменяемого сайта применение настроек (site-mode с каналом) запускает публикацию GitHub-выпуска на сервере.";
         return Confirm("Опубликовать выпуск при настройке сайта?",
-            $"MIGA настроит сайт {site} ({type}) и опубликует подписанный выпуск выбранного канала {channel}.\n\n" +
-            "Для нового или заменяемого сайта применение настроек (site-mode с каналом) запускает публикацию выпуска на сервере. " +
-            "Это действие выполняется только после вашего подтверждения.\n\n" +
+            $"MIGA настроит сайт {site} ({type}) и опубликует {source} для канала {channel}.\n\n" +
+            explanation + " Это действие выполняется только после вашего подтверждения.\n\n" +
             "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
             "Опубликовать", defaultAccept: false);
     }
@@ -299,6 +304,14 @@ internal sealed partial class DownloadSiteWindow
         var requestedChannel = _channel.SelectedItem as string ?? "stable";
         var full = _siteType.SelectedIndex == 1;
         var replaceLegacy = _legacySite || !_setupV2;
+        var local = _local.IsChecked == true;
+        var pair = local ? _files : null;
+        var managedBefore = _configured && !_legacySite && _publishedOrigin.Length > 0;
+        if (!managedBefore && local && pair == null)
+        {
+            _operation.Text = "Выберите папку с MSI и APK в разделе «Обновления».";
+            return;
+        }
         await EnsureComponentSupportAsync();
         var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
         var channelChanged = requestedChannel != _publishedChannel;
@@ -319,22 +332,34 @@ internal sealed partial class DownloadSiteWindow
             return;
         }
         var siteModeChannel = managed ? _publishedChannel : requestedChannel;
-        if (!await ConfigureSiteAsync(full, siteModeChannel, replaceLegacy && _legacySite, null)) return;
-        await RefreshAsync();
-        if (_portal != full || _publishedOrigin != address)
-            throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
-        if (managed)
+        async Task<bool> ApplyCoreAsync(string? staging)
         {
-            _operation.Text = channelChanged
-                ? "Настройки сайта применены. Канал не изменён: смена канала выполняется публикацией выпуска или переключением источника на вкладке «Обновления»."
-                : "Настройки сайта применены. Публикация не выполнялась.";
+            if (!await ConfigureSiteAsync(full, siteModeChannel, replaceLegacy && _legacySite, staging)) return false;
+            await RefreshAsync();
+            if (_portal != full || _publishedOrigin != address)
+                throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
+            if (managed)
+            {
+                _operation.Text = channelChanged
+                    ? "Настройки сайта применены. Канал не изменён: смена канала выполняется публикацией выпуска или переключением источника на вкладке «Обновления»."
+                    : "Настройки сайта применены. Публикация не выполнялась.";
+            }
+            else
+            {
+                _operation.Text = _release != null
+                    ? (local && staging != null
+                        ? $"Сайт настроен, выпуск {_release} опубликован из папки."
+                        : $"Сайт настроен, выпуск {_release} опубликован.")
+                    : (local
+                        ? "Сайт настроен. Проверьте публикацию из папки на вкладке «Обновления»."
+                        : "Сайт настроен. Проверьте выпуск на вкладке «Обновления».");
+            }
+            return true;
         }
+        if (!managed && local && pair is { } files)
+            await WithStagedPairAsync(files, ApplyCoreAsync);
         else
-        {
-            _operation.Text = _release != null
-                ? $"Сайт настроен, выпуск {_release} опубликован."
-                : "Сайт настроен. Проверьте выпуск на вкладке «Обновления».";
-        }
+            await ApplyCoreAsync(null);
     }
 
     /// <summary>
@@ -382,7 +407,7 @@ internal sealed partial class DownloadSiteWindow
                 {
                     // The confirmation must precede ConfigureSiteAsync because its site-mode
                     // call may publish on a new/legacy site.
-                    if (!ConfirmSiteModePublication(address, full, channel))
+                    if (!ConfirmSiteModePublication(address, full, channel, local))
                     {
                         _operation.Text = "Публикация отменена. Сервер не изменён.";
                         return false;
@@ -401,7 +426,7 @@ internal sealed partial class DownloadSiteWindow
                 if (local)
                 {
                     if (!Confirm("Опубликовать выпуск из папки?",
-                            $"MIGA проверит подпись и опубликует подготовленный набор сайта на {address}/.\n\n" +
+                            $"MIGA проверит подпись и опубликует подготовленный выпуск из папки (MSI и APK) на {address}/.\n\n" +
                             $"Канал: {channel}\n\n" +
                             "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
                             "Опубликовать", defaultAccept: false))

@@ -1,15 +1,11 @@
-MIGA-11 review attempt 3 (A1-A3, residual 1-5): base commit f3f3d10b7ca06e005d20e0c8449001c8ac60a834; worktree D:\miga-wt\miga-11; branch codex/miga-11-site-ux
-python: Python 3.13.7
-dotnet: 10.0.402
-java: openjdk version "17.0.13" 2024-10-15 LTS
-php test image: PHP 8.4.28 with pdo_mysql (built from pinned php:8.4-fpm-bookworm)
-mariadb: 11.8.10; mysql: 8.4.13; docker: Docker version 29.3.1, build c2be9cc
+MIGA-11 review attempt 4 (A4 + nonblocking): base commit 767beac36fb25f9eaf3f90b7bd2b7e5bd143f367; worktree D:\miga-wt\miga-11; branch codex/miga-11-site-ux
+python: Python 3.13.7; dotnet: 10.0.402; java: openjdk version "17.0.13" 2024-10-15 LTS
+php test image: PHP 8.4.28 with pdo_mysql (pinned php:8.4-fpm-bookworm); mariadb 11.8.10; mysql 8.4.13; Docker version 29.3.1, build c2be9cc
 
-Final review-3 verification results (all logs in this directory):
-- Python (Linux container python:3.13-slim): 109 tests OK (3 skipped); AdminInstallTests 12 OK; Windows host: 109 run, same 4 POSIX-only env failures (fork/chmod/rename) as on base; 105 pass without them; verbose regressions 8 OK (backfill, dump journal, CSP order, push full_portal, MSP, owner N6).
-- PHP: security.php Security checks passed on MariaDB 11.8.10 and MySQL 8.4.13; php-lint all files OK.
-- PHP HTTP stand committed harness tools/miga11-http-stand/run-stand.ps1: 79 PASS (portal-http-mariadb-11.8.log).
-- Windows: builds MIGA Agent/ClientUiTests/InvitationTests exit 0; ClientUiTests --updater-ui exit 0 (includes 'Site apply publication: new/legacy Apply requires confirmation, site-mode publication is modeled, configured channel is ignored'), --rule-lists exit 0, full ClientUi exit 0, InvitationTests exit 0 (Updater core 109 cases; MSI identity SKIPPED, no MSI).
-- Android: :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets BUILD SUCCESSFUL; :app:lintDebug (same exclusions) BUILD SUCCESSFUL; targeted MirrorStateTest/SiteUpdateTest/RoutingCounterTest/UpdateGatingTest --rerun-tasks BUILD SUCCESSFUL.
-- BLOCKED: :app:assembleDebug at verifyProtocolV2Libraries ('Run build-hev.ps1 to build the HEV library for arm64-v8a'; no Build/android/jni/NDK/server ELF) — android-apk-build-prereq.log; build.ps1 -Target Installer ('Build the Linux server first, or specify -ServerBinary with its ELF executable.') — windows-msi-build-attempt.log.
-- Live VPS migration/site-mode/SHOW GRANTS, real phone/AVD/DPI/themes/Compose rotation and browser CSP: BLOCKED as before (forbidden live targets / no AVD). JVM ViewModel/SavedStateHandle, keying/cleanup/canceled-task tests pass; server CSP order test passes.
+Final review-4 verification results:
+- Python Linux container: 111 tests OK (3 skipped); AdminInstallTests 12 OK (python-server-tests-linux.log). Windows host: 111 tests, same 4 POSIX-only env failures; 107 PASS without them; verbose regressions 10 OK (python-server-regressions-verbose.log).
+- PHP: security.php Security checks passed on MariaDB 11.8.10 and MySQL 8.4.13; php lint OK; HTTP stand committed harness run-stand.ps1: 79 PASS (portal-http-mariadb-11.8.log).
+- Windows: builds MIGA Agent/ClientUiTests/InvitationTests exit 0; ClientUiTests --updater-ui exit 0 (includes 'Site apply folder source: staged MSI/APK uses site-mode --folder, confirmation names folder/MSI+APK, no GitHub release required'), --rule-lists exit 0, full ClientUi first run hit known Windows file-lock flake in UserPackageTests.TemporaryConfig.Dispose (windows-clientui-final-firstrun.log, clientui=1) and immediate retry passed (windows-clientui-final.log, clientui-retry=0); InvitationTests exit 0 (Updater core 109; MSI identity SKIPPED, no MSI).
+- Android: :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets BUILD SUCCESSFUL; :app:lintDebug same exclusions BUILD SUCCESSFUL; logs android-unit-final.log, android-lint.log and android-review4-*.log (agent run: one unrelated MultiTunnelEngineTest core flake, immediate rerun passed). JVM tests cover ViewModel key/two servers/rotation/SavedStateHandle secrets censor/leave & close cleanup/canceled stale task; Compose/AVD device test BLOCKED (no emulator/device).
+- BLOCKED: :app:assembleDebug at verifyProtocolV2Libraries ('Run build-hev.ps1 to build the HEV library for arm64-v8a'; no Build/android/jni/NDK and Linux server ELF) — android-apk-build-prereq.log; build.ps1 -Target Installer ('Build the Linux server first...') — windows-msi-build-attempt.log. Live VPS 6→7 migration/site-mode/SHOW GRANTS, real phone/AVD/DPI/themes, browser CSP — BLOCKED as before.
+- Changes this round: Windows A4 (local folder Apply via staging/--folder, empty folder rejected, source-specific confirmation, fake server model, early return absent); server backfill save_state try/journal; runtime refresh failure stored in state.runtime_error and exposed in status/journal, cleared on success; Android leave/close secret notice/warning and expanded JVM tests. Prior B1–B6/N1–N6/A1–A3 remain green.

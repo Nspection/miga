@@ -503,9 +503,17 @@ def backfill_portal_state(arguments, mirror, full):
     if not state.get("origin"):
         return "state_missing"
     changed = state.get("full_portal") is not full
+    save_failed = False
     if changed:
         state["full_portal"] = full
-        mirror.save_state(arguments.state_dir, state)
+        try:
+            mirror.save_state(arguments.state_dir, state)
+        except Exception:
+            try:
+                mirror.journal(arguments.state_dir, "portal_state", "save_failed")
+            except Exception:
+                pass
+            save_failed = True
     page_path = Path(arguments.site_root) / "miga" / "index.html"
     if page_path.is_file():
         try:
@@ -515,6 +523,8 @@ def backfill_portal_state(arguments, mirror, full):
         except (OSError, ValueError, KeyError, TypeError):
             mirror.journal(arguments.state_dir, "portal_page", "render_failed")
             return "page_failed"
+    if save_failed:
+        return "save_failed"
     return "updated" if changed else "current"
 
 

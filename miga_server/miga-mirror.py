@@ -581,6 +581,7 @@ def op_status(arguments) -> dict:
         "portal_schema": portal_schema(service_dir, site_mode),
         "portal_schema_required": PORTAL_SCHEMA_REQUIRED,
         "portal_links_error": state.get("portal_links_error"),
+        "runtime_error": state.get("runtime_error"),
         "installers": state.get("installers", []),
         "updated_at": state.get("updated_at"),
         "journal": journal_tail(arguments.state_dir, 20),
@@ -804,11 +805,21 @@ def refresh_service_scripts(arguments):
 
 def refresh_runtime_safe(arguments):
     try:
-        return refresh_service_scripts(arguments)
+        code = refresh_service_scripts(arguments)
     except (MirrorError, OSError) as error:
-        journal(arguments.state_dir, "site_runtime",
-                getattr(error, "code", "refresh_failed"))
-        return "failed"
+        code = getattr(error, "code", "refresh_failed")
+        journal(arguments.state_dir, "site_runtime", code)
+    try:
+        state = load_state(arguments.state_dir)
+        if code in ("updated", "current", "absent"):
+            if state.pop("runtime_error", None) is not None:
+                save_state(arguments.state_dir, state)
+        elif state.get("runtime_error") != code:
+            state["runtime_error"] = code
+            save_state(arguments.state_dir, state)
+    except (MirrorError, OSError):
+        pass
+    return code
 
 
 def op_deploy(arguments) -> dict:
@@ -1562,6 +1573,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                             "sequence": previous["sequence"]}
             if manifest["sequence"] != previous["sequence"] or manifest["manifest_sha256"] != expected:
                 raise MirrorError("published_manifest_mismatch")
+            republished = False
             if github:
                 if not recovered:
                     verify_published_artifacts(arguments.site_root, manifest)
@@ -1580,10 +1592,12 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                                          entries, current["shared"])
                     publish_release(arguments.state_dir, arguments.site_root, current,
                                     manifest_bytes, artifacts, links, "pull")
-                    refresh_runtime_safe(arguments)
+                    republished = True
             if github or current.get("upstream") != upstream:
                 current["upstream"] = upstream
                 save_state(arguments.state_dir, current)
+            if republished:
+                refresh_runtime_safe(arguments)
             journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
             refresh_portal_links(arguments, sys.modules[__name__])
             return {"ok": True, "up_to_date": True, "recovered": recovered, "release": previous.get("release"),

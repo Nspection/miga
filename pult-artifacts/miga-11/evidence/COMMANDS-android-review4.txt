@@ -1,0 +1,25 @@
+MIGA-11 Android review 4 (attempt fea83f7a, HEAD 767beac + working changes)
+Working dir: D:\miga-wt\miga-11\miga_android
+JAVA_HOME=C:\Program Files\Axiom\AxiomJDK-Pro-17-Full
+ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk
+
+PASS tests (final rerun):
+  .\gradlew.bat :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets
+  BUILD SUCCESSFUL in 3m
+  Logs: Build\miga11-evidence\android\android-review4-unit-core.log
+        pult-artifacts\miga-11\evidence\android-review4-unit-core.log
+  Note: first attempt of this command had a core flake:
+  MultiTunnelEngineTest > packetWorkerAppliesIpRulesPinsDirectAndRejectsStaleReplies FAILED (Meta at MultiTunnelEngineTest.kt:1266).
+  Immediate rerun passed; failure is in core packet-engine test, not touched by Android changes.
+
+PASS lint:
+  .\gradlew.bat :app:lintDebug -x verifyProtocolV2Libraries -x generateServerAssets
+  BUILD SUCCESSFUL in 3m 58s
+  Logs: Build\miga11-evidence\android\android-review4-lint.log
+        pult-artifacts\miga-11\evidence\android-review4-lint.log
+
+BLOCKED without exclusions / APK:
+  .\gradlew.bat :app:testDebugUnitTest
+  Fails :app:verifyProtocolV2Libraries: Run build-hev.ps1 to build the HEV library for arm64-v8a.
+  Build/android/jni and Build/miga_server/bin/x64/Release/miga_server are absent in this worktree.
+  APK assemble not attempted per instruction.

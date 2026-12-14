@@ -15,6 +15,6 @@ Execution failed for task ':app:verifyProtocolV2Libraries' (registered in build 
 > Run with --scan to get full insights from a Build Scan (powered by Develocity).
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 12s
+BUILD FAILED in 17s
 2 actionable tasks: 2 executed
 exit=1

@@ -17,6 +17,7 @@ Daemon will be stopped at the end of the build
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:generateDebugRFile
+> Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:prepareDirectDeviceTests
@@ -24,7 +25,6 @@ Daemon will be stopped at the end of the build
 > Task :app:extractProguardFiles
 > Task :app:preDebugUnitTestBuild
 > Task :app:processDebugManifestForPackage
-> Task :app:mergeDebugResources
 > Task :app:processDebugResources
 > Task :core:compileKotlin
 > Task :core:compileJava NO-SOURCE
@@ -41,12 +41,12 @@ Daemon will be stopped at the end of the build
 > Task :app:lintAnalyzeDebugUnitTest
 
 > Task :app:lintReportDebug
-Wrote HTML report to file:///D:/miga-wt/miga-11/Build/.work/47d578aad7db4edb9cac5da1141f1688/app/reports/lint-results-debug.html
-Wrote SARIF report to file:///D:/miga-wt/miga-11/Build/.work/47d578aad7db4edb9cac5da1141f1688/app/reports/lint-results-debug.sarif
+Wrote HTML report to file:///D:/miga-wt/miga-11/Build/.work/4d2fac64261b428cadf7877e7518fb01/app/reports/lint-results-debug.html
+Wrote SARIF report to file:///D:/miga-wt/miga-11/Build/.work/4d2fac64261b428cadf7877e7518fb01/app/reports/lint-results-debug.sarif
 
 > Task :app:lintDebug
 
-BUILD SUCCESSFUL in 3m 48s
+BUILD SUCCESSFUL in 4m 2s
 33 actionable tasks: 33 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-11\Build\android

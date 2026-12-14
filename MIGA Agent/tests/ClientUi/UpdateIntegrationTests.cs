@@ -53,6 +53,9 @@ internal static class UpdateIntegrationTests
     private const string LegacyStatus = """
         {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"legacy_site":true,"suggested_channel":"qa","site_update_supported":true}
         """;
+    private const string NewSiteStatus = """
+        {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"suggested_channel":"qa","origin":null,"site_update_supported":true,"module_revision":"3.4.0"}
+        """;
     private const string LegacyAfterOwner = """
         {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working","not_after":"2027-02-10"},"site_url":"https://mirror.example.org/","login_url":"https://mirror.example.org/?p=login","download_url":"https://mirror.example.org/?p=download"}
         """;
@@ -594,6 +597,7 @@ internal static class UpdateIntegrationTests
         await CheckOwnerFlowAsync();
         await CheckApplyAndGitHubPublishAsync();
         await CheckApplyPublicationAsync();
+        await CheckApplyFolderSourceAsync();
         await CheckCanceledCloseAsync();
         Console.WriteLine("Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed");
     }
@@ -707,7 +711,8 @@ internal static class UpdateIntegrationTests
         fake.OwnerRequired = true;
         fake.SiteModeStatusAfter = FolderAfterPublish;
         fake.UpdateCheckResponse = UpToDate142;
-        fake.FailGitHubPublication = false;
+        // Folder publication must work even when GitHub is unavailable.
+        fake.FailGitHubPublication = true;
         Click("_refresh");
         await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "folder replacement ready");
         Click("_toggle");
@@ -1016,12 +1021,9 @@ internal static class UpdateIntegrationTests
             command.Contains("github --origin") && command.EndsWith(" --json") &&
             !command.Contains("--check-only"));
 
-        const string newSiteStatus = """
-            {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"suggested_channel":"qa","origin":null,"site_update_supported":true,"module_revision":"3.4.0"}
-            """;
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
         var fake = (SiteSsh)ssh;
-        fake.CustomStatus = newSiteStatus;
+        fake.CustomStatus = NewSiteStatus;
         fake.UpdateCheckResponse = UpToDate142;
         fake.OwnerRequired = false;
         fake.SiteModeStatusAfter = ModernLightStatus;
@@ -1031,6 +1033,17 @@ internal static class UpdateIntegrationTests
         await WaitFor(() => FieldOf<TextBox>(site, "_state").Text.Contains("не настроен"), "new site status");
         FieldOf<ComboBox>(site, "_siteType").SelectedIndex = 0;
         await WaitFor(() => FieldOf<Button>(site, "_apply").IsEnabled, "new site Apply enabled");
+
+        // MIGA-11 A4: folder source without selected MSI/APK must not create the site or publish.
+        FieldOf<RadioButton>(site, "_local").IsChecked = true;
+        var beforeEmptyFolder = fake.SiteModeCalls;
+        ClickOf(site, "_apply");
+        await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text == "Выберите папку с MSI и APK в разделе «Обновления».",
+            "Apply new-site folder missing");
+        Check(fake.SiteModeCalls == beforeEmptyFolder && !fake.SiteModePublished &&
+              PublishCount(fake) == 0 && fake.CustomStatus == NewSiteStatus,
+            "MIGA-11 A4: Apply with folder source and no files must not create the site or publish");
+        FieldOf<RadioButton>(site, "_local").IsChecked = false;
 
         // MIGA-11 A3: Apply on a new site must not let site-mode --channel publish without
         // confirmation. Cancelling leaves the server untouched.
@@ -1044,14 +1057,23 @@ internal static class UpdateIntegrationTests
         await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text == "Публикация отменена. Сервер не изменён.",
             "Apply new-site publication cancellation");
         Check(fake.SiteModeCalls == beforeSiteMode && !fake.SiteModePublished &&
-              PublishCount(fake) == 0 && fake.CustomStatus == newSiteStatus,
+              PublishCount(fake) == 0 && fake.CustomStatus == NewSiteStatus,
             "MIGA-11 A3: Apply must not publish a new site without confirmation");
 
         // Confirmed Apply on the new site runs site-mode publication and reports the release.
-        ConfirmNext(site, "Опубликовать");
+        string? githubConfirmText = null;
+        WhenOwned<Window>(site, prompt =>
+        {
+            githubConfirmText = string.Join(" ", TextBlocks(prompt.Content).Select(block => block.Text));
+            var accept = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Опубликовать"));
+            accept?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
         ClickOf(site, "_apply");
         await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text == "Сайт настроен, выпуск 1.4.2 опубликован.",
             "Apply new-site publication result");
+        Check(githubConfirmText != null && githubConfirmText.Contains("GitHub Releases") &&
+              !githubConfirmText.Contains("папк"),
+            "MIGA-11 A4: GitHub Apply confirmation names GitHub Releases as the actual source");
         Check(fake.SiteModePublished && fake.SiteModeCalls == beforeSiteMode + 1 && fake.EmptySiteMode &&
               PublishCount(fake) == 0 &&
               FieldOf<string>(site, "_siteUrl") == Origin + "/miga/" &&
@@ -1071,6 +1093,15 @@ internal static class UpdateIntegrationTests
         legacySite.Show();
         await WaitFor(() => FieldOf<Button>(legacySite, "_primary").Content as string == "Заменить сайт MIGA",
             "legacy Apply ready");
+        FieldOf<RadioButton>(legacySite, "_local").IsChecked = true;
+        var beforeLegacyEmptyFolder = legacy.SiteModeCalls;
+        ClickOf(legacySite, "_apply");
+        await WaitFor(() => FieldOf<TextBlock>(legacySite, "_operation").Text == "Выберите папку с MSI и APK в разделе «Обновления».",
+            "Apply legacy folder missing");
+        Check(legacy.SiteModeCalls == beforeLegacyEmptyFolder && !legacy.SiteModePublished &&
+              PublishCount(legacy) == 0,
+            "MIGA-11 A4: Apply legacy with folder source and no files must not create or publish");
+        FieldOf<RadioButton>(legacySite, "_local").IsChecked = false;
         var beforeLegacySiteMode = legacy.SiteModeCalls;
         WhenOwned<Window>(legacySite, prompt =>
         {
@@ -1093,6 +1124,79 @@ internal static class UpdateIntegrationTests
             "MIGA-11 A3: confirmed Apply on a legacy site publishes through site-mode and reports the release");
         legacySite.Close();
         Console.WriteLine("Site apply publication: new/legacy Apply requires confirmation, site-mode publication is modeled, configured channel is ignored");
+    }
+
+    private static async Task CheckApplyFolderSourceAsync()
+    {
+        T FieldOf<T>(object target, string name) =>
+            (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
+        void ClickOf(object target, string name) =>
+            ((Button)FieldOf<Button>(target, name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        async Task WaitFor(Func<bool> condition, string message)
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                if (condition()) return;
+                await Task.Delay(10);
+            }
+            throw new Exception(message);
+        }
+        int PublishCount(SiteSsh fake) => fake.Commands.Count(command =>
+            command.Contains("github --origin") && command.EndsWith(" --json") &&
+            !command.Contains("--check-only"));
+        string? StatusValue(string? status, string name)
+        {
+            using var document = JsonDocument.Parse(status!);
+            return document.RootElement.TryGetProperty(name, out var value) &&
+                   value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+        async Task RunCase(string status, bool legacy)
+        {
+            var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+            var fake = (SiteSsh)ssh;
+            fake.CustomStatus = status;
+            fake.UpdateCheckResponse = UpToDate142;
+            fake.OwnerRequired = false;
+            fake.SiteModeStatusAfter = legacy ? LegacyAfterOwner : ModernLightStatus;
+            // A folder publication must work without any GitHub release availability.
+            fake.FailGitHubPublication = true;
+            var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+            site.MaxHeight = 760;
+            site.Show();
+            await WaitFor(() => FieldOf<Button>(site, "_primary").Content as string ==
+                                (legacy ? "Заменить сайт MIGA" : "Создать сайт"),
+                "folder Apply window ready");
+            FieldOf<ComboBox>(site, "_siteType").SelectedIndex = 0;
+            FieldOf<RadioButton>(site, "_local").IsChecked = true;
+            typeof(DownloadSiteWindow).GetField("_files", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .SetValue(site, ("windows.msi", "android.apk"));
+            string? confirmText = null;
+            WhenOwned<Window>(site, prompt =>
+            {
+                confirmText = string.Join(" ", TextBlocks(prompt.Content).Select(block => block.Text));
+                var accept = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Опубликовать"));
+                accept?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            ClickOf(site, "_apply");
+            await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text ==
+                                 "Сайт настроен, выпуск 1.4.2 опубликован из папки." && fake.PairCleaned,
+                "folder Apply result: " + (legacy ? "legacy" : "new"));
+            Check(fake.PairApplied && fake.PairCleaned && fake.SiteModePublished && fake.EmptySiteMode &&
+                  fake.InputActions.Any(action => action.Contains("--folder '") &&
+                                                  action.Contains("--channel qa") &&
+                                                  action.Contains("--replace-legacy") == legacy) &&
+                  PublishCount(fake) == 0 && !fake.AttemptedGitHub &&
+                  StatusValue(fake.CustomStatus, "source") == "folder" &&
+                  StatusValue(fake.CustomStatus, "release") == "1.4.2",
+                "MIGA-11 A4: folder Apply stages MSI/APK, passes --folder, publishes from folder and does not call GitHub");
+            Check(confirmText != null && confirmText.Contains("папк") && confirmText.Contains("MSI") &&
+                  !confirmText.Contains("GitHub"),
+                "MIGA-11 A4: folder Apply confirmation names the folder/MSI+APK source");
+            site.Close();
+        }
+        await RunCase(NewSiteStatus, legacy: false);
+        await RunCase(LegacyStatus, legacy: true);
+        Console.WriteLine("Site apply folder source: staged MSI/APK uses site-mode --folder, confirmation names folder/MSI+APK, no GitHub release required");
     }
 
     private static async Task CheckCanceledCloseAsync()
@@ -1201,6 +1305,26 @@ internal static class UpdateIntegrationTests
                 break;
             case ContentControl control when control.Content is not string:
                 foreach (var found in TextBoxes(control.Content)) yield return found;
+                break;
+        }
+    }
+
+    private static IEnumerable<TextBlock> TextBlocks(object? root)
+    {
+        switch (root)
+        {
+            case TextBlock block:
+                yield return block;
+                yield break;
+            case Panel panel:
+                foreach (var child in panel.Children.OfType<object>())
+                    foreach (var found in TextBlocks(child)) yield return found;
+                break;
+            case Border border:
+                foreach (var found in TextBlocks(border.Child)) yield return found;
+                break;
+            case ContentControl control when control.Content is not string:
+                foreach (var found in TextBlocks(control.Content)) yield return found;
                 break;
         }
     }
@@ -1484,7 +1608,10 @@ internal static class UpdateIntegrationTests
             if (command.Contains("github --origin") && command.EndsWith(" --json"))
             {
                 AttemptedGitHub = true;
-                if (FailGitHubPublication) return Task.FromResult("""{"ok":false,"error":"github_unavailable"}""");
+                // A folder publication uses the local signed folder; it does not depend on
+                // GitHub availability. Only a GitHub release fetch fails when GitHub is down.
+                if (FailGitHubPublication && !command.Contains("--folder "))
+                    return Task.FromResult("""{"ok":false,"error":"github_unavailable"}""");
                 return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, release = ReleaseCheckVersion }));
             }
             if (command.Contains("github --scheduled --json"))

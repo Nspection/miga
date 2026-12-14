@@ -521,7 +521,8 @@ internal sealed partial class DownloadSiteWindow : Window
         // MIGA-11 A3: on a new/legacy site (no state origin) site-mode with a channel runs the
         // GitHub/folder publication on the server. Never call it without an explicit confirmation.
         var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
-        if (!managed && !publicationConfirmed && !ConfirmSiteModePublication(_origin, full, channel))
+        if (!managed && !publicationConfirmed &&
+            !ConfirmSiteModePublication(_origin, full, channel, staging != null))
         {
             _operation.Text = "Публикация отменена. Сервер не изменён.";
             return false;
