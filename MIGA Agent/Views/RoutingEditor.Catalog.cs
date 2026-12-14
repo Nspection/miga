@@ -189,7 +189,7 @@ public partial class RoutingEditor
             accept.Visibility = (!reviewing && before == null || pending != null) ? Visibility.Visible : Visibility.Collapsed;
             accept.IsEnabled = !busy && (reviewing ? pending != null : selected.Count > 0);
             int updates = selected.Values.Count(r => RuleCatalog.LocalCopy(original, source, r.Id) != null);
-            accept.Content = before != null ? "Обновить" : !reviewing ? $"Импортировать ({selected.Count})"
+            accept.Content = before != null ? "Обновить" : !reviewing && updates == 0 ? $"Импортировать ({selected.Count})"
                 : updates == 0 ? $"Добавить ({selected.Count})" : updates == selected.Count ? $"Обновить ({updates})"
                 : $"Добавить ({selected.Count - updates}) и обновить ({updates})";
         }

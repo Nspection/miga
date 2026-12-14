@@ -317,23 +317,24 @@ internal static class RoutingEditTests
                     var page = Program.VisualDescendants(dialog).OfType<CheckBox>().Single(c => Equals(c.Content, "Вся страница"));
                     ClickToggle(page, true);
                     Check(Option().IsChecked == true, "Page selection did not check available lists");
+                    Check(Command("Обновить (1)").IsEnabled, "Update selection must show the update count");
                     Click(Command("→"));
                     Check(page.IsChecked == false, "Page check leaked between pages");
                     ClickToggle(Option(), true);
                     Program.VisualDescendants(dialog).OfType<TextBox>().Single().Text = "Почта";
                     Click(Command("Найти"));
                     Check(Option().IsChecked == true, "Selection lost on search");
-                    Click(Command("Импортировать (2)"));
+                    Click(Command("Добавить (1) и обновить (1)"));
                     Check(model.RuleLists.SequenceEqual(original) && Program.VisualDescendants(dialog)
                         .OfType<TextBlock>().Any(t => t.Text.Contains("test failure")), "Failed batch was partially applied");
                     fail = false;
-                    Click(Command("Импортировать (2)"));
+                    Click(Command("Добавить (1) и обновить (1)"));
                     var diff = Program.VisualDescendants(dialog).OfType<TextBox>().Single(t => t.IsReadOnly).Text;
                     Check(diff.Contains("music.example.org") && diff.Contains("new.example.org") && diff.Contains("mail.exe"),
                         "Preview did not show all changes");
                     Click(Command("К выбору"));
                     Check(Option().IsChecked == true && model.RuleLists.SequenceEqual(original), "Cancelled comparison changed lists");
-                    Click(Command("Импортировать (2)"));
+                    Click(Command("Добавить (1) и обновить (1)"));
                     Click(Command("Добавить (1) и обновить (1)"));
                 }
                 finally { if (dialog.IsVisible) dialog.Close(); }
