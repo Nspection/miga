@@ -85,21 +85,51 @@ class MultiTunnelEngineTest {
     private fun server(id: String, generation: Long, transport: Transport, ip: Int, port: Int) =
         ServerTransport(id, generation, transport, TestCodec(port), ip)
 
-    @Test fun dualStackTcpUdpRespectAssignmentsIntervalsAndDirect() {
-        fun packet6(last: Int, protocol: Int, port: Int, reply: Boolean = false): ByteArray {
-            val bytes = ByteArray(if (protocol == 17) 48 else 60)
-            bytes[0] = 0x6a
-            bytes[5] = (bytes.size - 40).toByte()
-            bytes[6] = protocol.toByte()
-            bytes[7] = 64
-            java.net.InetAddress.getByName("fd53:4d49:4741:1::2").address.copyInto(bytes, if (reply) 24 else 8)
-            java.net.InetAddress.getByName("2001:db8::" + last.toString(16)).address.copyInto(bytes, if (reply) 8 else 24)
-            Ipv4Packet.put16(bytes, 40, if (reply) 443 else port)
-            Ipv4Packet.put16(bytes, 42, if (reply) port else 443)
-            if (protocol == 17) bytes[45] = 8 else bytes[52] = 0x50
-            Checksum.writeTransport(bytes, 40, protocol)
-            return bytes
+    private fun packet6(last: Int, protocol: Int, port: Int, reply: Boolean = false): ByteArray {
+        val bytes = ByteArray(if (protocol == 17) 48 else 60)
+        bytes[0] = 0x6a
+        bytes[5] = (bytes.size - 40).toByte()
+        bytes[6] = protocol.toByte()
+        bytes[7] = 64
+        java.net.InetAddress.getByName("fd53:4d49:4741:1::2").address.copyInto(bytes, if (reply) 24 else 8)
+        java.net.InetAddress.getByName("2001:db8::" + last.toString(16)).address.copyInto(bytes, if (reply) 8 else 24)
+        Ipv4Packet.put16(bytes, 40, if (reply) 443 else port)
+        Ipv4Packet.put16(bytes, 42, if (reply) port else 443)
+        if (protocol == 17) bytes[45] = 8 else bytes[52] = 0x50
+        Checksum.writeTransport(bytes, 40, protocol)
+        return bytes
+    }
+
+    @Test fun strictFullModeBlocksIpv6BothWaysButKeepsIpv4AndOptionalDualStack() {
+        for (strict in listOf(true, false)) {
+            val device = Device()
+            val chosen = Transport()
+            val engine = MultiTunnelEngine(device, { error("Full mode does not use UID routes") },
+                emptyMap(), "", { 1000L }, { _, _, _ -> }, { _, _ -> },
+                fullProfileId = "chosen", strictFullMode = strict)
+            engine.start()
+            try {
+                engine.attach(server("chosen", 1, chosen, 7, codec.port))
+                for (protocol in listOf(6, 17)) {
+                    val v6 = packet6(1, protocol, 35000)
+                    val v4 = packet(0x0afe5302, 0x08080808, 35000, 443, protocol)
+                    device.input.add(v6)
+                    device.input.add(v4)
+                    fun next() = codec.decode(chosen.output.poll(2, TimeUnit.SECONDS) ?: error("No request"), codec.port)
+                    if (!strict) assertTrue(v6.contentEquals(next()))
+                    assertTrue(v4.contentEquals(next()))
+                    val reply6 = packet6(1, protocol, 35000, reply = true)
+                    val reply4 = packet(0x08080808, 0x0afe5302, 443, 35000, protocol)
+                    for (reply in listOf(reply6, reply4))
+                        chosen.input.add(ReceivedDatagram(codec.encode(reply, codec.port), 7, codec.port))
+                    if (!strict) assertTrue(reply6.contentEquals(device.output.poll(2, TimeUnit.SECONDS)))
+                    assertTrue(reply4.contentEquals(device.output.poll(2, TimeUnit.SECONDS)))
+                }
+            } finally { engine.close() }
         }
+    }
+
+    @Test fun dualStackTcpUdpRespectAssignmentsIntervalsAndDirect() {
         val device = Device()
         val app = Transport()
         val rule = Transport()

@@ -584,7 +584,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     VariantPanel {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Состояние", style = MaterialTheme.typography.titleMedium)
-                            DiagnosticsScreen(status, saved)
+                            DiagnosticsScreen(status, applied ?: saved)
                             Text("В раздельном режиме адреса 198.18.0.0/15 могут быть виртуальными. Отсутствие ответа на ping не означает сбой DNS. Проверьте разрешение имени и доступ к сайту по HTTPS отдельно.")
                         }
                     }
@@ -975,7 +975,9 @@ private fun pageIcon(page: Page) = when (page) {
         val name = saved?.profiles?.firstOrNull { it.id == id }?.name ?: id
         Text("$name · ${connectionLabel(server.state)}", style = MaterialTheme.typography.titleMedium)
         when (server.revision) {
-            22 -> Text("Протокол 2.2 · согласована передача публичного IPv6")
+            22 -> Text(if (saved?.full?.let { it.enabled && it.strict } == true)
+                "Протокол 2.2 · IPv6 заблокирован строгим режимом"
+                else "Протокол 2.2 · согласована передача публичного IPv6")
             20, 21 -> Text("Протокол 2." + (server.revision - 20) + " · выбранный IPv6 заблокирован, IPv4 доступен по правилам")
         }
         if (server.refusalReason != 0) Text(busyDescription(server.refusalReason, server.retryAfterMs))

@@ -50,7 +50,12 @@ class MultiTunnelEngine(
     private val auxiliaryDnsTcp: ((DnsRouting.TcpQuery) -> Unit)? = null,
     private val fullProfileId: String? = null,
     private val packetClockNanos: () -> Long = System::nanoTime,
+    strictFullMode: Boolean = false,
 ) : Closeable {
+    // The strict full-tunnel option predates 2.2 and explicitly denies IPv6.
+    // Keep ::/0 captured by VpnService so the OS cannot bypass this policy.
+    private val blockIpv6 = fullProfileId != null && strictFullMode
+
     init { require(queueCapacity > 0 && maxFlows > 0 && flowTtlMillis > 0) }
 
     private sealed interface Event {
@@ -259,6 +264,7 @@ class MultiTunnelEngine(
         val bytes = event.bytes
         if (bytes.size > TunnelPacketLimits.MAX_INNER_PACKET) { oversizedOutgoing.incrementAndGet(); return }
         val packet = Ipv4Packet.parseOwned(bytes) ?: run { malformedOutgoing.incrementAndGet(); return }
+        if (blockIpv6 && packet.ipv6) return
         val key = FlowKey.from(packet)
         val now = clock.elapsedMillis()
         if (fullProfileId != null && !PublicRoutes.isPublic(key.destination)) return
@@ -454,6 +460,7 @@ class MultiTunnelEngine(
             rejectDirectReply(); return
         }
         val packet = Ipv4Packet.parse(event.bytes) ?: run { rejectDirectReply(); return }
+        if (blockIpv6 && packet.ipv6) { rejectDirectReply(); return }
         val key = FlowKey.from(packet).reverse()
         val now = clock.elapsedMillis()
         val owned = synchronized(lock) {
@@ -488,6 +495,7 @@ class MultiTunnelEngine(
         val decoded = server.codec.decode(datagram.bytes, datagram.sourcePort, decodedAt) ?: return
         val packet = Ipv4Packet.parse(decoded)
         if (packet == null) { update(event.id, event.generation) { it.copy(malformed = it.malformed + 1) }; return }
+        if (blockIpv6 && packet.ipv6) return
         if (fullProfileId == null && packet.protocol == 17 && packet.sourcePort == 53 &&
             FlowKey.from(packet).sourceIp == DNS_ADDRESS) {
             val answer = dnsRouting.answer(packet, event.id, event.generation)

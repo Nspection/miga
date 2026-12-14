@@ -36,11 +36,18 @@ internal fun RulesSource(locked: Boolean) {
             val value = url.trim()
             if (value.isNotEmpty() && !RuleList.validSource(value)) message = "Проверьте HTTPS-адрес"
             else {
-                context.catalogPreferences.edit().putString("source", value.trimEnd('/')).apply()
+                val edit = context.catalogPreferences.edit()
+                if (value.isEmpty()) edit.remove("source") else edit.putString("source", value.trimEnd('/'))
+                edit.apply()
                 url = context.rulesSource()
                 message = if (value.isEmpty()) "Выбран источник по умолчанию" else "Источник сохранён"
             }
         }, enabled = !locked) { Text("Сохранить") }
+        TextButton({
+            context.catalogPreferences.edit().remove("source").apply()
+            url = context.rulesSource()
+            message = "Выбран источник по умолчанию"
+        }, enabled = !locked) { Text("Вернуть источник по умолчанию") }
         if (message.isNotEmpty()) Text(message, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
             style = MaterialTheme.typography.bodyMedium)
     }
