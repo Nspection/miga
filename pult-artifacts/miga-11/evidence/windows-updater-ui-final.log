@@ -14,7 +14,7 @@ Update window: MSI version, manual origin priority, cancellation, HTTP rejection
 Site apply/publish: Apply is settings-only, GitHub publish requires confirmation, old-module light/full components update before apply/publish passed
 Site apply publication: new/legacy Apply requires confirmation, site-mode publication is modeled, configured channel is ignored
 Site apply folder source: staged MSI/APK uses site-mode --folder, confirmation names folder/MSI+APK, signed GitHub manifest required
+Site errors: portal_state_failed shows the specific understandable message
 Download site: cancelled close requested once
 Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed
 Site window: inferred address, simple/full navigation and package pair checks passed
-updaterui=0

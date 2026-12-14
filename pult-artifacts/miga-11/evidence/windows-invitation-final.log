@@ -8,4 +8,3 @@ Invitation QR: synthetic miga2 payload generates PNG successfully
 SSH directory: exclusive editor and explicit save passed
 Admin migration: independent list, one-time import, no password/profile/rules, corrupt preservation passed
 QR image: full synthetic invitation encode/decode roundtrip passed
-invitation=0
