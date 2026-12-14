@@ -22,7 +22,11 @@ internal open class CatalogWebClient(
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-        if (request.isForMainFrame && error.errorCode == ERROR_FAILED_SSL_HANDSHAKE)
-            reject(SSLHandshakeException("Не удалось установить защищённое соединение"))
+        if (!request.isForMainFrame) return
+        when (error.errorCode) {
+            ERROR_FAILED_SSL_HANDSHAKE -> reject(SSLHandshakeException("Не удалось установить защищённое соединение"))
+            ERROR_TIMEOUT -> reject(catalogConnectionError(java.net.SocketTimeoutException()))
+            ERROR_HOST_LOOKUP, ERROR_CONNECT, ERROR_IO -> reject(catalogConnectionError(IOException()))
+        }
     }
 }

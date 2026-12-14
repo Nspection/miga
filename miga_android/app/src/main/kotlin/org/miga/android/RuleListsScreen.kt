@@ -16,7 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 private val Context.catalogPreferences get() = getSharedPreferences("rule_catalog", Context.MODE_PRIVATE)
@@ -53,17 +54,31 @@ internal fun RulesSource(locked: Boolean) {
     }
 }
 
+internal fun serverLabels(profiles: List<ServerProfile>): Map<String, String> {
+    val names = profiles.groupingBy { it.name }.eachCount()
+    val addresses = profiles.groupingBy { it.name to it.address }.eachCount()
+    return profiles.mapIndexed { index, profile ->
+        val label = when {
+            names[profile.name] == 1 -> profile.name
+            addresses[profile.name to profile.address] == 1 -> "${profile.name} · ${profile.address}"
+            else -> "№${index + 1} · ${profile.name} · ${profile.address} · UDP ${profile.firstPort}–${profile.lastPort}"
+        }
+        profile.id to label
+    }.toMap()
+}
+
 @Composable
 internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked: Boolean, direct: Boolean,
     routes: Boolean, page: (Boolean) -> Unit, selected: String?, choose: (String) -> Unit,
     manual: (String) -> Unit, add: () -> Unit) {
     val lib = saved.library
     val profiles = saved.routeProfiles
+    val labels = remember(saved.profiles) { serverLabels(saved.profiles) }
     val target = profiles.find { it.id == selected } ?: saved.primaryVpnProfile ?: profiles.firstOrNull()
     var filter by rememberSaveable { mutableStateOf("") }
     var edit by remember { mutableStateOf<RuleList?>(null) }
-    var browse by remember { mutableStateOf(false) }
-    var updating by remember { mutableStateOf<RuleList?>(null) }
+    var browse by rememberSaveable { mutableStateOf(false) }
+    var updatingId by rememberSaveable { mutableStateOf<String?>(null) }
     var assign by remember(target?.id) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RuleAction?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -83,9 +98,9 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
         if (transfers.isEmpty()) apply()
         else {
             val details = lib.lists.filter { it.id in transfers }.joinToString("\n") {
-                "«" + it.name + "» · " + transfers.getValue(it.id).name
+                "«" + it.name + "» · " + labels.getValue(transfers.getValue(it.id).id)
             }
-            confirm = RuleAction("Перенести активность на сервер «" + server.name + "»?\n\n" + details +
+            confirm = RuleAction("Перенести активность на сервер «" + labels.getValue(server.id) + "»?\n\n" + details +
                 "\n\nНа прежних серверах эти списки останутся выключенными.", "Перенести", ::apply)
         }
     }
@@ -117,10 +132,13 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
             }
             if (!routes) {
                 OutlinedTextField(filter, { filter = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Поиск по спискам") })
+                    label = { Text("Поиск по спискам") }, trailingIcon = {
+                        if (filter.isNotEmpty()) IconButton({ filter = "" },
+                            Modifier.semantics { contentDescription = "Очистить поиск" }) { Text("×", style = MaterialTheme.typography.titleLarge) }
+                    })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button({ edit = RuleList() }, enabled = !locked) { Text("＋ Создать") }
-                    TextButton({ updating = null; browse = true }, enabled = !locked) { Text("Из каталога…") }
+                    TextButton({ updatingId = null; browse = true }, enabled = !locked) { Text("Из каталога…") }
                 }
                 if (entries.isEmpty()) Text(if (lib.lists.isEmpty()) "Создайте список или импортируйте его из каталога."
                     else "Списки не найдены.")
@@ -129,14 +147,14 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
                 Button(add, enabled = !locked) { Text("Добавить подключение") }
             } else {
                 Text("Сервер", style = MaterialTheme.typography.labelMedium)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
+                Column {
+                    Box(Modifier.fillMaxWidth()) {
                         OutlinedButton({ menu = true }, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                            Text(target.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(labels.getValue(target.id), Modifier.weight(1f))
                             Text(" ▾")
                         }
                         DropdownMenu(menu, { menu = false }) {
-                            profiles.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = { choose(p.id); menu = false }) }
+                            profiles.forEach { p -> DropdownMenuItem(text = { Text(labels.getValue(p.id)) }, onClick = { choose(p.id); menu = false }) }
                         }
                     }
                     Button({ assign = true }, enabled = !locked && available.isNotEmpty(),
@@ -175,11 +193,11 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
                             }
                         }
                         if (warning != null) Text(warning, style = MaterialTheme.typography.bodySmall)
-                    } else if (other != null) Text("Активен на «" + other.name + "»")
+                    } else if (other != null) Text("Активен на «" + labels.getValue(other.id) + "»")
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton({ if (isManual) manual(list.id) else edit = list }, enabled = !locked) { Text("Открыть") }
-                    if (!routes && list.source.isNotEmpty()) TextButton({ updating = list; browse = true }, enabled = !locked) { Text("Обновить") }
+                    if (!routes && list.source.isNotEmpty()) TextButton({ updatingId = list.id; browse = true }, enabled = !locked) { Text("Обновить") }
                     Spacer(Modifier.weight(1f))
                     if (server != null) {
                         val active = if (isManual) lib.mode != RoutesMode.LISTS && server.id !in lib.muted else assigned[list.id] == true
@@ -200,7 +218,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
                             else "Убрать список «" + list.name + "» с сервера"
                         IconButton({
                             if (server == null) delete(list)
-                            else confirm = RuleAction(label + " «" + server.name + "»? Список останется на устройстве.", "Убрать") {
+                            else confirm = RuleAction(label + " «" + labels.getValue(server.id) + "»? Список останется на устройстве.", "Убрать") {
                                 model.changeLists { it.assign(server.id, list.id, null) }
                             }
                         }, enabled = !locked) { Icon(painterResource(R.drawable.ic_trash), label) }
@@ -209,7 +227,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
             }
         }
     }
-    if (assign && target != null) AddRuleLists(target, available, { assign = false }) { activate(target, it) }
+    if (assign && target != null) AddRuleLists(target, labels.getValue(target.id), available, { assign = false }) { activate(target, it) }
     fun store(list: RuleList, importKey: String? = null) {
         model.changeLists(list, importKey) { it.store(list) }
         edit = null
@@ -218,7 +236,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
     edit?.let { list ->
         EditRules(list, { edit = null }, { store(it) }, if (list !in lib.lists) null else ({ delete(list) }))
     }
-    if (browse) CatalogDialog(lib, updating, { browse = false }, ::store)
+    if (browse) CatalogDialog(lib, lib.lists.find { it.id == updatingId }, { browse = false }, ::store)
     confirm?.let { request ->
         AlertDialog(onDismissRequest = { confirm = null }, text = { Text(request.message, Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton({ request.run?.invoke(); confirm = null }, enabled = !locked || request.run == null) { Text(request.label) } },
@@ -229,13 +247,13 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
 private class RuleAction(val message: String, val label: String, val run: (() -> Unit)? = null)
 
 @Composable
-private fun AddRuleLists(target: ServerProfile, available: List<RuleList>, dismiss: () -> Unit, add: (Set<String>) -> Unit) {
+private fun AddRuleLists(target: ServerProfile, targetLabel: String, available: List<RuleList>, dismiss: () -> Unit, add: (Set<String>) -> Unit) {
     var selected by remember(available) { mutableStateOf(emptySet<String>()) }
     AlertDialog(onDismissRequest = dismiss, title = { Text("Добавить списки правил") },
         text = {
             LazyColumn {
                 item {
-                    Text("Выберите списки для сервера «" + target.name + "»")
+                    Text("Выберите списки для сервера «" + targetLabel + "»")
                     Text(if (target.enabled) "Списки станут активными после нажатия «Применить изменения»."
                         else "Списки будут отмечены как активные. Сервер останется выключенным.",
                         Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
@@ -269,11 +287,11 @@ private fun EditRules(list: RuleList, dismiss: () -> Unit, save: (RuleList) -> U
     val titles = listOf("Приложения", "Домены", "IP")
     AlertDialog(onDismissRequest = dismiss, title = { Text(if (remove == null) "Создать список" else "Изменить список") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
-            PrimaryTabRow(tab) {
-                titles.forEachIndexed { i, label -> Tab(i == tab, { tab = i }, text = { Text(label) }) }
+            OutlinedTextField(name, { name = it; error = "" }, label = { Text("Название") }, singleLine = true)
+            PrimaryScrollableTabRow(tab, edgePadding = 0.dp, minTabWidth = 48.dp) {
+                titles.forEachIndexed { i, label -> Tab(i == tab, { tab = i }, text = { Text(label, maxLines = 1) }) }
             }
-            OutlinedTextField(fields[tab], { fields[tab] = it }, minLines = 4, maxLines = 8, label = {
+            OutlinedTextField(fields[tab], { fields[tab] = it; error = "" }, minLines = 4, maxLines = 8, label = {
                 Text(if (tab == 0) "Пакеты Android" else titles[tab])
             }, supportingText = { Text("По одному правилу в строке") })
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)

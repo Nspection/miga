@@ -24,6 +24,7 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("was_tunnel_active")] public bool WasTunnelActive { get; set; }
         [JsonPropertyName("event")] public string? Event { get; set; }
         [JsonPropertyName("pid")] public int Pid { get; set; }
+        [JsonPropertyName("operator_sid")] public string? OperatorSid { get; set; }
         [JsonPropertyName("session_id")] public int SessionId { get; set; }
         [JsonPropertyName("install_dir")] public string? InstallDir { get; set; }
         [JsonPropertyName("recovery_path")] public string? RecoveryPath { get; set; }

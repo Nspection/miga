@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,18 +31,16 @@ internal fun CatalogDialog(library: RuleLibrary, before: RuleList?, dismiss: () 
     val source = before?.source ?: context.rulesSource()
     val browser = remember(context, source) { CatalogBrowser(context) }
     DisposableEffect(browser) { onDispose { browser.close() } }
-    var search by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
-    var page by remember { mutableIntStateOf(1) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var page by rememberSaveable { mutableIntStateOf(1) }
     var reload by remember { mutableIntStateOf(0) }
-    var selectedId by remember { mutableLongStateOf(0L) }
-    var previewId by remember { mutableLongStateOf(before?.remoteId ?: 0L) }
+    var selectedId by rememberSaveable { mutableLongStateOf(0L) }
+    var previewId by rememberSaveable { mutableLongStateOf(before?.remoteId ?: 0L) }
     val scroll = rememberScrollState()
     val results = remember(browser, query, page, reload) { CatalogResult() }
     LaunchedEffect(results) {
         if (before == null) {
-            selectedId = 0
-            scroll.scrollTo(0)
             results.load(browser, source, query, page, 0)
         }
     }
@@ -50,12 +49,16 @@ internal fun CatalogDialog(library: RuleLibrary, before: RuleList?, dismiss: () 
     }
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val focus = LocalFocusManager.current
-        fun find() {
+        fun request(nextPage: Int, nextQuery: String = query) {
+            if (results.loading) return
+            results.loading = true
+            selectedId = 0
             focus.clearFocus()
-            query = search.trim()
-            page = 1
+            query = nextQuery
+            page = nextPage
             reload++
         }
+        fun find() = request(1, search.trim())
         Surface(Modifier.imePadding().padding(8.dp).widthIn(max = 680.dp).heightIn(max = 720.dp).fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -73,13 +76,13 @@ internal fun CatalogDialog(library: RuleLibrary, before: RuleList?, dismiss: () 
                                 label = { Text("Поиск") }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { find() }))
-                            FilledTonalButton(::find) { Text("Найти") }
+                            FilledTonalButton(::find, enabled = !results.loading) { Text("Найти") }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Страница $page" + if (results.ready) " · Найдено " + results.rows.size else "",
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton({ page-- }, enabled = page > 1 && !results.loading) { Text("←") }
-                            TextButton({ page++ }, enabled = results.rows.size == 20) { Text("→") }
+                            TextButton({ request(page - 1) }, enabled = page > 1 && !results.loading) { Text("←") }
+                            TextButton({ request(page + 1) }, enabled = !results.loading && results.rows.size == 20) { Text("→") }
                         }
                         when {
                             results.loading -> Text("Загрузка…")
@@ -95,7 +98,7 @@ internal fun CatalogDialog(library: RuleLibrary, before: RuleList?, dismiss: () 
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(dismiss) { Text("Отмена") }
-                        Button({ previewId = selectedId }, enabled = results.rows.any { it.id == selectedId }) { Text("Просмотр") }
+                        Button({ previewId = selectedId }, enabled = !results.loading && results.rows.any { it.id == selectedId }) { Text("Просмотр") }
                     }
                 }
             }

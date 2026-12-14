@@ -46,19 +46,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <path>\Test-UpdateCA.ps1 `
 4. Expected (`update-ca-result.json`):
 
 - normal: `exit_code = 0`, `event_signaled = true`, `install_dir_created = true`,
-  `relaunched = true`, `relaunch.session` equals the harness session;
+  `relaunched = false` even with legacy relaunch properties;
 - timeout: `exit_code = 1603`, `install_dir_created = false`, no ARP entry.
 
 The timeout scenario waits 120 s inside `UpdateWaitForGui`; total run time is about
 three minutes.
-
-## Known limitation of the test package
-
-Windows Installer does not execute custom actions sequenced **after** `InstallFinalize`
-for a non-elevated per-user install (observed on the host run: `UpdateRelaunch`
-present in the sequence at 6601 but never invoked, MSI exit 0). The test package
-therefore schedules the same DLL entry point `Before="InstallFinalize"`, while
-`Package.wxs` keeps `After="InstallFinalize"` — that placement was proven by Stage 0
-S3 in an elevated per-machine install. The VM test proves the relaunch code path and
-session; the placement itself relies on Stage 0 S3 and should be re-confirmed with a
-real 1.3.36 MSI in an elevated VM.

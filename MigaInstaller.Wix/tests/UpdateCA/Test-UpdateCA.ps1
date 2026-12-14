@@ -42,7 +42,7 @@ function Remove-TestProduct {
 
 $results = [ordered]@{ started_at = (Get-Date).ToString('o'); msi = $msiFull; scenarios = @() }
 
-# ---------- normal: GUI exists, CA signals, waits for exit, relaunches in session ----------
+# ---------- normal: GUI exists, CA signals, waits for exit, ignores legacy relaunch properties ----------
 Remove-TestProduct | Out-Null
 Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
 $eventName = 'Global\MIGAUpdate-test-' + $PID + '-' + [guid]::NewGuid().ToString('N')
@@ -81,7 +81,6 @@ $normalResult = [ordered]@{
     relaunched = $null -ne $relaunched
     relaunch = $relaunched
     arp = $arp
-    expected_session = (Get-Process -Id $PID).SessionId
 }
 $results.scenarios += $normalResult
 Remove-TestProduct | Out-Null
@@ -120,10 +119,7 @@ $failed = $false
 if ($null -eq $normalResult.exit_code -or $normalResult.exit_code -ne 0) { Write-Warning "normal exit=$($normalResult.exit_code)"; $failed = $true }
 if (-not $normalResult.event_signaled) { Write-Warning 'normal: event was not signaled'; $failed = $true }
 if (-not $normalResult.install_dir_created) { Write-Warning 'normal: install dir missing'; $failed = $true }
-if (-not $normalResult.relaunched) { Write-Warning 'normal: GUI was not relaunched'; $failed = $true }
-if ($normalResult.relaunch -and $normalResult.relaunch.session -ne $normalResult.expected_session) {
-    Write-Warning "normal: relaunched in session $($normalResult.relaunch.session), expected $($normalResult.expected_session)"; $failed = $true
-}
+if ($normalResult.relaunched) { Write-Warning 'normal: MSI launched the GUI despite session isolation'; $failed = $true }
 $timeoutResult = $results.scenarios[1]
 if ($null -eq $timeoutResult.exit_code -or $timeoutResult.exit_code -ne 1603) { Write-Warning "timeout exit=$($timeoutResult.exit_code)"; $failed = $true }
 if ($timeoutResult.install_dir_created) { Write-Warning 'timeout: install dir was created'; $failed = $true }

@@ -31,6 +31,7 @@ namespace MIGA_Agent.Updater
     /// </summary>
     public class UpdateInstaller
     {
+        internal string? OperatorSid { get; set; }
         private readonly UpdateOptions options;
         private readonly UpdatePreflight preflight;
 
@@ -221,7 +222,7 @@ namespace MIGA_Agent.Updater
         }
 
         public static string BuildArguments(string packagePath, string? logPath, bool patch, string eventName,
-            int waitPid, long waitStartFileTime, string relaunchPath, string serviceSha256)
+            int waitPid, long waitStartFileTime, string serviceSha256)
         {
             var switchName = patch ? "/p" : "/i";
             var arguments =
@@ -231,8 +232,6 @@ namespace MIGA_Agent.Updater
                 $" MIGA_WAIT_EVENT=\"{eventName}\"" +
                 $" MIGA_WAIT_PID={waitPid}" +
                 $" MIGA_WAIT_START={waitStartFileTime}" +
-                " MIGA_RELAUNCH=1" +
-                $" MIGA_RELAUNCH_PATH=\"{relaunchPath}\"" +
                 $" MIGA_SERVICE_SHA256={serviceSha256}";
             return arguments;
         }
@@ -257,7 +256,6 @@ namespace MIGA_Agent.Updater
             var logDirectory = options.UpdatesRoot;
             Directory.CreateDirectory(logDirectory);
             var logPath = Path.Combine(logDirectory, $"install-{Sanitize(candidate.Windows.ProductVersion)}.log");
-            var relaunchPath = Path.Combine(options.InstallDirectory, options.ExecutableName);
             var marker = new UpdateMarker
             {
                 Stage = "launched",
@@ -272,6 +270,7 @@ namespace MIGA_Agent.Updater
                 WasTunnelActive = wasTunnelActive,
                 Event = eventName,
                 Pid = Environment.ProcessId,
+                OperatorSid = OperatorSid,
                 SessionId = UpdatePreflight.CurrentSessionId,
                 StartedAt = DateTimeOffset.UtcNow
             };
@@ -319,7 +318,7 @@ namespace MIGA_Agent.Updater
             try { waitStart = Process.GetCurrentProcess().StartTime.ToUniversalTime().ToFileTimeUtc(); }
             catch { waitStart = 0; }
             var arguments = BuildArguments(package.Path, logPath, package.Kind == "msp", eventName,
-                Environment.ProcessId, waitStart, relaunchPath, candidate.Windows.ServiceSha256);
+                Environment.ProcessId, waitStart, candidate.Windows.ServiceSha256);
             UpdateLog.Info("msiexec " + arguments);
 
             Process process;

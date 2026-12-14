@@ -271,8 +271,11 @@ $updateDll = Join-Path $BuildOutputRoot 'UpdateCA\bin\x64\Release\UpdateCA.dll'
 if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')) -ne (Get-FileHash -LiteralPath $updateDll).Hash) {
     throw 'Update custom action payload mismatch.'
 }
-foreach ($action in 'ValidateUpdateSource','UpdateSignal','UpdateWaitForGui','UpdateRelaunch') {
+foreach ($action in 'ValidateUpdateSource','UpdateSignal','UpdateWaitForGui') {
     if (!$conditions.ContainsKey($action)) { throw "Missing update action $action" }
+}
+if ($conditions.ContainsKey('UpdateRelaunch')) {
+    throw 'MSI must never relaunch the GUI, even for legacy updaters.'
 }
 $helper = Join-Path $BuildOutputRoot 'ServiceState\bin\x64\Release\ServiceState.dll'
 $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash

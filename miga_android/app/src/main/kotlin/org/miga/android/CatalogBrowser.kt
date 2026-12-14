@@ -21,6 +21,16 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.IOException
 import java.net.URL
+import javax.net.ssl.SSLException
+
+internal fun catalogConnectionError(failure: IOException): IOException {
+    val message = when (failure) {
+        is SSLException -> "Не удалось установить защищённое соединение с источником правил. Проверьте адрес сайта и его сертификат."
+        is java.net.SocketTimeoutException -> "Источник правил не ответил вовремя. Повторите попытку."
+        else -> "Источник правил недоступен. Проверьте подключение к сети и адрес сайта."
+    }
+    return IOException(message, failure)
+}
 
 internal class CatalogBrowser(private val context: Context) {
     private val gate = Mutex()
@@ -32,10 +42,15 @@ internal class CatalogBrowser(private val context: Context) {
         val target = URL(url)
         try {
             withContext(Dispatchers.IO) { CatalogTls.prepare(target, context.cacheDir) }
+        } catch (failure: IOException) {
+            CatalogTls.invalidate(target)
+            throw catalogConnectionError(failure)
+        }
+        try {
             withContext(Dispatchers.Main.immediate) { navigate(url) }
         } catch (failure: IOException) {
             CatalogTls.invalidate(target)
-            throw IOException("Не удалось установить защищённое соединение с источником правил. Проверьте адрес, доступность сайта и его сертификат.", failure)
+            throw failure
         }
     }
 

@@ -679,15 +679,7 @@ if ($marker.was_service_running -and -not $reboot) {
 } elseif ($reboot) {
   Write-Log 'recovery: 3010/pending reboot, tunnel is not started'
 }
-$gui = Get-Process -Name 'MIGA' -ErrorAction SilentlyContinue | Where-Object { $session -lt 0 -or $_.SessionId -eq $session } | Select-Object -First 1
-if (-not $gui -and (Test-Path -LiteralPath (Join-Path $installDir 'MIGA.exe') -PathType Leaf)) {
-  try {
-    # Ask the interactive desktop shell to launch as the operator, never inherit the installer token.
-    $desktop = (New-Object -ComObject Shell.Application).Windows().FindWindowSW(0, $null, 8, 0, 1)
-    $desktop.Document.Application.ShellExecute((Join-Path $installDir 'MIGA.exe'), '', $installDir, 'open', 1)
-    Write-Log 'recovery: GUI started'
-  } catch { Write-Log 'recovery: GUI start failed' }
-}
+# Relaunch is handled only by the original user process.
 $marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $true -Force
 $marker | Add-Member -NotePropertyName recovery_result_at -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
 Save-Marker

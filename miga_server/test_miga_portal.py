@@ -27,7 +27,7 @@ class PortalTests(unittest.TestCase):
         self.args.service_dir.mkdir()
         self.base = self.root / "rules"
         for name, value in (("BASE", self.base), ("CURRENT", self.base / "current"),
-                            ("BUNDLE", self.root / "rules.zip")):
+                            ("LE", self.root / "le"), ("BUNDLE", self.root / "rules.zip")):
             patcher = mock.patch.object(portal, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -69,6 +69,72 @@ class PortalTests(unittest.TestCase):
             result = portal.manage(self.args, mirror)
         self.assertFalse(result["ready"])
         self.assertIn("domain", result["errors"])
+
+    def test_tls_retry(self):
+        host = "test.example"
+        directory = self.args.tls_dir
+        hook = portal.LE / "renewal-hooks/deploy/miga-downloads"
+        issued = []
+        def command(*args, **kwargs):
+            if args[0] == "certbot":
+                source = portal.LE / "live" / args[args.index("--cert-name") + 1]
+                source.mkdir(parents=True)
+                issued.append(source)
+                (source / "privkey.pem").write_bytes(b"key")
+                (source / "fullchain.pem").write_bytes(b"cert")
+                raise OSError("interrupted")
+        result = {"checks": {"tls": "certbot", "domain": host}, "mode": "light", "packages": []}
+        self.args.mode = "light"
+        with mock.patch.object(portal, "run", side_effect=command), \
+                mock.patch.object(mirror, "_service_active", return_value=False), \
+                mock.patch.object(mirror, "prepare_site_runtime") as prepare, \
+                mock.patch.object(portal.socket, "create_connection"), \
+                mock.patch.object(portal.ssl, "create_default_context") as context, \
+                mock.patch.object(portal.ssl, "SSLContext"):
+            context.return_value.wrap_socket.return_value.__enter__.return_value.recv.return_value = b" 200 "
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                portal.apply(self.args, mirror, result, None)
+            result["checks"]["tls"] = portal.tls_plan(directory, host)[0]
+            self.assertEqual("resume", result["checks"]["tls"])
+            with self.assertRaises(portal.PortalError):
+                portal.tls_plan(directory, "other.example")
+            write = mirror.write_atomic
+            def fail(path, *args):
+                if path == directory / "cert.pem" or path == hook:
+                    raise OSError("write failed")
+                write(path, *args)
+            with mock.patch.object(mirror, "write_atomic", side_effect=fail):
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    portal.apply(self.args, mirror, result, None)
+            key = directory / "key.pem"
+            self.assertEqual(b"key", key.read_bytes())
+            key.write_bytes(b"foreign")
+            with self.assertRaises(portal.PortalError):
+                portal.apply(self.args, mirror, result, None)
+            self.assertEqual(b"foreign", key.read_bytes())
+            key.write_bytes(b"key")
+            prepare.side_effect = OSError("runtime")
+            with self.assertRaisesRegex(OSError, "runtime"):
+                portal.apply(self.args, mirror, result, None)
+            self.assertFalse(hook.exists())
+            prepare.side_effect = None
+            with mock.patch.object(mirror, "write_atomic", side_effect=fail):
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    portal.apply(self.args, mirror, result, None)
+            self.assertEqual("resume", portal.tls_plan(directory, host)[0])
+            portal.apply(self.args, mirror, result, None)
+            self.assertEqual(1, len(issued))
+            self.assertIn(issued[0].name, hook.read_text())
+            self.assertEqual(("valid", None), portal.tls_plan(directory, host))
+
+    def test_foreign_lineage_or_hook_blocks_issuance(self):
+        for path in (portal.LE / "live/miga-downloads", portal.LE / "renewal-hooks/deploy/miga-downloads"):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"foreign")
+            with self.assertRaisesRegex(portal.PortalError, "certificate_exists"):
+                portal.setup_tls(self.args, mirror, "test.example")
+            self.assertEqual(b"foreign", path.read_bytes())
+            path.unlink()
 
     def test_failure_preserves_publication(self):
         page = self.args.site_root / "miga/index.html"

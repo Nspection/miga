@@ -1,19 +1,16 @@
 // Immediate custom actions for the in-app update handshake (Stage 1).
 //
 // The GUI creates Global\MIGAUpdate-<pid>-<guid>, starts msiexec with
-// MIGA_WAIT_EVENT/MIGA_WAIT_PID/MIGA_WAIT_START/MIGA_RELAUNCH=1/MIGA_RELAUNCH_PATH,
-// then closes ONLY after UpdateSignal opens and signals that event. UpdateWaitForGui
-// waits for the old GUI process (PID + creation time) before InstallValidate, so a
-// running old GUI can never be left beside the new files (Stage 0 S1). UpdateRelaunch
-// starts the new GUI after InstallFinalize in the interactive session.
+// MIGA_WAIT_EVENT/MIGA_WAIT_PID/MIGA_WAIT_START, then closes after UpdateSignal.
+// UpdateWaitForGui waits for that PID and creation time before InstallValidate.
+// Only the original user session can safely restart the GUI. Legacy relaunch
+// properties are deliberately ignored, even when the installer is elevated.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <msi.h>
 #include <msiquery.h>
 #include <bcrypt.h>
-#include <wtsapi32.h>
 #include <ws2tcpip.h>
-#include <userenv.h>
 #include <cwchar>
 #include <cwctype>
 #include <cstdio>
@@ -21,15 +18,12 @@
 #include <string>
 #include <vector>
 
-#pragma comment(lib, "wtsapi32.lib")
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "bcrypt.lib")
 
 namespace {
 constexpr DWORD WaitTimeoutMs = 120000;
 constexpr wchar_t EventPrefix[] = L"Global\\MIGAUpdate-";
-constexpr wchar_t ExecutableName[] = L"MIGA.exe";
 
 std::wstring PropertyValue(MSIHANDLE install, const wchar_t* name) {
     DWORD length = 0;
@@ -88,82 +82,9 @@ UINT Fail(MSIHANDLE install, const wchar_t* operation, DWORD error) {
     return ERROR_INSTALL_FAILURE;
 }
 
-bool EqualsIgnoreCase(const std::wstring& left, const std::wstring& right) {
-    return _wcsicmp(left.c_str(), right.c_str()) == 0;
-}
-
 std::wstring TrimTrailingSlash(std::wstring value) {
     while (value.size() > 1 && (value.back() == L'\\' || value.back() == L'/')) value.pop_back();
     return value;
-}
-
-std::wstring DirectoryOf(const std::wstring& path) {
-    const auto position = path.find_last_of(L"\\/");
-    return position == std::wstring::npos ? std::wstring() : path.substr(0, position);
-}
-
-std::wstring FileNameOf(const std::wstring& path) {
-    const auto position = path.find_last_of(L"\\/");
-    return position == std::wstring::npos ? path : path.substr(position + 1);
-}
-
-// The relaunch path must be MIGA.exe inside INSTALLFOLDER: the installer never
-// launches an arbitrary path supplied on the command line.
-bool RelaunchPathAllowed(MSIHANDLE install, const std::wstring& path) {
-    if (!EqualsIgnoreCase(FileNameOf(path), ExecutableName)) return false;
-    const std::wstring installFolder = TrimTrailingSlash(PropertyValue(install, L"INSTALLFOLDER"));
-    if (installFolder.empty()) return false;
-    return EqualsIgnoreCase(TrimTrailingSlash(DirectoryOf(path)), installFolder);
-}
-
-UINT LaunchInInteractiveSession(MSIHANDLE install, const std::wstring& path) {
-    DWORD currentSession = 0;
-    ProcessIdToSessionId(GetCurrentProcessId(), &currentSession);
-    const DWORD activeSession = WTSGetActiveConsoleSessionId();
-    wchar_t line[512]{};
-    _snwprintf_s(line, _countof(line), _TRUNCATE, L"UpdateRelaunch: current session %lu, active console %lu",
-                 currentSession, activeSession);
-    LogFile(line);
-
-    std::wstring command = L"\"" + path + L"\"";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION information{};
-    BOOL created = FALSE;
-    if (currentSession != activeSession && activeSession != 0xFFFFFFFF) {
-        HANDLE token = nullptr;
-        if (WTSQueryUserToken(activeSession, &token)) {
-            void* environment = nullptr;
-            CreateEnvironmentBlock(&environment, token, FALSE);
-            startup.lpDesktop = const_cast<wchar_t*>(L"winsta0\\default");
-            created = CreateProcessAsUserW(token, path.c_str(), command.data(), nullptr, nullptr, FALSE,
-                                           CREATE_UNICODE_ENVIRONMENT, environment, nullptr, &startup, &information);
-            if (!created) {
-                wchar_t error[256]{};
-                _snwprintf_s(error, _countof(error), _TRUNCATE,
-                             L"UpdateRelaunch: CreateProcessAsUser failed (error %lu)", GetLastError());
-                LogFile(error);
-            }
-            if (environment) DestroyEnvironmentBlock(environment);
-            CloseHandle(token);
-        } else {
-            wchar_t error[256]{};
-            _snwprintf_s(error, _countof(error), _TRUNCATE,
-                         L"UpdateRelaunch: WTSQueryUserToken failed (error %lu)", GetLastError());
-            LogFile(error);
-        }
-    }
-    if (!created) {
-        startup.lpDesktop = nullptr;
-        created = CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
-                                 DirectoryOf(path).c_str(), &startup, &information);
-    }
-    if (!created) return Fail(install, L"relaunch MIGA", GetLastError());
-    _snwprintf_s(line, _countof(line), _TRUNCATE, L"UpdateRelaunch: started MIGA pid %lu", information.dwProcessId);
-    Log(install, line);
-    CloseHandle(information.hThread);
-    CloseHandle(information.hProcess);
-    return ERROR_SUCCESS;
 }
 }
 
@@ -398,25 +319,6 @@ extern "C" __declspec(dllexport) UINT WINAPI UpdateWaitForGui(MSIHANDLE install)
     }
     if (wait == WAIT_TIMEOUT) return Fail(install, L"wait for GUI exit", ERROR_TIMEOUT);
     return Fail(install, L"wait for GUI exit", GetLastError());
-}
-
-extern "C" __declspec(dllexport) UINT WINAPI UpdateRelaunch(MSIHANDLE install) {
-    const std::wstring enabled = PropertyValue(install, L"MIGA_RELAUNCH");
-    if (enabled != L"1") {
-        LogFile(L"UpdateRelaunch: skipped");
-        return ERROR_SUCCESS;
-    }
-    std::wstring path = PropertyValue(install, L"MIGA_RELAUNCH_PATH");
-    if (path.empty()) {
-        const std::wstring installFolder = TrimTrailingSlash(PropertyValue(install, L"INSTALLFOLDER"));
-        if (installFolder.empty()) return Fail(install, L"read MIGA_RELAUNCH_PATH", ERROR_INVALID_DATA);
-        path = installFolder + L"\\" + ExecutableName;
-    }
-    if (!RelaunchPathAllowed(install, path))
-        return Fail(install, L"validate MIGA_RELAUNCH_PATH", ERROR_INVALID_DATA);
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-        return Fail(install, L"find relaunch executable", ERROR_FILE_NOT_FOUND);
-    return LaunchInInteractiveSession(install, path);
 }
 
 // ---------------------------------------------------------------------------------------

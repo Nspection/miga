@@ -1,6 +1,5 @@
 // Stand-in for MIGA.exe in the per-user custom-action test package.
-// The CA relaunches it after InstallFinalize; it records the session and PID so
-// the test can prove the GUI came back in the interactive session.
+// Any launch by the installer is a failure. Record the session and PID for diagnosis.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cwchar>

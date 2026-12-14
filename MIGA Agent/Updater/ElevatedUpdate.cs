@@ -23,6 +23,75 @@ internal static class ElevatedUpdate
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
 
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+
+    private static string OperatorSid(Process gui)
+    {
+        if (gui.SessionId != UpdatePreflight.CurrentSessionId ||
+            !string.Equals(gui.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
+            !OpenProcessToken(gui.Handle, 8, out var token))
+            throw new InvalidOperationException("Cannot identify the initiating MIGA process.");
+        using (token)
+        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+        {
+            if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new InvalidOperationException("Restart MIGA as a standard user.");
+            return identity.User?.Value ?? throw new InvalidOperationException();
+        }
+    }
+
+    internal static bool MatchesOperator(UpdateMarker? marker, int pid, int session, string sid) =>
+        marker != null && !string.IsNullOrWhiteSpace(marker.Event) && marker.Pid == pid &&
+        marker.SessionId == session && marker.OperatorSid == sid;
+
+    // This watcher is started by the original GUI. It keeps the operator's token,
+    // does not lock the installed files and never executes a path from the marker.
+    private static bool WatchRecovery(int helper)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        string? sid = identity.User?.Value;
+        var options = new UpdateOptions();
+        var marker = UpdateMarkerStore.Read(options);
+        if (sid == null || !MatchesOperator(marker, helper, UpdatePreflight.CurrentSessionId, sid) ||
+            new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return false;
+        var start = new ProcessStartInfo(options.RecoveryHostPath)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = Environment.SystemDirectory
+        };
+        start.Environment["MIGA_RECEIPT"] = UpdateMarkerStore.PathFor(options);
+        start.Environment["MIGA_EVENT"] = marker!.Event;
+        start.Environment["MIGA_GUI"] = Environment.ProcessPath;
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add(Watcher);
+        using var process = Process.Start(start);
+        return process != null && !process.HasExited;
+    }
+
+    internal const string Watcher = """
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$limit = [DateTime]::UtcNow.AddMinutes(20)
+while ([DateTime]::UtcNow -lt $limit) {
+    Start-Sleep -Milliseconds 750
+    try { $m = [IO.File]::ReadAllText($env:MIGA_RECEIPT) | ConvertFrom-Json } catch { continue }
+    if ($m.event -ne $env:MIGA_EVENT -or $m.operator_sid -ne $sid -or $m.session_id -ne $session) { exit 1 }
+    if (!$m.recovery_complete) { continue }
+    if (Test-Path -LiteralPath $env:MIGA_GUI -PathType Leaf) {
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $env:MIGA_GUI
+        $info.WorkingDirectory = [IO.Path]::GetDirectoryName($env:MIGA_GUI)
+        $info.UseShellExecute = $false
+        [void][Diagnostics.Process]::Start($info)
+    }
+    exit 0
+}
+""";
+
     internal static async Task<bool> StartAsync(UpdateCandidate candidate, DownloadedPackage package,
         Func<int, bool> canClose)
     {
@@ -54,7 +123,7 @@ internal static class ElevatedUpdate
         }
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, token);
-        bool close = reply[0] == 1 && canClose(child.Id);
+        bool close = reply[0] == 1 && canClose(child.Id) && WatchRecovery(child.Id);
         await pipe.WriteAsync(new byte[] { close ? (byte)1 : (byte)0 }, token);
         return close;
     }
@@ -82,7 +151,7 @@ internal static class ElevatedUpdate
         await pipe.ConnectAsync(10000, token);
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var guiPid)) return 1;
         using var gui = Process.GetProcessById(checked((int)guiPid));
-        if (gui.SessionId != UpdatePreflight.CurrentSessionId) return 1;
+        var sid = OperatorSid(gui);
         var source = Encoding.UTF8.GetString(await ReadBlock(pipe, 2048, token));
         if (!UpdateOrigin.TryNormalize(source, out var origin, out _)) return 1;
         var envelope = await ReadBlock(pipe, 4 * 1024 * 1024, token);
@@ -115,6 +184,8 @@ internal static class ElevatedUpdate
             coordinator.VerifyDownloadedPackage(candidate, package);
             coordinator.BackupConfiguration(installed.ReleaseVersion, candidate.Windows.ProductVersion);
             token.ThrowIfCancellationRequested();
+            if (gui.HasExited || OperatorSid(gui) != sid) return 1;
+            coordinator.Installer.OperatorSid = sid;
             var result = coordinator.Installer.Install(package, candidate, installed);
             if (result.Outcome != InstallLaunchOutcome.Handshake) return 1;
             launched = true;

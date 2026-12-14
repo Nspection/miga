@@ -12,10 +12,9 @@
     <Binary Id="MigaServiceState" SourceFile="$(var.ServiceStateDll)" />
     <Binary Id="MigaUpdateCA" SourceFile="$(var.UpdateCADll)" />
     <!-- In-app update handshake: signal the GUI, wait for it to exit before
-         InstallValidate, then relaunch it in the interactive session. -->
+         InstallValidate. The original user session owns GUI restart. -->
     <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
     <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
-    <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
     <!-- MIGA-1 (D5): an immediate, fail-closed validation of the injected site origin.
          An invalid non-empty MIGA_UPDATE_SOURCE aborts the installation before any file
          is validated or replaced; an empty value is the ordinary (official) package. -->
@@ -38,8 +37,6 @@
            keep the previous behaviour. -->
       <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
       <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
-      <!-- Bring the new GUI back in the user session after the transaction. -->
-      <Custom Action="UpdateRelaunch" After="InstallFinalize" Condition="MIGA_RELAUNCH = 1" />
       <Custom Action="CaptureMigaServiceState" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="RestoreOldMigaService" After="InstallInitialize" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
       <InstallExecute Sequence="6500" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />

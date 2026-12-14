@@ -25,6 +25,14 @@ internal static class UpdaterTests
     {
         using var fixture = new Fixture();
         var cases = 0;
+        var testMarker = new UpdateMarker { Event = "test", SessionId = 17, Pid = 43, OperatorSid = "S-1-5-21-1" };
+        if (!ElevatedUpdate.MatchesOperator(testMarker, 43, 17, "S-1-5-21-1") ||
+            ElevatedUpdate.MatchesOperator(testMarker, 43, 18, "S-1-5-21-1") ||
+            ElevatedUpdate.MatchesOperator(testMarker, 43, 17, "S-1-5-21-2") ||
+            ElevatedUpdate.MatchesOperator(testMarker, 44, 17, "S-1-5-21-1") ||
+            ElevatedUpdate.MatchesOperator(null, 43, 17, "S-1-5-21-1"))
+            throw new Exception("Wrong operator, helper or session accepted");
+        cases++;
         var interactive = UpdateOptions.CreateDefault();
         var machine = new UpdateOptions();
         if (!interactive.UserCache || interactive.UpdatesRoot == machine.UpdatesRoot ||
@@ -173,13 +181,11 @@ internal static class UpdaterTests
         var arguments = UpdateInstaller.BuildArguments(@"C:\ProgramData\MIGA\updates\1.3.36\MIGA-1.3.36-x64.msi",
             @"C:\ProgramData\MIGA\updates\install-1.3.36.log", patch: false,
             @"Global\MIGAUpdate-123-abc", 4242, 133000000000000000,
-            @"C:\Program Files\M.I.G.A\MIGA.exe",
             "1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481");
         const string expected = "/i \"C:\\ProgramData\\MIGA\\updates\\1.3.36\\MIGA-1.3.36-x64.msi\" /qb REBOOT=Suppress " +
                                 "/l*v \"C:\\ProgramData\\MIGA\\updates\\install-1.3.36.log\" " +
                                 "MIGA_WAIT_EVENT=\"Global\\MIGAUpdate-123-abc\" MIGA_WAIT_PID=4242 " +
-                                "MIGA_WAIT_START=133000000000000000 MIGA_RELAUNCH=1 " +
-                                "MIGA_RELAUNCH_PATH=\"C:\\Program Files\\M.I.G.A\\MIGA.exe\" " +
+                                "MIGA_WAIT_START=133000000000000000 " +
                                 "MIGA_SERVICE_SHA256=1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481";
         fixture.Equal(expected, arguments, "msiexec argument line");
         if (arguments.Contains("/norestart", StringComparison.OrdinalIgnoreCase))

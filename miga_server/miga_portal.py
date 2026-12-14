@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 import zipfile
 
+LE = Path("/etc/letsencrypt")
 BASE = Path("/var/lib/miga-rules")
 CURRENT = BASE / "current"
 BUNDLE = Path(__file__).with_name("miga_rules.zip")
@@ -139,7 +140,12 @@ def preflight(args, mirror, full=True):
     if checks["domain"] != host or current.get("origin") not in (None, args.origin) or (
             marker.exists() and marker.read_text().strip() != host):
         errors.append("domain")
-    tls = checks["tls"] = tls_check(args.tls_dir, host)
+    try:
+        tls = tls_plan(args.tls_dir, host)[0]
+    except PortalError as exc:
+        errors.append(exc.code)
+        tls = "blocked"
+    checks["tls"] = tls
     if tls == "invalid":
         errors.append("tls")
     if tls == "certbot":
@@ -147,8 +153,6 @@ def preflight(args, mirror, full=True):
             if not candidate("certbot"):
                 errors.append("certbot")
             packages.append("certbot")
-        if Path("/etc/letsencrypt/live/miga-downloads").exists():
-            errors.append("certificate_exists")
     site_unit = args.unit_dir / mirror.SERVICE_NAME
     managed = site_unit.is_file() and str(args.service_dir / "miga-site.py") in site_unit.read_text()
     if site_unit.exists() and not managed:
@@ -289,15 +293,62 @@ systemctl try-restart miga-site.service
 """
 
 
+def tls_plan(directory, host):
+    # Reserve an unpredictable lineage before certbot so even a killed process
+    # can resume without claiming an administrator's existing certificate.
+    pending = directory / ".miga-certbot"
+    hook = LE / "renewal-hooks/deploy/miga-downloads"
+    if os.path.lexists(pending):
+        if pending.is_symlink() or not pending.is_file():
+            raise PortalError("tls")
+        domain, _, name = pending.read_text().partition("\n")
+        if domain != host or not re.fullmatch("miga-downloads-[a-f0-9]{32}", name):
+            raise PortalError("tls")
+    else:
+        state = tls_check(directory, host)
+        if state != "certbot":
+            return state, None
+        if os.path.lexists(LE / "live/miga-downloads") or os.path.lexists(hook):
+            raise PortalError("certificate_exists")
+        return state, None
+
+    source = LE / "live" / name
+    script = RENEW.replace("/live/miga-downloads", "/live/" + name).encode()
+    if os.path.lexists(hook) and (hook.is_symlink() or not hook.is_file() or hook.read_bytes() != script):
+        raise PortalError("certificate_exists")
+    issued = os.path.lexists(source)
+    if source.is_symlink():
+        raise PortalError("certificate_exists")
+    for target, original in (("key.pem", "privkey.pem"), ("cert.pem", "fullchain.pem")):
+        path = directory / target
+        if os.path.lexists(path) and (path.is_symlink() or not path.is_file() or
+                                    not (source / original).is_file() or
+                                    path.read_bytes() != (source / original).read_bytes()):
+            raise PortalError("tls")
+    return ("resume" if issued else "certbot"), (source, hook, script)
+
+
 def setup_tls(args, mirror, host):
-    run("certbot", "certonly", "--standalone", "--non-interactive", "--agree-tos",
-        "--register-unsafely-without-email", "--cert-name", "miga-downloads", "-d", host, timeout=180)
-    source = Path("/etc/letsencrypt/live/miga-downloads")
-    mirror.write_atomic(args.tls_dir / "key.pem", (source / "privkey.pem").read_bytes(), 0o600)
-    mirror.write_atomic(args.tls_dir / "cert.pem", (source / "fullchain.pem").read_bytes())
-    if tls_check(args.tls_dir, host) != "valid":
+    directory = args.tls_dir
+    pending = directory / ".miga-certbot"
+    state, plan = tls_plan(directory, host)
+    if state == "certbot":
+        if not plan:
+            name = "miga-downloads-" + secrets.token_hex(16)
+            mirror.write_atomic(pending, (host + "\n" + name).encode(), 0o600)
+            _, plan = tls_plan(directory, host)
+        run("certbot", "certonly", "--standalone", "--non-interactive", "--agree-tos",
+            "--register-unsafely-without-email", "--cert-name", plan[0].name, "-d", host, timeout=180)
+        state, plan = tls_plan(directory, host)
+    if state != "resume":
         raise PortalError("tls_identity_invalid")
-    mirror.write_atomic(Path("/etc/letsencrypt/renewal-hooks/deploy/miga-downloads"), RENEW.encode(), 0o700)
+    source, hook, script = plan
+    for target, original, mode in (("key.pem", "privkey.pem", 0o600), ("cert.pem", "fullchain.pem", 0o644)):
+        if not os.path.lexists(directory / target):
+            mirror.write_atomic(directory / target, (source / original).read_bytes(), mode)
+    if tls_check(directory, host) != "valid":
+        raise PortalError("tls_identity_invalid")
+    return pending, hook, script
 
 
 def point(directory):
@@ -360,8 +411,9 @@ def apply(args, mirror, result, owner):
         if re.search(r"^(Remv |Inst \S+ \[)", plan, re.M):
             raise PortalError("package_changes_existing")
         run(*cmd, "-y", timeout=600)
-    if result["checks"]["tls"] == "certbot":
-        setup_tls(args, mirror, host)
+    renewal = None
+    if result["checks"]["tls"] in ("certbot", "resume"):
+        renewal = setup_tls(args, mirror, host)
     try:
         if not page.exists():
             mirror.write_atomic(page, mirror.page.render({"enabled": True}).encode())
@@ -394,6 +446,11 @@ def apply(args, mirror, result, owner):
             run("systemctl", "disable", "--now", UNIT)
         mirror.write_atomic(args.service_dir / "site-origin", args.origin.encode())
         mirror.journal(args.state_dir, "site_mode", args.mode)
+        if renewal:
+            pending, hook, script = renewal
+            tls_plan(args.tls_dir, host)
+            mirror.write_atomic(hook, script, 0o700)
+            pending.unlink()
     except BaseException:
         if directory and CURRENT.is_symlink() and CURRENT.resolve() == directory:
             run("systemctl", "disable", "--now", UNIT, optional=True)

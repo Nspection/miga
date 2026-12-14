@@ -21,15 +21,9 @@
     <Binary Id="MigaUpdateCA" SourceFile="$(var.UpdateCADll)" />
     <CustomAction Id="UpdateSignal" BinaryRef="MigaUpdateCA" DllEntry="UpdateSignal" Return="check" />
     <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
-    <CustomAction Id="UpdateRelaunch" BinaryRef="MigaUpdateCA" DllEntry="UpdateRelaunch" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
       <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
-      <!-- Test-only placement: Windows Installer skips actions after InstallFinalize
-           in a non-elevated per-user install, so the test schedules the same DLL
-           entry point before InstallFinalize. Package.wxs keeps After="InstallFinalize"
-           (Stage 0 S3 proved that placement in an elevated per-machine install). -->
-      <Custom Action="UpdateRelaunch" Before="InstallFinalize" Condition="MIGA_RELAUNCH = 1" />
     </InstallExecuteSequence>
   </Package>
 </Wix>
