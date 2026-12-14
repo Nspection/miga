@@ -95,6 +95,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         val target = checkNotNull(persistent.administrationTarget(id)) { "VPN-профиль изменился" }
         check(target.identity == identity) { "VPN-профиль изменился" }
         val profile = persistent.hiddenAdministrationSession(id)
+        check(profile.transport != "2.0") { "Для управления сервером через MIGA нужна версия протокола не ниже 2.1." }
         val context = getApplication<Application>()
         val manager = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
         fun physical(network: android.net.Network) = manager.getNetworkCapabilities(network)?.let {
@@ -141,7 +142,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             } == true) { "Сервер не ответил на подключение MIGA" }
             val reply = route.request(java.util.UUID.randomUUID(), JSONObject().put("operation", "capabilities")) { reader.isActive }
             check(reply.optInt("management") == 1) { "Сервер не подтвердил права администратора по этому приглашению" }
-            check(persistent.administrationTarget(id) == target && mutableSettings.value?.profiles?.any {
+            check(persistent.administrationTarget(id) == target && profile.transport == editor.original.protocolLimit.transport &&
+                mutableSettings.value?.profiles?.any {
                 it.id == id && it.hiddenFromRoutes
             } == true && reader.isActive) { "Скрытый профиль изменился" }
             directAdministration.put(identity.cardId, route)?.transport?.close()
@@ -314,6 +316,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setFullMode(enabled: Boolean) = change { repository.setFullMode(enabled) }
     fun setFullProfile(id: String) = change { repository.setFullProfile(id) }
+    fun setProtocolLimit(limit: ProtocolLimit) = change { repository.setProtocolLimit(limit) }
     fun setStrictFullMode(strict: Boolean) = change { repository.setStrictFullMode(strict) }
     fun selectProfile(id: String) = change { repository.selectProfile(id) }
     fun togglePackage(name: String) = change { repository.togglePackage(name) }

@@ -41,6 +41,7 @@ object VpnState {
             if (state == ConnectionState.RUNNING) previous?.stats ?: TunnelStats() else TunnelStats())))
     }
 
+
     fun updateServerStats(id: String, stats: TunnelStats) {
         val current = mutable.value
         val previous = current.servers[id] ?: return

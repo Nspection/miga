@@ -26,6 +26,11 @@ namespace MIGA_Agent.ViewModels
         public Task Initialization { get; }
 
         private string _savedLogLevel = "none";
+        private string _savedMaxProtocolVersion = "auto";
+
+        [ObservableProperty]
+        private string _maxProtocolVersion = "auto";
+
         private string _savedTunnelMaxMss = "1400";
         private bool _savedDnsResolverEnabled = true;
         private string _savedRoutingMode = "split";
@@ -54,7 +59,7 @@ namespace MIGA_Agent.ViewModels
         public bool CanEditRules => HasSavedClientProfiles;
         private string FullRoutingProfileId => IsFullRouting ? FullRoutingServer?.ProfileId ?? "" : "";
 
-        public bool IsDirty => LogLevel != _savedLogLevel || TunnelMaxMss != _savedTunnelMaxMss ||
+        public bool IsDirty => MaxProtocolVersion != _savedMaxProtocolVersion || LogLevel != _savedLogLevel || TunnelMaxMss != _savedTunnelMaxMss ||
             DnsResolverEnabled != _savedDnsResolverEnabled || RoutingMode != _savedRoutingMode || FullRoutingProfileId != _savedFullRoutingProfileId || PrimaryProfileId != _savedPrimaryProfileId;
 
         partial void OnDnsResolverEnabledChanged(bool value) => NotifyPendingSettingsChanged();
@@ -62,6 +67,7 @@ namespace MIGA_Agent.ViewModels
         partial void OnFullRoutingServerChanged(ServerTabViewModel? value) => NotifyClientSettingsChanged();
 
         partial void OnLogLevelChanged(string value) => NotifyPendingSettingsChanged();
+        partial void OnMaxProtocolVersionChanged(string value) => NotifyPendingSettingsChanged();
         partial void OnTunnelMaxMssChanged(string value) => NotifyPendingSettingsChanged();
 
         private void NotifyClientSettingsChanged()
@@ -210,6 +216,7 @@ namespace MIGA_Agent.ViewModels
             RuleLists = [.. config.RuleLists];
             _pendingPackageRouting = config.PendingPackageRouting;
             LogLevel = config.LogLevel;
+            MaxProtocolVersion = config.MaxProtocolVersion;
             TunnelMaxMss = config.TunnelMaxMss.ToString();
 
             foreach (var entry in config.Servers)
@@ -377,6 +384,7 @@ namespace MIGA_Agent.ViewModels
             var config = new ClientConfig
             {
                 LogLevel = LogLevel,
+                MaxProtocolVersion = validateMss ? MaxProtocolVersion : _effectiveConfig?.MaxProtocolVersion ?? "auto",
                 TunnelMaxMss = validateMss ? int.Parse(TunnelMaxMss) : _effectiveConfig?.TunnelMaxMss ?? 1400,
                 DnsResolverEnabled = DnsResolverEnabled,
                 RoutingMode = RoutingMode,

@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include "../../../../../miga_client/include/ProtocolV2Session.h"
 #include "ProtocolV2Packets.h"
+#include "ProtocolV3.h"
 #include "ControlPortSignature.h"
 #include <memory>
 #include <algorithm>
@@ -14,6 +15,8 @@ constexpr uint32_t tunnelAddress = 0x0afe5302;
 constexpr Address6 tunnelAddress6{0xfd, 0x53, 0x4d, 0x49, 0x47, 0x41, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2};
 struct Context {
     std::atomic<int> data{-1};
+    std::atomic<bool> incompatible{false};
+    std::atomic<bool> transfer{false};
     std::shared_ptr<ProtocolV2Session> session;
     Ipv4Reassembler fragments;
     Id probe{};
@@ -56,7 +59,7 @@ jbyteArray Write(JNIEnv* env, const Bytes& bytes) {
     return result;
 }
 }
-extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent) {
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict) {
     try {
         if (!text || !miga::v2::Initialize()) return 0;
         const char* characters = env->GetStringUTFChars(text, nullptr);
@@ -72,12 +75,25 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(J
         context->session = std::make_shared<ProtocolV2Session>(invitation, htonl(static_cast<uint32_t>(ip)), dataSocket,
             legacy ? ProtocolV2Session::LoginMode::LegacyUtc : ProtocolV2Session::LoginMode::Challenge,
             mobile == JNI_TRUE, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent);
+        if (limitToV20) context->session->LimitToV20();
+        else if (automatic || strict) {
+            std::function<void()> incompatible;
+            if (strict) incompatible = [owner = context.get()] { owner->incompatible.store(true); };
+            context->session->SetTransportOffer(miga::v3::Revision,
+                [owner = context.get()](uint32_t) { owner->transfer.store(true); }, incompatible);
+        }
         context->session->SetMaximumPayload(1408);
         const auto controlCopy = dup(control);
 
         if (controlCopy < 0 || !context->session->Start(tunnelAddress, controlCopy)) return 0;
         return reinterpret_cast<jlong>(context.release());
     } catch (...) { return 0; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_incompatible(JNIEnv*, jobject, jlong handle) {
+    return handle && Get(handle)->incompatible.load();
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_transfer(JNIEnv*, jobject, jlong handle) {
+    return handle && Get(handle)->transfer.load();
 }
 extern "C" JNIEXPORT jint JNICALL Java_org_miga_android_ProtocolV2Native_port(JNIEnv*, jobject, jlong handle) {
     auto* context = Get(handle);
