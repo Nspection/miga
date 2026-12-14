@@ -101,13 +101,16 @@ public partial class MainViewModel
                 string.Join(", ", entry.Value.Select(owner => owner.Server).Distinct().Select(RoutingServerLabel))))
             .ToList();
 
-    private bool CheckManualEdit(RedirectKind kind, ServerTabViewModel target,
-        List<(ServerTabViewModel Server, int Index)> removals, IEnumerable<string> values, bool replace, ref string report)
+    // A null result leaves the ordinary edit path intact. A resolved conflict
+    // commits its checked snapshot once, including any changed list assignments.
+    private bool? ResolveManualEdit(RedirectKind kind, ServerTabViewModel target,
+        List<(ServerTabViewModel Server, int Index)> removals, IEnumerable<string> values, bool replace, ref string report,
+        Func<Models.ClientConfig, int, List<string>, bool>? resolve)
     {
-        if (!UsingRoutingLibrary || !target.Enabled || !target.RuleBinding.Manual || IsFullRouting) return true;
+        if (!UsingRoutingLibrary || !target.Enabled || !target.RuleBinding.Manual || IsFullRouting) return null;
         var servers = SavedClientProfiles.ToArray();
         int index = Array.IndexOf(servers, target);
-        if (index < 0) return true;
+        if (index < 0) return null;
         var candidate = RoutingSnapshot();
         List<string> Category(int i) => kind switch
         {
@@ -124,13 +127,45 @@ public partial class MainViewModel
         if (replace) Category(index).Clear();
         Category(index).AddRange(values);
         var warnings = Services.RulePlan.Create(candidate).Warnings;
-        if (warnings.Count == 0) return true;
-        report = "Список не изменён. Правила активны на разных серверах. " + string.Join(Environment.NewLine, warnings.Take(5));
-        return false;
+        if (warnings.Count == 0) return null;
+        if (resolve == null)
+        {
+            report = "Список не изменён. Правила активны на разных серверах. " + string.Join(Environment.NewLine, warnings.Take(5));
+            return false;
+        }
+        try
+        {
+            if (!resolve(candidate, index, warnings))
+            {
+                report = "Изменения отменены. Черновик сохранён.";
+                return false;
+            }
+            Services.RulePlan.Validate(candidate);
+            Services.RulePlan.Create(candidate).EnsureUnambiguous();
+            if (Category(index).Count > Services.ClientConfigCodec.MaxRuleCount)
+                throw new System.IO.InvalidDataException("После разделения диапазонов слишком много правил.");
+        }
+        catch (System.IO.InvalidDataException ex)
+        {
+            report = ex.Message;
+            return false;
+        }
+        ApplyRoutingChanges(kind, removals, () =>
+        {
+            for (int i = 0; i < servers.Length; i++)
+                foreach (var (id, active) in candidate.Servers[i].Binding.Lists)
+                    servers[i].RuleBinding.Lists[id] = active;
+            var items = ItemsOf(target, kind);
+            items.Clear();
+            foreach (var rule in Category(index)) items.Add(new RedirectItemViewModel(rule));
+        });
+        report = "Пересечения устранены. Примените изменения для сохранения.";
+        return true;
     }
 
     public bool AssignRoutingRules(RedirectKind kind, ServerTabViewModel target,
-        IEnumerable<string> selected, string pasted, Func<string, IReadOnlyList<string>, bool> confirmTransfer, out string report)
+        IEnumerable<string> selected, string pasted, Func<string, IReadOnlyList<string>, bool> confirmTransfer, out string report,
+        Func<Models.ClientConfig, int, List<string>, bool>? resolve = null)
     {
         if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || Servers.Any(server => server.IsBusy) ||
             !Servers.Contains(target) || !target.CanShareProfile)
@@ -168,6 +203,14 @@ public partial class MainViewModel
                 continue;
             }
 
+            // In library mode typed rules belong to this manual list. Only an
+            // explicit transfer may remove rules from another manual list.
+            if (UsingRoutingLibrary && resolve != null && !entry.Selected)
+            {
+                if (owners.Any(owner => owner.Server == target)) duplicates++;
+                else { insertions.Add(value); added++; }
+                continue;
+            }
             var otherServers = owners.Select(owner => owner.Server).Where(server => server != target).Distinct().ToArray();
             if (otherServers.Length > 0)
             {
@@ -201,13 +244,13 @@ public partial class MainViewModel
             return false;
         }
 
-        if (!CheckManualEdit(kind, target, removals, insertions, false, ref report)) return false;
         if (conflicts.Count > 0 && !confirmTransfer(RoutingServerLabel(target), conflicts))
         {
             report = "Перенос отменён. Назначения прежние.";
             return false;
         }
 
+        if (ResolveManualEdit(kind, target, removals, insertions, false, ref report, resolve) is bool handled) return handled;
         ApplyRoutingChanges(kind, removals, () =>
         {
             foreach (string value in insertions)
@@ -220,7 +263,8 @@ public partial class MainViewModel
         string.Join(Environment.NewLine, ItemsOf(server, kind).Select(rule => rule.Value));
 
     public bool ReplaceRoutingRules(RedirectKind kind, ServerTabViewModel target, string replacement,
-        Func<string, IReadOnlyList<string>, bool> confirmReplacement, out string report)
+        Func<string, IReadOnlyList<string>, bool> confirmReplacement, out string report,
+        Func<Models.ClientConfig, int, List<string>, bool>? resolve = null)
     {
         report = string.Empty;
         if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || Servers.Any(server => server.IsBusy) ||
@@ -269,7 +313,7 @@ public partial class MainViewModel
         {
             string key = RoutingRuleInput.Normalize(kind, value) ?? value;
             if (originalKeys.Contains(key)) continue;
-            if (indexed.TryGetValue(key, out var owners))
+            if ((!UsingRoutingLibrary || resolve == null) && indexed.TryGetValue(key, out var owners))
             {
                 transfers.AddRange(owners);
                 preview.Add($"Перенести: {value} · {string.Join(", ", owners.Select(owner => owner.Server).Distinct().Select(RoutingServerLabel))} → {RoutingServerLabel(target)}");
@@ -280,11 +324,11 @@ public partial class MainViewModel
             }
         }
 
-        if (!CheckManualEdit(kind, target, transfers, newRules, true, ref report)) return false;
         if (preview.Count == 0) preview.Add("Обновить порядок или запись правил в списке.");
         bool clear = newRules.Count == 0;
         if (!confirmReplacement(clear ? "Удалить все правила" : "Заменить список", preview)) return false;
 
+        if (ResolveManualEdit(kind, target, transfers, newRules, true, ref report, resolve) is bool handled) return handled;
         ApplyRoutingChanges(kind, transfers, () =>
         {
             items.Clear();

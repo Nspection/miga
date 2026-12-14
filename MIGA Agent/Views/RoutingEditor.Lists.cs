@@ -288,7 +288,7 @@ public partial class RoutingEditor
                 var result = new Rules(before?.Id ?? Guid.NewGuid().ToString(), name.Text.Trim(), Read(apps, RedirectKind.Process),
                     Read(domains, RedirectKind.Domain), Read(ips, RedirectKind.Ip), before?.Source, before?.RemoteId ?? 0, before?.Version ?? 0);
                 RulePlan.Validate(new() { RuleLists = [result] });
-                Store(result);
+                if (!Store(result, dialog)) return;
                 dialog.Close();
                 Changed();
             }
@@ -297,7 +297,7 @@ public partial class RoutingEditor
         dialog.ShowDialog();
     }
 
-    private void Store(Rules list)
+    private bool Store(Rules list, Window dialog)
     {
         var all = _model!.RuleLists;
         int index = all.FindIndex(l => l.Id == list.Id);
@@ -307,10 +307,10 @@ public partial class RoutingEditor
             throw new InvalidDataException("Список с таким именем уже есть.");
         if (index >= 0) list = list with { InactiveIpv6 = all[index].InactiveIpv6, UnassignedEnabled = all[index].UnassignedEnabled };
         var candidate = _model.RoutingSnapshot();
-        candidate.RuleLists = [.. all.Where(l => l.Id != list.Id), list];
-        RulePlan.Validate(candidate);
-        RulePlan.Create(candidate).EnsureUnambiguous();
-        if (index < 0) all.Add(list); else all[index] = list;
+        if (index < 0) candidate.RuleLists.Add(list); else candidate.RuleLists[index] = list;
+        if (!ResolveNamedEdits(candidate, [list], dialog)) return false;
+        if (index < 0) all.Add(list); else all[index] = candidate.RuleLists[index];
+        return true;
     }
 
 }

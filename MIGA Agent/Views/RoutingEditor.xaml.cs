@@ -251,6 +251,13 @@ public partial class RoutingEditor : UserControl
         RefreshControls();
     }
 
+    private bool ResolveManualConflict(Models.ClientConfig candidate, int index, List<string> warnings)
+    {
+        var servers = _model!.SavedClientProfiles.ToArray();
+        var item = ManualRules(candidate.Servers[index], _model.RoutingServerLabel(servers[index]));
+        return ResolveActivation(candidate, item, index, true, warnings, servers);
+    }
+
     private void SaveList()
     {
         if (SelectedServer is not { } server) return;
@@ -264,7 +271,7 @@ public partial class RoutingEditor : UserControl
             return !declined;
         }
 
-        bool replaced = _model!.ReplaceRoutingRules(_kind, server, AddRuleBox.Text, Confirm, out string report);
+        bool replaced = _model!.ReplaceRoutingRules(_kind, server, AddRuleBox.Text, Confirm, out string report, ResolveManualConflict);
         if (replaced || (!declined && report.Length == 0)) SetListEditing(false);
         if (replaced) RefreshRules();
         Notify(report, replaced ? NotificationKind.Success : NotificationKind.Warning);
@@ -314,7 +321,7 @@ public partial class RoutingEditor : UserControl
             Notify($"Неверный ввод: {string.Join(", ", invalid.Take(3))}. {AddHelp.Text}", NotificationKind.Warning);
             return;
         }
-        bool assigned = _model!.AssignRoutingRules(_kind, server, selected, typed, ConfirmTransfer, out string report);
+        bool assigned = _model!.AssignRoutingRules(_kind, server, selected, typed, ConfirmTransfer, out string report, ResolveManualConflict);
         if (assigned)
         {
             AddRuleBox.Clear();

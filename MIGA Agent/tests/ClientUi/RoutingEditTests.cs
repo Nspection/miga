@@ -99,6 +99,91 @@ internal static class RoutingEditTests
             "library routes not restored");
     }
 
+    private static async Task CheckCommonServerAsync(Window window, RoutingEditor editor, MainViewModel model)
+    {
+        ServerTabViewModel AddProfile(string name)
+        {
+            model.AddServerCommand.Execute(null);
+            var server = model.SelectedServer!;
+            server.ProfileId = Guid.NewGuid().ToString("N");
+            server.ServerIp = name + ".example.net";
+            server.ConnectionName = name;
+            return server;
+        }
+        var first = model.Servers[0];
+        var second = model.Servers[1];
+        var third = AddProfile("Third");
+        var fourth = AddProfile("Fourth");
+        RuleList Make(ServerTabViewModel server, string name)
+        {
+            var list = new RuleList(Guid.NewGuid().ToString(), name, [name + ".exe"], [], []);
+            model.RuleLists.Add(list);
+            server.RuleBinding.Lists[list.Id] = true;
+            return list;
+        }
+        var current = Make(first, "edited");
+        var left = Make(second, "left");
+        var right = Make(third, "right");
+        var unrelated = Make(second, "untouched");
+        var filter = (TextBox)editor.FindName("ListFilter");
+        filter.Text = current.Name;
+        const string draft = "edited.exe\r\nleft.exe\r\nright.exe";
+        var edit = window.Dispatcher.InvokeAsync(() =>
+        {
+            var dialog = window.OwnedWindows.OfType<Window>().Single(w => w.Title == "Изменить список");
+            try
+            {
+                var field = Program.VisualDescendants(dialog).OfType<TextBox>().Single(t => t.Text == "edited.exe");
+                field.Text = draft;
+                var save = Program.VisualDescendants(dialog).OfType<Button>().Single(b => Equals(b.Content, "Готово"));
+                foreach (bool apply in new[] { false, true })
+                {
+                    var response = dialog.Dispatcher.InvokeAsync(() =>
+                    {
+                        var prompt = dialog.OwnedWindows.OfType<Window>().Single(w => w.Title == "Конфликт маршрутов");
+                        try
+                        {
+                            var move = Program.VisualDescendants(prompt).OfType<Button>().Single(b => Equals(b.Content, "На один сервер…"));
+                            var picker = Program.VisualDescendants(prompt).OfType<ComboBox>().Single();
+                            Check(!move.IsEnabled && picker.Items.Count == 5, "Must explicitly choose any of four servers");
+                            if (!apply) return;
+                            picker.IsDropDownOpen = true;
+                            picker.SelectedIndex = 4;
+                            picker.IsDropDownOpen = false;
+                            var preview = Program.VisualDescendants(prompt).OfType<TextBox>().Single(t => t.IsReadOnly).Text;
+                            Check(move.IsEnabled && preview.Contains("left") && preview.Contains("right") &&
+                                preview.Contains("Fourth") && !preview.Contains("untouched"), "Incomplete common-server preview");
+                            _ = prompt.Dispatcher.InvokeAsync(() => prompt.OwnedWindows.OfType<MessageDialog>().Single().DialogResult = true,
+                                DispatcherPriority.ApplicationIdle);
+                            Click(move);
+                        }
+                        finally { if (prompt.IsVisible) prompt.Close(); }
+                    }, DispatcherPriority.ApplicationIdle);
+                    Click(save);
+                    Check(response.Task.IsCompleted, "Missing preflight dialog");
+                    response.Task.GetAwaiter().GetResult();
+                    if (!apply) Check(dialog.IsVisible && field.Text == draft && model.RuleLists.Contains(current) &&
+                        first.RuleBinding.Lists[current.Id] && second.RuleBinding.Lists[left.Id] && third.RuleBinding.Lists[right.Id],
+                        "Cancel lost the draft or changed assignments");
+                }
+            }
+            finally { if (dialog.IsVisible) dialog.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        Click(Program.VisualDescendants((StackPanel)editor.FindName("ListRows")).OfType<Button>().Single(b => Equals(b.Content, "Изменить")));
+        await edit;
+        Check(!first.RuleBinding.Lists[current.Id] && !second.RuleBinding.Lists[left.Id] && !third.RuleBinding.Lists[right.Id] &&
+            fourth.RuleBinding.Lists.Count == 3 && fourth.RuleBinding.Lists.Values.All(active => active) &&
+            second.RuleBinding.Lists[unrelated.Id] && model.RuleLists.Single(l => l.Id == current.Id).Apps.Length == 3 &&
+            model.PlanLists().Warnings.Count == 0, "Multiple lists did not move atomically to the fourth server");
+        foreach (var server in model.Servers)
+            foreach (var list in new[] { current, left, right, unrelated }) server.RuleBinding.Lists.Remove(list.Id);
+        model.RuleLists.RemoveAll(l => new[] { current.Id, left.Id, right.Id, unrelated.Id }.Contains(l.Id));
+        model.Servers.Remove(fourth);
+        model.Servers.Remove(third);
+        model.ListsChanged();
+        filter.Clear();
+    }
+
     private static async Task CheckActivationAsync(Window window, RoutingEditor editor, MainViewModel model)
     {
         var first = model.Servers[0];
@@ -122,7 +207,16 @@ internal static class RoutingEditTests
                 {
                     Button Command(string content) => Program.VisualDescendants(prompt).OfType<Button>()
                         .Single(b => Equals(b.Content, content));
-                    Check(Command("На один сервер…").IsEnabled == movable, "Invalid move option");
+                    var picker = Program.VisualDescendants(prompt).OfType<ComboBox>().SingleOrDefault();
+                    Check(!Command("На один сервер…").IsEnabled && (picker != null) == movable, "Invalid move option");
+                    if (picker != null)
+                    {
+                        Check(picker.Items.Count == 2, "Pinned manual rule must constrain the destination");
+                        picker.IsDropDownOpen = true;
+                        picker.SelectedIndex = 1;
+                        picker.IsDropDownOpen = false;
+                        Check(Command("На один сервер…").IsEnabled, "Choosing destination did not enable move");
+                    }
                     if (button == null) return;
                     _ = prompt.Dispatcher.InvokeAsync(() => prompt.OwnedWindows.OfType<MessageDialog>().Single().DialogResult = true,
                         DispatcherPriority.ApplicationIdle);
@@ -164,7 +258,7 @@ internal static class RoutingEditTests
         model.RuleLists[model.RuleLists.IndexOf(kept)] = current;
         second.RuleBinding.Lists[current.Id] = true;
         filter.Text = "Ручной список · " + first.DisplayName;
-        await Resolve(null, false);
+        await Resolve(null, true);
         Check(!first.RuleBinding.Manual && first.RedirectDomains.Any(rule => rule.Value == "live.example.org"),
             "Cancel changed a fixed manual list");
         second.RuleBinding.Lists.Remove(current.Id);
@@ -218,10 +312,13 @@ internal static class RoutingEditTests
                     CheckBox Option()
                     {
                         dialog.UpdateLayout();
-                        return Program.VisualDescendants(dialog).OfType<CheckBox>().Single();
+                        return Program.VisualDescendants(dialog).OfType<CheckBox>().Single(c => c.Content == null);
                     }
-                    ClickToggle(Option(), true);
+                    var page = Program.VisualDescendants(dialog).OfType<CheckBox>().Single(c => Equals(c.Content, "Вся страница"));
+                    ClickToggle(page, true);
+                    Check(Option().IsChecked == true, "Page selection did not check available lists");
                     Click(Command("→"));
+                    Check(page.IsChecked == false, "Page check leaked between pages");
                     ClickToggle(Option(), true);
                     Program.VisualDescendants(dialog).OfType<TextBox>().Single().Text = "Почта";
                     Click(Command("Найти"));
@@ -323,6 +420,7 @@ internal static class RoutingEditTests
             Check(editor.FindName("RoutesTab") == null && rows.Children.OfType<Grid>().Count() == 2,
                 "Both manual lists must be in the shared view");
             await CheckActivationAsync(window, editor, model);
+            await CheckCommonServerAsync(window, editor, model);
             var sample = new RuleList(Guid.NewGuid().ToString(), "Видеосвязь", ["video.exe"], [], []);
             model.RuleLists.Add(sample);
             var imported = new RuleList(Guid.NewGuid().ToString(), "Музыка", [], ["music.example.org"], [], RuleCatalog.Source, 1, 1);
@@ -453,6 +551,22 @@ internal static class RoutingEditTests
             var search = (TextBox)editor.FindName("FindRuleBox");
             var menuButton = (Button)editor.FindName("ListMenuButton");
             var header = (Border)editor.FindName("RuleListHeader");
+            input.Text = "backup.exe";
+            var cancelManual = window.Dispatcher.InvokeAsync(() =>
+            {
+                var prompt = window.OwnedWindows.OfType<Window>().Single();
+                try
+                {
+                    Check(prompt.Title == "Конфликт маршрутов" &&
+                        !Program.VisualDescendants(prompt).OfType<Button>().Single(b => Equals(b.Content, "На один сервер…")).IsEnabled,
+                        "Two pinned manual lists cannot move to a common server");
+                }
+                finally { prompt.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Click(add);
+            await cancelManual;
+            Check(input.Text == "backup.exe" && selectedServer.RedirectProcesses.Single().Value == "original.exe" &&
+                otherServer.RedirectProcesses.Single().Value == "backup.exe", "Typed rule removed a peer or lost a draft");
             input.Text = "first.exe";
             source.SelectedIndex = 1;
             Check(input.Text == "", "a draft crossed profile boundaries");

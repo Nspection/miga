@@ -88,6 +88,9 @@ public partial class RoutingEditor
         header.Children.Add(LabelText(source));
         var tools = new DockPanel { Margin = new Thickness(0, 8, 0, 8) };
         if (before == null) header.Children.Add(tools);
+        var entirePage = new CheckBox { Content = "Вся страница", VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0) };
+        tools.Children.Add(entirePage);
         var search = new TextBox { MaxLength = 100 };
         System.Windows.Automation.AutomationProperties.SetName(search, "Поиск по каталогу");
         var status = LabelText("");
@@ -129,9 +132,10 @@ public partial class RoutingEditor
             try
             {
                 var candidate = _model.RoutingSnapshot();
-                candidate.RuleLists = pending;
-                RulePlan.Validate(candidate);
-                RulePlan.Create(candidate).EnsureUnambiguous();
+                candidate.RuleLists = [.. pending];
+                var edited = pending.Where(l => original.Any(old => old.Id == l.Id && old != l));
+                if (!ResolveNamedEdits(candidate, edited, dialog)) return;
+                pending = candidate.RuleLists;
             }
             catch (InvalidDataException ex)
             {
@@ -146,6 +150,17 @@ public partial class RoutingEditor
         buttons.Children.Add(back);
         buttons.Children.Add(view);
         buttons.Children.Add(accept);
+        IEnumerable<CatalogRow> AvailableRows() => results.Items.OfType<CatalogRow>().Where(row => row.Available);
+        entirePage.Click += (_, _) =>
+        {
+            var available = AvailableRows().ToArray();
+            bool select = available.Any(row => !row.Selected);
+            foreach (var row in available)
+                if (select) selected[row.Entry.Id] = row.Entry;
+                else selected.Remove(row.Entry.Id);
+            results.Items.Refresh();
+            RefreshActions();
+        };
         results.SelectionChanged += (_, _) => RefreshActions();
         next.Click += (_, _) => Browse(query, page + 1);
         prior.Click += (_, _) => Browse(query, page - 1);
@@ -162,6 +177,10 @@ public partial class RoutingEditor
         {
             results.IsEnabled = tools.IsEnabled = !busy;
             tools.Visibility = reviewing ? Visibility.Collapsed : Visibility.Visible;
+            var available = AvailableRows().ToArray();
+            int marked = available.Count(row => row.Selected);
+            entirePage.IsEnabled = available.Length != 0;
+            entirePage.IsChecked = marked == 0 ? false : marked == available.Length ? true : null;
             prior.IsEnabled = page > 1;
             next.IsEnabled = results.Items.Count > 0;
             back.Visibility = reviewing && before == null ? Visibility.Visible : Visibility.Collapsed;
