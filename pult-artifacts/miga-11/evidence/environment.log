@@ -1,21 +1,15 @@
-MIGA-11 review attempt 3d069713: base commit a7b4a4f; worktree D:\miga-wt\miga-11; branch codex/miga-11-site-ux
+MIGA-11 review attempt 3 (A1-A3, residual 1-5): base commit f3f3d10b7ca06e005d20e0c8449001c8ac60a834; worktree D:\miga-wt\miga-11; branch codex/miga-11-site-ux
 python: Python 3.13.7
 dotnet: 10.0.402
 java: openjdk version "17.0.13" 2024-10-15 LTS
-php test image: PHP 8.4.28 (pdo_mysql built from pinned php:8.4-fpm-bookworm)
-mariadb: 11.8.10 (pinned miga_runtime.DB image)
-mysql8: 8.4.13
-docker: Docker version 29.3.1, build c2be9cc
+php test image: PHP 8.4.28 with pdo_mysql (built from pinned php:8.4-fpm-bookworm)
+mariadb: 11.8.10; mysql: 8.4.13; docker: Docker version 29.3.1, build c2be9cc
 
-Commands:
-python -m unittest test_miga_portal test_miga_mirror test_miga_github test_miga_nginx test_miga_runtime  (Linux container: 106 OK, 3 skipped; Windows host: same 4 POSIX-only failures as on base a7b4a4f for fork/chmod/rename)
-python AdminInstallTests.py (Linux container: 12 OK)
-php security.php on MariaDB 11.8.10 and MySQL 8.4.13 (Security checks passed)
-pwsh tools/miga11-http-stand/run-stand.ps1 -LogPath ... (HTTP portal stand: 79 PASS)
-dotnet build MIGA Agent.csproj / ClientUiTests.csproj / InvitationTests.csproj -c Release (exit 0)
-dotnet run ClientUiTests (--updater-ui, --rule-lists, full) and InvitationTests (exit 0; MSI identity SKIPPED, no MSI in Build)
-gradlew :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets (BUILD SUCCESSFUL)
-gradlew :app:lintDebug -x verifyProtocolV2Libraries -x generateServerAssets (BUILD SUCCESSFUL)
-gradlew :app:testDebugUnitTest --tests MirrorStateTest/SiteUpdateTest/RoutingCounterTest/UpdateGatingTest --rerun-tasks -x ... (BUILD SUCCESSFUL)
-gradlew :app:assembleDebug (BLOCKED at verifyProtocolV2Libraries: Run build-hev.ps1 ... arm64-v8a; no Build/android/jni or Linux server ELF)
-pwsh build.ps1 -Target Installer (BLOCKED: Build the Linux server first ... no ELF)
+Final review-3 verification results (all logs in this directory):
+- Python (Linux container python:3.13-slim): 109 tests OK (3 skipped); AdminInstallTests 12 OK; Windows host: 109 run, same 4 POSIX-only env failures (fork/chmod/rename) as on base; 105 pass without them; verbose regressions 8 OK (backfill, dump journal, CSP order, push full_portal, MSP, owner N6).
+- PHP: security.php Security checks passed on MariaDB 11.8.10 and MySQL 8.4.13; php-lint all files OK.
+- PHP HTTP stand committed harness tools/miga11-http-stand/run-stand.ps1: 79 PASS (portal-http-mariadb-11.8.log).
+- Windows: builds MIGA Agent/ClientUiTests/InvitationTests exit 0; ClientUiTests --updater-ui exit 0 (includes 'Site apply publication: new/legacy Apply requires confirmation, site-mode publication is modeled, configured channel is ignored'), --rule-lists exit 0, full ClientUi exit 0, InvitationTests exit 0 (Updater core 109 cases; MSI identity SKIPPED, no MSI).
+- Android: :app:testDebugUnitTest :core:test -x verifyProtocolV2Libraries -x generateServerAssets BUILD SUCCESSFUL; :app:lintDebug (same exclusions) BUILD SUCCESSFUL; targeted MirrorStateTest/SiteUpdateTest/RoutingCounterTest/UpdateGatingTest --rerun-tasks BUILD SUCCESSFUL.
+- BLOCKED: :app:assembleDebug at verifyProtocolV2Libraries ('Run build-hev.ps1 to build the HEV library for arm64-v8a'; no Build/android/jni/NDK/server ELF) — android-apk-build-prereq.log; build.ps1 -Target Installer ('Build the Linux server first, or specify -ServerBinary with its ELF executable.') — windows-msi-build-attempt.log.
+- Live VPS migration/site-mode/SHOW GRANTS, real phone/AVD/DPI/themes/Compose rotation and browser CSP: BLOCKED as before (forbidden live targets / no AVD). JVM ViewModel/SavedStateHandle, keying/cleanup/canceled-task tests pass; server CSP order test passes.

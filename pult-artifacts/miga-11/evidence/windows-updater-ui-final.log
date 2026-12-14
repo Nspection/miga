@@ -12,6 +12,7 @@ Dark Из каталога… hover=True pressed=False: #FFFFFFFF/#FF054E8B
 Dark Из каталога… hover=True pressed=True: #FFFFFFFF/#FF043865
 Update window: MSI version, manual origin priority, cancellation, HTTP rejection and named autoscroll target passed
 Site apply/publish: Apply is settings-only, GitHub publish requires confirmation, old-module light/full components update before apply/publish passed
+Site apply publication: new/legacy Apply requires confirmation, site-mode publication is modeled, configured channel is ignored
 Download site: cancelled close requested once
 Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed
 Site window: inferred address, simple/full navigation and package pair checks passed

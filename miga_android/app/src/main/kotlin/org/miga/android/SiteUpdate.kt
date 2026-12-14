@@ -144,6 +144,15 @@ internal fun siteComponentsOutdated(reply: JSONObject?): Boolean {
 internal fun siteModuleModern(reply: JSONObject?): Boolean =
     reply != null && reply.opt("site_update_supported") == true && !siteComponentsOutdated(reply)
 
+/** Whether a publication/check operation may use the site as-is or must migrate it first. */
+internal enum class SitePublicationReadiness { NOT_CONFIGURED, NEEDS_COMPONENTS, READY }
+
+internal fun sitePublicationReadiness(reply: JSONObject?): SitePublicationReadiness {
+    if (reply == null || reply.opt("configured") != true) return SitePublicationReadiness.NOT_CONFIGURED
+    return if (siteComponentsOutdated(reply)) SitePublicationReadiness.NEEDS_COMPONENTS
+    else SitePublicationReadiness.READY
+}
+
 internal fun componentsOutdatedCheck(reply: JSONObject?, channel: String): SiteUpdateCheck {
     val schema = (reply?.opt("portal_schema") as? Number)?.toInt()
     val required = (reply?.opt("portal_schema_required") as? Number)?.toInt()

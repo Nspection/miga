@@ -2,9 +2,17 @@ package org.miga.android
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -110,5 +118,131 @@ class MirrorStateTest {
              "portal_schema":7,"portal_schema_required":7}
         """.trimIndent()))
         assertTrue(controller.modern)
+    }
+
+    @Test fun eachVpsIdentityHasItsOwnViewModelKeyAndPanelState() {
+        val first = VpnIdentity("first.example.org", "A".repeat(43))
+        val second = VpnIdentity("second.example.org", "B".repeat(43))
+        assertNotEquals(mirrorViewModelKey(first), mirrorViewModelKey(second))
+        assertEquals(mirrorViewModelKey(first), mirrorViewModelKey(VpnIdentity(first.host, first.publicKey)))
+
+        val one = MirrorController(SavedStateHandle())
+        val two = MirrorController(SavedStateHandle())
+        val secret = SiteAccess.of("owner-one", "sentinel-password-1234567890", "a".repeat(32))
+        one.domain = "https://first.example.org"
+        one.chosenChannel = "qa"
+        one.access = secret
+        one.ownerDialog = OwnerDialog(OwnerPurpose.FIRST_SETUP, one.domain, secret.login,
+            secret.password, secret.request)
+        two.domain = "https://second.example.org"
+        two.chosenChannel = "stable"
+
+        assertNull(two.access)
+        assertNull(two.ownerDialog)
+        assertEquals("https://first.example.org", one.domain)
+        assertEquals("https://second.example.org", two.domain)
+        assertEquals("qa", one.chosenChannel)
+        assertEquals("stable", two.chosenChannel)
+
+        // Leaving one card clears only that card's secrets and keeps its non-secret form state.
+        one.onPanelLeft()
+        assertNull(one.access)
+        assertNull(one.ownerDialog)
+        assertNull(one.waitingAccess)
+        assertFalse(one.ownerShowPassword)
+        assertFalse(one.ready)
+        assertEquals("https://first.example.org", one.domain)
+        assertEquals("qa", one.chosenChannel)
+        assertNull(two.access)
+        assertEquals("https://second.example.org", two.domain)
+    }
+
+    @Test fun leavingOrClosingAPanelClearsSecretsButKeepsNonSecretInput() {
+        val controller = MirrorController(SavedStateHandle())
+        val access = SiteAccess.of("owner-abc", "sentinel-password-1234567890", "a".repeat(32))
+        controller.opened = true
+        controller.domain = "https://first.example.org"
+        controller.lightSite = true
+        controller.chosenChannel = "qa"
+        controller.access = access
+        controller.waitingAccess = access
+        controller.ownerDialog = OwnerDialog(OwnerPurpose.FIRST_SETUP, controller.domain,
+            access.login, access.password, access.request)
+        controller.ownerShowPassword = true
+        controller.ownerCloseWarning = true
+        controller.notice = "Проверяем"
+
+        controller.onPanelLeft()
+        assertNull(controller.access)
+        assertNull(controller.waitingAccess)
+        assertNull(controller.ownerDialog)
+        assertFalse(controller.ownerShowPassword)
+        assertFalse(controller.ownerCloseWarning)
+        assertEquals("https://first.example.org", controller.domain)
+        assertTrue(controller.lightSite)
+        assertEquals("qa", controller.chosenChannel)
+        assertTrue(controller.opened)
+        assertTrue(controller.notice.isEmpty())
+
+        // Explicit owner-save and cancel paths also drop their secrets.
+        controller.access = access
+        controller.ownerSaved()
+        assertNull(controller.access)
+        controller.ownerDialog = OwnerDialog(OwnerPurpose.FIRST_SETUP, controller.domain,
+            access.login, access.password, access.request)
+        controller.cancelOwnerDialog()
+        assertNull(controller.ownerDialog)
+    }
+
+    @Test fun cancelledTaskAfterLeavingPanelDoesNotOverwriteNewState() = runBlocking {
+        val controller = MirrorController(SavedStateHandle())
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        controller.scopeOverride = testScope
+        controller.domain = "https://example.org"
+        controller.notice = "before"
+        val gate = CompletableDeferred<Unit>()
+        controller.startTask("test") {
+            gate.await()
+            controller.notice = "stale"
+        }
+        val staleJob = controller.task
+        assertNotNull(staleJob)
+        controller.onPanelLeft()
+        gate.complete(Unit)
+        staleJob?.join()
+        assertNull(controller.task)
+        assertNotEquals("stale", controller.notice)
+        assertEquals("https://example.org", controller.domain)
+
+        controller.startTask("fresh") { controller.notice = "new" }
+        assertEquals("new", controller.notice)
+        assertNull(controller.task)
+        testScope.cancel()
+    }
+
+    @Test fun closingPanelClearsSecretsAndCancelsPendingWork() {
+        val controller = MirrorController(SavedStateHandle())
+        val access = SiteAccess.of("owner-abc", "sentinel-password-1234567890", "a".repeat(32))
+        controller.opened = true
+        controller.domain = "https://example.org"
+        controller.chosenChannel = "qa"
+        controller.waitingAccess = access
+        controller.ownerDialog = OwnerDialog(OwnerPurpose.FIRST_SETUP, controller.domain,
+            access.login, access.password, access.request)
+        controller.ownerShowPassword = true
+        controller.ownerCloseWarning = true
+        controller.notice = "Проверяем"
+
+        controller.togglePanel()
+        assertFalse(controller.opened)
+        assertNull(controller.access)
+        assertNull(controller.waitingAccess)
+        assertNull(controller.ownerDialog)
+        assertFalse(controller.ownerShowPassword)
+        assertFalse(controller.ownerCloseWarning)
+        assertTrue(controller.notice.isEmpty())
+        // Non-secret form input is not discarded by closing the panel.
+        assertEquals("https://example.org", controller.domain)
+        assertEquals("qa", controller.chosenChannel)
     }
 }

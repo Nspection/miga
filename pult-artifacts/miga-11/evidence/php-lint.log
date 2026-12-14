@@ -1,0 +1,13 @@
+No syntax errors detected in miga_rules/public/api.php
+No syntax errors detected in miga_rules/public/index.php
+No syntax errors detected in miga_rules/src/account.php
+No syntax errors detected in miga_rules/src/admin.php
+No syntax errors detected in miga_rules/src/captcha-image.php
+No syntax errors detected in miga_rules/src/captcha.php
+No syntax errors detected in miga_rules/src/recovery-views.php
+No syntax errors detected in miga_rules/src/recovery.php
+No syntax errors detected in miga_rules/src/repository.php
+No syntax errors detected in miga_rules/src/security.php
+No syntax errors detected in miga_rules/src/views.php
+No syntax errors detected in miga_rules/tests/security.php
+exit=0

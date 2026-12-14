@@ -574,6 +574,42 @@ class PortalTests(unittest.TestCase):
         self.assertEqual("windows", portal.download_rows(only_msp)[0]["platform"])
         self.assertTrue(portal.download_rows(only_msp)[0]["url"].endswith(".msp"))
 
+    def test_backfill_portal_state_updates_old_push_state_and_page(self):
+        mirror.save_state(self.args.state_dir, {
+            "schema": 1, "origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
+            "enabled": True, "installers": [
+                {"platform": "windows", "name": "MIGA-1.4.4.msi", "release": "1.4.4",
+                 "size": 100, "sha256": "a" * 64,
+                 "path": "/update/releases/1.4.4/MIGA-1.4.4.msi",
+                 "url": fixtures.ORIGIN + "/update/releases/1.4.4/MIGA-1.4.4.msi"},
+                {"platform": "android", "name": "MIGA-1.4.4.apk", "release": "1.4.4",
+                 "size": 100, "sha256": "b" * 64,
+                 "path": "/update/releases/1.4.4/MIGA-1.4.4.apk",
+                 "url": fixtures.ORIGIN + "/update/releases/1.4.4/MIGA-1.4.4.apk"}]})
+        page_path = self.args.site_root / "miga" / "index.html"
+        page_path.parent.mkdir(parents=True)
+        page_path.write_text("old page without cards", encoding="utf-8")
+        self.assertEqual("updated", portal.backfill_portal_state(self.args, mirror, True))
+        state = mirror.load_state(self.args.state_dir)
+        self.assertTrue(state["full_portal"])
+        html = page_path.read_text(encoding="utf-8")
+        self.assertIn(f'aria-label="Адрес каталога правил" value="{fixtures.ORIGIN}"', html)
+        self.assertNotIn("Официальный каталог правил", html)
+        self.assertEqual("current", portal.backfill_portal_state(self.args, mirror, True))
+        self.assertEqual("updated", portal.backfill_portal_state(self.args, mirror, False))
+        html = page_path.read_text(encoding="utf-8")
+        self.assertIn("Официальный каталог правил", html)
+        self.assertFalse(mirror.load_state(self.args.state_dir)["full_portal"])
+
+    def test_backup_portal_database_failure_is_journaled(self):
+        with mock.patch.object(portal, "run", side_effect=portal.PortalError("site_command_failed")) as run:
+            with self.assertRaisesRegex(portal.PortalError, "database_backup_failed"):
+                portal.backup_portal_database(
+                    self.args, mirror, "miga" + "e" * 16, self.root / "dump.sql")
+        run.assert_called_once()
+        journal = (self.args.state_dir / "journal.log").read_text(encoding="utf-8")
+        self.assertIn("portal_backup dump_failed", journal)
+
     def test_gateway(self):
         response = b"Status: 302 Found\r\nLocation: /\r\nSet-Cookie: a=b\r\nSet-Cookie: c=d\r\n\r\n"
         status, headers, body = cgi.parse_response(response)

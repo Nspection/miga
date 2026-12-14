@@ -1,13 +1,14 @@
+test_backfill_portal_state_updates_old_push_state_and_page (test_miga_portal.PortalTests.test_backfill_portal_state_updates_old_push_state_and_page) ... ok
+test_backup_portal_database_failure_is_journaled (test_miga_portal.PortalTests.test_backup_portal_database_failure_is_journaled) ... ok
+test_failed_publication_keeps_old_runtime_scripts (test_miga_mirror.MirrorTestCase.test_failed_publication_keeps_old_runtime_scripts) ... ok
 test_push_full_portal_saves_full_portal_and_refreshes_runtime (test_miga_mirror.MirrorTestCase.test_push_full_portal_saves_full_portal_and_refreshes_runtime) ... ok
 test_pull_msp_manifest_does_not_duplicate_windows_rows (test_miga_mirror.MirrorTestCase.test_pull_msp_manifest_does_not_duplicate_windows_rows) ... ok
 test_download_rows_dedupes_platforms_preferring_msi (test_miga_portal.PortalTests.test_download_rows_dedupes_platforms_preferring_msi) ... ok
-test_migration_failure_journals_restore_failure (test_miga_portal.PortalTests.test_migration_failure_journals_restore_failure) ... ok
-test_revoke_failure_is_journaled_and_restored (test_miga_portal.PortalTests.test_revoke_failure_is_journaled_and_restored) ... ok
 test_owner_stdin (test_miga_portal.PortalTests.test_owner_stdin) ... ok
 test_owner_check_read_only_states (test_miga_portal.PortalTests.test_owner_check_read_only_states) ... ok
 
 ----------------------------------------------------------------------
-Ran 7 tests in 2.230s
+Ran 8 tests in 1.213s
 
 OK
 exit=0

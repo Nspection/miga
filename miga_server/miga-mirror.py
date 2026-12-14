@@ -739,11 +739,11 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         "site_asset": current.get("site_asset"),
     }
     try:
-        refresh_service_scripts(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes, artifacts,
                                 page_entries(origin, release, mode, installers, shared), mode)
     except MirrorError as error:
         raise MirrorError(error.code, error.detail + " (the previous release stayed on the site)")
+    refresh_runtime_safe(arguments)
     journal(arguments.state_dir, "publish", "release=%s sequence=%s mode=%s origin=%s"
             % (release, manifest["sequence"], mode, origin))
     refresh_portal_links(arguments, sys.modules[__name__])
@@ -800,6 +800,15 @@ def refresh_service_scripts(arguments):
         except (OSError, subprocess.SubprocessError):
             journal(arguments.state_dir, "site_runtime", "restart_failed")
     return "updated" if changed else "current"
+
+
+def refresh_runtime_safe(arguments):
+    try:
+        return refresh_service_scripts(arguments)
+    except (MirrorError, OSError) as error:
+        journal(arguments.state_dir, "site_runtime",
+                getattr(error, "code", "refresh_failed"))
+        return "failed"
 
 
 def op_deploy(arguments) -> dict:
@@ -1569,9 +1578,9 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                     current.update(full_portal=portal, site_asset=asset if entries else None)
                     links = page_entries(origin, current["release"], "push" if entries else "pull",
                                          entries, current["shared"])
-                    refresh_service_scripts(arguments)
                     publish_release(arguments.state_dir, arguments.site_root, current,
                                     manifest_bytes, artifacts, links, "pull")
+                    refresh_runtime_safe(arguments)
             if github or current.get("upstream") != upstream:
                 current["upstream"] = upstream
                 save_state(arguments.state_dir, current)
@@ -1628,9 +1637,9 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         state.update(source)
         if github and not arguments.folder and not arguments.scheduled:
             ensure_timer(arguments)
-        refresh_service_scripts(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
                                 artifacts, page_entries(origin, release, "push" if entries else "pull", entries, shared), "pull")
+        refresh_runtime_safe(arguments)
         journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
                 % (release, manifest["sequence"], upstream))
         refresh_portal_links(arguments, sys.modules[__name__])

@@ -450,6 +450,21 @@ def restore_database(name, dump_path):
         run("mysql", "--protocol=socket", name, data=text, timeout=300)
 
 
+def backup_portal_database(arguments, mirror, name, target):
+    try:
+        with Path(target).open("xb") as dump:
+            if runtime().selected():
+                runtime().dump(name, dump)
+            else:
+                run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", name,
+                    output=dump, timeout=300)
+            if dump.tell() == 0:
+                raise OSError("empty database dump")
+    except (PortalError, OSError, subprocess.SubprocessError) as exc:
+        mirror.journal(arguments.state_dir, "portal_backup", "dump_failed")
+        raise PortalError("database_backup_failed") from exc
+
+
 def download_rows(state):
     """Automatic portal rows, one per platform with MSI/APK preferred over MSP."""
     origin = (state.get("origin") or "").rstrip("/")
@@ -472,6 +487,35 @@ def download_rows(state):
         if current is None or rank < current[0]:
             selected[platform] = (rank, row)
     return [selected[platform][1] for platform in ("windows", "android") if platform in selected]
+
+
+def backfill_portal_state(arguments, mirror, full):
+    """Records the real site type in old state files and refreshes the static page.
+
+    Older push publications did not store `full_portal`, so `/miga/` kept the official
+    catalog card instead of the site's own catalog. A later site-mode/components update
+    fills the field and re-renders the page.
+    """
+    try:
+        state = mirror.load_state(arguments.state_dir)
+    except Exception:
+        return "state_missing"
+    if not state.get("origin"):
+        return "state_missing"
+    changed = state.get("full_portal") is not full
+    if changed:
+        state["full_portal"] = full
+        mirror.save_state(arguments.state_dir, state)
+    page_path = Path(arguments.site_root) / "miga" / "index.html"
+    if page_path.is_file():
+        try:
+            rendered = mirror.page.render(state).encode("utf-8")
+            if page_path.read_bytes() != rendered:
+                mirror.write_atomic(page_path, rendered)
+        except (OSError, ValueError, KeyError, TypeError):
+            mirror.journal(arguments.state_dir, "portal_page", "render_failed")
+            return "page_failed"
+    return "updated" if changed else "current"
 
 
 def update_download_links(arguments, mirror):
@@ -600,12 +644,7 @@ def provision(args, mirror, owner, directory, cleanup):
         if not re.fullmatch("miga[a-f0-9]{16}", name):
             raise PortalError("invalid_portal_database")
         backup = Path(tempfile.mkdtemp(dir=BASE, prefix="backup-"))
-        with (backup / "database.sql").open("xb") as dump:
-            if runtime().selected():
-                runtime().dump(name, dump)
-            else:
-                run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", name,
-                    output=dump, timeout=300)
+        backup_portal_database(args, mirror, name, backup / "database.sql")
         for file in ("config.php", "security.key", "db-name"):
             shutil.copyfile(CURRENT / file, backup / file)
             shutil.copyfile(backup / file, directory / file)
@@ -931,6 +970,7 @@ def apply(args, mirror, result, owner):
                 mirror.write_atomic(request_path, owner["owner_request_id"].encode(), 0o600)
             else:
                 request_path.unlink(missing_ok=True)
+        backfill_portal_state(args, mirror, full)
         if full:
             code = update_download_links(args, mirror)
             if code not in ("ok", "light"):

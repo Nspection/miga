@@ -169,7 +169,7 @@ internal sealed partial class DownloadSiteWindow
         try
         {
             await InstallMirrorAsync();
-            if (configured && origin.Length > 0)
+            if (configured && !_legacySite && _publishedOrigin.Length > 0 && origin.Length > 0)
             {
                 var mode = full ? "full" : "light";
                 _operation.Text = "Применяем настройки сайта и мигрируем портал…";

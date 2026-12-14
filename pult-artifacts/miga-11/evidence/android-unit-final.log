@@ -11,19 +11,19 @@ Daemon will be stopped at the end of the build
 > Task :app:processDebugNavigationResources
 > Task :app:javaPreCompileDebug
 > Task :app:mapDebugSourceSetPaths
-> Task :app:parseDebugLocalResources
 > Task :app:checkDebugAarMetadata
 > Task :app:compileDebugNavigationResources
-> Task :app:generateDebugRFile
+> Task :app:parseDebugLocalResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
+> Task :app:generateDebugRFile
 > Task :app:processDebugMainManifest
 > Task :app:mergeDebugResources
 > Task :app:processDebugManifest
 > Task :app:preDebugUnitTestBuild
 > Task :app:javaPreCompileDebugUnitTest
-> Task :core:processTestResources
 > Task :app:processDebugManifestForPackage
+> Task :core:processTestResources
 > Task :app:processDebugResources
 > Task :core:compileKotlin
 > Task :core:compileJava NO-SOURCE
@@ -39,7 +39,7 @@ Daemon will be stopped at the end of the build
 > Task :app:bundleDebugClassesToRuntimeJar
 > Task :app:bundleDebugClassesToCompileJar
 > Task :app:compileDebugUnitTestKotlin
-w: file:///D:/miga-wt/miga-11/miga_android/app/src/test/kotlin/org/miga/android/MirrorStateTest.kt:16:20 Check for instance is always 'true'.
+w: file:///D:/miga-wt/miga-11/miga_android/app/src/test/kotlin/org/miga/android/MirrorStateTest.kt:24:20 Check for instance is always 'true'.
 
 > Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
 > Task :app:processDebugUnitTestJavaRes
@@ -49,7 +49,7 @@ WARNING: Please consider reporting this to the maintainers of class androidx.dat
 WARNING: sun.misc.Unsafe::arrayBaseOffset will be removed in a future release
 > Task :app:testDebugUnitTest
 
-BUILD SUCCESSFUL in 2m 45s
+BUILD SUCCESSFUL in 2m 36s
 32 actionable tasks: 32 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-11\Build\android

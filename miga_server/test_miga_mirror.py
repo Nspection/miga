@@ -955,6 +955,21 @@ class MirrorTestCase(unittest.TestCase):
         self.assertTrue(rows[0]["url"].endswith(".msi"))
         self.assertTrue(rows[1]["url"].endswith(".apk"))
 
+    def test_failed_publication_keeps_old_runtime_scripts(self):
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        old = {}
+        for name in mirror.SERVICE_SCRIPT_FILES:
+            old[name] = ("old " + name).encode()
+            (service / name).write_bytes(old[name])
+        with mock.patch.object(mirror, "publish_release",
+                               side_effect=mirror.MirrorError("publish_failed")):
+            with self.assertRaises(mirror.MirrorError):
+                self.deploy(service_dir=service)
+        for name, data in old.items():
+            self.assertEqual(data, (service / name).read_bytes())
+
 
 class PageTests(unittest.TestCase):
     def state(self, **overrides) -> dict:

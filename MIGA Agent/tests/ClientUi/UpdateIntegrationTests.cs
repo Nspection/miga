@@ -1,6 +1,8 @@
 using System.IO;
 using System.Reflection;
 using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -52,7 +54,7 @@ internal static class UpdateIntegrationTests
         {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"legacy_site":true,"suggested_channel":"qa","site_update_supported":true}
         """;
     private const string LegacyAfterOwner = """
-        {"configured":false,"enabled":false,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7}
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working","not_after":"2027-02-10"},"site_url":"https://mirror.example.org/","login_url":"https://mirror.example.org/?p=login","download_url":"https://mirror.example.org/?p=download"}
         """;
     private const string ExistingAfterApply = """
         {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"site_url":"https://mirror.example.org/","download_url":"https://mirror.example.org/?p=download"}
@@ -383,6 +385,7 @@ internal static class UpdateIntegrationTests
         Check(!fake.MirrorOnly && F<Button>("_primary").Content as string == "Настроить или заменить сайт MIGA",
             "old new-site primary action");
         Check(F<TextBlock>("_moduleNote").Visibility == Visibility.Visible, "new-site module hint");
+        ConfirmNext(site, "Опубликовать");
         Click("_primary");
         await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Порт 443 — apache2"), "automatic module upgrade and busy port");
         Check(fake.MirrorOnly && fake.Cleaned && fake.Input == null, "module-only upgrade ran before site creation");
@@ -590,6 +593,7 @@ internal static class UpdateIntegrationTests
         site.Close();
         await CheckOwnerFlowAsync();
         await CheckApplyAndGitHubPublishAsync();
+        await CheckApplyPublicationAsync();
         await CheckCanceledCloseAsync();
         Console.WriteLine("Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed");
     }
@@ -623,10 +627,24 @@ internal static class UpdateIntegrationTests
         Check(F<TextBlock>("_summary").Text.Contains("После успешной проверки удалим прежнюю страницу") &&
               F<TextBlock>("_operation").Text.Contains("прежний сайт MIGA"), "replacement is explicit");
 
-        // Cancel the first-owner dialog: no site-mode and no server change.
+        // MIGA-11 A3: summary creation asks for publication confirmation before ConfigureSite/
+        // site-mode; cancelling must leave the server unchanged and not open the owner dialog.
         var beforeSiteMode = fake.SiteModeCalls;
+        WhenOwned<Window>(site, prompt =>
+        {
+            var cancel = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Отмена"));
+            cancel?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        Click("_primary");
+        await WaitFor(() => F<TextBlock>("_operation").Text == "Публикация отменена. Сервер не изменён.",
+            "summary publication cancellation");
+        Check(fake.SiteModeCalls == beforeSiteMode && fake.Input == null && fake.Login.Length == 0,
+            "MIGA-11 A3: cancelled summary creation must not run ConfigureSite/site-mode or publish");
+
+        // Cancel the first-owner dialog: no site-mode and no server change.
         WhenOwned<SiteOwnerDialog>(site, dialog =>
             Field<Button>(dialog, "_cancel").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        ConfirmNext(site, "Опубликовать");
         Click("_primary");
         await WaitFor(() => F<TextBlock>("_operation").Text == "Создание сайта отменено. Сервер не изменён.", "owner cancel");
         Check(fake.SiteModeCalls == beforeSiteMode && fake.Input == null, "cancelled owner dialog must not create the site");
@@ -661,7 +679,7 @@ internal static class UpdateIntegrationTests
         Click("_show");
         Check(F<TextBox>("_ownerSecret").Text == sentinelPassword, "owner password reveal");
         Click("_refresh");
-        await WaitFor(() => F<TextBox>("_state").Text.Contains("не настроен"), "status refresh with owner card");
+        await WaitFor(() => F<TextBox>("_state").Text.Contains("1.4.2"), "status refresh with owner card");
         Check(F<TextBox>("_ownerSecret").Text == sentinelPassword && F<StackPanel>("_ownerInfo").IsVisible,
             "MIGA-11 §2.2: owner password is not lost on state refresh");
         Click("_saved");
@@ -673,9 +691,11 @@ internal static class UpdateIntegrationTests
         fake.CustomStatus = LegacyStatus;
         fake.SiteModeStatusAfter = ExistingAfterApply;
         fake.UpdateCheckResponse = UpToDate142;
+        fake.FailGitHubPublication = false;
         fake.ClearOwner();
         Click("_refresh");
         await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "replacement ready");
+        ConfirmNext(site, "Опубликовать");
         Click("_primary");
         await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Опубликована версия 1.4.2"), "existing site apply");
         Check(fake.EmptySiteMode && fake.LastSiteModeInput == "empty" && fake.Login.Length == 0 &&
@@ -687,6 +707,7 @@ internal static class UpdateIntegrationTests
         fake.OwnerRequired = true;
         fake.SiteModeStatusAfter = FolderAfterPublish;
         fake.UpdateCheckResponse = UpToDate142;
+        fake.FailGitHubPublication = false;
         Click("_refresh");
         await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "folder replacement ready");
         Click("_toggle");
@@ -696,6 +717,7 @@ internal static class UpdateIntegrationTests
         Click("_toggle");
         WhenOwned<SiteOwnerDialog>(site, dialog =>
             Field<Button>(dialog, "_submit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        ConfirmNext(site, "Опубликовать");
         Click("_primary");
         await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Опубликована версия 1.4.3"), "folder publication");
         Check(fake.PairApplied && fake.PairCleaned, "MIGA-11 §2.6: folder publication staged and cleaned");
@@ -765,6 +787,35 @@ internal static class UpdateIntegrationTests
             command.Contains("github --origin") && command.EndsWith(" --json") &&
             !command.Contains("--check-only"));
 
+        // Verify the test fake itself models the real server rules: a configured managed site
+        // ignores site-mode --channel (no publication); a new/legacy site publishes.
+        static string? StatusValue(string? status, string name)
+        {
+            using var document = JsonDocument.Parse(status!);
+            return document.RootElement.TryGetProperty(name, out var value) &&
+                   value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+        var probeSsh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var probe = (SiteSsh)probeSsh;
+        probe.CustomStatus = InitialStatus;
+        await probeSsh.ExecuteWithInputAsync(
+            "site-mode --origin 'https://mirror.example.org' --mode full --channel stable --json",
+            JsonSerializer.SerializeToUtf8Bytes(new { }), TimeSpan.FromSeconds(5), CancellationToken.None);
+        Check(probe.SiteModeChannelIgnored && !probe.SiteModePublished &&
+              StatusValue(probe.CustomStatus, "channel") == "qa" &&
+              StatusValue(probe.CustomStatus, "release") == "1.4.2",
+            "MIGA-11 A2: fake models configured managed site ignoring site-mode --channel");
+        probe.CustomStatus = LegacyStatus;
+        probe.SiteModeStatusAfter = LegacyAfterOwner;
+        await probeSsh.ExecuteWithInputAsync(
+            "site-mode --origin 'https://mirror.example.org' --mode full --channel qa --json",
+            JsonSerializer.SerializeToUtf8Bytes(new { }), TimeSpan.FromSeconds(5), CancellationToken.None);
+        Check(probe.SiteModePublished &&
+              StatusValue(probe.CustomStatus, "channel") == "qa" &&
+              StatusValue(probe.CustomStatus, "release") == "1.4.2" &&
+              StatusValue(probe.CustomStatus, "source") == "github",
+            "MIGA-11 A3: fake models site-mode --channel publishing on a new/legacy site");
+
         site.MaxHeight = 760;
         site.Show();
         await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"), "modern configured site check");
@@ -793,26 +844,20 @@ internal static class UpdateIntegrationTests
               !fake.AttemptedGitHub,
             "MIGA-11 B2: Apply on the Site tab must not publish a GitHub release");
 
-        // Apply actually applies changed settings (channel) through site-mode, still without
-        // publishing a GitHub release.
-        fake.SiteModeStatusAfter = InitialStatus.Replace("\"channel\":\"qa\"", "\"channel\":\"stable\"");
+        // MIGA-11 A2: the server ignores --channel for an already configured managed site.
+        // Apply must not claim the channel changed; it reverts the selection and explains where
+        // to change it, without calling site-mode or publishing.
         var beforeChannelPublish = PublishCount();
         var beforeChannelSiteMode = fake.SiteModeCalls;
         F<ComboBox>("_channel").SelectedItem = "stable";
         Click("_apply");
-        await WaitFor(() => F<TextBlock>("_operation").Text == "Настройки сайта применены. Публикация не выполнялась.",
-            "Apply changed settings");
-        Check(fake.SiteModeCalls == beforeChannelSiteMode + 1 && fake.EmptySiteMode &&
-              PublishCount() == beforeChannelPublish && !fake.AttemptedGitHub,
-            "MIGA-11 B2: Apply applies settings via site-mode without publishing");
-        fake.CustomStatus = InitialStatus;
-        fake.SiteModeStatusAfter = null;
-        fake.EmptySiteMode = false;
-        fake.UpdateCheckResponse = UpToDate142;
-        Click("_refresh");
-        await WaitFor(() => F<ComboBox>("_channel").SelectedItem as string == "qa" &&
-                             F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"),
-            "status restored after channel apply");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Канал не изменён"),
+            "Apply channel-not-changed message");
+        Check(fake.SiteModeCalls == beforeChannelSiteMode &&
+              F<ComboBox>("_channel").SelectedItem as string == "qa" &&
+              PublishCount() == beforeChannelPublish && !fake.AttemptedGitHub &&
+              F<TextBlock>("_operation").Text.Contains("Обновления"),
+            "MIGA-11 A2: Apply does not change the channel on a configured managed site and explains where to change it");
 
         // MIGA-11 B2/N5: the GitHub publish button requires confirmation; cancelling publishes nothing.
         var beforeCancelPublish = PublishCount();
@@ -952,6 +997,104 @@ internal static class UpdateIntegrationTests
         Console.WriteLine("Site apply/publish: Apply is settings-only, GitHub publish requires confirmation, old-module light/full components update before apply/publish passed");
     }
 
+    private static async Task CheckApplyPublicationAsync()
+    {
+        T FieldOf<T>(object target, string name) =>
+            (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
+        void ClickOf(object target, string name) =>
+            ((Button)FieldOf<Button>(target, name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        async Task WaitFor(Func<bool> condition, string message)
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                if (condition()) return;
+                await Task.Delay(10);
+            }
+            throw new Exception(message);
+        }
+        int PublishCount(SiteSsh fake) => fake.Commands.Count(command =>
+            command.Contains("github --origin") && command.EndsWith(" --json") &&
+            !command.Contains("--check-only"));
+
+        const string newSiteStatus = """
+            {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"suggested_channel":"qa","origin":null,"site_update_supported":true,"module_revision":"3.4.0"}
+            """;
+        var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var fake = (SiteSsh)ssh;
+        fake.CustomStatus = newSiteStatus;
+        fake.UpdateCheckResponse = UpToDate142;
+        fake.OwnerRequired = false;
+        fake.SiteModeStatusAfter = ModernLightStatus;
+        var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+        site.MaxHeight = 760;
+        site.Show();
+        await WaitFor(() => FieldOf<TextBox>(site, "_state").Text.Contains("не настроен"), "new site status");
+        FieldOf<ComboBox>(site, "_siteType").SelectedIndex = 0;
+        await WaitFor(() => FieldOf<Button>(site, "_apply").IsEnabled, "new site Apply enabled");
+
+        // MIGA-11 A3: Apply on a new site must not let site-mode --channel publish without
+        // confirmation. Cancelling leaves the server untouched.
+        var beforeSiteMode = fake.SiteModeCalls;
+        WhenOwned<Window>(site, prompt =>
+        {
+            var cancel = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Отмена"));
+            cancel?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        ClickOf(site, "_apply");
+        await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text == "Публикация отменена. Сервер не изменён.",
+            "Apply new-site publication cancellation");
+        Check(fake.SiteModeCalls == beforeSiteMode && !fake.SiteModePublished &&
+              PublishCount(fake) == 0 && fake.CustomStatus == newSiteStatus,
+            "MIGA-11 A3: Apply must not publish a new site without confirmation");
+
+        // Confirmed Apply on the new site runs site-mode publication and reports the release.
+        ConfirmNext(site, "Опубликовать");
+        ClickOf(site, "_apply");
+        await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text == "Сайт настроен, выпуск 1.4.2 опубликован.",
+            "Apply new-site publication result");
+        Check(fake.SiteModePublished && fake.SiteModeCalls == beforeSiteMode + 1 && fake.EmptySiteMode &&
+              PublishCount(fake) == 0 &&
+              FieldOf<string>(site, "_siteUrl") == Origin + "/miga/" &&
+              FieldOf<ComboBox>(site, "_channel").SelectedItem as string == "qa",
+            "MIGA-11 A3: confirmed Apply on a new site publishes through site-mode and reports the release");
+        site.Close();
+
+        // Legacy site Apply follows the same confirmation rule (site-mode --channel publishes).
+        var legacySsh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var legacy = (SiteSsh)legacySsh;
+        legacy.CustomStatus = LegacyStatus;
+        legacy.UpdateCheckResponse = UpToDate142;
+        legacy.OwnerRequired = false;
+        legacy.SiteModeStatusAfter = LegacyAfterOwner;
+        var legacySite = new DownloadSiteWindow(legacySsh, "Test", "example.org", Origin) { ShowActivated = false };
+        legacySite.MaxHeight = 760;
+        legacySite.Show();
+        await WaitFor(() => FieldOf<Button>(legacySite, "_primary").Content as string == "Заменить сайт MIGA",
+            "legacy Apply ready");
+        var beforeLegacySiteMode = legacy.SiteModeCalls;
+        WhenOwned<Window>(legacySite, prompt =>
+        {
+            var cancel = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Отмена"));
+            cancel?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        ClickOf(legacySite, "_apply");
+        await WaitFor(() => FieldOf<TextBlock>(legacySite, "_operation").Text == "Публикация отменена. Сервер не изменён.",
+            "Apply legacy publication cancellation");
+        Check(legacy.SiteModeCalls == beforeLegacySiteMode && !legacy.SiteModePublished &&
+              PublishCount(legacy) == 0,
+            "MIGA-11 A3: Apply must not publish a legacy site without confirmation");
+        ConfirmNext(legacySite, "Опубликовать");
+        ClickOf(legacySite, "_apply");
+        await WaitFor(() => FieldOf<TextBlock>(legacySite, "_operation").Text == "Сайт настроен, выпуск 1.4.2 опубликован.",
+            "Apply legacy publication result");
+        Check(legacy.SiteModePublished && legacy.SiteModeCalls == beforeLegacySiteMode + 1 &&
+              PublishCount(legacy) == 0 &&
+              legacy.InputActions.Any(action => action.Contains("--replace-legacy") && action.Contains("--channel qa")),
+            "MIGA-11 A3: confirmed Apply on a legacy site publishes through site-mode and reports the release");
+        legacySite.Close();
+        Console.WriteLine("Site apply publication: new/legacy Apply requires confirmation, site-mode publication is modeled, configured channel is ignored");
+    }
+
     private static async Task CheckCanceledCloseAsync()
     {
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
@@ -1081,6 +1224,8 @@ internal static class UpdateIntegrationTests
         public bool OwnerRequired { get; set; } = true;
         public bool FailGitHubPublication { get; set; } = true;
         public bool EmptySiteMode { get; set; }
+        public bool SiteModePublished { get; set; }
+        public bool SiteModeChannelIgnored { get; set; }
         public string? LastSiteModeInput { get; private set; }
         public string? CustomStatus { get; set; }
         public string? MirrorOnlyStatus { get; set; }
@@ -1109,6 +1254,55 @@ internal static class UpdateIntegrationTests
             Password = "";
             RequestId = "";
             Input = null;
+        }
+
+        private static string? StatusText(string? status, string name)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return null;
+            try
+            {
+                using var document = JsonDocument.Parse(status);
+                return document.RootElement.TryGetProperty(name, out var value) &&
+                       value.ValueKind == JsonValueKind.String
+                    ? value.GetString()
+                    : null;
+            }
+            catch (JsonException) { return null; }
+        }
+
+        private static bool StatusFlag(string? status, string name)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return false;
+            try
+            {
+                using var document = JsonDocument.Parse(status);
+                return document.RootElement.TryGetProperty(name, out var value) &&
+                       value.ValueKind == JsonValueKind.True;
+            }
+            catch (JsonException) { return false; }
+        }
+
+        private static string UpdateStatus(string? status, Action<JsonObject> edit)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return InitialStatus;
+            if (JsonNode.Parse(status) is not JsonObject node) return status;
+            edit(node);
+            return node.ToJsonString();
+        }
+
+        private static string? OptionValue(string action, string option)
+        {
+            var marker = option + " ";
+            var index = action.IndexOf(marker, StringComparison.Ordinal);
+            if (index < 0) return null;
+            var rest = action[(index + marker.Length)..];
+            if (rest.StartsWith("'", StringComparison.Ordinal))
+            {
+                var end = rest.IndexOf('\'', 1);
+                return end < 0 ? rest[1..] : rest[1..end];
+            }
+            var space = rest.IndexOf(' ');
+            return space < 0 ? rest : rest[..space];
         }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
@@ -1166,23 +1360,85 @@ internal static class UpdateIntegrationTests
                     throw new Exception("wrong site mode");
                 SiteModeCalls++;
                 var mode = action.Contains("--mode full") ? "full" : "light";
+                var actionChannel = OptionValue(action, "--channel");
+                var oldStatus = CustomStatus;
+                var oldConfigured = StatusFlag(oldStatus, "configured");
+                var oldOrigin = StatusText(oldStatus, "origin");
+                var oldLegacy = StatusFlag(oldStatus, "legacy_site");
+                var oldChannel = StatusText(oldStatus, "channel");
+                var oldRelease = StatusText(oldStatus, "release");
+                var actionOrigin = OptionValue(action, "--origin") ?? oldOrigin ?? Origin;
+                var hasFolder = action.Contains("--folder ");
+                var managed = oldConfigured && !string.IsNullOrEmpty(oldOrigin) && !oldLegacy;
+                string? baseAfter = SiteModeStatusAfter ?? oldStatus;
+                if (hasFolder && _stage != null && action.Contains($"--folder '{_stage}'") &&
+                    _uploads.SequenceEqual(new[] { _stage + "/MIGA.msi", _stage + "/MIGA.apk" }))
+                {
+                    PairApplied = true;
+                    if (SiteModeStatusAfter == null && FolderPublishStatus != null)
+                        baseAfter = FolderPublishStatus;
+                }
+                if (managed)
+                {
+                    // The real server keeps the channel/release of a configured managed site and
+                    // ignores site-mode --channel (no publication).
+                    SiteModePublished = false;
+                    if (!string.IsNullOrEmpty(actionChannel) && actionChannel != oldChannel)
+                        SiteModeChannelIgnored = true;
+                    CustomStatus = UpdateStatus(baseAfter, node =>
+                    {
+                        if (oldChannel != null) node["channel"] = oldChannel;
+                        if (oldRelease != null) node["release"] = oldRelease;
+                    });
+                }
+                else if (!string.IsNullOrEmpty(actionChannel))
+                {
+                    // New or legacy site with a channel: site-mode runs sync_locked(github=True)
+                    // and publishes a signed release.
+                    SiteModePublished = true;
+                    CustomStatus = UpdateStatus(baseAfter, node =>
+                    {
+                        node["configured"] = true;
+                        node["enabled"] = true;
+                        node["site_mode"] = mode;
+                        node["origin"] = actionOrigin;
+                        node["channel"] = actionChannel;
+                        node["source"] = hasFolder ? "folder" : "github";
+                        var release = node["release"]?.GetValue<string>();
+                        if (string.IsNullOrEmpty(release)) node["release"] = ReleaseCheckVersion;
+                        if (node["site_update_supported"] == null) node["site_update_supported"] = true;
+                        if (node["module_revision"] == null) node["module_revision"] = "3.4.0";
+                        if (mode == "full")
+                        {
+                            if (node["portal_schema"] == null) node["portal_schema"] = 7;
+                            if (node["portal_schema_required"] == null) node["portal_schema_required"] = 7;
+                            if (node["site_url"] == null) node["site_url"] = actionOrigin.TrimEnd('/') + "/";
+                            if (node["login_url"] == null) node["login_url"] = actionOrigin.TrimEnd('/') + "/?p=login";
+                            if (node["download_url"] == null) node["download_url"] = actionOrigin.TrimEnd('/') + "/?p=download";
+                        }
+                        else
+                        {
+                            if (node["site_url"] == null) node["site_url"] = actionOrigin.TrimEnd('/') + "/miga/";
+                            node["login_url"] = null;
+                            if (node["download_url"] == null) node["download_url"] = actionOrigin.TrimEnd('/') + "/miga/";
+                        }
+                        if (node["https"] == null)
+                            node["https"] = new JsonObject { ["state"] = "working", ["not_after"] = "2027-02-10" };
+                    });
+                }
+                else
+                {
+                    SiteModePublished = false;
+                    CustomStatus = baseAfter ?? oldStatus;
+                }
                 if (!hasLogin && !hasPassword)
                 {
                     EmptySiteMode = true;
                     LastSiteModeInput = "empty";
-                    if (SiteModeStatusAfter != null) CustomStatus = SiteModeStatusAfter;
                     if (LoseReply) throw new IOException("connection closed");
                     return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, mode }));
                 }
                 LastSiteModeInput = "owner";
-                if (_stage != null && action.Contains($"--folder '{_stage}'") &&
-                    _uploads.SequenceEqual(new[] { _stage + "/MIGA.msi", _stage + "/MIGA.apk" }))
-                {
-                    PairApplied = true;
-                    if (FolderPublishStatus != null) CustomStatus = FolderPublishStatus;
-                    return Task.FromResult("""{"ok":true,"mode":"full","owner_created":true}""");
-                }
-                if (SiteModeStatusAfter != null) CustomStatus = SiteModeStatusAfter;
                 if (LoseReply) throw new IOException("connection closed");
                 return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, mode, owner_created = true }));
             }

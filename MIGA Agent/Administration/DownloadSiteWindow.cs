@@ -477,7 +477,8 @@ internal sealed partial class DownloadSiteWindow : Window
         ["site_changed"] = "Состояние сайта изменилось. Проверьте состояние перед повтором.",
     };
 
-    private async Task<bool> ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string? staging)
+    private async Task<bool> ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string? staging,
+        bool publicationConfirmed = false)
     {
         if (!_setupV2) throw new InvalidOperationException("Сначала обновите модуль сайта.");
         _operation.Text = "Проверяем адрес, порты и сертификат…";
@@ -517,8 +518,19 @@ internal sealed partial class DownloadSiteWindow : Window
                 throw new InvalidOperationException("Логин или пароль владельца не указаны.");
             owner = new SiteOwner(dialog.ResultLogin, dialog.ResultPassword, Guid.NewGuid().ToString("N"));
         }
+        // MIGA-11 A3: on a new/legacy site (no state origin) site-mode with a channel runs the
+        // GitHub/folder publication on the server. Never call it without an explicit confirmation.
+        var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
+        if (!managed && !publicationConfirmed && !ConfirmSiteModePublication(_origin, full, channel))
+        {
+            _operation.Text = "Публикация отменена. Сервер не изменён.";
+            return false;
+        }
+        // MIGA-11 A2: the server ignores --channel for an already configured managed site;
+        // pass the currently published channel, never the UI selection.
+        var siteModeChannel = managed ? _publishedChannel : channel;
         _operation.Text = "Настраиваем HTTPS и сайт…";
-        var options = $" --channel {channel}" + (replaceLegacy ? " --replace-legacy" : "") +
+        var options = $" --channel {siteModeChannel}" + (replaceLegacy ? " --replace-legacy" : "") +
             (staging == null ? "" : $" --folder {Quote(staging)}");
         using var response = await WithOwnerAsync($"site-mode --origin {origin} --mode {mode}{options} --json", owner, MergeTimeout);
         if (Text(response.RootElement, "mode") != mode)

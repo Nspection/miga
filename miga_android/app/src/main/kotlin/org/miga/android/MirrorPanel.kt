@@ -3,7 +3,9 @@
 package org.miga.android
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
+import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -98,7 +100,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     private val identity get() = boundIdentity ?: error("MirrorController is not bound")
     private val journal get() = boundJournal ?: error("MirrorController is not bound")
     private val sync get() = boundSync ?: error("MirrorController is not bound")
-    private val scope get() = viewModelScope
+    private val scope get() = scopeOverride ?: viewModelScope
     val host get() = boundIdentity?.host.orEmpty()
 
     private fun <T> saved(key: String, default: T): ReadWriteProperty<Any?, T> {
@@ -115,6 +117,9 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     private fun removeKey(key: String) {
         savedState.remove<Any?>(key)
     }
+
+    /** Test seam: allows JVM tests to run guarded tasks without an Android main dispatcher. */
+    internal var scopeOverride: CoroutineScope? = null
 
     private fun <T : Enum<T>> savedEnum(key: String, fallback: T, parse: (String) -> T?): ReadWriteProperty<Any?, T> {
         val initial = savedState.get<String>(key)?.let(parse) ?: fallback
@@ -237,6 +242,9 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     var updateCheck by mutableStateOf(SiteUpdateCheck())
     private var updateCheckJob: Job? = null
+    private var updateCheckGeneration = 0
+    private var generation = 0
+    private var needsResume = false
     var updateConfirm by mutableStateOf<SiteUpdateCheck?>(null)
     var siteUpdateProgress by mutableStateOf(false)
     var progressTitle by mutableStateOf("Обновляем сайт…")
@@ -245,65 +253,50 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     fun bind(context: Context, connection: VpsAccess.Connection, identity: VpnIdentity,
              journal: SiteSyncJournal, sync: MirrorSync) {
-        val previous = boundIdentity
-        if (previous != null && previous != identity) {
-            resetForServer()
-        }
+        val fresh = boundIdentity == null
         boundContext = context
         boundConnection = connection
         boundIdentity = identity
         boundJournal = journal
         boundSync = sync
-        if (previous == null && opened && !ready && task == null) {
-            // Process death restored the open panel; refresh the server state.
+        if (task == null && ((fresh && opened && !ready) || (needsResume && opened))) {
+            // A restored (process death) or returned-to panel refreshes the server state.
+            needsResume = false
             run("status")
         }
     }
 
-    private fun resetForServer() {
+    /**
+     * Called when the panel leaves the composition without a configuration change
+     * (navigation, another card, removed SSH card). Rotation keeps this ViewModel and its
+     * in-flight operation; leaving the screen must not keep passwords in memory.
+     */
+    fun onPanelLeft() {
+        generation++
+        updateCheckGeneration++
         task?.cancel()
+        task = null
         updateCheckJob?.cancel()
         updateCheckJob = null
-        opened = false
-        page = MirrorPage.SUMMARY
-        tab = MirrorTab.SITE
-        panel = SitePanelState()
-        pending = null
-        action = null
-        log = ""
-        notice = ""
-        stableMissing = false
-        ready = false
-        missingTool = false
-        domain = ""
-        lightCheck = false
-        report = null
-        sourceFolder = false
-        folder = null
-        chosenChannel = null
-        lightSite = false
-        waitingAccess = null
-        access = null
-        existingLogin = ""
-        showDetails = false
-        domainEdited = false
-        typeEdited = false
-        sourceEdited = false
+        updateCheck = SiteUpdateCheck()
+        updateConfirm = null
+        siteUpdateProgress = false
+        siteUpdateResult = null
         ownerDialog = null
-        ownerWasReset = false
+        access = null
+        waitingAccess = null
         ownerShowPassword = false
         ownerCloseWarning = false
         ownerCopyStatus = null
         closePanelAfterOwner = false
-        updateCheck = SiteUpdateCheck()
-        updateConfirm = null
-        siteUpdateProgress = false
-        progressTitle = "Обновляем сайт…"
-        siteUpdateResult = null
-        adminService = null
+        notice = ""
+        needsResume = opened
+        ready = false
     }
 
     override fun onCleared() {
+        generation++
+        updateCheckGeneration++
         updateCheckJob?.cancel()
         task?.cancel()
         access = null
@@ -338,7 +331,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         if (!opened) {
             opened = true
             page = MirrorPage.SUMMARY
-            run("status")
+            if (task != null) needsResume = true else run("status")
         } else {
             if (access != null) {
                 closePanelAfterOwner = true
@@ -348,6 +341,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     }
 
     private fun closePanel() {
+        generation++
+        updateCheckGeneration++
         opened = false
         page = MirrorPage.SUMMARY
         ownerDialog = null
@@ -358,6 +353,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         report = null
         notice = ""
         task?.cancel()
+        task = null
         updateCheckJob?.cancel()
         updateCheckJob = null
         updateCheck = SiteUpdateCheck()
@@ -415,6 +411,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     private fun scheduleUpdateCheck() {
         updateCheckJob?.cancel()
         updateCheckJob = null
+        val checkToken = ++updateCheckGeneration
         val current = reply
         val isConfigured = current?.opt("configured") == true
         val isLegacy = current?.opt("legacy_site") == true
@@ -451,7 +448,9 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 SiteUpdateCheck(SiteUpdateState.ERROR, targetOrigin, targetChannel, published,
                     errorCode = "check_failed", detail = "Не удалось связаться с VPS")
             }
-            if (stillCurrentSite(targetOrigin, targetChannel)) updateCheck = parsed
+            if (checkToken == updateCheckGeneration && stillCurrentSite(targetOrigin, targetChannel)) {
+                updateCheck = parsed
+            }
         }
         updateCheckJob = job
     }
@@ -530,9 +529,39 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         refresh()
     }
 
+    /**
+     * Publication/check entry must not use a full portal whose PHP components are still on
+     * an old schema (github --scheduled publishes). Update the module, then apply the
+     * ownerless site-mode with the current origin/type/channel, and block if still incomplete.
+     */
+    private suspend fun ensureComponentsForPublication() {
+        val current = reply ?: return
+        when (sitePublicationReadiness(current)) {
+            SitePublicationReadiness.READY -> return
+            SitePublicationReadiness.NOT_CONFIGURED -> return
+            SitePublicationReadiness.NEEDS_COMPONENTS -> Unit
+        }
+        notice = "Обновляем компоненты сайта без перезапуска VPN…"
+        connection.updateSiteTool(context, identity)
+        refresh()
+        val status = reply
+        if (status != null && status.opt("configured") == true && siteComponentsOutdated(status)) {
+            val target = status.siteOrigin() ?: throw AdminCommandFailure("not_configured")
+            val mode = if (status.optString("site_mode") == "full") "full" else "light"
+            val targetChannel = siteChannel(status, null, BuildConfig.UPDATE_CHANNEL)
+            notice = "Применяем компоненты сайта…"
+            connection.applySiteMode(identity, target, mode, targetChannel)
+            refresh()
+        }
+        val after = reply
+        if (after != null && after.opt("configured") == true && siteComponentsOutdated(after)) {
+            throw AdminCommandFailure("components_outdated")
+        }
+    }
+
     private suspend fun publish(site: String, releaseChannel: String, preview: Boolean = false, pair: SiteFolder? = null) {
         // Publication must never reuse an old module/runtime (N1).
-        if (!preview) ensureCurrentModule()
+        if (!preview) ensureComponentsForPublication()
         notice = if (pair == null) "Проверяем GitHub и подписи пакетов…" else "Отправляем MSI и APK для проверки подписей…"
         val result = connection.publishSite(context, identity, site, releaseChannel, preview, pair)
         if (preview) {
@@ -822,7 +851,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         val currentPublication = if (published.isNullOrBlank()) "Текущая публикация не изменена; сайт продолжает работать."
         else "Текущая публикация $published (канал $targetChannel) не изменена; сайт продолжает работать."
         try {
-            ensureCurrentModule()
+            ensureComponentsForPublication()
             val result = connection.updateSite(identity, targetOrigin, targetChannel, expectedRelease, expectedSha)
             siteUpdateProgress = false
             if (result.opt("ok") == true) {
@@ -967,7 +996,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 "apply" -> performApplyConfirmed()
                 "preview" -> publish(UpdateOrigin.normalizeOrNull(domain) ?: siteAddress, selectedChannel, preview = true)
                 "check" -> {
-                    ensureCurrentModule()
+                    if (!configured || legacy) throw AdminCommandFailure("not_configured")
+                    ensureComponentsForPublication()
                     notice = "Проверяем GitHub и подписи пакетов…"
                     val result = connection.checkActiveSite(identity)
                     refresh()
@@ -976,7 +1006,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 }
                 "github", "folder" -> {
                     if (!modern) {
-                        ensureCurrentModule()
+                        ensureComponentsForPublication()
                         if (panel.reply?.siteOrigin() != origin || panel.reply?.opt("site_setup_v2") != true)
                             throw AdminCommandFailure("site_changed")
                     }
@@ -1088,73 +1118,85 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         }
     }
 
-    private fun startTask(operation: String, block: suspend () -> Unit) {
+    internal fun startTask(operation: String, block: suspend () -> Unit) {
         if (task != null) return
-        task = scope.launch {
+        needsResume = false
+        val token = generation
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 block()
             } catch (cancelled: CancellationException) {
-                ready = false
-                notice = "Ожидание прекращено. Проверьте результат на сервере."
-                siteUpdateProgress = false
-                val dialog = ownerDialog
-                ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
-                    dialog.copy(busy = false, password = "", passwordError = null,
-                        request = UUID.randomUUID().toString().replace("-", ""),
-                        availabilityError = "Ожидание прекращено. Проверьте состояние сайта на сервере.")
-                } else null
-                waitingAccess = null
+                if (token == generation) {
+                    ready = false
+                    notice = "Ожидание прекращено. Проверьте результат на сервере."
+                    siteUpdateProgress = false
+                    val dialog = ownerDialog
+                    ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
+                        dialog.copy(busy = false, password = "", passwordError = null,
+                            request = UUID.randomUUID().toString().replace("-", ""),
+                            availabilityError = "Ожидание прекращено. Проверьте состояние сайта на сервере.")
+                    } else null
+                    waitingAccess = null
+                }
                 throw cancelled
             } catch (failure: AdminCommandFailure) {
-                stableMissing = failure.reason == "github_release_missing" && selectedChannel == "stable"
-                notice = if (stableMissing) "В стабильном канале пока нет подписанного выпуска."
-                else siteFailure(failure.reason)
-                val dialog = ownerDialog
-                ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
-                    dialog.copy(busy = false, password = "", passwordError = null,
-                        request = UUID.randomUUID().toString().replace("-", ""),
-                        availabilityError = "Сайт не изменён: ${siteFailure(failure.reason)}")
-                } else null
-                waitingAccess = null
-                if (operation == "status") panel = panel.refreshFailed("Проверьте версию службы сайта.")
-                if (operation !in setOf("preview", "status")) {
-                    ready = false
-                    runCatching { refresh() }.onFailure { if (it is CancellationException) throw it }
+                if (token == generation) {
+                    stableMissing = failure.reason == "github_release_missing" && selectedChannel == "stable"
+                    notice = if (stableMissing) "В стабильном канале пока нет подписанного выпуска."
+                    else siteFailure(failure.reason)
+                    val dialog = ownerDialog
+                    ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
+                        dialog.copy(busy = false, password = "", passwordError = null,
+                            request = UUID.randomUUID().toString().replace("-", ""),
+                            availabilityError = "Сайт не изменён: ${siteFailure(failure.reason)}")
+                    } else null
+                    waitingAccess = null
+                    if (operation == "status") panel = panel.refreshFailed("Проверьте версию службы сайта.")
+                    if (operation !in setOf("preview", "status")) {
+                        ready = false
+                        runCatching { refresh() }.onFailure { if (it is CancellationException) throw it }
+                    }
                 }
             } catch (_: Exception) {
-                ready = false
-                val dialog = ownerDialog
-                ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
-                    dialog.copy(busy = false, password = "", passwordError = null,
-                        request = UUID.randomUUID().toString().replace("-", ""),
-                        availabilityError = "Результат неизвестен. Проверьте состояние сайта и повторите.")
-                } else null
-                waitingAccess = null
-                siteUpdateProgress = false
-                if (operation in setOf("apply", "applyPreflight", "setup", "ownerSubmit", "reset", "remove",
-                        "check", "github", "folder", "components", "site-update", "ownerLogin", "checkAdminService")) {
-                    notice = "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором."
-                } else if (operation.startsWith("preflight")) {
-                    notice = "Проверка недоступна. Проверьте адрес и версию службы сайта."
-                } else if (operation == "sync" || operation == "recover") {
-                    notice = "Результат не подтверждён. Обновите состояние и проверьте журнал."
+                if (token == generation) {
+                    ready = false
+                    val dialog = ownerDialog
+                    ownerDialog = if (operation == "ownerSubmit" && dialog != null && access == null) {
+                        dialog.copy(busy = false, password = "", passwordError = null,
+                            request = UUID.randomUUID().toString().replace("-", ""),
+                            availabilityError = "Результат неизвестен. Проверьте состояние сайта и повторите.")
+                    } else null
+                    waitingAccess = null
+                    siteUpdateProgress = false
+                    if (operation in setOf("apply", "applyPreflight", "setup", "ownerSubmit", "reset", "remove",
+                            "check", "github", "folder", "components", "site-update", "ownerLogin", "checkAdminService")) {
+                        notice = "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором."
+                    } else if (operation.startsWith("preflight")) {
+                        notice = "Проверка недоступна. Проверьте адрес и версию службы сайта."
+                    } else if (operation == "sync" || operation == "recover") {
+                        notice = "Результат не подтверждён. Обновите состояние и проверьте журнал."
+                    }
+                    panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
                 }
-                panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
             } finally {
-                siteUpdateProgress = false
-                // Pending owner credentials are only meaningful during the operation that
-                // submits them; never keep them in memory after success, refusal or cancel.
-                waitingAccess = null
-                task = null
+                if (token == generation) {
+                    siteUpdateProgress = false
+                    // Pending owner credentials are only meaningful during the operation that
+                    // submits them; never keep them in memory after success, refusal or cancel.
+                    waitingAccess = null
+                    task = null
+                }
             }
         }
+        task = job
+        job.start()
     }
 
     fun onFolderPicked(tree: Uri?) {
         if (tree == null || task != null) return
         folder = null
         notice = "Проверяем папку…"
-        task = scope.launch {
+        startTask("folder") {
             try {
                 folder = withContext(Dispatchers.IO) { readSiteFolder(context, tree) }
                 notice = ""
@@ -1164,8 +1206,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 notice = siteFailure(failure.reason)
             } catch (_: Exception) {
                 notice = "Не удалось прочитать папку. Выберите её снова."
-            } finally {
-                task = null
             }
         }
     }
@@ -2057,17 +2097,36 @@ private fun MirrorSiteUpdateResultDialog(c: MirrorController, onOpen: (String?) 
     )
 }
 
+/** One ViewModel per VPS identity; several SSH cards may show their panels side by side. */
+internal fun mirrorViewModelKey(identity: VpnIdentity): String =
+    "mirror:${identity.host}:${identity.publicKey}"
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity) {
-    val context = LocalContext.current.applicationContext
+    val hostContext = LocalContext.current
+    val activity = hostContext.findActivity()
+    val context = hostContext.applicationContext
     val journal = remember(identity) { SiteSyncJournal(context, identity) }
     val sync = remember(connection, identity) {
         MirrorSync(journal, { connection.site(identity, "status") },
             { connection.syncMirror(context, identity, it) },
             { connection.recoverMirror(context, identity, it) })
     }
-    val controller: MirrorController = viewModel()
+    val controller: MirrorController = viewModel(key = mirrorViewModelKey(identity))
     SideEffect { controller.bind(context, connection, identity, journal, sync) }
+    DisposableEffect(controller) {
+        onDispose {
+            // Rotation keeps the ViewModel (and an in-flight operation). Leaving the screen
+            // or removing this SSH card must drop secrets and stale work.
+            if (activity?.isChangingConfigurations != true) controller.onPanelLeft()
+        }
+    }
     val uri = LocalUriHandler.current
     fun open(url: String?) {
         if (url.isNullOrBlank()) return

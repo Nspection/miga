@@ -326,4 +326,30 @@ class SiteUpdateTest {
         assertTrue(siteUpdateFailureReason("site_changed", null).contains("изменилось"))
         assertFalse(siteUpdateFailureReason("unknown_code", "a\nb").contains("\n"))
     }
+
+    @Test fun checkAndPublicationRequireComponentsBeforeUsingAnOldFullPortal() {
+        val oldFull = JSONObject("""
+            {"configured":true,"origin":"https://example.org","site_mode":"full",
+             "channel":"qa","site_update_supported":true,"portal_schema":6,
+             "portal_schema_required":7}
+        """.trimIndent())
+        val modernFull = JSONObject(oldFull.toString()).put("portal_schema", 7)
+        val modernLight = JSONObject("""
+            {"configured":true,"origin":"https://example.org","site_mode":"light",
+             "channel":"qa","site_update_supported":true,"portal_schema":null,
+             "portal_schema_required":7}
+        """.trimIndent())
+        val oldModule = JSONObject("""
+            {"configured":true,"origin":"https://example.org","site_mode":"full",
+             "channel":"qa","site_setup_v2":true,"github_supported":true}
+        """.trimIndent())
+        assertEquals(SitePublicationReadiness.NEEDS_COMPONENTS, sitePublicationReadiness(oldFull))
+        assertEquals(SitePublicationReadiness.NEEDS_COMPONENTS, sitePublicationReadiness(oldModule))
+        assertEquals(SitePublicationReadiness.READY, sitePublicationReadiness(modernFull))
+        assertEquals(SitePublicationReadiness.READY, sitePublicationReadiness(modernLight))
+        assertEquals(SitePublicationReadiness.NOT_CONFIGURED,
+            sitePublicationReadiness(JSONObject().put("configured", false)))
+        assertTrue(siteFailure("components_outdated").contains("Обновите компоненты"))
+        assertFalse(siteFailure("components_outdated").contains("_"))
+    }
 }

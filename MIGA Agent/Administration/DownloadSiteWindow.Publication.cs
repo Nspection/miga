@@ -249,7 +249,7 @@ internal sealed partial class DownloadSiteWindow
         _siteType.SelectedIndex = selectedFull ? 1 : 0;
         _local.IsChecked = local;
         _automatic.IsChecked = !local;
-        if (configured && address.Length > 0)
+        if (configured && !_legacySite && _publishedOrigin.Length > 0 && address.Length > 0)
         {
             // Apply the currently published site settings (not pending UI edits) so the
             // component update never bypasses the normal owner/preflight apply path.
@@ -271,28 +271,70 @@ internal sealed partial class DownloadSiteWindow
     }
 
     /// <summary>
-    /// MIGA-11 B2: «Применить» on the «Сайт» tab only applies site settings (address, type,
-    /// channel through site-mode). It never publishes a GitHub release; publication requires
-    /// the confirmed site-update or the explicit «Опубликовать» action.
+    /// MIGA-11 A3: site-mode on a new/legacy site with a channel publishes the signed release
+    /// on the server. Callers must confirm this publication before invoking site-mode.
+    /// </summary>
+    private bool ConfirmSiteModePublication(string? origin, bool full, string channel)
+    {
+        var site = string.IsNullOrWhiteSpace(origin) ? "указанный адрес" : origin.TrimEnd('/') + "/";
+        var type = full ? "Полный портал" : "Лёгкий сайт";
+        return Confirm("Опубликовать выпуск при настройке сайта?",
+            $"MIGA настроит сайт {site} ({type}) и опубликует подписанный выпуск выбранного канала {channel}.\n\n" +
+            "Для нового или заменяемого сайта применение настроек (site-mode с каналом) запускает публикацию выпуска на сервере. " +
+            "Это действие выполняется только после вашего подтверждения.\n\n" +
+            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
+            "Опубликовать", defaultAccept: false);
+    }
+
+    /// <summary>
+    /// MIGA-11 A2/A3: «Применить» on the «Сайт» tab applies address/type only. The channel is
+    /// never applied here: for a configured managed site the server ignores site-mode --channel,
+    /// so the UI explains where to change it. For a new/legacy site site-mode with a channel
+    /// publishes, therefore ConfigureSiteAsync requires an explicit publication confirmation.
     /// </summary>
     private async Task ApplySiteSettingsAsync()
     {
         ReadPublicationSource();
         var address = _origin;
-        var channel = _channel.SelectedItem as string ?? "stable";
+        var requestedChannel = _channel.SelectedItem as string ?? "stable";
         var full = _siteType.SelectedIndex == 1;
         var replaceLegacy = _legacySite || !_setupV2;
         await EnsureComponentSupportAsync();
+        var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
+        var channelChanged = requestedChannel != _publishedChannel;
+        // On an already configured managed site the channel is not part of Apply.
         var needsApply = _legacySite || !_configured || _publishedOrigin.Length == 0 ||
-            _portal != full || _publishedChannel != channel || _origin != address;
-        if (needsApply)
+            _portal != full || _origin != address;
+        if (!needsApply)
         {
-            if (!await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, null)) return;
-            await RefreshAsync();
-            if (_portal != full || _publishedOrigin != address)
-                throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
+            if (channelChanged)
+            {
+                _channel.SelectedItem = _publishedChannel;
+                _operation.Text = "Настройки сайта применены. Канал не изменён: смена канала выполняется публикацией выпуска или переключением источника на вкладке «Обновления».";
+            }
+            else
+            {
+                _operation.Text = "Настройки сайта применены. Публикация не выполнялась.";
+            }
+            return;
         }
-        _operation.Text = "Настройки сайта применены. Публикация не выполнялась.";
+        var siteModeChannel = managed ? _publishedChannel : requestedChannel;
+        if (!await ConfigureSiteAsync(full, siteModeChannel, replaceLegacy && _legacySite, null)) return;
+        await RefreshAsync();
+        if (_portal != full || _publishedOrigin != address)
+            throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
+        if (managed)
+        {
+            _operation.Text = channelChanged
+                ? "Настройки сайта применены. Канал не изменён: смена канала выполняется публикацией выпуска или переключением источника на вкладке «Обновления»."
+                : "Настройки сайта применены. Публикация не выполнялась.";
+        }
+        else
+        {
+            _operation.Text = _release != null
+                ? $"Сайт настроен, выпуск {_release} опубликован."
+                : "Сайт настроен. Проверьте выпуск на вкладке «Обновления».";
+        }
     }
 
     /// <summary>
@@ -329,35 +371,62 @@ internal sealed partial class DownloadSiteWindow
         var full = _siteType.SelectedIndex == 1;
         var replaceLegacy = _legacySite || !_setupV2;
         await EnsureComponentSupportAsync();
+        var publicationConfirmed = githubConfirmed;
 
         async Task<bool> PublishAsync(string? staging)
         {
-            bool first = !_configured;
             if (_legacySite || _publishedOrigin.Length == 0 || _portal != full || !_configured)
             {
-                if (!await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, staging))
+                var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
+                if (!managed && !publicationConfirmed)
+                {
+                    // The confirmation must precede ConfigureSiteAsync because its site-mode
+                    // call may publish on a new/legacy site.
+                    if (!ConfirmSiteModePublication(address, full, channel))
+                    {
+                        _operation.Text = "Публикация отменена. Сервер не изменён.";
+                        return false;
+                    }
+                    publicationConfirmed = true;
+                }
+                if (!await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, staging,
+                        publicationConfirmed: true))
                     return false;
                 await RefreshAsync();
                 if (_portal != full || _publishedOrigin != address)
                     throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
-                if (first && _configured && _enabled && _release != null && _publishedChannel == channel &&
-                    (local ? _folderActive : _githubActive)) return true;
             }
-            if (!local && !githubConfirmed)
+            if (!publicationConfirmed)
             {
-                // Any other path that reaches GitHub publication (for example «Создать/Заменить
-                // сайт MIGA» in the summary) still needs an explicit publication confirmation.
-                var confirmType = _portal ? "Полный портал" : "Лёгкий сайт";
-                var confirmAddress = _siteUrl.Length > 0 ? _siteUrl : address + "/";
-                if (!Confirm("Опубликовать выпуск с GitHub?",
-                        "MIGA проверит подпись и целостность последнего подписанного выпуска GitHub, загрузит и опубликует его на сайте.\n\n" +
-                        $"Адрес сайта: {confirmAddress}\nТип сайта: {confirmType}\nКанал: {channel}\n\n" +
-                        "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
-                        "Опубликовать", defaultAccept: false))
+                if (local)
                 {
-                    _operation.Text = "Публикация отменена.";
-                    return false;
+                    if (!Confirm("Опубликовать выпуск из папки?",
+                            $"MIGA проверит подпись и опубликует подготовленный набор сайта на {address}/.\n\n" +
+                            $"Канал: {channel}\n\n" +
+                            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
+                            "Опубликовать", defaultAccept: false))
+                    {
+                        _operation.Text = "Публикация отменена.";
+                        return false;
+                    }
                 }
+                else
+                {
+                    // Any other path that reaches GitHub publication (for example «Создать/Заменить
+                    // сайт MIGA» in the summary) still needs an explicit publication confirmation.
+                    var confirmType = _portal ? "Полный портал" : "Лёгкий сайт";
+                    var confirmAddress = _siteUrl.Length > 0 ? _siteUrl : address + "/";
+                    if (!Confirm("Опубликовать выпуск с GitHub?",
+                            "MIGA проверит подпись и целостность последнего подписанного выпуска GitHub, загрузит и опубликует его на сайте.\n\n" +
+                            $"Адрес сайта: {confirmAddress}\nТип сайта: {confirmType}\nКанал: {channel}\n\n" +
+                            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
+                            "Опубликовать", defaultAccept: false))
+                    {
+                        _operation.Text = "Публикация отменена.";
+                        return false;
+                    }
+                }
+                publicationConfirmed = true;
             }
             _operation.Text = local ? "Проверяем подписи и публикуем обе сборки…" :
                 "Получаем выпуск Nspection/miga на GitHub и проверяем подписи…";
