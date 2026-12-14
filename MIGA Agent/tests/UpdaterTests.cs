@@ -25,6 +25,20 @@ internal static class UpdaterTests
     {
         using var fixture = new Fixture();
         var cases = 0;
+        using (var self = Process.GetCurrentProcess())
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            var elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+            try
+            {
+                var sid = ElevatedUpdate.OperatorSid(self);
+                if (elevated || sid != identity.User?.Value)
+                    throw new Exception("Primary process operator check failed");
+            }
+            catch (InvalidOperationException failure) when (elevated &&
+                failure.Message == "Restart MIGA as a standard user.") { }
+        }
+        cases++;
         var testMarker = new UpdateMarker { Event = "test", SessionId = 17, Pid = 43, OperatorSid = "S-1-5-21-1" };
         if (!ElevatedUpdate.MatchesOperator(testMarker, 43, 17, "S-1-5-21-1") ||
             ElevatedUpdate.MatchesOperator(testMarker, 43, 18, "S-1-5-21-1") ||

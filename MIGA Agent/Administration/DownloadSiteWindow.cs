@@ -363,6 +363,7 @@ internal sealed class DownloadSiteWindow : Window
 
     private static readonly Dictionary<string, string> MirrorErrors = new(StringComparer.Ordinal)
     {
+        ["certificate_incomplete"] = "Выпуск сертификата был прерван. Проверьте запись Certbot по имени из .miga-certbot и восстановите эту запись из резервной копии перед повтором.",
         ["not_configured"] = "Сайт загрузок не настроен на этом VPS.",
         ["staging_missing"] = "Папка публикации не найдена на VPS. Повторите выбор папки.",
         ["site_bundle_missing"] = "В папке нет подписанного набора сайта (site-bundle.json). Выберите папку, подготовленную системой подписи MIGA.",
@@ -396,6 +397,9 @@ internal sealed class DownloadSiteWindow : Window
         using var check = await ExecuteMirrorAsync($"site-preflight --mode {mode} --origin {origin} --json", StatusTimeout);
         var status = check.RootElement;
         var checks = status.GetProperty("checks");
+        if (status.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array &&
+            errors.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.GetString() == "certificate_incomplete"))
+            throw new InvalidOperationException(MirrorErrors["certificate_incomplete"]);
         if (!status.GetProperty("ready").GetBoolean())
             throw new InvalidOperationException("Сайт не готов. " + string.Join(", ",
                 checks.EnumerateObject().Select(item => item.Name + " — " + item.Value)));

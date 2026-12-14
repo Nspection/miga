@@ -127,6 +127,46 @@ class PortalTests(unittest.TestCase):
             self.assertIn(issued[0].name, hook.read_text())
             self.assertEqual(("valid", None), portal.tls_plan(directory, host))
 
+    def test_interrupted_lineage_waits_for_repair(self):
+        host = "test.example"
+        directory = self.args.tls_dir
+        directory.mkdir()
+        pending = directory / ".miga-certbot"
+        name = "miga-downloads-" + "a" * 32
+        reservation = host + "\n" + name
+        pending.write_text(reservation)
+        source = portal.LE / "live" / name
+        source.mkdir(parents=True)
+        key, cert = source / "privkey.pem", source / "fullchain.pem"
+        with mock.patch.object(portal, "run") as command:
+            for files in ({}, {key: b"key"}, {cert: b"cert"}, {key: b"key", cert: b""}):
+                for path, data in files.items():
+                    path.write_bytes(data)
+                for _ in range(2):
+                    with self.assertRaisesRegex(portal.PortalError, "certificate_incomplete"):
+                        portal.setup_tls(self.args, mirror, host)
+                self.assertEqual(reservation, pending.read_text())
+                self.assertEqual([pending], list(directory.iterdir()))
+                self.assertEqual(files, {p: p.read_bytes() for p in source.iterdir()})
+                for path in files:
+                    path.unlink()
+            source.rmdir()
+            for path in (portal.LE / "archive" / name, portal.LE / "renewal" / (name + ".conf")):
+                path.parent.mkdir()
+                path.write_bytes(b"existing")
+                with self.assertRaisesRegex(portal.PortalError, "certificate_incomplete"):
+                    portal.setup_tls(self.args, mirror, host)
+                self.assertEqual(b"existing", path.read_bytes())
+                path.unlink()
+            source.mkdir()
+            key.write_bytes(b"key")
+            cert.write_bytes(b"cert")
+            with mock.patch.object(portal, "tls_check", return_value="valid"):
+                portal.setup_tls(self.args, mirror, host)
+            command.assert_not_called()
+            self.assertEqual(b"key", (directory / "key.pem").read_bytes())
+            self.assertEqual(b"cert", (directory / "cert.pem").read_bytes())
+
     def test_foreign_lineage_or_hook_blocks_issuance(self):
         for path in (portal.LE / "live/miga-downloads", portal.LE / "renewal-hooks/deploy/miga-downloads"):
             path.parent.mkdir(parents=True)

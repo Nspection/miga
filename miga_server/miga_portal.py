@@ -317,8 +317,17 @@ def tls_plan(directory, host):
     if os.path.lexists(hook) and (hook.is_symlink() or not hook.is_file() or hook.read_bytes() != script):
         raise PortalError("certificate_exists")
     issued = os.path.lexists(source)
-    if source.is_symlink():
+    # A partial lineage may still have renewal metadata or archived keys.
+    # Keep the reservation until the same lineage has been restored.
+    if source.is_symlink() or (issued and not source.is_dir()):
         raise PortalError("certificate_exists")
+    if issued:
+        for original in ("privkey.pem", "fullchain.pem"):
+            path = source / original
+            if not path.is_file() or not path.stat().st_size:
+                raise PortalError("certificate_incomplete", name)
+    elif any(os.path.lexists(path) for path in (LE / "archive" / name, LE / "renewal" / (name + ".conf"), hook)):
+        raise PortalError("certificate_incomplete", name)
     for target, original in (("key.pem", "privkey.pem"), ("cert.pem", "fullchain.pem")):
         path = directory / target
         if os.path.lexists(path) and (path.is_symlink() or not path.is_file() or
@@ -335,6 +344,9 @@ def setup_tls(args, mirror, host):
     if state == "certbot":
         if not plan:
             name = "miga-downloads-" + secrets.token_hex(16)
+            if any(os.path.lexists(path) for path in (LE / "live" / name, LE / "archive" / name,
+                                                       LE / "renewal" / (name + ".conf"))):
+                raise PortalError("certificate_exists")
             mirror.write_atomic(pending, (host + "\n" + name).encode(), 0o600)
             _, plan = tls_plan(directory, host)
         run("certbot", "certonly", "--standalone", "--non-interactive", "--agree-tos",

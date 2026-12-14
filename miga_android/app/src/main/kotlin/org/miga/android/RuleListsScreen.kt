@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 
 private val Context.catalogPreferences get() = getSharedPreferences("rule_catalog", Context.MODE_PRIVATE)
 
@@ -76,7 +78,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
     val labels = remember(saved.profiles) { serverLabels(saved.profiles) }
     val target = profiles.find { it.id == selected } ?: saved.primaryVpnProfile ?: profiles.firstOrNull()
     var filter by rememberSaveable { mutableStateOf("") }
-    var edit by remember { mutableStateOf<RuleList?>(null) }
+    val editor = viewModel<RuleListEditor>()
     var browse by rememberSaveable { mutableStateOf(false) }
     var updatingId by rememberSaveable { mutableStateOf<String?>(null) }
     var assign by remember(target?.id) { mutableStateOf(false) }
@@ -108,7 +110,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
         val note = if (list.source.isEmpty()) "" else " Публикация в каталоге сохранится."
         confirm = RuleAction("Удалить список «" + list.name + "» с устройства и снять его со всех серверов?" + note, "Удалить") {
             model.changeLists { it.remove(list.id) }
-            edit = null
+            editor.draft = null
         }
     }
     PrimaryTabRow(selectedTabIndex = if (routes) 1 else 0) {
@@ -137,7 +139,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
                             Modifier.semantics { contentDescription = "Очистить поиск" }) { Text("×", style = MaterialTheme.typography.titleLarge) }
                     })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ edit = RuleList() }, enabled = !locked) { Text("＋ Создать") }
+                    Button({ editor.draft = RuleListDraft(RuleList()) }, enabled = !locked) { Text("＋ Создать") }
                     TextButton({ updatingId = null; browse = true }, enabled = !locked) { Text("Из каталога…") }
                 }
                 if (entries.isEmpty()) Text(if (lib.lists.isEmpty()) "Создайте список или импортируйте его из каталога."
@@ -196,7 +198,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
                     } else if (other != null) Text("Активен на «" + labels.getValue(other.id) + "»")
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ if (isManual) manual(list.id) else edit = list }, enabled = !locked) { Text("Открыть") }
+                    TextButton({ if (isManual) manual(list.id) else editor.draft = RuleListDraft(list) }, enabled = !locked) { Text("Открыть") }
                     if (!routes && list.source.isNotEmpty()) TextButton({ updatingId = list.id; browse = true }, enabled = !locked) { Text("Обновить") }
                     Spacer(Modifier.weight(1f))
                     if (server != null) {
@@ -230,11 +232,11 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, locked:
     if (assign && target != null) AddRuleLists(target, labels.getValue(target.id), available, { assign = false }) { activate(target, it) }
     fun store(list: RuleList, importKey: String? = null) {
         model.changeLists(list, importKey) { it.store(list) }
-        edit = null
+        editor.draft = null
         browse = false
     }
-    edit?.let { list ->
-        EditRules(list, { edit = null }, { store(it) }, if (list !in lib.lists) null else ({ delete(list) }))
+    editor.draft?.let { draft ->
+        EditRules(draft, { editor.draft = null }, { store(it) }, if (draft.list !in lib.lists) null else ({ delete(draft.list) }))
     }
     if (browse) CatalogDialog(lib, lib.lists.find { it.id == updatingId }, { browse = false }, ::store)
     confirm?.let { request ->
@@ -278,12 +280,20 @@ private fun AddRuleLists(target: ServerProfile, targetLabel: String, available: 
         dismissButton = { TextButton(dismiss) { Text("Отмена") } })
 }
 
+// Keep raw rule text across Activity recreation without putting large lists into the saved state Bundle.
+internal class RuleListEditor : ViewModel() {
+    var draft by mutableStateOf<RuleListDraft?>(null)
+}
+
+internal class RuleListDraft(val list: RuleList) {
+    var name by mutableStateOf(list.name)
+    val fields = mutableStateListOf(list.apps.joinToString("\n"), list.domains.joinToString("\n"), list.ips.joinToString("\n"))
+    var tab by mutableIntStateOf(0)
+    var error by mutableStateOf("")
+}
+
 @Composable
-private fun EditRules(list: RuleList, dismiss: () -> Unit, save: (RuleList) -> Unit, remove: (() -> Unit)?) {
-    var name by rememberSaveable { mutableStateOf(list.name) }
-    val fields = remember { mutableStateListOf(list.apps.joinToString("\n"), list.domains.joinToString("\n"), list.ips.joinToString("\n")) }
-    var tab by remember { mutableIntStateOf(0) }
-    var error by remember { mutableStateOf("") }
+private fun EditRules(draft: RuleListDraft, dismiss: () -> Unit, save: (RuleList) -> Unit, remove: (() -> Unit)?) = with(draft) {
     val titles = listOf("Приложения", "Домены", "IP")
     AlertDialog(onDismissRequest = dismiss, title = { Text(if (remove == null) "Создать список" else "Изменить список") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {

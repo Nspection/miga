@@ -26,11 +26,12 @@ internal static class ElevatedUpdate
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
 
-    private static string OperatorSid(Process gui)
+    internal static string OperatorSid(Process gui)
     {
         if (gui.SessionId != UpdatePreflight.CurrentSessionId ||
             !string.Equals(gui.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
-            !OpenProcessToken(gui.Handle, 8, out var token))
+            // WindowsPrincipal.IsInRole duplicates a primary token for its membership check.
+            !OpenProcessToken(gui.Handle, (uint)(TokenAccessLevels.Query | TokenAccessLevels.Duplicate), out var token))
             throw new InvalidOperationException("Cannot identify the initiating MIGA process.");
         using (token)
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
