@@ -1,18 +1,42 @@
-"""Download page generator for the MIGA mirror site (MIGA-1, D6/D7).
+"""Download page generator for the MIGA mirror site.
 
-Generates a static, JS-free HTML page from the published state. The page is NOT a trust
-anchor: it only lists versions, sizes and SHA-256 values; installation decisions are made
-by the signed manifest and the package identity. Exact texts follow the designer report
-(DESIGNER §11). No external CSS/CDN/fonts/analytics/forms are used.
+Generates a static HTML page from the published state. The page is NOT a trust anchor: it only
+lists versions, sizes and SHA-256 values; installation decisions are made by the signed manifest
+and the package identity. No external CSS/CDN/fonts/analytics/forms are used. The single fixed
+inline script copies the shown addresses and is allowed by its CSP hash.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import json
 from datetime import datetime, timezone
 
 OFFICIAL_SITE_URL = "https://45.90.16.221/"
+
+COPY_SCRIPT = (
+    "for (const box of document.querySelectorAll('.miga-copy')) {"
+    "const input = box.querySelector('input'), button = box.querySelector('button'), "
+    "status = box.querySelector('[role=status]');"
+    "if (!input || !button) continue;"
+    "input.addEventListener('click', () => input.select());"
+    "button.addEventListener('click', async () => {"
+    "input.select();"
+    "try { await navigator.clipboard.writeText(input.value); "
+    "if (status) status.textContent = 'Скопировано'; }"
+    "catch { if (status) status.textContent = 'Не удалось скопировать. "
+    "Адрес выделен — нажмите Ctrl+C.'; }"
+    "});"
+    "}"
+)
+
+
+def script_source() -> str:
+    digest = base64.b64encode(hashlib.sha256(COPY_SCRIPT.encode("utf-8")).digest()).decode("ascii")
+    return "'sha256-" + digest + "'"
+
 
 CSS = """
 :root { color-scheme: light dark; }
@@ -29,12 +53,32 @@ h2 { font-size: 18px; margin: 28px 0 8px; }
 .sha { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
 details { margin: 8px 0; }
 .warning { border-left: 3px solid #b07a00; padding-left: 10px; margin: 10px 0; }
+.share-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
+.share-card { border: 1px solid #d0d7e2; border-radius: 10px; padding: 16px; min-width: 0; }
+.share-card h2 { margin: 0 0 6px; font-size: 17px; }
+.share-card p { margin: 0 0 10px; font-size: 14px; }
+.miga-copy { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.miga-copy input { flex: 1 1 180px; min-width: 0; padding: 8px 10px; border: 1px solid #c5cdda;
+                   border-radius: 8px; font: 13px ui-monospace, Consolas, monospace; color: #101828;
+                   background: #fff; }
+.miga-copy button { padding: 9px 14px; border-radius: 8px; border: 1px solid #c5cdda;
+                    background: #f4f7fc; color: #162338; font-weight: 600; cursor: pointer; }
+.miga-copy small { flex-basis: 100%; min-height: 16px; color: #53617b; font-size: 12px; }
+.share-card a { font-weight: 600; }
 footer { margin-top: 32px; }
+@media (max-width: 620px) {
+  .share-cards { grid-template-columns: minmax(0, 1fr); }
+  body { padding: 16px; }
+}
 @media (prefers-color-scheme: dark) {
   body { color: #e6e9ef; background: #12151c; }
   .muted { color: #a7b0c0; }
   .release { border-color: #2a3040; }
   .sha { color: #c8cfdb; }
+  .share-card { border-color: #2a3040; }
+  .miga-copy input { background: #0e1521; color: #e6e9ef; border-color: #2a3040; }
+  .miga-copy button { background: #182231; color: #e6e9ef; border-color: #2a3040; }
+  .miga-copy small { color: #a7b0c0; }
 }
 """
 
@@ -114,6 +158,44 @@ def _instructions(state: dict) -> str:
 установку для браузера и подтвердите.</div>"""
 
 
+def _share_cards(state: dict) -> str:
+    origin = html.escape((state.get("origin") or "").rstrip("/"), quote=True)
+    if state.get("full_portal"):
+        rules_address = origin
+        rules_link = html.escape(origin + "/", quote=True)
+        rules_note = ""
+    else:
+        rules_address = html.escape(OFFICIAL_SITE_URL.rstrip("/"), quote=True)
+        rules_link = html.escape(OFFICIAL_SITE_URL, quote=True)
+        rules_note = ('<p class="muted">Официальный каталог правил; для каталога на своём домене '
+                      'создайте полный портал.</p>')
+    updates_link = html.escape(origin + "/miga/", quote=True)
+    return f"""
+<section class="share-cards" aria-label="Адреса для настройки MIGA">
+  <article class="share-card">
+    <h2>Списки правил</h2>
+    <p>Настройки → Источник правил, затем «Списки правил → Из каталога».</p>
+    {rules_note}
+    <div class="miga-copy">
+      <input readonly aria-label="Адрес каталога правил" value="{rules_address}">
+      <button type="button">Копировать</button>
+      <small role="status"></small>
+    </div>
+    <p><a href="{rules_link}">Открыть каталог правил</a></p>
+  </article>
+  <article class="share-card">
+    <h2>Обновление приложения</h2>
+    <p>Настройки → Обновления → Изменить источник…</p>
+    <div class="miga-copy">
+      <input readonly aria-label="Адрес обновлений MIGA" value="{origin}">
+      <button type="button">Копировать</button>
+      <small role="status"></small>
+    </div>
+    <p><a href="{updates_link}">Скачать MIGA и проверить обновления</a></p>
+  </article>
+</section>"""
+
+
 def render(state: dict) -> str:
     """Renders the whole page. `state` is the mirror state.json plus derived installer URLs."""
     title = "MIGA — скачать"
@@ -137,6 +219,7 @@ def render(state: dict) -> str:
     body.append('<h1>MIGA — скачать</h1>')
     body.append('<p class="muted">Обновления MIGA проверяются по подписи издателя.</p>')
     body.append('</header>')
+    body.append(_share_cards(state))
 
     if not enabled:
         body.append("""
@@ -195,6 +278,7 @@ def render(state: dict) -> str:
 <main>
 {chr(10).join(body)}
 </main>
+<script>{COPY_SCRIPT}</script>
 </body>
 </html>
 """

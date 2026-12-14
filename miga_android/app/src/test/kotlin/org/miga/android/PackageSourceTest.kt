@@ -39,7 +39,7 @@ class PackageSourceTest {
                 assertEquals(owner, it.resolve().origin)
                 assertEquals(UpdateSourcePriority.SEED, it.resolve().priority)
                 val restored = RuleCatalog.portalOrigin(portal, false, UpdateDefaults.OFFICIAL_ORIGIN)
-                assertEquals(if (full) owner else "https://miga.exzod.dev", RuleCatalog.resolveSource(null, restored))
+                assertEquals(if (full) owner else "https://45.90.16.221", RuleCatalog.resolveSource(null, restored))
             }
         }
     }

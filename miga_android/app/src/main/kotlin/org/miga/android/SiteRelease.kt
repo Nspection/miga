@@ -41,11 +41,25 @@ internal class SiteAccess private constructor(val login: String, val password: S
     fun confirmedBy(status: JSONObject) = request == status.opt("owner_request_id")
 
     companion object {
+        private const val LOGIN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+
         fun generate(login: String? = null): SiteAccess {
             val random = SecureRandom()
             fun token(bytes: Int) = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(ByteArray(bytes).also(random::nextBytes))
-            return SiteAccess(login ?: "owner_" + token(9), token(24), UUID.randomUUID().toString().replace("-", ""))
+            val generatedLogin = login ?: buildString {
+                append("owner-")
+                repeat(10) { append(LOGIN_ALPHABET[random.nextInt(LOGIN_ALPHABET.length)]) }
+            }
+            return SiteAccess(generatedLogin, token(24), UUID.randomUUID().toString().replace("-", ""))
+        }
+
+        /** Keeps the user's edited login/password in memory for one first-owner request. */
+        fun of(login: String, password: String, request: String): SiteAccess {
+            require(SiteOwnerRules.validLogin(login)) { "invalid_owner_login" }
+            require(SiteOwnerRules.validPassword(password)) { "invalid_owner_password" }
+            require(request.matches(Regex("[0-9a-f]{32}"))) { "invalid_owner_request" }
+            return SiteAccess(login, password, request)
         }
     }
 }
@@ -124,6 +138,8 @@ internal fun siteFailure(code: String): String = when (code) {
     "site_probe_failed", "portal_probe_failed" -> "Сайт не прошёл проверку. Проверьте HTTPS и журнал сайта."
     "portal_bundle", "invalid_portal_bundle", "incomplete_install" -> "Не хватает компонентов портала. Проверьте установку сайта."
     "owner_access_failed", "invalid_owner" -> "Не удалось подтвердить доступ владельца портала."
+    "owner_invalid" -> "Проверьте логин и пароль владельца: логин 3–64 символа, пароль 12–72 байта."
+    "owner_taken" -> "Этот логин владельца уже занят. Выберите другой."
     "site_changed" -> "Состояние сайта изменилось. Проверьте адрес и настройки перед применением."
     "missing_tool" -> "Модуль сайта недоступен. Проверьте установку и права SSH."
     "github_unavailable" -> "GitHub недоступен. Проверьте связь с GitHub на VPS."

@@ -16,7 +16,7 @@
                         Click="CloseButton_Click" AutomationProperties.Name="Закрыть окно обновления"/>
             </WrapPanel>
         </Border>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="22">
                 <TextBlock Text="Версия и обновления" FontSize="22" FontWeight="Bold" Margin="0,0,0,12"/>
                 <TextBlock x:Name="InstalledText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>

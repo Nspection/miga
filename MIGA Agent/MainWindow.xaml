@@ -516,10 +516,13 @@
                                               IsEnabled="{Binding CanInteractWithConfiguration}" IsChecked="{Binding UsingRoutingLibrary, Mode=OneWay}"
                                               Click="LibrarySwitch_Click"/>
                                     <Label Content="Источник правил" Target="{Binding ElementName=RulesUrl}"/>
-                                    <StackPanel Orientation="Horizontal">
+                                    <WrapPanel>
                                         <TextBox x:Name="RulesUrl" Width="310" Margin="0,0,8,0" MaxLength="1024"/>
                                         <Button Content="Сохранить" Click="SaveSource_Click"/>
-                                    </StackPanel>
+                                        <Button x:Name="ResetRulesSourceButton" Content="Вернуть источник по умолчанию"
+                                                Margin="8,0,0,0" Click="ResetSource_Click"
+                                                AutomationProperties.Name="Вернуть источник правил по умолчанию"/>
+                                    </WrapPanel>
                                     <TextBlock x:Name="SourceStatus" TextWrapping="Wrap" MaxWidth="410"/>
                                 </StackPanel>
                             </Border>

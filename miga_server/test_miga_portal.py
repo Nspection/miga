@@ -145,7 +145,11 @@ class PortalTests(unittest.TestCase):
                              portal.owner_access(self.args, mirror))
             self.assertEqual("null", command.call_args.kwargs["data"])
             self.args.reset = True
-            for invalid in (dict(owner, owner_request_id="bad"), {"login": "owner", "password": owner["password"]}):
+            with mock.patch.object(portal.sys, "stdin", io.StringIO(json.dumps(
+                    dict(owner, owner_request_id="bad")))), \
+                    self.assertRaisesRegex(portal.PortalError, "owner_invalid"):
+                portal.owner_access(self.args, mirror)
+            for invalid in ({"login": "owner", "password": owner["password"]},):
                 with mock.patch.object(portal.sys, "stdin", io.StringIO(json.dumps(invalid))), \
                         self.assertRaisesRegex(portal.PortalError, "invalid_owner"):
                     portal.owner_access(self.args, mirror)
@@ -171,7 +175,7 @@ class PortalTests(unittest.TestCase):
                 mock.patch.object(portal.socket, "create_connection"), mock.patch.object(portal, "CURRENT") as current, \
                 mock.patch.object(portal.ssl, "create_default_context") as context:
             context.return_value.wrap_socket.return_value.__enter__.return_value.recv.return_value = b" 200 "
-            current.is_symlink.side_effect = [False, True, True, True]
+            current.is_symlink.side_effect = [False, True, True, True, True, True]
             self.assertTrue(portal.apply(self.args, mirror, result, owner)["owner_created"])
             self.assertFalse(portal.apply(self.args, mirror, result, None)["owner_created"])
             self.assertEqual(owner["owner_request_id"], (self.args.service_dir / "owner-request-id").read_text())
@@ -390,6 +394,106 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(["DATABASE", "USER"], [item.split()[1] for item in cleanup])
         self.assertIn("REVOKE CREATE,REFERENCES", run.call_args.kwargs["data"])
         self.assertNotIn("0123456789ab", str([c.args for c in run.call_args_list]))
+
+    def test_update_download_links_rows_only_from_installers(self):
+        (self.args.service_dir / "portal-host").write_text("test.example")
+        mirror.save_state(self.args.state_dir, {
+            "schema": 1, "origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
+            "installers": [
+                {"platform": "windows", "name": "MIGA.msi", "release": "1.4.4",
+                 "url": fixtures.ORIGIN + "/update/releases/1.4.4/site/MIGA.msi"},
+                {"platform": "android", "name": "MIGA.apk", "release": "1.4.4",
+                 "path": "/update/releases/1.4.4/site/MIGA.apk"},
+            ]})
+        captured = {}
+        def php(directory, code, data="null"):
+            self.assertEqual(code, portal.PORTAL_LINKS)
+            captured.update(json.loads(data))
+            return "updated"
+        with mock.patch.object(portal, "CURRENT") as current, \
+                mock.patch.object(portal, "portal_php", side_effect=php):
+            current.is_symlink.return_value = True
+            self.assertEqual("ok", portal.update_download_links(self.args, mirror))
+        self.assertEqual(2, len(captured["rows"]))
+        self.assertEqual({"windows", "android"}, {row["platform"] for row in captured["rows"]})
+        self.assertTrue(all(row["channel"] == "qa" and row["release"] == "1.4.4"
+                            for row in captured["rows"]))
+        self.assertTrue(captured["rows"][1]["url"].startswith(fixtures.ORIGIN))
+        with mock.patch.object(portal, "CURRENT") as current, \
+                mock.patch.object(portal, "portal_php", return_value="portal_schema_incomplete"):
+            current.is_symlink.return_value = True
+            self.assertEqual("portal_schema_incomplete", portal.update_download_links(self.args, mirror))
+
+    def test_owner_check_read_only_states(self):
+        self.assertEqual("invalid", portal.owner_check(
+            type("A", (), {"service_dir": self.args.service_dir, "login": "x"})(), mirror)["state"])
+        result = portal.owner_check(
+            type("A", (), {"service_dir": self.args.service_dir, "login": "owner_1"})(), mirror)
+        self.assertEqual("available", result["state"])
+        (self.args.service_dir / "portal-host").write_text("test.example")
+        with mock.patch.object(portal, "CURRENT") as current, \
+                mock.patch.object(portal, "portal_php", return_value="taken") as php:
+            current.is_symlink.return_value = True
+            result = portal.owner_check(
+                type("A", (), {"service_dir": self.args.service_dir, "login": "owner_1"})(), mirror)
+        self.assertEqual("taken", result["state"])
+        self.assertNotIn("password", php.call_args.args[2])
+        with mock.patch.object(portal, "CURRENT") as current, \
+                mock.patch.object(portal, "portal_php", return_value="unavailable"):
+            current.is_symlink.return_value = True
+            with self.assertRaisesRegex(portal.PortalError, "owner_check_failed"):
+                portal.owner_check(
+                    type("A", (), {"service_dir": self.args.service_dir, "login": "owner_1"})(), mirror)
+
+    def test_migrate_existing_portal_grants_then_revokes(self):
+        self.base.mkdir()
+        backup = self.root / "database.sql"
+        backup.write_text("-- dump")
+        inspect = [json.dumps({"schema": 6, "target": 7, "database": "miga" + "a" * 16,
+                               "user": "miga" + "a" * 16}), json.dumps({
+            "schema": 7, "target": 7, "database": "miga" + "a" * 16,
+            "user": "miga" + "a" * 16})]
+        codes = []
+        def php(directory, code, data="null"):
+            codes.append(code)
+            if code is portal.PORTAL_INSPECT:
+                return inspect.pop(0)
+            if code is portal.PORTAL_MIGRATE:
+                return "MIGA_MIGRATED"
+            if code is portal.PORTAL_LEGACY_URLS:
+                self.assertEqual(fixtures.ORIGIN + "/miga/", json.loads(data)["legacy"])
+                return "MIGA_OK"
+            self.fail("unexpected php")
+        with mock.patch.object(portal, "portal_php", side_effect=php), \
+                mock.patch.object(portal, "sql") as database:
+            portal.migrate_existing_portal(self.args, mirror, self.base, backup)
+        statements = [call.args[0] for call in database.call_args_list]
+        self.assertTrue(statements[0].startswith("GRANT CREATE, ALTER, DROP, INDEX, REFERENCES ON miga"))
+        self.assertTrue(statements[1].startswith("REVOKE CREATE, ALTER, DROP, INDEX, REFERENCES ON miga"))
+        self.assertTrue((self.base / ".miga-database-backup").is_file())
+        self.assertIn(portal.PORTAL_MIGRATE, codes)
+
+    def test_migrate_existing_portal_failure_restores_dump(self):
+        self.base.mkdir()
+        backup = self.root / "database.sql"
+        backup.write_text("-- dump")
+        def php(directory, code, data="null"):
+            if code is portal.PORTAL_INSPECT:
+                return json.dumps({"schema": 6, "target": 7, "database": "miga" + "b" * 16,
+                                   "user": "miga" + "b" * 16})
+            if code is portal.PORTAL_MIGRATE:
+                return "MIGA_MIGRATION_FAILED"
+            self.fail("unexpected php")
+        with mock.patch.object(portal, "portal_php", side_effect=php), \
+                mock.patch.object(portal, "sql") as database, \
+                mock.patch.object(portal, "restore_database") as restore:
+            with self.assertRaisesRegex(portal.PortalError, "portal_migration_failed"):
+                portal.migrate_existing_portal(self.args, mirror, self.base, backup)
+        restore.assert_called_once_with("miga" + "b" * 16, backup)
+        statements = [call.args[0] for call in database.call_args_list]
+        self.assertTrue(statements[0].startswith("GRANT CREATE"))
+        self.assertTrue(statements[1].startswith("REVOKE CREATE"))
+        self.assertFalse((self.base / ".miga-database-backup").exists())
 
     def test_gateway(self):
         response = b"Status: 302 Found\r\nLocation: /\r\nSet-Cookie: a=b\r\nSet-Cookie: c=d\r\n\r\n"

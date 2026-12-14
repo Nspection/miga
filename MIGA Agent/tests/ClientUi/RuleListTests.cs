@@ -2,16 +2,45 @@ using System.IO;
 using System.Text.Json;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 
 internal static class RuleListTests
 {
     internal static void Run()
     {
-        Check(RuleCatalog.ResolveSource(null) == "https://miga.exzod.dev");
-        Check(RuleCatalog.ResolveSource("") == "https://miga.exzod.dev");
-        Check(RuleCatalog.ResolveSource("  ") == "https://miga.exzod.dev");
+        Check(RuleCatalog.ResolveSource(null) == "https://45.90.16.221");
+        Check(RuleCatalog.ResolveSource("") == "https://45.90.16.221");
+        Check(RuleCatalog.ResolveSource("  ") == "https://45.90.16.221");
+        Check(RuleCatalog.ResolveSource("", "https://portal.example.org") == "https://portal.example.org");
+        // Explicitly saved old default stays a manual choice and is never migrated/overwritten.
+        Check(RuleCatalog.ResolveSource("https://miga.exzod.dev") == "https://miga.exzod.dev");
         Check(RuleCatalog.ResolveSource(" https://example.org/rules ") == "https://example.org/rules");
         Check(!RuleCatalog.Valid(RuleCatalog.ResolveSource("http://example.org")));
+        var sourceDir = Directory.CreateTempSubdirectory("miga-rule-source-");
+        try
+        {
+            var file = Path.Combine(sourceDir.FullName, "rules-source");
+            var store = new InMemoryUpdateSourceStore();
+            Check(RuleCatalog.ReadSource(file, store) == "https://45.90.16.221");
+            File.WriteAllText(file, "");
+            Check(RuleCatalog.ReadSource(file, store) == "https://45.90.16.221");
+            File.WriteAllText(file, "https://miga.exzod.dev");
+            Check(RuleCatalog.ReadSource(file, store) == "https://miga.exzod.dev");
+            var previousFileName = RuleCatalog.FileName;
+            try
+            {
+                RuleCatalog.FileName = file;
+                RuleCatalog.Save("https://miga.exzod.dev");
+                Check(File.ReadAllText(file) == "https://miga.exzod.dev");
+                RuleCatalog.Save("");
+                Check(File.ReadAllText(file).Length == 0 &&
+                      RuleCatalog.ReadSource(file, store) == "https://45.90.16.221");
+            }
+            finally { RuleCatalog.FileName = previousFileName; }
+            File.Delete(file);
+            Check(RuleCatalog.ResolveSource(null, "https://portal.example.org") == "https://portal.example.org");
+        }
+        finally { sourceDir.Delete(recursive: true); }
 
         Check(Ipv6Range.TryParse("2001:db8::7/126", out var prefix) && prefix.ToString() == "2001:db8::4-2001:db8::7");
         Check(!Ipv6Range.TryParse("2001:db8::1/129", out _) && !Ipv6Range.TryParse("2001:db8::2-2001:db8::1", out _));

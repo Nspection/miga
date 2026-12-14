@@ -156,6 +156,16 @@ namespace MIGA_Agent.Views
             catch (Exception error) { SourceStatus.Text = error.Message; }
         }
 
+        private void ResetSource_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                RulesUrl.Text = RuleCatalog.Save("");
+                SourceStatus.Text = "Выбран источник по умолчанию: " + RulesUrl.Text;
+            }
+            catch (Exception error) { SourceStatus.Text = error.Message; }
+        }
+
         private void ThemeSelection_Changed(object sender, SelectionChangedEventArgs e)
         {
             if (ThemeSelection.SelectedValue is not string selected || DataContext is not MainViewModel model)

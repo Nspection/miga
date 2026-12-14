@@ -71,6 +71,12 @@ internal data class UpdateUiState(
     val localManifestName: String? = null,
     val localApkName: String? = null,
     val artifactReady: Boolean = false,
+    /** Monotonic id of the latest check; lets the UI react once to a manual result. */
+    val checkId: Long = 0,
+    /** True when the current check was started by the user ("Проверить сейчас"). */
+    val manualCheck: Boolean = false,
+    /** A verified signed manifest is still in memory for the local-APK fallback. */
+    val fallbackManifestAvailable: Boolean = false,
     val busy: Boolean = false,
     /** Persistent warning when the installed version was revoked by a saved manifest. */
     val revokedWarning: String? = null,
@@ -142,7 +148,7 @@ internal class UpdateCoordinator(
             while (isActive) {
                 val last = lastCheckRecord()
                 if (canStartCheck(preserveInstallResult = true) && UpdateCheckSchedule.isDue(last, Instant.now())) {
-                    check()
+                    startCheck(manual = false)
                 }
                 delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
             }
@@ -329,18 +335,19 @@ internal class UpdateCoordinator(
     /** Checks the channel manifest of the effective source. A local stand manifest wins. */
     fun check() {
         if (job?.isActive == true || queuedSourceCheck?.isActive == true || mutable.value.busy) return
-        startCheck()
+        startCheck(manual = true)
     }
 
     private fun canStartCheck(preserveInstallResult: Boolean): Boolean =
         UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
 
-    private fun startCheck(selected: UpdateSource? = null) {
+    private fun startCheck(selected: UpdateSource? = null, manual: Boolean = false) {
         if (!canStartCheck(preserveInstallResult = selected != null)) return
         clearFailedMarker()
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
-                sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null)
+                sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null,
+                checkId = it.checkId + 1, manualCheck = manual)
         }
         job = checks.create(scope) {
             var origin = selected?.origin
@@ -428,6 +435,7 @@ internal class UpdateCoordinator(
         if (job?.isActive == true) return
         val existing = artifact
         job = scope.launch {
+            var downloading = false
             try {
                 var file = existing
                 if (file == null || !file.isFile) {
@@ -441,11 +449,13 @@ internal class UpdateCoordinator(
                         return@launch
                     }
                     publish { it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size, errorCode = null) }
+                    downloading = true
                     file = withContext(Dispatchers.IO) {
                         UpdateNetwork.download(release, cacheFile(release)) { downloaded, total ->
                             publish { it.copy(downloaded = downloaded, total = total) }
                         }
                     }
+                    downloading = false
                     publish { it.copy(stage = UpdateStage.VERIFYING, downloaded = release.size) }
                 }
                 val reason = if (existing == null || !existing.isFile) {
@@ -488,11 +498,14 @@ internal class UpdateCoordinator(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
-                if (exception.code in TRANSIENT_CODES) fail(exception.code, exception.message)
+                // A failed download must keep the already verified signed manifest so the
+                // user can install the same release from a local APK (point 10 fallback).
+                if (downloading || exception.code in TRANSIENT_CODES) fail(exception.code, exception.message)
                 else resetHandoff(exception.code, exception.message)
             } catch (exception: Exception) {
                 Log.w(TAG, "update download failed", exception)
-                resetHandoff(UpdateCodes.FETCH, exception.message)
+                if (downloading) fail(UpdateCodes.FETCH, exception.message)
+                else resetHandoff(UpdateCodes.FETCH, exception.message)
             }
         }
     }
@@ -644,43 +657,61 @@ internal class UpdateCoordinator(
 
     /** Stand-only path: verify a working-copy APK picked from storage against the manifest. */
     fun selectLocalApk(uri: Uri, displayName: String?) {
-        val release = verified?.release ?: return
+        verified?.release ?: return
         if (!allowLocalSource()) return
-        scope.launch {
-            try {
-                val destination = cacheFile(release)
-                withContext(Dispatchers.IO) {
-                    destination.parentFile?.mkdirs()
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        destination.outputStream().use { output -> input.copyTo(output) }
-                    } ?: updateFailure(UpdateCodes.LOCAL_SOURCE, "file could not be opened")
-                    if (destination.length() != release.size) updateFailure(UpdateCodes.SIZE, "selected file size differs from the manifest")
-                    if (UpdateNetwork.hashFile(destination) != release.sha256) {
-                        destination.delete()
-                        updateFailure(UpdateCodes.HASH, "selected file hash differs from the manifest")
-                    }
+        scope.launch { acceptApkFromUri(uri, displayName) }
+    }
+
+    /**
+     * User-facing fallback (point 10): after a failed download, verify an APK picked by
+     * the user against the already verified signed manifest. No manifest is accepted
+     * here and the file follows the same normal install path.
+     */
+    fun selectFallbackApk(uri: Uri, displayName: String?) {
+        if (!UpdateFallback.canInstall(mutable.value)) return
+        verified?.release ?: return
+        if (manifestBytes == null) return
+        scope.launch { acceptApkFromUri(uri, displayName) }
+    }
+
+    private suspend fun acceptApkFromUri(uri: Uri, displayName: String?) {
+        try {
+            val release = verified?.release ?: return
+            val destination = cacheFile(release)
+            withContext(Dispatchers.IO) {
+                destination.parentFile?.mkdirs()
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    destination.outputStream().use { output -> input.copyTo(output) }
+                } ?: updateFailure(UpdateCodes.LOCAL_SOURCE, "file could not be opened")
+                if (destination.length() != release.size) {
+                    destination.delete()
+                    updateFailure(UpdateCodes.SIZE, "selected file size differs from the manifest")
                 }
-                val inspected = withContext(Dispatchers.IO) { inspector.inspect(destination) }
-                ApkIdentityCheck.check(inspected, installedApp(), release, UpdateDefaults.PACKAGE_NAME)
-                val accepted = verified ?: return@launch
-                stateStore.write(
-                    UpdateDefaults.CHANNEL,
-                    accepted.payload.sequence,
-                    accepted.payload.keyId,
-                    accepted.manifestSha256,
-                    accepted.payload.revocationSequence,
-                    accepted.payload.revokedKeys.toSet(),
-                    accepted.payload.revokedReleases.toSet(),
-                )
-                artifact = destination
-                publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (exception: UpdateException) {
-                fail(exception.code, exception.message)
-            } catch (exception: Exception) {
-                fail(UpdateCodes.LOCAL_SOURCE, exception.message)
+                if (UpdateNetwork.hashFile(destination) != release.sha256) {
+                    destination.delete()
+                    updateFailure(UpdateCodes.HASH, "selected file hash differs from the manifest")
+                }
             }
+            val inspected = withContext(Dispatchers.IO) { inspector.inspect(destination) }
+            ApkIdentityCheck.check(inspected, installedApp(), release, UpdateDefaults.PACKAGE_NAME)
+            val accepted = verified ?: return
+            stateStore.write(
+                UpdateDefaults.CHANNEL,
+                accepted.payload.sequence,
+                accepted.payload.keyId,
+                accepted.manifestSha256,
+                accepted.payload.revocationSequence,
+                accepted.payload.revokedKeys.toSet(),
+                accepted.payload.revokedReleases.toSet(),
+            )
+            artifact = destination
+            publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: UpdateException) {
+            fail(exception.code, exception.message)
+        } catch (exception: Exception) {
+            fail(UpdateCodes.LOCAL_SOURCE, exception.message)
         }
     }
 
@@ -1029,7 +1060,10 @@ internal class UpdateCoordinator(
     }
 
     private fun publish(transform: (UpdateUiState) -> UpdateUiState) {
-        mutable.value = transform(mutable.value)
+        val next = transform(mutable.value)
+        // Derived, never persisted: the fallback needs both the authenticated envelope
+        // and a release accepted by the policy gate.
+        mutable.value = next.copy(fallbackManifestAvailable = verified != null && manifestBytes != null)
     }
 
     private companion object {
@@ -1041,7 +1075,8 @@ internal class UpdateCoordinator(
 
 /** Build-time switch for the local-file stand flow, kept in one place. */
 internal object BuildConfigBinding {
-    fun localSourceEnabled(): Boolean = BuildConfig.DEBUG || BuildConfig.UPDATE_LOCAL_SOURCE
+    /** Explicit developer flag only: normal and QA debug builds must not expose the stand UI. */
+    fun localSourceEnabled(): Boolean = BuildConfig.UPDATE_LOCAL_SOURCE
 }
 
 internal data class SourceSaveResult(val actual: UpdateSource?, val saved: Boolean, val attempted: Boolean)

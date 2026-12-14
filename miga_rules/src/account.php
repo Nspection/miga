@@ -48,7 +48,7 @@ function handleAccount(PDO $db, string $action, ?array $user, int $version): voi
     $id = (int)$user['id'];
     if ($action === 'cancel') {
         unset($_SESSION['enroll']);
-        go('security');
+        go('account');
     }
     if ($action !== 'enable') {
         $verified = checkPassword($db, $user['name'], param('password'), $id);
@@ -57,7 +57,7 @@ function handleAccount(PDO $db, string $action, ?array $user, int $version): voi
     if ($action === 'begin') {
         ensure(!$user['otp']);
         $_SESSION['enroll'] = ['seed'=>bin2hex(random_bytes(16)),'until'=>time()+600];
-        go('security');
+        go('account');
     }
     $seed = null;
     if ($action === 'enable') {
@@ -67,7 +67,7 @@ function handleAccount(PDO $db, string $action, ?array $user, int $version): voi
     [$epoch,$codes] = factorAction($db, $action, $id, $user['epoch'], trim(param('code')), $seed);
     renewSession(['user'=>$id,'epoch'=>$epoch,'started'=>time(),'seen'=>time()]);
     if ($codes) $_SESSION['fresh_codes'] = $codes;
-    go('security', match ($action) {
+    go('account', match ($action) {
         'enable'=>'Двухфакторная аутентификация включена',
         'replace'=>'Прежние резервные коды отменены',
         'disable'=>'Двухфакторная аутентификация отключена'
@@ -99,48 +99,61 @@ function verificationPage(PDO $db, int $version): void {
     echo '<a href="?p=login">Вернуться к вводу пароля</a>';
 }
 
-function securityPage(PDO $db, ?array $user): void {
+function accountPage(PDO $db, ?array $user): void {
     ensure($user !== null, 'Войдите в учётную запись');
     $id = (int)$user['id'];
-    echo '<h1>Безопасность</h1><p>Учётная запись · ',h($user['name']),'</p>';
-    if (empty($_SESSION['fresh_codes']) && ($_SESSION['enroll']['until'] ?? 0) <= time()) profileRecovery($db,$user);
-    echo '<section class="panel protected"><h2>Двухфакторная аутентификация</h2>';
+    echo '<h1>Личный кабинет</h1><p>Учётная запись · ',h($user['name']),'</p>';
+    echo '<section class="panel protected account-password"><h2>Смена пароля</h2>',
+        '<p>Введите текущий пароль и новый пароль. Остальные сеансы после смены завершатся, ',
+        'настройки второго фактора сохранятся.</p>';
+    form('change-password');
+    reauthenticationFields($user);
+    newPasswordFields();
+    submit('Сменить пароль');
+    if (empty($user['otp'])) echo '<p><small>Второй фактор выключен. Для смены пароля достаточно текущего пароля.</small></p>';
+    echo '</section>';
+    if (empty($_SESSION['fresh_codes']) && ($_SESSION['enroll']['until'] ?? 0) <= time()) {
+        echo '<section class="panel protected"><h2>Двухфакторная аутентификация</h2>';
+        if ($user['otp']) {
+            $count = (int)sql($db, 'SELECT JSON_LENGTH(recovery) FROM miga_security WHERE user_id=?', [$id])->fetchColumn();
+            echo '<p><b>Включена.</b> Осталось резервных кодов · ',$count,'</p>',
+                '<p>Для изменения защиты подтвердите пароль и введите новый код. Остальные сеансы будут завершены.</p>';
+            foreach (['replace'=>'Заменить резервные коды', 'disable'=>'Отключить второй фактор'] as $action=>$label) {
+                echo '<details><summary>',$label,'</summary>';
+                form($action);
+                passwordField();
+                codeField(true);
+                submit($label);
+                echo '</details>';
+            }
+        } elseif (($_SESSION['enroll']['until'] ?? 0) > time()) {
+            $secret = base32Secret(totpSecret($id, $_SESSION['enroll']['seed']));
+            echo '<p>Добавьте в приложение-аутентификатор учётную запись M.I.G.A. Введите ключ вручную и выберите код по времени (TOTP).</p>',
+                '<code class="setup-key">',h($secret),'</code>',
+                '<p>На настройку есть 10 минут. Храните ключ в секрете и не передавайте его другим людям.</p>';
+            form('enable');
+            codeField(false);
+            submit('Подтвердить и включить');
+            form('cancel');
+            echo '<button class="secondary">Отменить настройку</button></form>';
+        } else {
+            echo '<p><b>Выключена.</b> При желании добавьте к паролю одноразовый код из приложения-аутентификатора.</p>',
+                '<p>Сначала подтвердите пароль. Второй фактор включится только после проверки кода.</p>';
+            form('begin');
+            passwordField();
+            submit('Настроить второй фактор');
+        }
+        echo '</section>';
+    }
     if (!empty($_SESSION['fresh_codes'])) {
-        echo '<p><b>Сохраните резервные коды.</b> Они показываются один раз. Каждый заменяет код из приложения при одном входе или изменении настроек защиты.</p>',
+        echo '<section class="panel protected"><h2>Резервные коды</h2>',
+            '<p><b>Сохраните резервные коды.</b> Они показываются один раз. Каждый заменяет код из приложения при одном входе или изменении настроек защиты.</p>',
             '<div class="recovery">';
         foreach ($_SESSION['fresh_codes'] as $code) echo '<code>',h($code),'</code>';
         unset($_SESSION['fresh_codes']);
-        echo '</div><p>Храните коды отдельно от пароля.</p><a class="button" href="?p=security">Коды сохранены</a>';
-    } elseif ($user['otp']) {
-        $count = (int)sql($db, 'SELECT JSON_LENGTH(recovery) FROM miga_security WHERE user_id=?', [$id])->fetchColumn();
-        echo '<p><b>Включена.</b> Осталось резервных кодов · ',$count,'</p>',
-            '<p>Для изменения защиты подтвердите пароль и введите новый код. Остальные сеансы будут завершены.</p>';
-        foreach (['replace'=>'Заменить резервные коды', 'disable'=>'Отключить второй фактор'] as $action=>$label) {
-            echo '<details><summary>',$label,'</summary>';
-            form($action);
-            passwordField();
-            codeField(true);
-            submit($label);
-            echo '</details>';
-        }
-    } elseif (($_SESSION['enroll']['until'] ?? 0) > time()) {
-        $secret = base32Secret(totpSecret($id, $_SESSION['enroll']['seed']));
-        echo '<p>Добавьте в приложение-аутентификатор учётную запись M.I.G.A. Введите ключ вручную и выберите код по времени (TOTP).</p>',
-            '<code class="setup-key">',h($secret),'</code>',
-            '<p>На настройку есть 10 минут. Храните ключ в секрете и не передавайте его другим людям.</p>';
-        form('enable');
-        codeField(false);
-        submit('Подтвердить и включить');
-        form('cancel');
-        echo '<button class="secondary">Отменить настройку</button></form>';
-    } else {
-        echo '<p><b>Выключена.</b> При желании добавьте к паролю одноразовый код из приложения-аутентификатора.</p>',
-            '<p>Сначала подтвердите пароль. Второй фактор включится только после проверки кода.</p>';
-        form('begin');
-        passwordField();
-        submit('Настроить второй фактор');
+        echo '</div><p>Храните коды отдельно от пароля.</p><a class="button" href="?p=account">Коды сохранены</a></section>';
     }
-    echo '</section>';
+    if (!empty($user['admin'])) echo '<p><a class="more" href="?p=audit">Журнал безопасности</a></p>';
 }
 
 function auditPage(PDO $db, ?array $user): void {
@@ -150,9 +163,8 @@ function auditPage(PDO $db, ?array $user): void {
         'factor.failed'=>'Неверный второй фактор', 'factor.enable'=>'Включён второй фактор',
         'factor.disable'=>'Отключён второй фактор', 'factor.replace'=>'Заменены резервные коды',
         'factor.verify'=>'Подтверждён второй фактор', 'recovery.used'=>'Использован резервный код',
-        'reset.request'=>'Запрошено восстановление', 'reset.admin'=>'Выдана ссылка на сброс',
-        'password.change'=>'Пароль изменён', 'password.reset'=>'Пароль восстановлен', 'email.confirm'=>'Почта подтверждена',
-        'smtp.save'=>'Настройки SMTP сохранены', 'smtp.test'=>'Тестовое письмо отправлено', 'mail.failed'=>'Ошибка отправки письма',
+        'reset.admin'=>'Выдана ссылка на сброс',
+        'password.change'=>'Пароль изменён', 'password.reset'=>'Пароль восстановлен',
         'register'=>'Регистрация', 'settings'=>'Настройки изменены', 'invite'=>'Создано приглашение',
         'review.active'=>'Заявка одобрена', 'review.rejected'=>'Заявка отклонена',
         'publish'=>'Список опубликован', 'upgrade'=>'Обновлена база данных'

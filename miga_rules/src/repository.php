@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/security.php';
 
-const SCHEMA = 6;
+const SCHEMA = 7;
 const CONFIG = __DIR__ . '/../config.php';
 const MODES = ['open' => 'Открытая', 'moderated' => 'С одобрением администратора', 'invite' => 'Только по приглашению'];
 const CLIENTS = ['windows' => 'Windows', 'android' => 'Android'];
@@ -28,7 +28,7 @@ function tablePrefix(string $input): string {
 }
 
 function checkFreeTables(RulesDatabase $db): void {
-    $names = ['settings','users','lists','invites','import_key','imports','security','limits','audit','captcha','contacts','smtp'];
+    $names = ['settings','users','lists','invites','import_key','imports','security','limits','audit','captcha','resets','downloads','contacts','smtp'];
     $reserved = array_map(fn($name)=>strtolower($db->prefix . $name),$names);
     foreach ($db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $table)
         ensure(!in_array(strtolower($table),$reserved,true),'Этот префикс уже занят. Укажите другой префикс таблиц.');
@@ -52,6 +52,13 @@ function sql(PDO $db, string $text, array $args = []): PDOStatement {
 
 function schema(PDO $db): int {
     return (int)sql($db, 'SELECT version FROM miga_settings WHERE id=1')->fetchColumn();
+}
+
+function tableExists(PDO $db, string $name): bool {
+    $prefix = $db instanceof RulesDatabase ? $db->prefix : 'miga_';
+    foreach ($db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $table)
+        if (strcasecmp((string)$table, $prefix . $name) === 0) return true;
+    return false;
 }
 
 function migrate(PDO $db, int $version): void {
@@ -117,15 +124,34 @@ function migrate(PDO $db, int $version): void {
         sql($db, 'UPDATE miga_settings SET version=5 WHERE id=1 AND version=4');
     }
     if ($version < 6) {
-        sql($db, "CREATE TABLE IF NOT EXISTS miga_contacts (
-            user_id BIGINT UNSIGNED PRIMARY KEY, email VARCHAR(254) UNIQUE, pending VARCHAR(254),
-            confirm_hash BINARY(32) UNIQUE, confirm_until BIGINT, reset_hash BINARY(32) UNIQUE, reset_until BIGINT,
-            FOREIGN KEY (user_id) REFERENCES miga_users(id) ON DELETE CASCADE
-        ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_general_ci");
-        sql($db, "CREATE TABLE IF NOT EXISTS miga_smtp (id TINYINT PRIMARY KEY, settings TEXT NOT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-        sql($db, "INSERT IGNORE INTO miga_smtp (id,settings) VALUES(1,'{}')");
+        // Schema 6 introduced mail tables that schema 7 removes. New installations never
+        // create them; only the version marker is carried to the schema-7 step.
         sql($db, 'UPDATE miga_settings SET version=6 WHERE id=1 AND version=5');
+    }
+    if ($version < 7) {
+        sql($db, "CREATE TABLE IF NOT EXISTS miga_resets (
+            user_id BIGINT UNSIGNED PRIMARY KEY, digest BINARY(32) NOT NULL UNIQUE, expires BIGINT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES miga_users(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB");
+        sql($db, "CREATE TABLE IF NOT EXISTS miga_downloads (
+            platform VARCHAR(10) PRIMARY KEY, `release` VARCHAR(32) NOT NULL, channel VARCHAR(16) NOT NULL,
+            url VARCHAR(1024) NOT NULL, updated DATETIME NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        if (tableExists($db, 'contacts')) {
+            // Preserve working password-reset links from schema 6; addresses are dropped.
+            foreach (sql($db, 'SELECT user_id,reset_hash,reset_until FROM miga_contacts
+                WHERE reset_hash IS NOT NULL AND reset_until IS NOT NULL')->fetchAll() as $row) {
+                if (!is_string($row['reset_hash']) || strlen($row['reset_hash']) !== 32) continue;
+                sql($db, 'INSERT INTO miga_resets(user_id,digest,expires) VALUES(?,?,?)
+                    ON DUPLICATE KEY UPDATE digest=VALUES(digest), expires=VALUES(expires)',
+                    [(int)$row['user_id'], $row['reset_hash'], (int)$row['reset_until']]);
+            }
+        }
+        sql($db, 'DROP TABLE IF EXISTS miga_contacts');
+        sql($db, 'DROP TABLE IF EXISTS miga_smtp');
+        sql($db, "DELETE FROM miga_audit WHERE event IN
+            ('smtp.save','smtp.test','mail.failed','email.confirm','reset.request')");
+        sql($db, 'UPDATE miga_settings SET version=7 WHERE id=1 AND version=6');
     }
 }
 
@@ -194,7 +220,7 @@ function checkAccount(string $name, string $password): void {
     ensure(strlen($password) >= 12 && strlen($password) <= 72, 'Длина пароля от 12 до 72 байт');
 }
 
-function registerUser(PDO $db, string $name, string $password, string $invitation, string $email = ''): string {
+function registerUser(PDO $db, string $name, string $password, string $invitation): string {
     checkAccount($name, $password);
     $db->beginTransaction();
     try {
@@ -208,9 +234,7 @@ function registerUser(PDO $db, string $name, string $password, string $invitatio
         $state = $mode === 'moderated' ? 'pending' : 'active';
         sql($db, 'INSERT INTO miga_users(name,password_hash,state) VALUES(?,?,?)',
             [$name, password_hash($password, PASSWORD_DEFAULT), $state]);
-        $id = (int)$db->lastInsertId();
-        if ($email !== '') sql($db, 'INSERT INTO miga_contacts(user_id,pending) VALUES(?,?)', [$id,$email]);
-        recordEvent($db, 'register', $id);
+        recordEvent($db, 'register', (int)$db->lastInsertId());
         $db->commit();
         return $state;
     } catch (Throwable $e) {

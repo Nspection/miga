@@ -15,7 +15,7 @@ internal static class RuleCatalog
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 2_000_000 };
     internal static string FileName { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIGA", "rules-source");
-    private const string DefaultSource = "https://miga.exzod.dev";
+    internal const string DefaultSource = "https://45.90.16.221";
     private static Func<string, Task<string>> Document = DirectAsync;
     internal static void UseWebView(Func<string, Task<string>> loader) => Document = loader;
     internal static string Source => ReadSource(FileName, new RegistryUpdateSourceStore());

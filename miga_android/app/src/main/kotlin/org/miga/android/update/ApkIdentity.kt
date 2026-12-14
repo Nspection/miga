@@ -28,6 +28,9 @@ internal object ApkIdentityCheck {
         if (apk.versionCode != release.versionCode) {
             updateFailure(UpdateCodes.APK_IDENTITY, "APK version code does not match the manifest")
         }
+        if (apk.versionName != release.versionName) {
+            updateFailure(UpdateCodes.APK_IDENTITY, "APK version name does not match the manifest")
+        }
         if (apk.signerSha256.size != 1) {
             updateFailure(UpdateCodes.APK_SIGNER, "APK must have exactly one signer")
         }

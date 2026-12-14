@@ -32,6 +32,12 @@ import sys
 import threading
 from pathlib import Path
 
+try:
+    import miga_site_page as _page
+    SCRIPT_SOURCE = _page.script_source()
+except Exception:  # pragma: no cover - the service copy always ships the page module
+    SCRIPT_SOURCE = ""
+
 MANIFEST_PATH = re.compile(r"^/update/(qa|stable)/v2/manifest\.json$")
 # B5: shared release artifacts live directly under the version directory, while the
 # primary personalized installers live in the version "site/" subdirectory. Both are
@@ -120,9 +126,11 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
     def _security_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        script = ("script-src " + SCRIPT_SOURCE + "; ") if SCRIPT_SOURCE else ""
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
-                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                         "default-src 'none'; style-src 'unsafe-inline'; " + script +
+                         "img-src 'self' data:; base-uri 'none'; form-action 'none'; "
+                         "frame-ancestors 'none'")
 
     def _not_found(self, with_body: bool) -> None:
         body = b"not found\n"

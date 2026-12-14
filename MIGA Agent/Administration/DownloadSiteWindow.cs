@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -15,10 +16,9 @@ using MIGA_Agent.Services;
 namespace MIGA_Agent.Views.Dialogs;
 
 /// <summary>
-/// MIGA-1 «Сайт загрузок…» (04-UX §2): publishes the owner download page from a signed
-/// site-bundle folder, syncs the signed release from the official channel, checks HTTPS and
-/// can disable/enable the site. Publication and disabling never restart the VPN service: the
-/// mirror module only manages a static site tree and miga-site.service.
+/// MIGA-11 §2.6/§2.8 «Сайт загрузок»: a compact summary with an automatic site-update
+/// banner and a tabbed full settings area. Publication and disabling never restart the VPN:
+/// the mirror module only manages the static site tree and miga-site.service.
 /// </summary>
 internal sealed partial class DownloadSiteWindow : Window
 {
@@ -40,8 +40,6 @@ internal sealed partial class DownloadSiteWindow : Window
     private readonly TextBlock _mode = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _https = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _operation = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold };
-    private readonly TextBlock _address = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _updateAddress = new() { TextWrapping = TextWrapping.Wrap };
     // D17: a four-step publication checklist with a percentage, updated while the folder is
     // uploaded and published. «Отменить» stops between files (the previous release stays).
     private readonly TextBlock _checklist = new()
@@ -56,7 +54,6 @@ internal sealed partial class DownloadSiteWindow : Window
     private readonly TextBox _updateAddressText = new() { IsReadOnly = true, Height = 26, Padding = new Thickness(6, 3, 6, 3) };
     private readonly Button _refresh = new() { Content = "Проверить состояние", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
     private readonly Button _checkHttps = new() { Content = "Проверить HTTPS", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
-    private readonly Button _sync = new() { Content = "Обновить сайт", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
     private readonly Button _publish = new() { Content = "Опубликовать из папки…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
     private readonly Button _disable = new() { Content = "Отключить сайт…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
     private readonly Button _enable = new() { Content = "Включить сайт…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
@@ -72,10 +69,24 @@ internal sealed partial class DownloadSiteWindow : Window
     private readonly ComboBox _channel = new() { ItemsSource = new[] { "qa", "stable" }, SelectedIndex = 1, MinWidth = 100 };
     private readonly TextBox _adminPort = new() { Width = 90, MaxLength = 5 };
     private readonly Button _installAdmin = new() { Content = "Установить службу…", Margin = new Thickness(8, 0, 0, 0) };
-
     private readonly ComboBox _siteType = new() { ItemsSource = new[] { "Лёгкий сайт", "Полный портал с каталогом" }, SelectedIndex = 0 };
-    private readonly TextBox _login = new() { Width = 145, MaxLength = 64 };
-    private readonly PasswordBox _password = new() { Width = 150, MaxLength = 72 };
+
+    // MIGA-11 §2.1/§2.8: resolved addresses and site update capability from status.
+    private string _siteUrl = "";
+    private string _loginUrl = "";
+    private string _downloadUrl = "";
+    private string _updateUrl = "";
+    private bool _siteUpdateSupported;
+    private string? _moduleRevision;
+    private int? _portalSchema;
+    private int? _portalSchemaRequired;
+    private bool _componentsOutdated;
+    private bool _suppressSiteUpdateCheck;
+    private SiteUpdateCheck? _siteUpdateCheck;
+    private bool _siteUpdateCheckPending;
+    private int _siteUpdateCheckGeneration;
+    private CancellationTokenSource? _siteUpdateCheckCancellation;
+    private bool _closed;
 
     public DownloadSiteWindow(ISshManager sshManager, string displayName, string host, string? origin)
     {
@@ -84,7 +95,7 @@ internal sealed partial class DownloadSiteWindow : Window
         _origin = SuggestedOrigin(origin, host);
         _siteOrigin.Text = _origin;
         Title = $"Сайт загрузок — {displayName} · {host}";
-        Width = 590;
+        Width = 640;
         MaxWidth = SystemParameters.WorkArea.Width;
         SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
         SetResourceReference(ForegroundProperty, "TextFillColorPrimaryBrush");
@@ -113,118 +124,27 @@ internal sealed partial class DownloadSiteWindow : Window
             e.Cancel = true;
             _operation.Text = "Дождитесь завершения операции или отмените ожидание.";
         };
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _pending = null;
+            ForgetOwner();
+            _siteUpdateCheckCancellation?.Cancel();
+            _siteUpdateCheckCancellation?.Dispose();
+            _siteUpdateCheckCancellation = null;
+        };
     }
 
     private FrameworkElement BuildLayout()
     {
         var content = new StackPanel { Margin = new Thickness(18) };
-        BuildSimple(content);
-        var panel = _advanced;
-        content.Children.Add(panel);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "Полная настройка",
-            FontSize = 20,
-            FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 0, 0, 8),
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = "Публикация и отключение сайта не останавливают VPN и службу MIGA.",
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 10),
-        });
-        panel.Children.Add(new TextBlock { Text = "Состояние сайта", FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(_state);
-        var source = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        source.Children.Add(new Label { Content = "Адрес HTTPS", Target = _siteOrigin });
-        source.Children.Add(_siteOrigin);
-        source.Children.Add(new Label { Content = "Канал", Target = _channel });
-        source.Children.Add(_channel);
-        panel.Children.Add(source);
-        var modes = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        modes.Children.Add(new Label { Content = "Тип сайта", Target = _siteType });
-        modes.Children.Add(_siteType);
-        panel.Children.Add(modes);
-        BuildSources(panel);
-        var owner = new WrapPanel { Visibility = Visibility.Collapsed };
-        owner.Children.Add(new Label { Content = "Первый владелец", Target = _login });
-        owner.Children.Add(_login);
-        owner.Children.Add(new Label { Content = "Пароль (12–72 байта)", Target = _password });
-        owner.Children.Add(_password);
-        panel.Children.Add(owner);
-        _siteType.SelectionChanged += (_, _) =>
-        {
-            owner.Visibility = _siteType.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
-            _password.Clear();
-        };
-        var setup = new WrapPanel();
-        setup.Children.Add(new Label { Content = "HTTPS-порт управления", Target = _adminPort });
-        setup.Children.Add(_adminPort);
-        setup.Children.Add(_installAdmin);
-        _installAdmin.Click += async (_, _) => await RunAsync("Устанавливаем службу…", InstallAdminAsync);
-        panel.Children.Add(new Expander { Header = "Дополнительно · отдельная служба администрирования", Content = setup, Margin = new Thickness(0, 8, 0, 0) });
-        // D17: the publication mode explains how clients learned about this site.
-        panel.Children.Add(new TextBlock { Text = "Режим публикации", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
-        panel.Children.Add(_mode);
-        panel.Children.Add(new TextBlock { Text = "HTTPS", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
-        panel.Children.Add(_https);
-        // 04-UX §2.3: «Страница для скачивания» / «Копировать ссылку»,
-        // «Адрес обновлений» / «Копировать адрес».
-        panel.Children.Add(new TextBlock { Text = "Страница для скачивания", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) });
-        panel.Children.Add(_addressText);
-        var copySite = new Button { Content = "Копировать ссылку", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 8, 0) };
-        AutomationProperties.SetName(copySite, "Копировать ссылку на страницу");
-        copySite.Click += (_, _) => CopyToClipboard(_addressText.Text, copySite);
-        var openPage = new Button { Content = "Открыть страницу", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 8, 0) };
-        AutomationProperties.SetName(openPage, "Открыть страницу сайта");
-        openPage.Click += (_, _) => OpenPage();
-        var siteButtons = new StackPanel { Orientation = Orientation.Horizontal };
-        siteButtons.Children.Add(copySite);
-        siteButtons.Children.Add(openPage);
-        panel.Children.Add(siteButtons);
-        panel.Children.Add(new TextBlock { Text = "Адрес обновлений", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 2) });
-        panel.Children.Add(_updateAddressText);
-        var copyManifest = new Button { Content = "Копировать адрес", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 8, 0) };
-        AutomationProperties.SetName(copyManifest, "Копировать адрес обновлений");
-        copyManifest.Click += (_, _) => CopyToClipboard(_updateAddressText.Text, copyManifest);
-        panel.Children.Add(copyManifest);
-
-        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 4) };
-        _refresh.Click += async (_, _) => await RunAsync("Проверяем состояние сайта…", RefreshAsync);
-        _checkHttps.Click += async (_, _) => await RunAsync("Проверяем HTTPS…", CheckHttpsAsync);
-        _sync.Click += async (_, _) => await RunAsync("Синхронизируем подписанный выпуск с официального канала…", SyncAsync);
-        _publish.Click += async (_, _) => await RunAsync("Публикуем из папки…", PublishFromFolderAsync);
-        _disable.Click += async (_, _) => await RunAsync("Отключаем сайт…", DisableAsync);
-        _enable.Click += async (_, _) => await RunAsync("Включаем сайт…", EnableAsync);
-        _journal.Click += async (_, _) => await RunAsync("Читаем журнал…", JournalAsync);
-        _cancel.Click += (_, _) =>
-        {
-            if (_busy)
-            {
-                _cancelRequested = true;
-                _waiting?.Cancel();
-                _operation.Text = "Отменяем ожидание…";
-            }
-        };
-        foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
-            actions.Children.Add(button);
-        panel.Children.Add(actions);
-
-        panel.Children.Add(new TextBlock
-        {
-            Text = "«Обновить сайт» синхронизирует общий подписанный выпуск с официального канала. " +
-                   "«Опубликовать из папки…» загружает папку, подготовленную системой подписи MIGA " +
-                   "(подписанный набор сайта и файлы MSI/APK).",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(0, 6, 0, 8),
-        });
-        _remove.Click += async (_, _) => await RunAsync("Проверяем адрес сайта…", RemoveSiteAsync);
+        AddHeader(content);
         BuildResult(content);
-        content.Children.Add(_checklist);
+        BuildSimple(content);
+        BuildAdvanced(content);
         var footer = new StackPanel { Margin = new Thickness(18, 4, 18, 12) };
         footer.Children.Add(_operation);
+        footer.Children.Add(_checklist);
         var close = new Button
         {
             Content = "Закрыть",
@@ -236,6 +156,23 @@ internal sealed partial class DownloadSiteWindow : Window
         };
         // IsCancel already closes this modal window, including on Escape.
         BuildFooter(footer, close);
+        _refresh.Click += async (_, _) => await RunAsync("Проверяем состояние сайта…", RefreshAsync);
+        _checkHttps.Click += async (_, _) => await RunAsync("Проверяем HTTPS…", CheckHttpsAsync);
+        _publish.Click += async (_, _) => await RunAsync("Публикуем из папки…", PublishFromFolderAsync);
+        _disable.Click += async (_, _) => await RunAsync("Отключаем сайт…", DisableAsync);
+        _enable.Click += async (_, _) => await RunAsync("Включаем сайт…", EnableAsync);
+        _journal.Click += async (_, _) => await RunAsync("Читаем журнал…", JournalAsync);
+        _installAdmin.Click += async (_, _) => await RunAsync("Устанавливаем службу…", InstallAdminAsync);
+        _remove.Click += async (_, _) => await RunAsync("Проверяем адрес сайта…", RemoveSiteAsync);
+        _cancel.Click += (_, _) =>
+        {
+            if (_busy)
+            {
+                _cancelRequested = true;
+                _waiting?.Cancel();
+                _operation.Text = "Отменяем ожидание…";
+            }
+        };
         var layout = new DockPanel();
         layout.SetResourceReference(Panel.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -246,7 +183,40 @@ internal sealed partial class DownloadSiteWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         });
+        // Keep the summary/settings accessible and focusable; UpdateControls reflects the state.
+        AutomationProperties.SetName(layout, "Сайт загрузок");
         return layout;
+    }
+
+    private void AddHeader(StackPanel content)
+    {
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var titles = new StackPanel();
+        titles.Children.Add(new TextBlock
+        {
+            Text = "Сайт загрузок",
+            FontSize = 22,
+            FontWeight = FontWeights.Bold,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var parts = Title.Split(" — ", 2);
+        var subtitle = new TextBlock
+        {
+            Text = "Сервер " + (parts.Length > 1 ? parts[1] : _host),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        titles.Children.Add(subtitle);
+        header.Children.Add(titles);
+        _refresh.Padding = new Thickness(10, 4, 10, 4);
+        _refresh.MinHeight = 32;
+        _refresh.VerticalAlignment = VerticalAlignment.Top;
+        AutomationProperties.SetName(_refresh, "Проверить состояние сайта");
+        DockPanel.SetDock(_refresh, Dock.Right);
+        header.Children.Add(_refresh);
+        content.Children.Add(header);
     }
 
     private const string Module = "module=/usr/local/lib/miga-mirror/current/miga-mirror.py; " +
@@ -307,14 +277,30 @@ internal sealed partial class DownloadSiteWindow : Window
         }
     }
 
-    /// <summary>D17 «Открыть страницу»: opens the published page in the default browser.</summary>
+    /// <summary>MIGA-11 §2.1: «Открыть сайт» and the login button use site_url/login_url.</summary>
     private void OpenPage(bool login = false)
     {
-        var url = login ? _origin + "/?p=login" : string.IsNullOrWhiteSpace(_addressText.Text)
-            ? (_origin.Length > 0 ? _origin + "/" : null)
-            : _addressText.Text;
+        string? url;
+        if (login)
+        {
+            if (!_portal && _ownerInfo.Visibility != Visibility.Visible)
+            {
+                _operation.Text = "Вход доступен только для полного портала.";
+                return;
+            }
+            url = string.IsNullOrWhiteSpace(_loginUrl)
+                ? _origin.Length > 0 ? _origin + "/?p=login" : null
+                : _loginUrl;
+        }
+        else
+        {
+            url = string.IsNullOrWhiteSpace(_siteUrl)
+                ? _origin.Length > 0 ? _origin + "/" : null
+                : _siteUrl;
+        }
         if (!Uri.TryCreate(url, UriKind.Absolute, out var page) || page.Scheme != "https" ||
-            page.UserInfo.Length != 0 || !UpdateOrigin.SameOrigin(page.GetLeftPart(UriPartial.Authority), _origin))
+            page.UserInfo.Length != 0 ||
+            (_origin.Length > 0 && !UpdateOrigin.SameOrigin(page.GetLeftPart(UriPartial.Authority), _origin)))
         {
             _operation.Text = "Адрес страницы ещё не известен: сначала проверьте состояние сайта.";
             return;
@@ -322,7 +308,7 @@ internal sealed partial class DownloadSiteWindow : Window
         try
         {
             Process.Start(new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true });
-            _operation.Text = "Страница открыта в браузере.";
+            _operation.Text = login ? "Форма входа открыта в браузере." : "Страница открыта в браузере.";
         }
         catch (Exception error)
         {
@@ -371,17 +357,14 @@ internal sealed partial class DownloadSiteWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        UpdateControls();
-        foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
-            button.IsEnabled = !busy;
-        _siteType.IsEnabled = _login.IsEnabled = _password.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled = _adminPort.IsEnabled = !busy;
-        _enable.IsEnabled = !busy && _configured && !_enabled && _httpsReady;
-        _disable.IsEnabled = !busy && _configured && _enabled;
-        _sync.IsEnabled = !busy && !ShouldRefresh && (!_configured || _enabled);
-        _publish.IsEnabled = !busy && !ShouldRefresh;
-        _enable.IsEnabled &= !ShouldRefresh;
-        _disable.IsEnabled &= !ShouldRefresh;
+        _siteType.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled =
+            _adminPort.IsEnabled = _automatic.IsEnabled = _local.IsEnabled = _browse.IsEnabled =
+            _updateComponents.IsEnabled = !busy;
+        _refresh.IsEnabled = _checkHttps.IsEnabled = _journal.IsEnabled = _publish.IsEnabled =
+            _toggle.IsEnabled = !busy;
         _cancel.IsEnabled = busy && _waiting != null;
+        _saved.IsEnabled = !busy;
+        UpdateControls();
     }
 
     private async Task RunAsync(string caption, Func<Task> action)
@@ -424,6 +407,8 @@ internal sealed partial class DownloadSiteWindow : Window
         ["database_backup_failed"] = "Не удалось сохранить базу данных сайта. Удаление прервано.",
         ["invalid_site_domain"] = "Укажите домен сайта в полной настройке. Проверьте поддержку IP-адресов на сервере.",
         ["invalid_owner"] = "Проверьте логин и пароль владельца.",
+        ["owner_invalid"] = "Проверьте логин (3–64 символа) и пароль владельца (12–72 байта).",
+        ["owner_taken"] = "Этот логин уже занят. Выберите другой.",
         ["owner_access_failed"] = "Не удалось определить единственного активного владельца. Проверьте учётные записи на сайте.",
         ["owner_mismatch"] = "Владелец изменился. Проверьте состояние сайта перед повтором.",
         ["site_not_configured"] = "Полный портал не настроен.",
@@ -483,9 +468,10 @@ internal sealed partial class DownloadSiteWindow : Window
         ["upstream_unreachable"] = "Официальный сайт обновлений недоступен. Повторите позже.",
         ["upstream_http_error"] = "Официальный сайт вернул ошибку. Повторите позже.",
         ["nothing_to_enable"] = "Включать нечего: на VPS нет опубликованного выпуска.",
+        ["site_changed"] = "Состояние сайта изменилось. Проверьте состояние перед повтором.",
     };
 
-    private async Task ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string? staging)
+    private async Task<bool> ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string? staging)
     {
         if (!_setupV2) throw new InvalidOperationException("Сначала обновите модуль сайта.");
         _operation.Text = "Проверяем адрес, порты и сертификат…";
@@ -509,12 +495,22 @@ internal sealed partial class DownloadSiteWindow : Window
             throw new InvalidOperationException("Сервер не готов к настройке. Проверьте адрес, порты, сертификат и журнал сайта.");
         }
         bool create = full && status.GetProperty("owner_required").GetBoolean();
-        bool generate = _login.Text.Length == 0 && _password.Password.Length == 0;
-        if (create && !generate && (_login.Text.Trim().Length < 3 || System.Text.Encoding.UTF8.GetByteCount(_password.Password) is < 12 or > 72))
-            throw new InvalidOperationException("Введите логин владельца и пароль длиной 12–72 байта.");
-        SiteOwner? owner = !create ? null : generate ? NewOwner() :
-            new SiteOwner(_login.Text.Trim(), _password.Password, Guid.NewGuid().ToString("N"));
-        _password.Clear();
+        SiteOwner? owner = null;
+        if (create)
+        {
+            // MIGA-11 §2.2: never generate the first owner silently and never use inline fields.
+            var dialog = new SiteOwnerDialog(_origin, replaceLegacy ? "Заменить сайт MIGA" : "Создать сайт",
+                CheckOwnerAvailabilityAsync)
+            { Owner = this };
+            if (dialog.ShowDialog() != true)
+            {
+                _operation.Text = "Создание сайта отменено. Сервер не изменён.";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(dialog.ResultLogin) || string.IsNullOrEmpty(dialog.ResultPassword))
+                throw new InvalidOperationException("Логин или пароль владельца не указаны.");
+            owner = new SiteOwner(dialog.ResultLogin, dialog.ResultPassword, Guid.NewGuid().ToString("N"));
+        }
         _operation.Text = "Настраиваем HTTPS и сайт…";
         var options = $" --channel {channel}" + (replaceLegacy ? " --replace-legacy" : "") +
             (staging == null ? "" : $" --folder {Quote(staging)}");
@@ -522,9 +518,19 @@ internal sealed partial class DownloadSiteWindow : Window
         if (Text(response.RootElement, "mode") != mode)
             throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
         if (owner != null && Flag(response.RootElement, "owner_created")) ShowOwner(owner);
+        return true;
     }
 
-    private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
+    private async Task<OwnerLoginState> CheckOwnerAvailabilityAsync(string login, CancellationToken token)
+    {
+        // Read-only and secret-free: only the login is checked, the password is never sent here.
+        using var document = await ExecuteMirrorAsync(
+            $"site-owner-check --origin {Quote(_origin)} --login {Quote(login)} --json", StatusTimeout, token);
+        return SiteOwnerRules.ParseAvailability(document.RootElement);
+    }
+
+    private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout,
+        CancellationToken cancellationToken = default)
     {
         string? first = null;
         // A clean server may not have either copy of the site module yet.
@@ -532,8 +538,9 @@ internal sealed partial class DownloadSiteWindow : Window
             ? "if [ ! -e /usr/local/lib/miga-mirror/current/miga-mirror.py ] && [ ! -e /usr/local/lib/miga-admin/current/miga-mirror.py ]; then " +
               "printf '%s\\n' '{\"configured\":false,\"enabled\":false}'; exit 0; fi; " + Module + " status"
             : $"{Module} {arguments}";
+        var token = cancellationToken != default ? cancellationToken : _waiting?.Token ?? CancellationToken.None;
         var rest = await _ssh.ExecuteCheckedAsync(command, timeout,
-            (value, _) => { first = value; return Task.CompletedTask; }, _waiting?.Token ?? CancellationToken.None);
+            (value, _) => { first = value; return Task.CompletedTask; }, token);
         var output = first + "\n" + rest;
         var line = output.Split('\n').LastOrDefault(part => part.TrimStart().StartsWith('{'));
         if (line == null) throw new InvalidOperationException("Сайт загрузок не ответил. Проверьте установку админ-комплекта MIGA на VPS.");
@@ -573,11 +580,6 @@ internal sealed partial class DownloadSiteWindow : Window
             Text(root, "suggested_channel") is "qa" or "stable" ? Text(root, "suggested_channel") :
             Flag(root, "site_setup_v2") ? _publishedChannel : UpdateOptions.BuildChannel;
         _siteType.SelectedIndex = !configured || Text(root, "site_mode") == "full" ? 1 : 0;
-        var site = Text(root, "site_url") ?? (_origin.Length > 0 ? _origin + "/miga/" : "");
-        var update = Text(root, "update_url") ??
-                     (_origin.Length > 0 ? _origin + "/update/" + (channel ?? "stable") + "/v2/manifest.json" : "");
-        _addressText.Text = site;
-        _updateAddressText.Text = update;
         var lines = new List<string>
         {
             !configured ? "Сайт загрузок не настроен на этом VPS." :
@@ -612,17 +614,18 @@ internal sealed partial class DownloadSiteWindow : Window
         _httpsReady = root.TryGetProperty("https", out var httpsElement) &&
                       httpsElement.ValueKind == JsonValueKind.Object &&
                       (Text(httpsElement, "state") is "working" or "expiring");
-        // «Включить сайт» is available only when the TLS identity is already usable; without
-        // a valid certificate the site cannot serve clients (DESIGNER §9.6).
-        _enable.IsEnabled = !_busy && configured && !enabled && _httpsReady;
-        _disable.IsEnabled = !_busy && configured && enabled;
         ShowHttpsFromStatus(root);
         _editing = false;
         _checkResult = false;
+        _siteUpdateCheck = null;
+        _siteUpdateCheckPending = false;
         PresentStatus(root);
         _operation.Text = _legacySite ? "Обнаружен прежний сайт MIGA. Проверьте план замены." :
             enabled ? "Сайт загрузок включён." : configured ? "Сайт загрузок отключён." :
             _setupV2 ? "Проверьте план установки." : "Перед настройкой проверим сервер и обновим модуль сайта.";
+        UpdateControls();
+        if (!_suppressSiteUpdateCheck) QueueSiteUpdateCheck();
+        else UpdateSiteBanner();
     }
 
     private void ShowHttpsFromStatus(JsonElement root)
@@ -653,24 +656,8 @@ internal sealed partial class DownloadSiteWindow : Window
     {
         using var document = await ExecuteMirrorAsync("check-https", ActionTimeout);
         var root = document.RootElement;
-        if (root.TryGetProperty("https", out var https)) ShowHttpsFromStatus(root);
+        if (root.TryGetProperty("https", out _)) ShowHttpsFromStatus(root);
         _operation.Text = _https.Text;
-    }
-
-    private async Task SyncAsync()
-    {
-        ReadPublicationSource();
-        using var document = await ExecuteMirrorAsync($"sync --origin {Quote(_origin)} --channel {_channel.SelectedItem} --upstream {UpdateOptions.DefaultOfficialOrigin}", MergeTimeout);
-        var root = document.RootElement;
-        if (root.TryGetProperty("up_to_date", out var upToDate) && upToDate.GetBoolean())
-        {
-            _operation.Text = "Версия на официальном сайте не выше опубликованной. Публикация не требуется.";
-            return;
-        }
-        var release = Text(root, "release");
-        await RefreshAsync();
-        if (!_configured || !_enabled) throw new InvalidDataException("Обновление сайта не подтверждено.");
-        _operation.Text = $"Сайт обновлён: версия {release}, канал {_channel.SelectedItem}.";
     }
 
     private async Task PublishFromFolderAsync()
@@ -737,7 +724,7 @@ internal sealed partial class DownloadSiteWindow : Window
             SetChecklist(3, "✓", release ?? "версия неизвестна");
             await RefreshAsync();
             _operation.Text = serviceStarted
-                ? $"Опубликовано: {release}. Сайт доступен по адресу {_origin}/miga/."
+                ? $"Опубликовано: {release}. Сайт доступен по адресу {(_siteUrl.Length > 0 ? _siteUrl : _origin + "/")}."
                 : $"Опубликовано: {release}, но служба сайта не запущена: {serviceError ?? "проверьте журнал VPS"}. Прежний сайт заменён новым выпуском.";
         }
         catch (Exception)
@@ -755,7 +742,7 @@ internal sealed partial class DownloadSiteWindow : Window
         // 04-UX §2.5: the client-visible consequence first, then the promise that VPN and the
         // MIGA server keep working; «Отмена» is the safe default.
         if (!Confirm("Отключить сайт загрузок?",
-                "Клиенты, которые берут обновления с этого сайта, увидят, что он недоступен. Они смогут проверить официальный сайт. VPN и сервер MIGA продолжат работать.",
+                "Загрузки временно станут недоступны. Сайт, публикации, настройки и VPN останутся без изменений. Включить сайт можно здесь же.",
                 "Отключить", defaultAccept: false)) return;
         using var document = await ExecuteMirrorAsync("disable", ActionTimeout);
         await RefreshAsync();
@@ -819,18 +806,22 @@ internal sealed partial class DownloadSiteWindow : Window
             Title = title,
             Owner = this,
             Width = 470,
+            MaxWidth = SystemParameters.WorkArea.Width,
             SizeToContent = SizeToContent.Height,
+            MaxHeight = SystemParameters.WorkArea.Height - 30,
             ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        window.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+        window.SetResourceReference(ForegroundProperty, "TextFillColorPrimaryBrush");
+        var panel = new StackPanel { Margin = new Thickness(20, 20, 20, 0) };
         panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 16, 0, 0),
+            Margin = new Thickness(20, 10, 20, 16),
         };
         var accepted = false;
         var acceptButton = new Button
@@ -847,8 +838,16 @@ internal sealed partial class DownloadSiteWindow : Window
         cancelButton.Click += (_, _) => window.Close();
         buttons.Children.Add(acceptButton);
         buttons.Children.Add(cancelButton);
-        panel.Children.Add(buttons);
-        window.Content = panel;
+        var layout = new DockPanel();
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        layout.Children.Add(buttons);
+        layout.Children.Add(new ScrollViewer
+        {
+            Content = panel,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        });
+        window.Content = layout;
         window.ShowDialog();
         return accepted;
     }

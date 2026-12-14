@@ -12,7 +12,7 @@ internal data class CatalogItem(val id: Long, val name: String, val author: Stri
 }
 
 internal object RuleCatalog {
-    private const val DEFAULT_SOURCE = "https://miga.exzod.dev"
+    private const val DEFAULT_SOURCE = "https://45.90.16.221"
 
     private var portalDefault: String? = null
 

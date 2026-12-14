@@ -5,7 +5,6 @@ function adminPage(PDO $db, array $user, array $options): void {
     $sections = [
         'users'=>['users','Пользователи'],
         'settings'=>['settings','Настройки'],
-        'smtp'=>['mail','Почта SMTP']
     ];
     $section = $_GET['section'] ?? 'users';
     if (!is_string($section) || !isset($sections[$section])) $section = 'users';
@@ -22,7 +21,6 @@ function adminPage(PDO $db, array $user, array $options): void {
         '<a href="?p=upgrade">',icon('update'),'Мастер обновления</a></aside><div class="admin-content">';
     match ($section) {
         'settings'=>portalSettings($db,$options),
-        'smtp'=>smtpSettings($db,$user),
         default=>userManagement($db,$user,$options['registration'])
     };
     echo '</div></div>';
@@ -38,7 +36,9 @@ function portalSettings(PDO $db, array $options): void {
     foreach (['registration'=>'При регистрации','login'=>'При входе после трёх ошибок за 15 минут'] as $key=>$label)
         echo '<label><input type="checkbox" name="captcha_',$key,'" value="1"', $captcha[$key] ? ' checked' : '', '> ',$label,'</label>';
     echo '</fieldset></div></section><section class="panel"><h2>',icon('download'),'Ссылки на дистрибутивы</h2>',
-        '<p>Укажите HTTPS-ссылки для страницы «Скачать MIGA».</p><div class="admin-fields">';
+        '<p>Пустое поле — автоматические прямые ссылки на MSI/APK из опубликованного подписанного выпуска. ',
+        'Заполненное поле — ручная HTTPS-ссылка: автоматика её не изменяет и не перезаписывает.</p>',
+        '<div class="admin-fields">';
     foreach (CLIENTS as $key=>$label) field($key,$label,'url',$options[$key.'_url'],false);
     echo '</div></section>';
     submit('Сохранить настройки');
@@ -55,9 +55,7 @@ function userManagement(PDO $db, array $user, string $mode): void {
         [$name,$token,$until] = $_SESSION['new_reset'];
         unset($_SESSION['new_reset']);
         if ($until > time()) {
-            $settings = mailSettings($db);
-            $base = isset($settings['base']) ? $settings['base'] . '/' : '';
-            issuedLink('Сброс пароля для ' . $name, $base . '?p=reset#' . $token,
+            issuedLink('Сброс пароля для ' . $name, '?p=reset#' . $token,
                 'Проверьте личность пользователя и передайте ссылку лично. Она действует 15 минут с момента выдачи и показывается один раз.');
         }
     }
@@ -80,15 +78,65 @@ function userManagement(PDO $db, array $user, string $mode): void {
         echo '<input type="hidden" name="id" value="',h($row['id']),'"><button name="decision" value="active">',icon('tick'),'Одобрить</button>',
             '<button class="secondary" name="decision" value="rejected">Отклонить</button></form></article>';
     }
+    echo '</section>';
+    $q = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
+    if (preg_match('/^.{0,64}/us', $q, $match)) $q = $match[0];
+    $page = (int)($_GET['page'] ?? 1);
+    if ($page < 1 || $page > 100000) $page = 1;
+    $resetName = is_string($_GET['reset'] ?? null) ? trim($_GET['reset']) : '';
+    if (strlen($resetName) > 64) $resetName = '';
+    $where = '';
+    $args = [];
+    if ($q !== '') {
+        $where = ' WHERE LOCATE(?,name)>0';
+        $args[] = $q;
+    }
+    $total = (int)sql($db, 'SELECT COUNT(*) FROM miga_users' . $where, $args)->fetchColumn();
+    $perPage = 50;
+    $pages = max(1, (int)ceil($total / $perPage));
+    if ($page > $pages) $page = $pages;
+    $offset = ($page - 1) * $perPage;
+    $rows = sql($db, 'SELECT id,name,state,admin FROM miga_users' . $where .
+        " ORDER BY id LIMIT $perPage OFFSET $offset", $args)->fetchAll();
+    $stateLabel = ['active'=>'Активен','pending'=>'Ожидает','rejected'=>'Отклонён'];
+    $resetQuery = ['p'=>'admin','section'=>'users'];
+    if ($q !== '') $resetQuery['q'] = $q;
+    echo '<section class="panel users-list" id="all-users"><h2>',icon('users'),'Все пользователи <small>', $total, '</small></h2>',
+        '<form class="search" method="get"><input type="hidden" name="p" value="admin"><input type="hidden" name="section" value="users">',
+        '<label>',icon('search'),'<input name="q" type="search" maxlength="64" placeholder="Поиск по имени" aria-label="Поиск по имени" value="',h($q),'"></label>',
+        '<button>Найти</button></form>';
+    if ($q !== '') echo '<a class="reset" href="?p=admin&amp;section=users">Сбросить поиск</a>';
+    if (!$rows) {
+        echo '<div class="empty">',icon('user'),'<h2>Пользователи не найдены</h2><a href="?p=admin&amp;section=users">Показать всех</a></div>';
+    } else {
+        echo '<table class="users"><thead><tr><th>Имя</th><th>Роль</th><th>Состояние</th><th aria-label="Действия"></th></tr></thead><tbody>';
+        foreach ($rows as $row) {
+            $role = !empty($row['admin']) ? 'Администратор' : 'Пользователь';
+            $state = $stateLabel[$row['state']] ?? (string)$row['state'];
+            echo '<tr><td>',h($row['name']),'</td><td>',h($role),'</td><td>',h($state),'</td><td>';
+            if ($row['state'] === 'active' && empty($row['admin'])) {
+                echo '<a class="more" href="?',h(http_build_query($resetQuery + ['reset'=>$row['name']])),'#reset-password">Сбросить пароль</a>';
+            }
+            echo '</td></tr>';
+        }
+        echo '</tbody></table>';
+        echo '<div class="pager"><span>Страница ',$page,' из ',$pages,' · всего ',$total,'</span>';
+        $pageQuery = ['p'=>'admin','section'=>'users'];
+        if ($q !== '') $pageQuery['q'] = $q;
+        if ($page > 1) echo '<a href="?',h(http_build_query($pageQuery + ['page'=>$page-1])),'">← Назад</a>';
+        if ($page < $pages) echo '<a href="?',h(http_build_query($pageQuery + ['page'=>$page+1])),'">Дальше →</a>';
+        echo '</div>';
+    }
     echo '</section><div class="admin-actions"><section class="panel"><h2>',icon('link'),'Приглашение</h2>',
         '<p>Приглашение действует 7 дней. По ссылке можно зарегистрироваться один раз.</p>';
     form('invite');
     echo '<button>',icon('plus'),'Создать приглашение</button></form></section>',
-        '<section class="panel"><h2>',icon('key'),'Сброс пароля</h2>',
-        '<p>Одноразовая ссылка действует 15 минут. Для администраторов доступен сброс по почте.</p>',
-        '<details><summary class="button secondary">',icon('key'),'Выдать ссылку</summary>';
+        '<section class="panel" id="reset-password"><h2>',icon('key'),'Сброс пароля</h2>',
+        '<p>Одноразовая ссылка действует 15 минут и выдаётся только активному обычному пользователю. ',
+        'Администратору сброс недоступен: доступ владельца восстанавливается из приложения MIGA.</p>',
+        '<details', $resetName !== '' ? ' open' : '', '><summary class="button secondary">',icon('key'),'Выдать ссылку</summary>';
     form('admin-reset');
-    field('name','Имя пользователя');
+    field('name','Имя пользователя','text',$resetName);
     echo '<small>Новая ссылка заменит предыдущую. Подтвердите действие данными администратора.</small>';
     reauthenticationFields($user);
     submit('Создать ссылку');

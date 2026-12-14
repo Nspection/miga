@@ -83,6 +83,39 @@ namespace MIGA_Agent.Views
             SetCheckEnabled(false);
         }
 
+        /// <summary>
+        /// MIGA-11 §2.10: only a manual check that found an update scrolls the result card and
+        /// its install button into view. Background checks, errors and "no update" never move
+        /// the user's scroll position.
+        /// </summary>
+        internal static bool ShouldAutoScroll(bool manual, UpdateCheckStatus status) =>
+            manual && status == UpdateCheckStatus.UpdateAvailable;
+
+        private void ScrollOfferIntoView()
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!AvailableCard.IsVisible) return;
+                try
+                {
+                    ContentScroll.UpdateLayout();
+                    AvailableCard.UpdateLayout();
+                    if (ContentScroll.ScrollableHeight <= 0) return;
+                    var target = (FrameworkElement)(InstallButton.IsVisible ? InstallButton : AvailableCard);
+                    var position = target.TransformToAncestor(ContentScroll).Transform(new Point(0, 0));
+                    var wanted = ContentScroll.VerticalOffset + position.Y + target.ActualHeight + 12 -
+                                 ContentScroll.ViewportHeight;
+                    var offset = Math.Clamp(wanted, 0, ContentScroll.ScrollableHeight);
+                    if (Math.Abs(offset - ContentScroll.VerticalOffset) > 0.5)
+                        ContentScroll.ScrollToVerticalOffset(offset);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The card is not in the visual tree (e.g. during teardown); nothing to scroll.
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
         private void SetCheckEnabled(bool enabled)
         {
             CheckButton.IsEnabled = enabled && !installing && !restartRequired;
@@ -223,10 +256,12 @@ namespace MIGA_Agent.Views
                 {
                     case UpdateCheckStatus.UpdateAvailable:
                         ShowAvailable(result.Candidate ?? throw new InvalidOperationException("candidate missing"));
+                        if (ShouldAutoScroll(manual, result.Status)) ScrollOfferIntoView();
                         break;
                     case UpdateCheckStatus.UpToDate:
                         candidate = null;
-                        StatusText.Text = "";
+                        // Non-blocking feedback in the existing status line; the viewport stays put.
+                        StatusText.Text = manual ? "Нет доступных обновлений." : "";
                         break;
                     default:
                         candidate = null;

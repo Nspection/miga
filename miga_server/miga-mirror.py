@@ -85,6 +85,8 @@ RELEASE_DIR = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
 RETENTION_DAYS = 30
 DEFAULT_KEEP = 2
 CHANNELS = ("qa", "stable")
+MODULE_REVISION = "3.4.0"
+PORTAL_SCHEMA_REQUIRED = 7
 
 
 class MirrorError(Exception):
@@ -523,6 +525,18 @@ def suggested_channel(arguments):
     return "stable"
 
 
+def portal_schema(service_dir, site_mode):
+    if site_mode != "full":
+        return None
+    repository = Path("/var/lib/miga-rules/current/src/repository.php")
+    try:
+        text = repository.read_text("utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.search(r"\bconst\s+SCHEMA\s*=\s*([0-9]+)\s*;", text)
+    return int(match.group(1)) if match else None
+
+
 def op_status(arguments) -> dict:
     state = load_state(arguments.state_dir)
     service_dir = Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR))
@@ -530,6 +544,11 @@ def op_status(arguments) -> dict:
     origin = state.get("origin") or (configured.read_text("ascii").strip() if configured.is_file() else None)
     # A crash after staging the release can leave nginx serving the old page.
     legacy_site = nginx.STATIC in (nginx.legacy() or "")
+    site_mode = "full" if (service_dir / "portal-host").is_file() else "light"
+    base = origin.rstrip("/") if origin else None
+    site_url = (base + "/" if site_mode == "full" else base + "/miga/") if base else None
+    login_url = (base + "/?p=login") if base and site_mode == "full" else None
+    download_url = (base + ("/?p=download" if site_mode == "full" else "/miga/")) if base else None
     result = {
         "configured": bool(state.get("origin")) and not legacy_site,
         "enabled": not legacy_site and bool(state.get("enabled")) and not (arguments.site_root / ".manifests-disabled").exists(),
@@ -541,7 +560,7 @@ def op_status(arguments) -> dict:
         "sequence": state.get("sequence"),
         "manifest_sha256": state.get("manifest_sha256"),
         "mode": state.get("mode"),
-        "site_mode": "full" if (service_dir / "portal-host").is_file() else "light",
+        "site_mode": site_mode,
         "github_supported": True,
         "site_setup_v2": True,
         "legacy_site": legacy_site,
@@ -552,9 +571,16 @@ def op_status(arguments) -> dict:
         "owner_request_id": ((service_dir / "owner-request-id").read_text().strip()
                              if (service_dir / "owner-request-id").is_file() else None),
         "upstream": state.get("upstream"),
-        "site_url": origin.rstrip("/") + "/miga/" if origin else None,
+        "site_url": site_url,
+        "login_url": login_url,
+        "download_url": download_url,
         "update_url": (state["origin"].rstrip("/") + "/update/%s/v2/manifest.json" % state["channel"])
         if state.get("origin") and state.get("channel") else None,
+        "site_update_supported": True,
+        "module_revision": MODULE_REVISION,
+        "portal_schema": portal_schema(service_dir, site_mode),
+        "portal_schema_required": PORTAL_SCHEMA_REQUIRED,
+        "portal_links_error": state.get("portal_links_error"),
         "installers": state.get("installers", []),
         "updated_at": state.get("updated_at"),
         "journal": journal_tail(arguments.state_dir, 20),
@@ -716,6 +742,7 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         raise MirrorError(error.code, error.detail + " (the previous release stayed on the site)")
     journal(arguments.state_dir, "publish", "release=%s sequence=%s mode=%s origin=%s"
             % (release, manifest["sequence"], mode, origin))
+    refresh_portal_links(arguments, sys.modules[__name__])
     return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": mode,
             "origin": origin, "manifest_sha256": state["manifest_sha256"],
             "url": origin.rstrip("/") + "/miga/"}
@@ -1258,6 +1285,150 @@ def op_owner_or_remove(args):
             raise MirrorError("site_operation_failed") from error
 
 
+def refresh_portal_links(arguments, mirror_module):
+    try:
+        import miga_portal
+        code = miga_portal.update_download_links(arguments, mirror_module)
+    except Exception:
+        code = "portal_links_failed"
+    if not isinstance(code, str):
+        code = "portal_links_failed"
+    try:
+        if code == "ok":
+            state = load_state(arguments.state_dir)
+            if state.pop("portal_links_error", None) is not None:
+                save_state(arguments.state_dir, state)
+        elif code != "light":
+            journal(arguments.state_dir, "portal_links", code)
+            state = load_state(arguments.state_dir)
+            if state.get("portal_links_error") != code:
+                state["portal_links_error"] = code
+                save_state(arguments.state_dir, state)
+    except (MirrorError, OSError):
+        pass
+    return code
+
+
+def release_key(release):
+    if not isinstance(release, str) or not VERSION.fullmatch(release):
+        return ()
+    return tuple(int(part) for part in release.split("."))
+
+
+def _version_newer(latest, published):
+    latest_release = latest.get("release") if isinstance(latest, dict) else latest
+    if not published or not published.get("release"):
+        return True
+    left, right = release_key(latest_release), release_key(published["release"])
+    if not left or not right:
+        return False
+    width = max(len(left), len(right))
+    left += (0,) * (width - len(left))
+    right += (0,) * (width - len(right))
+    return left > right
+
+
+def _published_summary(state):
+    if not state.get("release"):
+        return None
+    return {"release": state.get("release"), "channel": state.get("channel"),
+            "sequence": state.get("sequence"), "manifest_sha256": state.get("manifest_sha256")}
+
+
+def _trusted_latest(arguments, channel):
+    keyring = (RELEASE_KEYS if getattr(arguments, "keyring", DEFAULT_KEYRING) == DEFAULT_KEYRING
+               and not DEFAULT_KEYRING.exists() else load_keyring(getattr(arguments, "keyring", DEFAULT_KEYRING)))
+    with tempfile.TemporaryDirectory(prefix="miga-site-update-") as tmp:
+        manifest, manifest_bytes, base, assets = github_release(channel, None, keyring, Path(tmp))
+        release = _release_from_path(manifest.get("windows_path") or manifest["android_path"])
+        return {"release": release, "channel": channel, "sequence": manifest["sequence"],
+                "manifest_sha256": manifest["manifest_sha256"]}
+
+
+def op_site_update_check(arguments):
+    with MirrorLock(arguments.lock):
+        state = load_state(arguments.state_dir)
+        origin = state.get("origin")
+        if not origin:
+            raise MirrorError("not_configured")
+        if getattr(arguments, "origin", None):
+            requested = _require_origin(arguments.origin)
+            if requested != origin:
+                raise MirrorError("site_origin_mismatch")
+        channel = getattr(arguments, "channel", None) or state.get("channel") or "qa"
+        if channel not in CHANNELS:
+            raise MirrorError("invalid_channel")
+        published = _published_summary(state)
+        try:
+            latest = _trusted_latest(arguments, channel)
+        except MirrorError as error:
+            if error.code == "github_release_missing" and published is None:
+                return {"ok": True, "state": "no_release", "origin": origin, "channel": channel,
+                        "published": None, "latest": None}
+            raise
+        if published is None:
+            result_state = "not_published"
+        elif (_version_newer(latest, published) and
+              (not isinstance(published.get("sequence"), int) or
+               latest["sequence"] > published["sequence"])):
+            result_state = "update_available"
+        else:
+            result_state = "up_to_date"
+        return {"ok": True, "state": result_state, "origin": origin, "channel": channel,
+                "published": published, "latest": latest}
+
+
+def op_site_update(arguments):
+    with MirrorLock(arguments.lock):
+        state = load_state(arguments.state_dir)
+        if not state.get("origin"):
+            raise MirrorError("not_configured")
+        origin = _require_origin(arguments.origin)
+        if origin != state.get("origin"):
+            raise MirrorError("site_changed")
+        channel = getattr(arguments, "channel", None) or state.get("channel") or "qa"
+        if channel not in CHANNELS or state.get("channel") not in (None, channel):
+            raise MirrorError("site_changed")
+        expected_release = getattr(arguments, "expected_release", None)
+        expected_hash = getattr(arguments, "expected_manifest_sha256", None)
+        if expected_release and state.get("release") != expected_release:
+            raise MirrorError("site_changed")
+        if expected_hash and state.get("manifest_sha256") != expected_hash:
+            raise MirrorError("site_changed")
+        published = _published_summary(state)
+        latest = _trusted_latest(arguments, channel)
+        newer = _version_newer(latest, published)
+        if published is not None and not (newer and
+                (not isinstance(published.get("sequence"), int) or
+                 latest["sequence"] > published["sequence"])):
+            return {"ok": True, "up_to_date": True, "release": published["release"],
+                    "channel": channel, "origin": origin, "published": published, "latest": latest}
+        preserve_source = state.get("source") == "folder"
+        arguments.channel = channel
+        arguments.folder = None
+        arguments.check_only = False
+        arguments.scheduled = False
+        arguments.origin = origin
+        result = sync_locked(arguments, origin, GITHUB_ORIGIN, github=True,
+                             preserve_source=preserve_source)
+        new_state = load_state(arguments.state_dir)
+        result = dict(result, origin=origin, channel=channel,
+                      previous_release=published.get("release") if published else None,
+                      published=_published_summary(new_state), latest=latest)
+        result.setdefault("up_to_date", False)
+        return result
+
+
+def op_site_owner_check(arguments):
+    import miga_portal
+    with MirrorLock(arguments.lock):
+        try:
+            _require_origin(arguments.origin)
+            return miga_portal.owner_check(arguments, sys.modules[__name__])
+        except miga_portal.PortalError as error:
+            raise MirrorError(error.code, error.detail) from error
+
+
 def op_sync(arguments) -> dict:
     origin = _require_origin(arguments.origin)
     upstream = _require_origin(arguments.upstream)
@@ -1265,7 +1436,7 @@ def op_sync(arguments) -> dict:
         return sync_locked(arguments, origin, upstream)
 
 
-def sync_locked(arguments, origin, upstream, github=False):
+def sync_locked(arguments, origin, upstream, github=False, preserve_source=False):
     channel = arguments.channel
     keyring = (RELEASE_KEYS if github and arguments.keyring == DEFAULT_KEYRING and not DEFAULT_KEYRING.exists()
                else load_keyring(arguments.keyring))
@@ -1288,6 +1459,8 @@ def sync_locked(arguments, origin, upstream, github=False):
             manifest_bytes = manifest_file.read_bytes()
             manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
         current = load_state(arguments.state_dir)
+        if github and preserve_source and current.get("source") == "folder":
+            source["source"] = "folder"
         records = publication_history(arguments, current)
         previous = records.get(channel, {})
         portal = (Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "portal-host").is_file()
@@ -1325,6 +1498,7 @@ def sync_locked(arguments, origin, upstream, github=False):
                 write_atomic(published, manifest_bytes)
                 journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
                 if not github:
+                    refresh_portal_links(arguments, sys.modules[__name__])
                     return {"ok": True, "recovered": True, "release": previous.get("release"),
                             "sequence": previous["sequence"]}
             if manifest["sequence"] != previous["sequence"] or manifest["manifest_sha256"] != expected:
@@ -1351,6 +1525,7 @@ def sync_locked(arguments, origin, upstream, github=False):
                 current["upstream"] = upstream
                 save_state(arguments.state_dir, current)
             journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
+            refresh_portal_links(arguments, sys.modules[__name__])
             return {"ok": True, "up_to_date": True, "recovered": recovered, "release": previous.get("release"),
                     "sequence": previous.get("sequence")}
         shared = []
@@ -1406,6 +1581,7 @@ def sync_locked(arguments, origin, upstream, github=False):
                                 artifacts, page_entries(origin, release, "push" if entries else "pull", entries, shared), "pull")
         journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
                 % (release, manifest["sequence"], upstream))
+        refresh_portal_links(arguments, sys.modules[__name__])
         return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": "pull",
                 "origin": origin, "upstream": upstream, "url": origin.rstrip("/") + "/miga/"}
     finally:
@@ -1572,6 +1748,26 @@ def build_parser() -> argparse.ArgumentParser:
     common(sub)
     sub.add_argument("--origin", required=True)
     sub.set_defaults(handler=op_owner_or_remove)
+
+    sub = subparsers.add_parser("site-owner-check")
+    common(sub)
+    sub.add_argument("--origin", required=True)
+    sub.add_argument("--login", required=True)
+    sub.set_defaults(handler=op_site_owner_check)
+
+    sub = subparsers.add_parser("site-update-check")
+    common(sub, True)
+    sub.add_argument("--origin")
+    sub.set_defaults(handler=op_site_update_check, folder=None, scheduled=False, check_only=False,
+                     channel=None)
+
+    sub = subparsers.add_parser("site-update")
+    common(sub, True)
+    sub.add_argument("--origin", required=True)
+    sub.add_argument("--expected-release", dest="expected_release")
+    sub.add_argument("--expected-manifest-sha256", dest="expected_manifest_sha256")
+    sub.set_defaults(handler=op_site_update, folder=None, scheduled=False, check_only=False,
+                     channel=None)
 
     sub = subparsers.add_parser("status")
     common(sub)

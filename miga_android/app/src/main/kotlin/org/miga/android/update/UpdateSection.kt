@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -21,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -121,6 +124,9 @@ internal fun UpdateSection(
     coordinator: UpdateCoordinator,
     tunnelActive: Boolean,
     onMessage: (String) -> Unit,
+    /** Set once for a manual check that finished with AVAILABLE; the card scrolls into view. */
+    scrollToResultCheckId: Long? = null,
+    onAutoScrollDone: (Long) -> Unit = {},
 ) {
     val state by coordinator.state.collectAsStateWithLifecycle()
 
@@ -155,8 +161,26 @@ internal fun UpdateSection(
     val manifestPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) coordinator.selectLocalManifest(uri, uri.lastPathSegment)
     }
-    val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val standApkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) coordinator.selectLocalApk(uri, uri.lastPathSegment)
+    }
+    val fallbackApkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) coordinator.selectFallbackApk(uri, uri.lastPathSegment)
+    }
+    val resultRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(scrollToResultCheckId) {
+        val id = scrollToResultCheckId ?: return@LaunchedEffect
+        if (state.stage != UpdateStage.AVAILABLE) {
+            onAutoScrollDone(id)
+            return@LaunchedEffect
+        }
+        try {
+            withFrameNanos { }
+            withFrameNanos { }
+            resultRequester.bringIntoView()
+        } finally {
+            onAutoScrollDone(id)
+        }
     }
 
     VariantPanel {
@@ -174,13 +198,20 @@ internal fun UpdateSection(
             VariantRow(
                 label = if (sourceBusy) "Повторить" else "Проверить сейчас",
                 detail = when (state.stage) {
-                    UpdateStage.CHECKING -> "Проверяем обновления…"
+                    UpdateStage.CHECKING -> null
                     else -> if (state.installedVersionName.isEmpty()) null
                     else UpdateTexts.installed(state.installedVersionName)
                 },
                 enabled = state.stage != UpdateStage.CHECKING && !state.busy,
                 onClick = { coordinator.check() },
             )
+            if (state.stage == UpdateStage.CHECKING) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Проверяем обновления…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             if (coordinator.allowLocalSource()) {
                 HorizontalDivider()
                 Text("Стенд: локальные файлы", style = MaterialTheme.typography.labelMedium)
@@ -192,22 +223,28 @@ internal fun UpdateSection(
                 VariantRow(
                     label = "Выбрать APK из файла",
                     detail = state.localApkName ?: "проверяется SHA-256, версия и подпись",
-                    onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) },
+                    onClick = { standApkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) },
                 )
             }
             HorizontalDivider()
             when (state.stage) {
                 UpdateStage.AVAILABLE -> {
                     val release = state.release ?: return@Column
-                    Text(UpdateTexts.available(release), style = MaterialTheme.typography.bodyLarge)
-                    Text(UpdateTexts.availableDetail(release, state.releaseDate), style = MaterialTheme.typography.bodyMedium)
-                    if (release.notesRu.isNotBlank()) {
-                        Text(release.notesRu, style = MaterialTheme.typography.bodySmall)
+                    Column(Modifier.fillMaxWidth().bringIntoViewRequester(resultRequester),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(UpdateTexts.available(release), style = MaterialTheme.typography.bodyLarge)
+                        Text(UpdateTexts.availableDetail(release, state.releaseDate), style = MaterialTheme.typography.bodyMedium)
+                        if (release.notesRu.isNotBlank()) {
+                            Text(release.notesRu, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (tunnelActive) {
+                            Text("Туннель работает — он отключится во время установки.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        VariantPrimaryButton(
+                            if (state.artifactReady) "Продолжить установку" else UpdateTexts.updateButton(release),
+                            onClick = { showConfirm = true },
+                        )
                     }
-                    if (tunnelActive) {
-                        Text("Туннель работает — он отключится во время установки.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    VariantPrimaryButton(UpdateTexts.updateButton(release), onClick = { showConfirm = true })
                 }
                 UpdateStage.DOWNLOADING -> {
                     Text(UpdateTexts.progress(state.downloaded, state.total), style = MaterialTheme.typography.bodyMedium)
@@ -286,6 +323,9 @@ internal fun UpdateSection(
                             } else {
                                 Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)
                             }
+                            if (state.failurePhase == UpdateFailurePhase.CHECK) {
+                                Text("Не удалось проверить обновления", style = MaterialTheme.typography.titleMedium)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { coordinator.retry() }) { Text("Повторить") }
                                 TextButton(onClick = { coordinator.dismiss() }) { Text("Позже") }
@@ -294,6 +334,23 @@ internal fun UpdateSection(
                     }
                 }
                 else -> Unit
+            }
+            if (UpdateFallback.visible(state)) {
+                HorizontalDivider()
+                VariantRow(
+                    label = "Установить из файла",
+                    detail = if (state.fallbackManifestAvailable) {
+                        val version = state.release?.versionName
+                        if (version != null) "APK будет проверен по подписанному манифесту $version"
+                        else "APK будет проверен по подписанному манифесту"
+                    } else "Проверенный подписанный манифест недоступен — проверьте обновления ещё раз",
+                    enabled = UpdateFallback.canInstall(state),
+                    onClick = {
+                        fallbackApkPicker.launch(arrayOf(
+                            "application/vnd.android.package-archive", "application/octet-stream",
+                        ))
+                    },
+                )
             }
         }
     }

@@ -204,6 +204,32 @@ internal fun SavedSettings.activeLists(profile: ServerProfile): List<RuleList> {
         library.lists.filter { links[it.id] == true }
 }
 
+/**
+ * MIGA-11 point 9: the "с правилами" counter counts servers, not lists.
+ * The denominator is every non-invitation server with at least one non-empty list assigned
+ * (manual rules or a named library list, regardless of the enabled flag, mute or mode).
+ * The numerator is the servers where at least one non-empty list is actually active
+ * (honouring the profile enabled flag, mute, mode and assignment flags via activeLists).
+ * Hidden administrative profiles count only when they carry assigned rules.
+ */
+internal data class RoutingCounter(val servers: Int, val active: Int)
+
+internal fun SavedSettings.routingCounter(): RoutingCounter {
+    fun assignedRules(profile: ServerProfile): Boolean {
+        if (manual(profile).count > 0) return true
+        val links = library.assignments[profile.id].orEmpty().keys
+        return links.any { id -> library.lists.any { it.id == id && it.count > 0 } }
+    }
+    val considered = profiles.filterNot { it.requiresInvitation }.filter { profile ->
+        !profile.hiddenFromRoutes || assignedRules(profile)
+    }
+    val withRules = considered.filter(::assignedRules)
+    return RoutingCounter(
+        servers = withRules.size,
+        active = withRules.count { profile -> activeLists(profile).any { it.count > 0 } },
+    )
+}
+
 internal class RoutePlan(saved: SavedSettings) {
     val conflicts = mutableListOf<String>()
     val apps = mutableMapOf<String, String>()

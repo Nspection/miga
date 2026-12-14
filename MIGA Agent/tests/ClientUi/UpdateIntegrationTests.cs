@@ -1,12 +1,14 @@
 using System.IO;
 using System.Reflection;
 using System.Net.Http;
-using MIGA_Agent.Updater;
-using MIGA_Agent.Views;
-using MIGA_Agent.ViewModels;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
+using MIGA_Agent.ViewModels;
+using MIGA_Agent.Views;
 using MIGA_Agent.Views.Dialogs;
 
 internal static class UpdateIntegrationTests
@@ -29,40 +31,112 @@ internal static class UpdateIntegrationTests
         }
     }
 
+    private const string Origin = "https://mirror.example.org";
+    private const string UpdateUrl = "https://mirror.example.org/update/qa/v2/custom.json";
+    private const string InitialStatus = """
+        {"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"qa","release":"1.4.2","site_url":"https://mirror.example.org/","login_url":"https://mirror.example.org/?p=login","download_url":"https://mirror.example.org/?p=download","update_url":"https://mirror.example.org/update/qa/v2/custom.json","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working","not_after":"2027-02-10"}}
+        """;
+    private const string UpdatedStatus = """
+        {"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"qa","release":"1.4.4-qa","site_url":"https://mirror.example.org/","login_url":"https://mirror.example.org/?p=login","download_url":"https://mirror.example.org/?p=download","update_url":"https://mirror.example.org/update/qa/v2/custom.json","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working","not_after":"2027-02-10"}}
+        """;
+    private const string UpdateAvailable = """
+        {"ok":true,"state":"update_available","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"},"latest":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"}}
+        """;
+    private const string UpToDate144 = """
+        {"ok":true,"state":"up_to_date","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"},"latest":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"}}
+        """;
+    private const string UpdateAvailable146 = """
+        {"ok":true,"state":"update_available","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"},"latest":{"release":"1.4.6-qa","channel":"qa","sequence":40,"manifest_sha256":"cccc"}}
+        """;
+    private const string LegacyStatus = """
+        {"configured":false,"enabled":false,"site_setup_v2":true,"github_supported":true,"legacy_site":true,"suggested_channel":"qa","site_update_supported":true}
+        """;
+    private const string LegacyAfterOwner = """
+        {"configured":false,"enabled":false,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa"}
+        """;
+    private const string ExistingAfterApply = """
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"site_url":"https://mirror.example.org/","download_url":"https://mirror.example.org/?p=download"}
+        """;
+    private const string FolderAfterPublish = """
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"folder","release":"1.4.3","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"site_url":"https://mirror.example.org/","download_url":"https://mirror.example.org/?p=download"}
+        """;
+    private const string OldModuleStatus = """
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
+        """;
+    private const string ModuleUpdatedStatus = """
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":6,"portal_schema_required":7,"https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
+        """;
+    private const string ComponentsUpdatedStatus = """
+        {"configured":true,"enabled":true,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org","channel":"qa","source":"github","release":"1.4.2","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working"},"update_url":"https://mirror.example.org/update/qa/v2/custom.json"}
+        """;
+    private const string UpToDate142 = """
+        {"ok":true,"state":"up_to_date","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"},"latest":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"}}
+        """;
+
     internal static async Task RunAsync(string directory, MainViewModel model)
     {
         ThemePreference.Apply(Application.Current, "Dark");
         var options = new UpdateOptions { InstalledVersionOverride = "1.3.41", UpdatesRoot = directory,
             BackupRoot = directory, RecoveryRoot = directory, InstallDirectory = directory };
-        using var coordinator = new UpdateCoordinator(options, new FileUpdateStateStore(options, false, false, false),
-            new SlowSource(), new Sources());
-        var updates = new UpdateWindow(coordinator, model);
-        if (!updates.InstalledText.Text.Contains("1.3.41") ||
-            updates.SourceUrlText.Text != $"https://manual.example.org/update/{UpdateOptions.BuildChannel}/v2/manifest.json")
-            throw new Exception("wrong installed version or effective source");
-        updates.CheckButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (!coordinator.CheckGate.IsBusy || updates.ChangeSourceButton.IsEnabled)
-            throw new Exception("manual check did not lock source changes");
-        updates.CancelDownloadButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        for (int i = 0; i < 100 && !updates.CheckButton.IsEnabled; i++) await Task.Delay(10);
-        if (!updates.CheckButton.IsEnabled || updates.LastResultText.Text != UpdateTexts.SourceCheckCancelled)
-            throw new Exception("manual check cancellation failed");
-        var source = new UpdateSourceWindow(coordinator);
-        source.AddressBox.Text = "http://insecure.example.org";
-        if (source.SaveSourceButton.IsEnabled || source.InputErrorText.Visibility != Visibility.Visible)
-            throw new Exception("plain HTTP source accepted");
-        source.Close();
-        updates.Close();
-        Console.WriteLine("Update window: MSI version, manual origin priority, cancellation and HTTP rejection passed");
+        using (var coordinator = new UpdateCoordinator(options, new FileUpdateStateStore(options, false, false, false),
+            new SlowSource(), new Sources()))
+        {
+            var updates = new UpdateWindow(coordinator, model);
+            if (!updates.InstalledText.Text.Contains("1.3.41") ||
+                updates.SourceUrlText.Text != $"https://manual.example.org/update/{UpdateOptions.BuildChannel}/v2/manifest.json")
+                throw new Exception("wrong installed version or effective source");
+            if (updates.FindName("ContentScroll") is not ScrollViewer ||
+                !UpdateWindow.ShouldAutoScroll(true, UpdateCheckStatus.UpdateAvailable) ||
+                UpdateWindow.ShouldAutoScroll(false, UpdateCheckStatus.UpdateAvailable) ||
+                UpdateWindow.ShouldAutoScroll(true, UpdateCheckStatus.UpToDate) ||
+                UpdateWindow.ShouldAutoScroll(true, UpdateCheckStatus.Failed))
+                throw new Exception("MIGA-11 §2.10: update autoscroll policy or named ScrollViewer is missing");
+            updates.CheckButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!coordinator.CheckGate.IsBusy || updates.ChangeSourceButton.IsEnabled)
+                throw new Exception("manual check did not lock source changes");
+            updates.CancelDownloadButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 100 && !updates.CheckButton.IsEnabled; i++) await Task.Delay(10);
+            if (!updates.CheckButton.IsEnabled || updates.LastResultText.Text != UpdateTexts.SourceCheckCancelled)
+                throw new Exception("manual check cancellation failed");
+            var source = new UpdateSourceWindow(coordinator);
+            source.AddressBox.Text = "http://insecure.example.org";
+            if (source.SaveSourceButton.IsEnabled || source.InputErrorText.Visibility != Visibility.Visible)
+                throw new Exception("plain HTTP source accepted");
+            source.Close();
+            // MIGA-11 §2.10: on a short window the available-update card and its install
+            // button are scrolled into view; the ScrollViewer is the named one from XAML.
+            updates.MaxHeight = 260;
+            updates.ShowActivated = false;
+            updates.Show();
+            updates.AvailableCard.Visibility = Visibility.Visible;
+            updates.InstallButton.Visibility = Visibility.Visible;
+            await updates.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            typeof(UpdateWindow).GetMethod("ScrollOfferIntoView", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(updates, null);
+            await updates.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            await updates.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            if (updates.ContentScroll.ScrollableHeight <= 0 || updates.ContentScroll.VerticalOffset <= 0)
+                throw new Exception("MIGA-11 §2.10: available-update card was not scrolled into view on a short window");
+            updates.Close();
+        }
+        Console.WriteLine("Update window: MSI version, manual origin priority, cancellation, HTTP rejection and named autoscroll target passed");
+
+        if (!UpdateWindow.ShouldAutoScroll(true, UpdateCheckStatus.UpdateAvailable) ||
+            UpdateWindow.ShouldAutoScroll(false, UpdateCheckStatus.UpdateAvailable))
+            throw new Exception("autoscroll policy changed");
+
+        CheckSiteHelpers();
+        await CheckSiteWindowAsync();
+
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
         var site = new DownloadSiteWindow(ssh, "Test", "example.org", null);
-        T Field<T>(string name) => (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
-        void Click(string name) => Field<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (Field<StackPanel>("_advanced").Visibility != Visibility.Collapsed ||
-            Field<TextBox>("_siteOrigin").Text != "https://example.org")
+        T F<T>(string name) => (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
+        void Click(string name) => F<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (F<StackPanel>("_advanced").Visibility != Visibility.Collapsed ||
+            F<TextBox>("_siteOrigin").Text != "https://example.org")
             throw new Exception("simple mode or inferred address is missing");
         Click("_toggle");
-        if (Field<StackPanel>("_simple").Visibility != Visibility.Collapsed)
+        if (F<StackPanel>("_simple").Visibility != Visibility.Collapsed)
             throw new Exception("advanced controls are unreachable");
         Click("_toggle");
         if (DownloadSiteWindow.SuggestedOrigin(null, "127.0.0.1") != "" ||
@@ -88,30 +162,331 @@ internal static class UpdateIntegrationTests
             RejectPair();
         }
         finally { folder.Delete(recursive: true); }
-        Click("_refresh");
-        if (!Field<TextBox>("_state").Text.Contains("1.3.41") || !Field<Button>("_disable").IsEnabled ||
-            Field<Button>("_enable").IsEnabled || Field<ComboBox>("_channel").SelectedItem as string != "stable")
-            throw new Exception("real mirror status shape was not accepted");
-        Click("_sync");
-        if (!Field<Button>("_cancel").IsEnabled || Field<Button>("_refresh").IsEnabled)
-            throw new Exception("sync did not lock conflicting actions");
-        Click("_cancel");
-        for (int i = 0; i < 100 && !Field<Button>("_refresh").IsEnabled; i++) await Task.Delay(10);
-        if (!Field<TextBlock>("_operation").Text.Contains("Ожидание отменено"))
-            throw new Exception("site sync cancellation did not warn about an unknown outcome");
-        Click("_refresh");
-        if (!Field<Button>("_disable").IsEnabled) throw new Exception("status retry failed");
+        site.Close();
+        Console.WriteLine("Site window: inferred address, simple/full navigation and package pair checks passed");
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    private static void CheckSiteHelpers()
+    {
+        using (var full = System.Text.Json.JsonDocument.Parse("""
+            {"site_mode":"full","origin":"https://mirror.example.org","site_url":"https://mirror.example.org/","login_url":"https://mirror.example.org/?p=login","download_url":"https://mirror.example.org/?p=download","update_url":"https://mirror.example.org/update/qa/v2/manifest.json"}
+            """))
+        {
+            var links = SiteLinks.Resolve(full.RootElement, "https://mirror.example.org", "qa", true);
+            Check(links.FullPortal && links.SiteUrl == "https://mirror.example.org/" &&
+                  links.LoginUrl == "https://mirror.example.org/?p=login" &&
+                  links.DownloadUrl == "https://mirror.example.org/?p=download" &&
+                  links.UpdateUrl == "https://mirror.example.org/update/qa/v2/manifest.json",
+                "MIGA-11 §2.1: server addresses are used verbatim");
+        }
+        using (var light = System.Text.Json.JsonDocument.Parse("""
+            {"site_mode":"light","origin":"https://mirror.example.org","site_url":"https://mirror.example.org/miga/","login_url":null,"download_url":"https://mirror.example.org/miga/"}
+            """))
+        {
+            var links = SiteLinks.Resolve(light.RootElement, "https://mirror.example.org", "stable", true);
+            Check(!links.FullPortal && links.SiteUrl == "https://mirror.example.org/miga/" &&
+                  links.LoginUrl == "" && links.DownloadUrl == "https://mirror.example.org/miga/" &&
+                  links.UpdateUrl == "https://mirror.example.org/update/stable/v2/manifest.json",
+                "MIGA-11 §2.1: light site has no login address");
+        }
+        using (var oldFull = System.Text.Json.JsonDocument.Parse("""{"site_mode":"full","origin":"https://old.example.org"}"""))
+        {
+            var links = SiteLinks.Resolve(oldFull.RootElement, "https://old.example.org", "stable", false);
+            Check(links.SiteUrl == "https://old.example.org/" &&
+                  links.LoginUrl == "https://old.example.org/?p=login" &&
+                  links.DownloadUrl == "https://old.example.org/?p=download" &&
+                  links.UpdateUrl == "https://old.example.org/update/stable/v2/manifest.json",
+                "MIGA-11 §2.1: old full module falls back to portal addresses");
+        }
+        using (var oldLight = System.Text.Json.JsonDocument.Parse("""{"site_mode":"light","origin":"https://old.example.org"}"""))
+        {
+            var links = SiteLinks.Resolve(oldLight.RootElement, "https://old.example.org", "qa", false);
+            Check(links.SiteUrl == "https://old.example.org/miga/" && links.LoginUrl == "" &&
+                  links.DownloadUrl == "https://old.example.org/miga/",
+                "MIGA-11 §2.1: old light module falls back to /miga/");
+        }
+
+        Check(SiteOwnerRules.ValidLogin(SiteOwnerRules.GenerateLogin()), "generated login must be valid");
+        Check(SiteOwnerRules.ValidPassword(SiteOwnerRules.GeneratePassword()), "generated password must be valid");
+        Check(SiteOwnerRules.PasswordByteCount(SiteOwnerRules.GeneratePassword()) == 32, "generated password is 32 bytes");
+        Check(!SiteOwnerRules.ValidLogin("ab") && !SiteOwnerRules.ValidLogin("bad login") &&
+              SiteOwnerRules.ValidLogin("owner.user-1_x"), "login format validation");
+        Check(SiteOwnerRules.PasswordByteCount("парольпароль") == 24 &&
+              SiteOwnerRules.ValidPassword("парольпароль"), "password length is measured in UTF-8 bytes");
+        Check(!SiteOwnerRules.ValidPassword("12345") && !SiteOwnerRules.ValidPassword(new string('a', 73)) &&
+              SiteOwnerRules.ValidPassword(new string('a', 12)) && SiteOwnerRules.ValidPassword(new string('a', 72)),
+            "password 12–72 byte limits");
+        using (var taken = System.Text.Json.JsonDocument.Parse("""{"ok":true,"state":"taken","available":false}"""))
+        using (var available = System.Text.Json.JsonDocument.Parse("""{"ok":true,"state":"available","available":true}"""))
+        using (var invalid = System.Text.Json.JsonDocument.Parse("""{"ok":true,"state":"invalid","available":false}"""))
+        {
+            Check(SiteOwnerRules.ParseAvailability(taken.RootElement) == OwnerLoginState.Taken &&
+                  SiteOwnerRules.ParseAvailability(available.RootElement) == OwnerLoginState.Available &&
+                  SiteOwnerRules.ParseAvailability(invalid.RootElement) == OwnerLoginState.Invalid,
+                "owner availability states");
+        }
+
+        CheckUpdateTexts();
+        CheckOwnerDialogValidation();
+    }
+
+    private static void CheckUpdateTexts()
+    {
+        using var update = System.Text.Json.JsonDocument.Parse(UpdateAvailable);
+        var check = SiteUpdateCheck.Parse(update.RootElement);
+        var banner = SiteUpdateTexts.Describe(check, "1.4.2", "qa", true);
+        Check(banner.Title == "Сайт устарел: опубликована 1.4.2, доступна 1.4.4-qa" &&
+              banner.Action == SiteBannerAction.UpdateSite && banner.ActionText == "Обновить сайт" &&
+              banner.ActionSub == "1.4.4-qa · канал qa",
+            "MIGA-11 §2.8: update available banner");
+        Check(SiteUpdateTexts.Describe(check, "1.4.2", "qa", false).Text.Contains("Сайт отключён: обновление сохранит отключённое состояние"),
+            "disabled site update warning");
+
+        using var actualDoc = System.Text.Json.JsonDocument.Parse(UpToDate144);
+        var actual = SiteUpdateTexts.Describe(SiteUpdateCheck.Parse(actualDoc.RootElement), "1.4.4-qa", "qa", true);
+        Check(actual.Title == "Сайт актуален: опубликована 1.4.4-qa (канал qa)." &&
+              actual.Action == SiteBannerAction.None, "MIGA-11 §2.8: up-to-date banner has no button");
+
+        using var notPublishedDoc = System.Text.Json.JsonDocument.Parse("""
+            {"ok":true,"state":"not_published","channel":"qa","published":null,"latest":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"}}
+            """);
+        var notPublished = SiteUpdateTexts.Describe(SiteUpdateCheck.Parse(notPublishedDoc.RootElement), null, "qa", true);
+        Check(notPublished.Title == "На сайте ещё нет опубликованного выпуска. Доступна 1.4.4-qa." &&
+              notPublished.Action == SiteBannerAction.UpdateSite, "MIGA-11 §2.8: not published banner");
+
+        using var noReleaseDoc = System.Text.Json.JsonDocument.Parse("""{"ok":true,"state":"no_release","channel":"qa","published":null,"latest":null}""");
+        var noRelease = SiteUpdateTexts.Describe(SiteUpdateCheck.Parse(noReleaseDoc.RootElement), null, "qa", true);
+        Check(noRelease.Action == SiteBannerAction.None &&
+              !noRelease.Title.Contains("актуален", StringComparison.OrdinalIgnoreCase) &&
+              !noRelease.Text.Contains("актуален", StringComparison.OrdinalIgnoreCase),
+            "MIGA-11 §2.8: no release is not shown as up to date");
+
+        var githubError = SiteUpdateTexts.Describe(
+            SiteUpdateCheck.Error("github_unavailable"), "1.4.4-qa", "qa", true);
+        Check(githubError.Title == "Не удалось проверить обновления сайта: GitHub недоступен" &&
+              githubError.Text == "Текущая публикация 1.4.4-qa не изменена." &&
+              githubError.Action == SiteBannerAction.RetryCheck,
+            "MIGA-11 §2.8: GitHub error is not shown as up to date");
+        var signatureError = SiteUpdateTexts.Describe(
+            SiteUpdateCheck.Error("signature_invalid"), "1.4.4-qa", "qa", true);
+        Check(signatureError.Title.Contains("подпись выпуска не подтверждена"),
+            "MIGA-11 §2.8: signature error reason is distinguished");
+        var components = SiteUpdateTexts.Components("3.3.0", 6, 7);
+        Check(components.Title == "Компоненты сайта устарели" &&
+              components.Action == SiteBannerAction.UpdateComponents &&
+              components.Text.Contains("6") && components.Text.Contains("7"),
+            "MIGA-11 §2.8: old components banner");
+        var checking = SiteUpdateTexts.Checking("1.4.2", "qa");
+        Check(checking.Title == "Проверяем доступный выпуск…" && checking.Kind == SiteBannerKind.Checking,
+            "MIGA-11 §2.8: checking banner");
+    }
+
+    private static void CheckOwnerDialogValidation()
+    {
+        var checkedLogins = new List<string>();
+        var dialog = new SiteOwnerDialog(Origin, "Создать сайт", (login, _) =>
+        {
+            checkedLogins.Add(login);
+            return Task.FromResult(login == "taken-login" ? OwnerLoginState.Taken : OwnerLoginState.Available);
+        });
+        var login = (TextBox)typeof(SiteOwnerDialog).GetField("_login", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        var password = (PasswordBox)typeof(SiteOwnerDialog).GetField("_password", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        var passwordShown = (TextBox)typeof(SiteOwnerDialog).GetField("_passwordShown", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        var loginError = (TextBlock)typeof(SiteOwnerDialog).GetField("_loginError", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        var passwordError = (TextBlock)typeof(SiteOwnerDialog).GetField("_passwordError", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        var submit = (Button)typeof(SiteOwnerDialog).GetField("_submit", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        var show = (Button)typeof(SiteOwnerDialog).GetField("_show", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+        Check(SiteOwnerRules.ValidLogin(login.Text) && SiteOwnerRules.ValidPassword(password.Password) &&
+              password.Password.Length == 32, "first owner dialog defaults");
+        login.Text = "bad login";
+        password.Password = "12345";
+        submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(loginError.Text.Contains("латинские") && passwordError.Text.Contains("12 до 72 байт") &&
+              checkedLogins.Count == 0, "first owner dialog local validation");
+        var generated = password.Password;
+        password.Password = "";
+        dialog.Close();
+        _ = passwordShown;
+        _ = generated;
+    }
+
+    private static async Task CheckSiteWindowAsync()
+    {
+        var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
         var fake = (SiteSsh)ssh;
+        fake.CustomStatus = InitialStatus;
+        fake.UpdateCheckResponse = UpdateAvailable;
+        var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin)
+            { ShowActivated = false };
+        T F<T>(string name) => (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
+        T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
+        void Click(string name) => F<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        async Task WaitFor(Func<bool> condition, string message)
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                if (condition()) return;
+                await Task.Delay(10);
+            }
+            throw new Exception(message);
+        }
+
+        fake.PortBusy = true;
         fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"channel":null,"origin":null}""";
-        Click("_refresh");
-        const string removalNotice = "После успешной проверки удалим прежнюю страницу и пакеты MIGA";
-        if (!Field<TextBlock>("_summary").Text.Contains(removalNotice) ||
-            Field<ComboBox>("_siteType").SelectedIndex != 1 || Field<ComboBox>("_channel").SelectedItem as string != UpdateOptions.BuildChannel ||
-            Field<TextBlock>("_moduleNote").Visibility != Visibility.Visible ||
-            !Equals(Field<Button>("_primary").Content, "Настроить или заменить сайт MIGA"))
-            throw new Exception("new deployment defaults not selected");
-        // Exercise the real package staging sequence with an in-memory SSH peer only.
+        fake.MirrorOnlyStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"suggested_channel":"qa","origin":null}""";
+        var siteMaxHeight = site.MaxHeight;
+        site.MaxHeight = 760;
         var fixtures = new List<string>();
+        foreach (var file in new[] { "miga-server-linux-x86_64.tar.gz", "miga_server" })
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, file);
+            if (File.Exists(path)) continue;
+            using var stream = new FileStream(path, FileMode.CreateNew);
+            fixtures.Add(path);
+            stream.WriteByte(1);
+        }
+        site.Show();
+        await WaitFor(() => F<TextBox>("_state").Text.Contains("не настроен"), "initial site status did not load");
+        Check(!fake.MirrorOnly && F<Button>("_primary").Content as string == "Настроить или заменить сайт MIGA",
+            "old new-site primary action");
+        Check(F<TextBlock>("_moduleNote").Visibility == Visibility.Visible, "new-site module hint");
+        Click("_primary");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Порт 443 — apache2"), "automatic module upgrade and busy port");
+        Check(fake.MirrorOnly && fake.Cleaned && fake.Input == null, "module-only upgrade ran before site creation");
+        site.Close();
+        foreach (var path in fixtures) File.Delete(path);
+        site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+        fake.PortBusy = false;
+        fake.CustomStatus = InitialStatus;
+        fake.UpdateCheckResponse = UpdateAvailable;
+        fake.OwnerRequired = true;
+        fake.SiteModeStatusAfter = LegacyAfterOwner;
+        fake.SiteUpdateStatusAfter = UpdatedStatus;
+        fake.UpdateCheckAfterSiteUpdate = UpToDate144;
+        fake.SiteUpdateRelease = "1.4.4-qa";
+        siteMaxHeight = site.MaxHeight;
+        site.MaxHeight = 760;
+        site.Show();
+        await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text.Contains("Сайт устарел"), "automatic update check banner");
+        Check(F<TextBox>("_state").Text.Contains("1.4.2"), "configured site status");
+        Check(F<string>("_siteUrl") == Origin + "/" &&
+              F<string>("_loginUrl") == Origin + "/?p=login" &&
+              F<string>("_downloadUrl") == Origin + "/?p=download" &&
+              F<TextBox>("_addressText").Text == Origin + "/" &&
+              F<TextBox>("_downloadUrlText").Text == Origin + "/?p=download" &&
+              F<TextBox>("_updateAddressText").Text == UpdateUrl &&
+              F<TextBlock>("_publicPage").Text == Origin + "/",
+            "MIGA-11 §2.1: status addresses, update_url and page");
+        var summaryBanner = F<SiteBanner>("_summaryBanner");
+        var updatesBanner = F<SiteBanner>("_updatesBanner");
+        Check(summaryBanner.TitleText.Text == "Сайт устарел: опубликована 1.4.2, доступна 1.4.4-qa" &&
+              summaryBanner.ActionButton.Content as string == "Обновить сайт" &&
+              summaryBanner.ActionButton.Visibility == Visibility.Visible &&
+              summaryBanner.ActionSubText.Text == "1.4.4-qa · канал qa" &&
+              updatesBanner.TitleText.Text == summaryBanner.TitleText.Text,
+            "MIGA-11 §2.8: update-available banner on summary and updates tab");
+        Check(fake.Commands.Any(command => command.Contains("site-update-check --origin 'https://mirror.example.org' --channel 'qa' --json")),
+            "MIGA-11 §2.8: automatic site-update-check after status");
+        Check(F<WrapPanel>("_links").Visibility == Visibility.Visible &&
+              F<Button>("_signInSummary").Visibility == Visibility.Visible &&
+              F<Button>("_openUpdates").Visibility == Visibility.Visible &&
+              F<Button>("_openOwner").Visibility == Visibility.Visible,
+            "full portal summary actions");
+        Check(AutomationProperties.GetName(F<TextBox>("_siteOrigin")) == "Адрес HTTPS" &&
+              AutomationProperties.GetName(F<Button>("_checkNow")).Length > 0,
+            "automation names for keyboard/accessibility");
+
+        Click("_toggle");
+        Check(F<StackPanel>("_advanced").Visibility == Visibility.Visible &&
+              F<StackPanel>("_simple").Visibility == Visibility.Collapsed, "full settings visible");
+        var tabs = F<TabControl>("_tabs");
+        Check(tabs.Items.Count == 4 &&
+              tabs.Items[0] is TabItem { Header: "Сайт" } &&
+              tabs.Items[1] is TabItem { Header: "Обновления" } &&
+              tabs.Items[2] is TabItem { Header: "Доступ владельца" } &&
+              tabs.Items[3] is TabItem { Header: "Дополнительно" },
+            "MIGA-11 §2.6: four settings tabs");
+        tabs.SelectedIndex = 3;
+        tabs.SelectedIndex = 0;
+        F<TextBox>("_siteOrigin").Text = "https://entered.example.org";
+        F<ComboBox>("_channel").SelectedItem = "stable";
+        tabs.SelectedIndex = 1;
+        tabs.SelectedIndex = 0;
+        Check(F<TextBox>("_siteOrigin").Text == "https://entered.example.org" &&
+              F<ComboBox>("_channel").SelectedItem as string == "stable",
+            "MIGA-11 §2.6: tabs preserve entered values");
+        F<TextBox>("_siteOrigin").Text = Origin;
+        F<ComboBox>("_channel").SelectedItem = "qa";
+        Click("_toggle");
+
+        // MIGA-11 §2.8: confirmed site update, then status and site-update-check again.
+        var beforeChecks = fake.UpdateCheckCalls;
+        var confirmed = false;
+        ConfirmNext(site, "Обновить сайт", () => confirmed = true);
+        summaryBanner.ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitFor(() => F<TextBlock>("_operation").Text == "Сайт обновлён до 1.4.4-qa.", "site update success text");
+        Check(confirmed && fake.SiteUpdateCalls == 1 &&
+              fake.LastSiteUpdateCommand!.Contains("site-update --origin 'https://mirror.example.org' --channel 'qa'") &&
+              fake.LastSiteUpdateCommand!.Contains("--expected-release '1.4.2' --expected-manifest-sha256 'aaaa'"),
+            "MIGA-11 §2.8: explicit update command carries expected publication");
+        Check(F<string>("_release") == "1.4.4-qa" && fake.UpdateCheckCalls > beforeChecks &&
+              summaryBanner.TitleText.Text == "Сайт актуален: опубликована 1.4.4-qa (канал qa)." &&
+              summaryBanner.ActionButton.Visibility == Visibility.Collapsed,
+            "MIGA-11 §2.8: after update status and check refresh the banner");
+
+        // An update error must keep the current publication and report the reason.
+        fake.UpdateCheckResponse = UpdateAvailable146;
+        Click("_refresh");
+        await WaitFor(() => summaryBanner.TitleText.Text.Contains("доступна 1.4.6-qa"), "second update offer");
+        fake.SiteUpdateError = """{"ok":false,"error":"signature_invalid"}""";
+        ConfirmNext(site, "Обновить сайт");
+        summaryBanner.ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Не удалось обновить сайт"), "site update error text");
+        Check(F<TextBlock>("_operation").Text.Contains("подпись выпуска не подтверждена") &&
+              F<TextBlock>("_operation").Text.Contains("Текущая публикация 1.4.4-qa не изменена") &&
+              F<string>("_release") == "1.4.4-qa",
+            "MIGA-11 §2.8: failed update preserves current publication");
+        fake.SiteUpdateError = null;
+
+        // A failed check is never shown as "up to date"; retry works.
+        fake.UpdateCheckError = """{"ok":false,"error":"github_unavailable"}""";
+        fake.UpdateCheckResponse = UpToDate144;
+        Click("_refresh");
+        await WaitFor(() => summaryBanner.TitleText.Text.Contains("GitHub недоступен"), "check error banner");
+        Check(summaryBanner.TitleText.Text == "Не удалось проверить обновления сайта: GitHub недоступен" &&
+              summaryBanner.MessageText.Text == "Текущая публикация 1.4.4-qa не изменена." &&
+              summaryBanner.ActionButton.Content as string == "Повторить проверку",
+            "MIGA-11 §2.8: check error banner");
+        fake.UpdateCheckError = null;
+        summaryBanner.ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitFor(() => summaryBanner.TitleText.Text.StartsWith("Сайт актуален"), "check retry");
+        Check(summaryBanner.ActionButton.Visibility == Visibility.Collapsed, "up-to-date retry has no update button");
+
+        // Disabled site still checks and warns that updating keeps the disabled state.
+        fake.CustomStatus = InitialStatus.Replace("\"enabled\":true", "\"enabled\":false");
+        fake.UpdateCheckResponse = UpdateAvailable;
+        Click("_refresh");
+        await WaitFor(() => summaryBanner.TitleText.Text.Contains("доступна 1.4.4-qa"), "disabled site update offer");
+        Check(summaryBanner.MessageText.Text.Contains("Сайт отключён: обновление сохранит отключённое состояние") &&
+              F<Button>("_summaryEnable").Visibility == Visibility.Visible &&
+              F<Button>("_open").Visibility == Visibility.Collapsed,
+            "MIGA-11 §2.8: disabled site checks and warns");
+
+        // Old module: show stale components, update module + site-mode without asking the owner.
+        fake.CustomStatus = OldModuleStatus;
+        fake.MirrorOnlyStatus = ModuleUpdatedStatus;
+        fake.SiteModeStatusAfter = ComponentsUpdatedStatus;
+        fake.UpdateCheckResponse = UpToDate142;
+        fake.OwnerRequired = true;
+        Click("_refresh");
+        await WaitFor(() => summaryBanner.TitleText.Text == "Компоненты сайта устарели", "old components banner");
+        Check(summaryBanner.ActionButton.Content as string == "Обновить компоненты сайта", "old components action");
+        var componentFixtures = new List<string>();
         try
         {
             foreach (var file in new[] { "miga-server-linux-x86_64.tar.gz", "miga_server" })
@@ -119,185 +494,226 @@ internal static class UpdateIntegrationTests
                 var path = Path.Combine(AppContext.BaseDirectory, file);
                 if (File.Exists(path)) continue;
                 using var stream = new FileStream(path, FileMode.CreateNew);
-                fixtures.Add(path);
+                componentFixtures.Add(path);
                 stream.WriteByte(1);
             }
-            fake.PortBusy = true;
-            Click("_primary");
-            for (int i = 0; i < 500 && !Field<Button>("_refresh").IsEnabled; i++) await Task.Delay(10);
-            if (!fake.MirrorOnly || !fake.Cleaned || fake.Input != null ||
-                !Field<TextBlock>("_operation").Text.Contains("Порт 443 — apache2"))
-                throw new Exception("automatic module upgrade or occupied port diagnostics failed: " + Field<TextBlock>("_operation").Text);
-            fake.PortBusy = false;
+            fake.MirrorOnly = false;
+            fake.Cleaned = false;
+            fake.EmptySiteMode = false;
+            fake.ClearOwner();
+            ConfirmNext(site, "Обновить компоненты");
+            summaryBanner.ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => F<TextBlock>("_operation").Text == "Компоненты сайта обновлены.", "components update text");
+            Check(fake.MirrorOnly && fake.Cleaned && fake.EmptySiteMode && fake.SiteModeCalls > 0 &&
+                  (fake.Input == null || fake.Input.All(b => b == 0)) &&
+                  fake.Login.Length == 0 && fake.Password.Length == 0 &&
+                  F<Button>("_primary").IsVisible == false,
+                "MIGA-11 §2.8/§2.12: components update runs module + site-mode without owner dialog");
+            await WaitFor(() => summaryBanner.TitleText.Text.StartsWith("Сайт актуален"), "check after components update");
         }
-        finally { foreach (var path in fixtures) File.Delete(path); }
-        fake.CustomStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"suggested_channel":"qa","origin":null}""";
-        Click("_refresh");
-        if (Field<ComboBox>("_channel").SelectedItem as string != "qa" || !Field<TextBlock>("_plan").Text.Contains("Тестовый выпуск (qa)") ||
-            !Equals(Field<Button>("_primary").Content, "Создать сайт"))
-            throw new Exception("verified channel recommendation ignored");
-        Click("_toggle");
-        Field<ComboBox>("_channel").SelectedItem = "stable";
-        Click("_toggle");
-        if (Field<ComboBox>("_channel").SelectedItem as string != "stable" || !Field<TextBlock>("_plan").Text.Contains("stable"))
-            throw new Exception("channel was reset on return");
-        Click("_manualCheck");
-        if (!Field<TextBlock>("_operation").Text.Contains("1.4.2"))
-            throw new Exception("read-only release check did not report version");
-        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"folder","channel":"stable","release":"1.4.2","https":{"state":"working"}}""";
-        Click("_refresh");
-        if (!Field<Button>("_access").IsEnabled || !Field<Button>("_remove").IsEnabled ||
-            Field<Button>("_checkNow").Visibility != Visibility.Collapsed || Field<RadioButton>("_local").IsChecked != true)
-            throw new Exception("folder source, recovery and removal were not restored");
-        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"stable","release":"1.4.2","checked_at":"2026-12-14T09:30:00Z","https":{"state":"working","not_after":"2027-02-10"}}""";
-        Click("_refresh");
-        Click("_checkNow");
-        if (!fake.Scheduled || !Field<TextBlock>("_operation").Text.Contains("актуальная версия 1.4.2"))
-            throw new Exception("active source did not check the locked channel");
-        static void Snapshot(DockPanel frame, string theme, string mode)
-        {
-            if (Environment.GetEnvironmentVariable("MIGA_SITE_SNAPSHOTS") is { Length: > 0 } snapshots)
-            {
-                var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(frame.ActualWidth),
-                    (int)Math.Ceiling(frame.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
-                bitmap.Render(frame);
-                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-                using var output = File.Create(Path.Combine(snapshots, $"site-{theme}-{mode}.png"));
-                encoder.Save(output);
-            }
-        }
+        finally { foreach (var path in componentFixtures) File.Delete(path); }
 
-        var maxHeight = site.MaxHeight;
-        site.MaxHeight = 440;
-        site.ShowActivated = false;
-        site.Show();
-        foreach (var theme in new[] { "Light", "Dark" })
+        // MIGA-11 §2.6: both themes, low window heights (100/150/200% work areas), fixed footer
+        // actions and a scrollable full settings area without clipping.
+        foreach (var height in new[] { 440.0, 360.0 })
         {
-            ThemePreference.Apply(Application.Current, theme);
-            foreach (var mode in new[] { "simple", "advanced" })
-            {
-                await site.Dispatcher.InvokeAsync(site.UpdateLayout, System.Windows.Threading.DispatcherPriority.Background);
-                var frame = (DockPanel)site.Content;
-                var scroll = frame.Children.OfType<ScrollViewer>().Single();
-                var toggle = Field<Button>("_toggle");
-                var y = toggle.TranslatePoint(new Point(), frame).Y;
-                if (!toggle.IsVisible || y < 0 || y + toggle.ActualHeight > frame.ActualHeight + 1 ||
-                    mode == "advanced" && scroll.ScrollableHeight <= 0)
-                    throw new Exception("site controls clipped at low height");
-                if (frame.Background is not System.Windows.Media.SolidColorBrush { Color.A: 255 } background ||
-                    (background.Color.R < 128) != (theme == "Dark"))
-                    throw new Exception("window did not follow the selected theme");
-                if (mode == "simple")
-                {
-                    var remove = Field<Button>("_remove");
-                    if (remove.Foreground is not System.Windows.Media.SolidColorBrush critical ||
-                        remove.TryFindResource("SystemFillColorCriticalBrush") is not System.Windows.Media.SolidColorBrush expected ||
-                        expected.Color != critical.Color) throw new Exception($"{theme} missing critical color");
-                    static double Light(System.Windows.Media.Color c) => .2126 * c.ScR + .7152 * c.ScG + .0722 * c.ScB;
-                    var fg = Light(critical.Color);
-                    var bg = Light(background.Color);
-                    var ratio = (Math.Max(fg, bg) + .05) / (Math.Min(fg, bg) + .05);
-                    Console.WriteLine($"{theme} site removal {critical.Color} contrast {ratio:F2}");
-                    if (!SystemParameters.HighContrast && ratio < 4.5) throw new Exception("insufficient site removal contrast");
-                }
-                Snapshot(frame, theme, mode);
-                Click("_toggle");
-            }
-        }
-        site.MaxHeight = maxHeight;
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MIGA_SITE_SNAPSHOTS")))
-        {
-            var liveStatus = fake.CustomStatus;
+            site.MaxHeight = height;
             foreach (var theme in new[] { "Light", "Dark" })
             {
                 ThemePreference.Apply(Application.Current, theme);
-                foreach (var mode in new[] { "live", "replace", "create", "old" })
+                foreach (var mode in new[] { "simple", "advanced" })
                 {
-                    fake.CustomStatus = mode switch
-                    {
-                        "live" => liveStatus,
-                        "replace" => """{"configured":false,"enabled":false,"site_setup_v2":true,"legacy_site":true,"suggested_channel":"qa"}""",
-                        "create" => """{"configured":false,"enabled":false,"site_setup_v2":true,"suggested_channel":"qa"}""",
-                        _ => """{"configured":false,"enabled":false}""",
-                    };
-                    Click("_refresh");
-                    await site.Dispatcher.InvokeAsync(site.UpdateLayout, System.Windows.Threading.DispatcherPriority.Background);
-                    Snapshot((DockPanel)site.Content, theme, mode);
+                    await site.Dispatcher.InvokeAsync(site.UpdateLayout, DispatcherPriority.Background);
+                    var frame = (DockPanel)site.Content;
+                    var scroll = frame.Children.OfType<ScrollViewer>().Single();
+                    var toggle = F<Button>("_toggle");
+                    var y = toggle.TranslatePoint(new Point(0, 0), frame).Y;
+                    if (!toggle.IsVisible || y < 0 || y + toggle.ActualHeight > frame.ActualHeight + 1 ||
+                        mode == "advanced" && scroll.ScrollableHeight <= 0)
+                        throw new Exception($"site controls clipped or settings not scrollable at {height}/{theme}/{mode}");
+                    if (frame.Background is not System.Windows.Media.SolidColorBrush { Color.A: 255 } background ||
+                        (background.Color.R < 128) != (theme == "Dark"))
+                        throw new Exception("window did not follow the selected theme");
+                    Click("_toggle");
                 }
             }
         }
-        // A failed publication must not discard the already confirmed owner.
-        fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"site_setup_v2":true,"legacy_site":true,"origin":null}""";
 
-        Click("_refresh");
-        void ConfirmNext(string expected)
+        // MIGA-11 §2.6: deletion lives in the settings danger zone and requires typing the
+        // site address before the destructive button becomes available.
         {
-            site.Dispatcher.InvokeAsync(() =>
+            var disabledInitially = false;
+            var enabledAfterTyping = false;
+            WhenOwned<Window>(site, prompt =>
             {
-                var prompt = site.OwnedWindows.OfType<Window>().SingleOrDefault();
-                if (prompt == null) return;
-                var panel = (StackPanel)prompt.Content;
-                var button = panel.Children.OfType<StackPanel>().SelectMany(p => p.Children.OfType<Button>())
-                    .SingleOrDefault(b => Equals(b.Content, expected));
-                if (button == null) prompt.Close();
-                else button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var input = TextBoxes(prompt.Content).FirstOrDefault();
+                var remove = Buttons(prompt.Content).FirstOrDefault(candidate => Equals(candidate.Content, "Удалить сайт"));
+                disabledInitially = remove != null && !remove.IsEnabled;
+                if (input != null) input.Text = Origin + "/";
+                enabledAfterTyping = remove != null && remove.IsEnabled;
+                remove?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
+            Click("_remove");
+            await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Архив на VPS"), "site removal archive");
+            Check(disabledInitially && enabledAfterTyping, "MIGA-11 §2.6: delete requires typing the site address");
         }
-        if (!Equals(Field<Button>("_primary").Content, "Заменить сайт MIGA") ||
-            !Field<TextBlock>("_summary").Text.Contains(removalNotice) ||
-            !Field<TextBlock>("_operation").Text.Contains("прежний сайт MIGA")) throw new Exception("replacement not explicit");
+
+        site.MaxHeight = siteMaxHeight;
+        site.Close();
+        await CheckOwnerFlowAsync();
+        await CheckCanceledCloseAsync();
+        Console.WriteLine("Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed");
+    }
+
+    private static async Task CheckOwnerFlowAsync()
+    {
+        var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var fake = (SiteSsh)ssh;
+        const string sentinelLogin = "owner-sentinel";
+        const string sentinelPassword = "S3ntinel-Password-For-Tests-123";
+        fake.CustomStatus = LegacyStatus;
+        fake.OwnerRequired = true;
+        fake.SiteModeStatusAfter = LegacyAfterOwner;
+        fake.FailGitHubPublication = true;
+        var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+        T F<T>(string name) => (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
+        T Field<T>(object target, string name) => (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
+        void Click(string name) => F<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        async Task WaitFor(Func<bool> condition, string message)
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                if (condition()) return;
+                await Task.Delay(10);
+            }
+            throw new Exception(message);
+        }
+        site.MaxHeight = 760;
+        site.Show();
+        await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "legacy replacement primary");
+        Check(F<TextBlock>("_summary").Text.Contains("После успешной проверки удалим прежнюю страницу") &&
+              F<TextBlock>("_operation").Text.Contains("прежний сайт MIGA"), "replacement is explicit");
+
+        // Cancel the first-owner dialog: no site-mode and no server change.
+        var beforeSiteMode = fake.SiteModeCalls;
+        WhenOwned<SiteOwnerDialog>(site, dialog =>
+            Field<Button>(dialog, "_cancel").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
         Click("_primary");
-        if (fake.Input == null || fake.Input.Any(b => b != 0) || !fake.AttemptedGitHub ||
-            fake.Password.Length < 24 || Field<TextBox>("_ownerLogin").Text != fake.Login ||
-            Field<TextBox>("_ownerSecret").Text == fake.Password || !Field<StackPanel>("_ownerInfo").IsVisible ||
-            !Field<TextBlock>("_operation").Text.Contains("GitHub недоступен"))
-            throw new Exception("partial publication lost the owner or leaked a password");
-        Click("_show");
-        if (Field<TextBox>("_ownerSecret").Text != fake.Password)
-            throw new Exception("revealed password differs from stdin");
-        Click("_saved");
-        if (Field<TextBox>("_ownerSecret").Text.Length != 0 || Field<StackPanel>("_ownerInfo").IsVisible)
-            throw new Exception("acknowledged owner was retained");
+        await WaitFor(() => F<TextBlock>("_operation").Text == "Создание сайта отменено. Сервер не изменён.", "owner cancel");
+        Check(fake.SiteModeCalls == beforeSiteMode && fake.Input == null, "cancelled owner dialog must not create the site");
+
+        // Successful first-owner creation with sentinel credentials, then a failed GitHub
+        // publication that must keep the owner card and never leak the password.
+        WhenOwned<SiteOwnerDialog>(site, dialog =>
+        {
+            Field<TextBox>(dialog, "_login").Text = sentinelLogin;
+            Field<PasswordBox>(dialog, "_password").Password = sentinelPassword;
+            Field<Button>(dialog, "_submit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
         Click("_primary");
-        var oldPassword = fake.Password;
-        ConfirmNext("Сбросить пароль");
-        Click("_access");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("GitHub недоступен"), "partial publication failure");
+        Check(fake.Login == sentinelLogin && fake.Password == sentinelPassword &&
+              fake.RequestId.Length == 32 && fake.Input != null && fake.Input.All(b => b == 0),
+            "MIGA-11 §2.2: owner password went via stdin and the buffer was zeroed");
+        Check(fake.Commands.All(command => !command.Contains(sentinelPassword, StringComparison.Ordinal)) &&
+              fake.InputActions.All(action => !action.Contains(sentinelPassword, StringComparison.Ordinal)) &&
+              fake.InputActions.All(action => !action.Contains(sentinelLogin, StringComparison.Ordinal)) &&
+              fake.Commands.Where(command => command.Contains(sentinelLogin, StringComparison.Ordinal))
+                  .All(command => command.Contains("site-owner-check", StringComparison.Ordinal)),
+            "MIGA-11 §2.2: password never appears in commands/logs; login is used only by the availability check");
+        Check(fake.Commands.Any(command => command.Contains($"site-owner-check --origin '{Origin}' --login '{sentinelLogin}' --json")),
+            "MIGA-11 §2.2: login availability uses the read-only server check");
+        Check(F<TextBox>("_ownerLogin").Text == sentinelLogin &&
+              F<TextBox>("_ownerLoginUrl").Text == Origin + "/?p=login" &&
+              F<TextBox>("_ownerSecret").Text != sentinelPassword &&
+              F<StackPanel>("_ownerInfo").IsVisible,
+            "MIGA-11 §2.2: owner card shows the correct login URL and hides the password");
         Click("_show");
-        if (fake.Password == oldPassword || Field<TextBox>("_ownerSecret").Text != fake.Password)
-            throw new Exception("owner password recovery failed");
-        Click("_saved");
-        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"stable","release":"1.4.2"}""";
+        Check(F<TextBox>("_ownerSecret").Text == sentinelPassword, "owner password reveal");
         Click("_refresh");
-        fake.LoseReply = true;
-        ConfirmNext("Сбросить пароль");
-        Click("_access");
-        if (Field<StackPanel>("_ownerInfo").IsVisible)
-            throw new Exception("an unconfirmed password was shown");
+        await WaitFor(() => F<TextBox>("_state").Text.Contains("не настроен"), "status refresh with owner card");
+        Check(F<TextBox>("_ownerSecret").Text == sentinelPassword && F<StackPanel>("_ownerInfo").IsVisible,
+            "MIGA-11 §2.2: owner password is not lost on state refresh");
+        Click("_saved");
+        Check(F<StackPanel>("_ownerInfo").Visibility == Visibility.Collapsed &&
+              F<TextBox>("_ownerSecret").Text.Length == 0, "owner acknowledged and hidden");
+
+        // Re-applying an existing site (owner_required=false) does not ask for the owner.
+        fake.OwnerRequired = false;
+        fake.CustomStatus = LegacyStatus;
+        fake.SiteModeStatusAfter = ExistingAfterApply;
+        fake.UpdateCheckResponse = UpToDate142;
+        fake.ClearOwner();
+        Click("_refresh");
+        await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "replacement ready");
         Click("_primary");
-        if (Field<StackPanel>("_ownerInfo").IsVisible)
-            throw new Exception("owner was restored without matching request id");
-        fake.CustomStatus = fake.CustomStatus!.Replace("{", "{\"owner_request_id\":\"" + fake.RequestId + "\",");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Опубликована версия 1.4.2"), "existing site apply");
+        Check(fake.EmptySiteMode && fake.LastSiteModeInput == "empty" && fake.Login.Length == 0 &&
+              fake.Password.Length == 0, "MIGA-11 §2.2: existing site does not ask or change the owner");
+
+        // Folder publication creates the first owner through the dialog, stages both packages,
+        // and the owner dialog is not shown again.
+        fake.CustomStatus = LegacyStatus;
+        fake.OwnerRequired = true;
+        fake.SiteModeStatusAfter = FolderAfterPublish;
+        fake.UpdateCheckResponse = UpToDate142;
         Click("_refresh");
-        Click("_show");
-        if (Field<TextBox>("_ownerSecret").Text != fake.Password)
-            throw new Exception("owner was not recovered by confirmed request id");
-        Click("_saved");
-        fake.LoseReply = false;
-        fake.CustomStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"legacy_site":true,"suggested_channel":"qa"}""";
-        Click("_refresh");
+        await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "folder replacement ready");
         Click("_toggle");
-        Field<RadioButton>("_local").IsChecked = true;
+        F<RadioButton>("_local").IsChecked = true;
         typeof(DownloadSiteWindow).GetField("_files", BindingFlags.NonPublic | BindingFlags.Instance)!
             .SetValue(site, ("windows.msi", "android.apk"));
         Click("_toggle");
+        WhenOwned<SiteOwnerDialog>(site, dialog =>
+            Field<Button>(dialog, "_submit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
         Click("_primary");
-        if (!fake.PairApplied || !fake.PairCleaned || !Field<TextBlock>("_operation").Text.Contains("Опубликована версия"))
-            throw new Exception("first folder publication was not atomic: " + Field<TextBlock>("_operation").Text);
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Опубликована версия 1.4.3"), "folder publication");
+        Check(fake.PairApplied && fake.PairCleaned, "MIGA-11 §2.6: folder publication staged and cleaned");
+        Click("_saved");
+
+        // «Получить доступ»: separate confirmed reset with a new password and lost-reply recovery.
+        fake.CustomStatus = InitialStatus;
+        fake.OwnerRequired = true;
+        fake.UpdateCheckResponse = UpToDate144;
+        Click("_refresh");
+        await WaitFor(() => F<StackPanel>("_ownerInfo").Visibility == Visibility.Collapsed &&
+                             F<TextBox>("_state").Text.Contains("1.4.2"), "status before owner reset");
+        fake.OwnerLogin = "owner-sentinel";
+        fake.LoseReply = false;
+        var oldPassword = fake.Password;
+        ConfirmNext(site, "Получить доступ");
+        Click("_access");
+        await WaitFor(() => F<StackPanel>("_ownerInfo").IsVisible, "owner reset shows password");
+        Check(fake.Password != oldPassword && fake.Password.Length >= 32 &&
+              F<TextBox>("_ownerLogin").Text == "owner-sentinel" &&
+              F<TextBox>("_ownerLoginUrl").Text == Origin + "/?p=login",
+            "MIGA-11 §2.2: owner reset shows a new password");
+        Click("_show");
+        Check(F<TextBox>("_ownerSecret").Text == fake.Password, "reset password reveal");
+        Click("_saved");
+        fake.LoseReply = true;
+        ConfirmNext(site, "Получить доступ");
+        Click("_access");
+        await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Операция не подтверждена") ||
+                             F<TextBlock>("_operation").Text.Contains("Ожидание"), "lost reset reply");
+        Check(F<StackPanel>("_ownerInfo").Visibility == Visibility.Collapsed,
+            "MIGA-11 §2.2: unconfirmed reset password is not shown");
+        fake.LoseReply = false;
+        var requestId = fake.RequestId;
+        fake.CustomStatus = InitialStatus.Replace("{", "{\"owner_request_id\":\"" + requestId + "\",");
+        Click("_refresh");
+        await WaitFor(() => F<StackPanel>("_ownerInfo").IsVisible, "owner recovered by request id");
+        Click("_show");
+        Check(F<TextBox>("_ownerSecret").Text == fake.Password,
+            "MIGA-11 §2.2: owner password recovered by owner_request_id");
         Click("_saved");
         site.Close();
-        // A cancelled close must not be retried by WPF's implicit IsCancel command.
-        var dialog = new DownloadSiteWindow(DispatchProxy.Create<ISshManager, SiteSsh>(), "Test", "example.org", null)
+    }
+
+    private static async Task CheckCanceledCloseAsync()
+    {
+        var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var dialog = new DownloadSiteWindow(ssh, "Test", "example.org", null)
             { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
         var attempts = 0;
         bool testing = true;
@@ -318,7 +734,81 @@ internal static class UpdateIntegrationTests
         dialog.ShowDialog();
         if (attempts != 1) throw new Exception($"One click produced {attempts} close attempts");
         Console.WriteLine("Download site: cancelled close requested once");
-        Console.WriteLine("Windows updater UI: mirror-only upgrade, busy port, QA/stable selection, GitHub, atomic folder staging, small-window themes, partial publication, owner reset, cancellation and retry passed");
+        await Task.CompletedTask;
+    }
+
+    private static T Field<T>(object target, string name) =>
+        (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target)!;
+
+    private static void WhenOwned<T>(Window owner, Action<T> action) where T : Window
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = owner.OwnedWindows.OfType<T>().FirstOrDefault();
+            if (dialog != null)
+            {
+                timer.Stop();
+                action(dialog);
+            }
+            else if (DateTime.UtcNow > deadline)
+            {
+                timer.Stop();
+            }
+        };
+        timer.Start();
+    }
+
+    private static void ConfirmNext(Window owner, string expected, Action? seen = null)
+    {
+        WhenOwned<Window>(owner, prompt =>
+        {
+            var button = Buttons(prompt.Content).FirstOrDefault(candidate => Equals(candidate.Content, expected));
+            if (button == null) { prompt.Close(); return; }
+            seen?.Invoke();
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+    }
+
+    private static IEnumerable<Button> Buttons(object? root)
+    {
+        switch (root)
+        {
+            case Button button:
+                yield return button;
+                yield break;
+            case Panel panel:
+                foreach (var child in panel.Children.OfType<object>())
+                    foreach (var found in Buttons(child)) yield return found;
+                break;
+            case Border border:
+                foreach (var found in Buttons(border.Child)) yield return found;
+                break;
+            case ContentControl control when control.Content is not string:
+                foreach (var found in Buttons(control.Content)) yield return found;
+                break;
+        }
+    }
+
+    private static IEnumerable<TextBox> TextBoxes(object? root)
+    {
+        switch (root)
+        {
+            case TextBox box:
+                yield return box;
+                yield break;
+            case Panel panel:
+                foreach (var child in panel.Children.OfType<object>())
+                    foreach (var found in TextBoxes(child)) yield return found;
+                break;
+            case Border border:
+                foreach (var found in TextBoxes(border.Child)) yield return found;
+                break;
+            case ContentControl control when control.Content is not string:
+                foreach (var found in TextBoxes(control.Content)) yield return found;
+                break;
+        }
     }
 
     public class SiteSsh : DispatchProxy
@@ -332,12 +822,44 @@ internal static class UpdateIntegrationTests
         private readonly List<string> _uploads = new();
         public bool PairApplied { get; private set; }
         public bool PairCleaned { get; private set; }
-        public bool MirrorOnly { get; private set; }
-        public bool Cleaned { get; private set; }
+        public bool MirrorOnly { get; set; }
+        public bool Cleaned { get; set; }
         public bool PortBusy { get; set; }
         public bool Scheduled { get; private set; }
         public bool AttemptedGitHub { get; private set; }
+        public bool OwnerRequired { get; set; } = true;
+        public bool FailGitHubPublication { get; set; } = true;
+        public bool EmptySiteMode { get; set; }
+        public string? LastSiteModeInput { get; private set; }
         public string? CustomStatus { get; set; }
+        public string? MirrorOnlyStatus { get; set; }
+        public string? SiteModeStatusAfter { get; set; }
+        public string? FolderPublishStatus { get; set; } = FolderAfterPublish;
+        public string? UpdateCheckResponse { get; set; }
+        public string? UpdateCheckError { get; set; }
+        public string? SiteUpdateError { get; set; }
+        public string? SiteUpdateRelease { get; set; }
+        public string? SiteUpdateStatusAfter { get; set; }
+        public string? UpdateCheckAfterSiteUpdate { get; set; }
+        public string? OwnerCheckResponse { get; set; }
+        public string OwnerLogin { get; set; } = "owner";
+        public string ReleaseCheckVersion { get; set; } = "1.4.2";
+        public int StatusCalls { get; private set; }
+        public int SiteModeCalls { get; private set; }
+        public int SiteUpdateCalls { get; private set; }
+        public int UpdateCheckCalls { get; private set; }
+        public string? LastSiteUpdateCommand { get; private set; }
+        public List<string> Commands { get; } = new();
+        public List<string> InputActions { get; } = new();
+
+        public void ClearOwner()
+        {
+            Login = "";
+            Password = "";
+            RequestId = "";
+            Input = null;
+        }
+
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             if (method?.Name == nameof(ISshManager.UploadFileAsync) && args is [string _, string destination])
@@ -349,83 +871,126 @@ internal static class UpdateIntegrationTests
                 remote.EndsWith("/miga-server-linux-x86_64.tar.gz")) return Task.CompletedTask;
             if (method?.Name == nameof(ISshManager.ExecuteCheckedAsync) && args is [string setup, _])
             {
+                Commands.Add(setup);
                 if (setup.StartsWith("mkdir -m 700 -p -- /var/lib/miga-mirror/staging/")) _stage = setup.Split(' ').Last();
                 else if (_stage != null && setup.EndsWith($"rmdir -- {_stage}")) PairCleaned = true;
                 else if (setup.EndsWith("bash install-admin.sh --mirror-only"))
                 {
                     MirrorOnly = true;
-                    CustomStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"legacy_site":true}""";
+                    if (MirrorOnlyStatus != null) CustomStatus = MirrorOnlyStatus;
                 }
                 else if (setup.StartsWith("rm -rf -- /usr/local/.miga-package-")) Cleaned = true;
-                else if (!setup.StartsWith("mkdir -m 700 /usr/local/.miga-package-") && !setup.Contains("sha256sum -c SHA256SUMS"))
-                    throw new Exception("unexpected module upgrade command");
+                else if (!setup.StartsWith("mkdir -m 700 /usr/local/.miga-package-") && !setup.Contains("sha256sum -c SHA256SUMS") &&
+                         !setup.Contains("bash install-admin.sh "))
+                    throw new Exception("unexpected module upgrade command: " + setup);
                 return Task.FromResult("");
             }
             if (method?.Name == nameof(ISshManager.ExecuteWithInputAsync) &&
                 args is [string action, byte[] input, TimeSpan _, CancellationToken _])
             {
-                using var json = System.Text.Json.JsonDocument.Parse(input);
-                Login = json.RootElement.GetProperty("login").GetString()!;
-                Password = json.RootElement.GetProperty("password").GetString()!;
-                var id = json.RootElement.GetProperty("owner_request_id").GetString()!;
-                if (id.Length != 32 || !id.All(char.IsAsciiHexDigit) || action.Contains(Password) || action.Contains(Login))
-                    throw new Exception("invalid owner transfer");
+                InputActions.Add(action);
                 Input = input;
-                RequestId = id;
-                if (LoseReply) throw new IOException("connection closed");
+                using var json = System.Text.Json.JsonDocument.Parse(input);
+                var root = json.RootElement;
+                var hasLogin = root.TryGetProperty("login", out var loginElement) && loginElement.ValueKind == System.Text.Json.JsonValueKind.String;
+                var hasPassword = root.TryGetProperty("password", out var passwordElement) && passwordElement.ValueKind == System.Text.Json.JsonValueKind.String;
+                if (hasLogin) Login = loginElement.GetString()!;
+                if (hasPassword) Password = passwordElement.GetString()!;
+                var id = root.TryGetProperty("owner_request_id", out var idElement) && idElement.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? idElement.GetString() ?? "" : "";
+                if (hasLogin || hasPassword)
+                {
+                    if (id.Length != 32 || !id.All(char.IsAsciiHexDigit) || action.Contains(Password, StringComparison.Ordinal) ||
+                        action.Contains(Login, StringComparison.Ordinal))
+                        throw new Exception("invalid owner transfer");
+                    RequestId = id;
+                }
                 if (action.EndsWith("site-owner --reset --json"))
+                {
+                    if (LoseReply) throw new IOException("connection closed");
+                    OwnerLogin = Login;
                     return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, owner_reset = true, login = Login }));
-                if (_stage != null && action.EndsWith($"site-mode --origin 'https://mirror.example.org' --mode full --channel qa --replace-legacy --folder '{_stage}' --json") &&
+                }
+                if (!action.Contains("site-mode"))
+                    throw new Exception("wrong site mode");
+                SiteModeCalls++;
+                var mode = action.Contains("--mode full") ? "full" : "light";
+                if (!hasLogin && !hasPassword)
+                {
+                    EmptySiteMode = true;
+                    LastSiteModeInput = "empty";
+                    if (SiteModeStatusAfter != null) CustomStatus = SiteModeStatusAfter;
+                    if (LoseReply) throw new IOException("connection closed");
+                    return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, mode }));
+                }
+                LastSiteModeInput = "owner";
+                if (_stage != null && action.Contains($"--folder '{_stage}'") &&
                     _uploads.SequenceEqual(new[] { _stage + "/MIGA.msi", _stage + "/MIGA.apk" }))
                 {
                     PairApplied = true;
-                    CustomStatus = """{"configured":true,"enabled":true,"site_setup_v2":true,"origin":"https://mirror.example.org","site_mode":"full","channel":"qa","source":"folder","release":"1.4.3"}""";
+                    if (FolderPublishStatus != null) CustomStatus = FolderPublishStatus;
                     return Task.FromResult("""{"ok":true,"mode":"full","owner_created":true}""");
                 }
-                if (!action.EndsWith("site-mode --origin 'https://mirror.example.org' --mode full --channel stable --replace-legacy --json"))
-                    throw new Exception("wrong site mode");
-                CustomStatus = """{"configured":false,"enabled":false,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org"}""";
-                return Task.FromResult("""{"ok":true,"mode":"full","owner_created":true}""");
+                if (SiteModeStatusAfter != null) CustomStatus = SiteModeStatusAfter;
+                if (LoseReply) throw new IOException("connection closed");
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, mode, owner_created = true }));
             }
             if (method?.Name != nameof(ISshManager.ExecuteCheckedAsync) ||
                 args is not [string command, TimeSpan _, Func<string, CancellationToken, Task> onLine, CancellationToken token])
                 throw new Exception("unexpected SSH operation");
+            Commands.Add(command);
             if (command.EndsWith("site-preflight --mode full --origin 'https://mirror.example.org' --json"))
                 return Task.FromResult(PortBusy
                     ? """{"ok":true,"ready":false,"checks":{"listeners":{"443":"apache2"}},"errors":["port_443_busy"]}"""
-                    : """{"ok":true,"ready":true,"checks":{},"owner_required":true}""");
-            if (command.EndsWith("github --scheduled --json"))
+                    : System.Text.Json.JsonSerializer.Serialize(new { ok = true, ready = true, checks = new { }, owner_required = OwnerRequired }));
+            if (command.EndsWith("site-preflight --mode light --origin 'https://mirror.example.org' --json"))
+                return Task.FromResult("""{"ok":true,"ready":true,"checks":{},"owner_required":false}""");
+            if (command.Contains("site-update-check --origin 'https://mirror.example.org' --channel 'qa' --json"))
+            {
+                UpdateCheckCalls++;
+                if (UpdateCheckError != null) throw new SshCommandFailure(UpdateCheckError, 1);
+                return Task.FromResult(UpdateCheckResponse ?? UpToDate142);
+            }
+            if (command.Contains("site-update --origin 'https://mirror.example.org' --channel 'qa'"))
+            {
+                SiteUpdateCalls++;
+                LastSiteUpdateCommand = command;
+                if (SiteUpdateError != null) throw new SshCommandFailure(SiteUpdateError, 1);
+                if (SiteUpdateStatusAfter != null) CustomStatus = SiteUpdateStatusAfter;
+                if (UpdateCheckAfterSiteUpdate != null) UpdateCheckResponse = UpdateCheckAfterSiteUpdate;
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    release = SiteUpdateRelease ?? "1.4.4-qa",
+                    previous_release = "1.4.2",
+                    up_to_date = false,
+                }));
+            }
+            if (command.Contains("site-owner-check --origin 'https://mirror.example.org' --login "))
+                return Task.FromResult(OwnerCheckResponse ?? """{"ok":true,"state":"available","available":true}""");
+            if (command.Contains("site-remove --origin 'https://mirror.example.org' --json"))
+                return Task.FromResult("""{"ok":true,"archive":"/var/backups/miga-site.tar.gz"}""");
+            if (command.EndsWith("site-owner --json"))
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, login = OwnerLogin }));
+            if (command.Contains("github --origin") && command.EndsWith("--check-only --json"))
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, release = ReleaseCheckVersion }));
+            if (command.Contains("github --origin") && command.EndsWith(" --json"))
+            {
+                AttemptedGitHub = true;
+                if (FailGitHubPublication) return Task.FromResult("""{"ok":false,"error":"github_unavailable"}""");
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, release = ReleaseCheckVersion }));
+            }
+            if (command.Contains("github --scheduled --json"))
             {
                 Scheduled = true;
                 return Task.FromResult("""{"ok":true,"up_to_date":true,"release":"1.4.2"}""");
             }
-            if (command.EndsWith("site-owner --json"))
-                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, login = Login }));
-            if (command.EndsWith("github --origin 'https://mirror.example.org' --channel stable --json"))
+            if (command.EndsWith(" status"))
             {
-                AttemptedGitHub = true;
-                return Task.FromResult("""{"ok":false,"error":"github_unavailable"}""");
+                StatusCalls++;
+                return Task.FromResult(CustomStatus ?? InitialStatus);
             }
-            if (command.EndsWith(" status", StringComparison.Ordinal))
-            {
-                const string status = """{"origin":"https://mirror.example.org","release":"1.3.41","configured":true,"enabled":true,"channel":"stable","https":{"state":"working"}}""";
-                onLine(CustomStatus ?? status, token).GetAwaiter().GetResult();
-                return Task.FromResult("");
-            }
-            if (command.EndsWith("github --origin 'https://mirror.example.org' --channel stable --check-only --json", StringComparison.Ordinal))
-            {
-                onLine("""{"ok":true,"release":"1.4.2"}""", token).GetAwaiter().GetResult();
-                return Task.FromResult("");
-            }
-            if (!command.Contains("sync --origin 'https://mirror.example.org' --channel stable --upstream"))
-                throw new Exception("wrong origin or channel");
-            return WaitAsync(token);
-        }
-
-        private static async Task<string> WaitAsync(CancellationToken token)
-        {
-            await Task.Delay(Timeout.Infinite, token);
-            return "";
+            throw new Exception("unexpected SSH command: " + command);
         }
     }
 }

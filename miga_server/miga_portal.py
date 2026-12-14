@@ -22,6 +22,7 @@ BUNDLE = Path(__file__).with_name("miga_rules.zip")
 RULES = "miga-rules"
 UNIT = RULES + ".service"
 PHP_CHECK = 'exit(PHP_VERSION_ID>=80200 && extension_loaded("pdo_mysql") && extension_loaded("session") ? 0 : 1);'
+PORTAL_SCHEMA = 7
 
 
 class PortalError(Exception):
@@ -286,7 +287,7 @@ def credentials(stream):
             result["owner_request_id"] = owner["owner_request_id"]
         return result
     except (KeyError, ValueError, TypeError, AttributeError) as exc:
-        raise PortalError("invalid_owner") from exc
+        raise PortalError("owner_invalid") from exc
 
 
 OWNER_ACCESS = r"""
@@ -335,13 +336,87 @@ require 'src/repository.php';
 $data = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
 if (isset($data['config'])) {
     $cfg = $data['config'];
-    install($cfg, $cfg, $data['login'], $data['password'], 'invite');
-    $db = connectDb($cfg);
-    sql($db, 'UPDATE miga_settings SET windows_url=?, android_url=? WHERE id=1', [$data['url'], $data['url']]);
+    try {
+        install($cfg, $cfg, $data['login'], $data['password'], 'invite');
+    } catch (Throwable $e) {
+        echo ($e instanceof PDOException && $e->getCode() === '23000')
+            ? 'MIGA_OWNER_TAKEN' : 'MIGA_INSTALL_FAILED';
+        exit(0);
+    }
 }
 $db = connectDb(require CONFIG);
 ensure(schema($db) === SCHEMA && strlen(siteKey()) === 32);
 ensure((bool)sql($db, "SELECT 1 FROM miga_users WHERE admin=1 AND state='active' LIMIT 1")->fetchColumn());
+echo 'MIGA_OK';
+"""
+
+PORTAL_INSPECT = r"""
+require 'src/repository.php';
+$cfg = require CONFIG;
+$db = connectDb($cfg);
+echo json_encode(['schema'=>schema($db), 'target'=>SCHEMA, 'database'=>(string)$cfg['database'],
+    'user'=>(string)$cfg['user']], JSON_UNESCAPED_SLASHES);
+"""
+
+PORTAL_MIGRATE = r"""
+require 'src/repository.php';
+$db = connectDb(require CONFIG);
+try {
+    migrate($db, schema($db));
+} catch (Throwable $e) {
+    echo 'MIGA_MIGRATION_FAILED';
+    exit(0);
+}
+echo schema($db) === SCHEMA ? 'MIGA_MIGRATED' : 'MIGA_MIGRATION_FAILED';
+"""
+
+PORTAL_LEGACY_URLS = r"""
+require 'src/repository.php';
+$data = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+$db = connectDb(require CONFIG);
+if (schema($db) !== SCHEMA) { echo 'MIGA_SCHEMA'; exit(0); }
+sql($db, 'UPDATE miga_settings SET windows_url=\'\' WHERE id=1 AND windows_url=?', [$data['legacy']]);
+sql($db, 'UPDATE miga_settings SET android_url=\'\' WHERE id=1 AND android_url=?', [$data['legacy']]);
+echo 'MIGA_OK';
+"""
+
+PORTAL_LINKS = r"""
+require 'src/repository.php';
+$data = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+if (SCHEMA < 7) { echo 'portal_schema_incomplete'; exit(0); }
+$db = connectDb(require CONFIG);
+if (schema($db) !== SCHEMA) { echo 'portal_schema_incomplete'; exit(0); }
+$db->beginTransaction();
+try {
+    sql($db, 'DELETE FROM miga_downloads');
+    foreach ($data['rows'] as $row) {
+        if (!in_array($row['platform'], ['windows','android'], true)) continue;
+        if (!is_string($row['url']) || strlen($row['url']) > 1024 || !str_starts_with($row['url'], 'https://')) continue;
+        if (!preg_match('/^[0-9]{1,5}(\.[0-9]{1,5}){1,3}$/D', $row['release'])) continue;
+        if (!in_array($row['channel'], ['qa','stable'], true)) continue;
+        sql($db, 'INSERT INTO miga_downloads(platform,`release`,channel,url,updated)
+            VALUES(?,?,?,?,UTC_TIMESTAMP())',
+            [$row['platform'], $row['release'], $row['channel'], $row['url']]);
+    }
+    $db->commit();
+} catch (Throwable $e) {
+    if ($db->inTransaction()) $db->rollBack();
+    echo 'portal_links_failed';
+    exit(0);
+}
+echo 'updated';
+"""
+
+OWNER_CHECK = r"""
+require 'src/repository.php';
+$data = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+try {
+    $db = connectDb(require CONFIG);
+    echo sql($db, 'SELECT 1 FROM miga_users WHERE name=?', [$data['login']])->fetchColumn()
+        ? 'taken' : 'available';
+} catch (Throwable $e) {
+    echo 'unavailable';
+}
 """
 
 
@@ -349,6 +424,134 @@ def sql(statement):
     if runtime().selected():
         return runtime().sql(statement)
     run("mysql", "--protocol=socket", data=statement + ";\n")
+
+
+def portal_php(directory, code, data="null"):
+    if runtime().selected():
+        return runtime().php(code, data, directory)
+    return run("php", "-r", "chdir('" + str(directory) + "');" + code, data=data)
+
+
+def restore_database(name, dump_path):
+    text = Path(dump_path).read_text("utf8")
+    if runtime().selected():
+        runtime().restore(name, text)
+    else:
+        run("mysql", "--protocol=socket", name, data=text, timeout=300)
+
+
+def update_download_links(arguments, mirror):
+    service_dir = Path(getattr(arguments, "service_dir", mirror.DEFAULT_SERVICE_DIR))
+    if not (service_dir / "portal-host").is_file() or not CURRENT.is_symlink() or \
+            not (CURRENT / "config.php").is_file():
+        return "light"
+    try:
+        state = mirror.load_state(arguments.state_dir)
+    except Exception:
+        return "portal_links_failed"
+    origin = (state.get("origin") or "").rstrip("/")
+    rows = []
+    for installer in state.get("installers", []):
+        platform = installer.get("platform")
+        if platform not in ("windows", "android"):
+            continue
+        url = installer.get("url") or (origin + str(installer.get("path", "")))
+        release = str(installer.get("release") or state.get("release") or "")
+        channel = str(state.get("channel") or "")
+        if not re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){1,3}", release) or channel not in ("qa", "stable"):
+            continue
+        if not isinstance(url, str) or not url.startswith("https://") or len(url) > 1024:
+            continue
+        rows.append({"platform": platform, "release": release, "channel": channel, "url": url})
+    try:
+        output = portal_php(CURRENT, PORTAL_LINKS, json.dumps({"rows": rows}))
+    except PortalError:
+        return "portal_links_failed"
+    output = output.strip() if isinstance(output, str) else ""
+    if output == "updated":
+        return "ok"
+    if output == "portal_schema_incomplete":
+        return "portal_schema_incomplete"
+    return "portal_links_failed"
+
+
+def owner_check(arguments, mirror):
+    login = getattr(arguments, "login", "")
+    if not isinstance(login, str) or not re.fullmatch(r"[\w.-]{3,64}", login):
+        return {"ok": True, "state": "invalid", "available": False}
+    if not (arguments.service_dir / "portal-host").is_file() or not CURRENT.is_symlink() or \
+            not (CURRENT / "config.php").is_file():
+        return {"ok": True, "state": "available", "available": True}
+    try:
+        output = portal_php(CURRENT, OWNER_CHECK, json.dumps({"login": login}))
+    except PortalError as exc:
+        raise PortalError("owner_check_failed") from exc
+    output = output.strip() if isinstance(output, str) else ""
+    if output not in ("taken", "available"):
+        raise PortalError("owner_check_failed")
+    return {"ok": True, "state": output, "available": output == "available"}
+
+
+def migrate_existing_portal(arguments, mirror, directory, backup=None):
+    """Migrates a deployed portal to the schema shipped in the staged release.
+
+    The database dump in the caller's backup directory is the rollback point. The worker
+    receives DDL rights only for the migration and gets the previous DML-only set back.
+    """
+    try:
+        info = json.loads(portal_php(directory, PORTAL_INSPECT))
+    except (PortalError, ValueError, TypeError) as exc:
+        raise PortalError("portal_probe_failed") from exc
+    if not isinstance(info, dict) or not isinstance(info.get("schema"), int) or \
+            not isinstance(info.get("target"), int):
+        raise PortalError("portal_probe_failed")
+    schema, target = info["schema"], info["target"]
+    database, user = info.get("database"), info.get("user")
+    if not isinstance(database, str) or not re.fullmatch(r"miga[a-f0-9]{16}", database) or \
+            not isinstance(user, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", user):
+        raise PortalError("invalid_portal_database")
+    if schema > target:
+        raise PortalError("portal_schema_unsupported")
+    if schema < target:
+        grant = ("GRANT CREATE, ALTER, DROP, INDEX, REFERENCES ON " + database +
+                 ".* TO '" + user + "'@'localhost'")
+        revoke = ("REVOKE CREATE, ALTER, DROP, INDEX, REFERENCES ON " + database +
+                  ".* FROM '" + user + "'@'localhost'")
+        sql(grant)
+        migrated = False
+        try:
+            output = portal_php(directory, PORTAL_MIGRATE)
+            if not isinstance(output, str) or output.strip() != "MIGA_MIGRATED":
+                raise PortalError("portal_migration_failed")
+            check = json.loads(portal_php(directory, PORTAL_INSPECT))
+            if not isinstance(check, dict) or check.get("schema") != target:
+                raise PortalError("portal_migration_failed")
+            migrated = True
+        except (PortalError, ValueError, TypeError):
+            migrated = False
+        try:
+            sql(revoke)
+        except PortalError:
+            migrated = False
+        if not migrated:
+            if backup and Path(backup).is_file():
+                try:
+                    restore_database(database, backup)
+                except PortalError:
+                    pass
+            raise PortalError("portal_migration_failed")
+        # The migration already committed; record the dump that a later failure of this
+        # apply must restore before the previous release is put back.
+        if backup and Path(backup).is_file():
+            mirror.write_atomic(directory / ".miga-database-backup",
+                json.dumps({"database": database, "dump": str(backup)}).encode(), 0o600)
+    legacy = (getattr(arguments, "origin", "") or "").rstrip("/") + "/miga/"
+    try:
+        output = portal_php(directory, PORTAL_LEGACY_URLS, json.dumps({"legacy": legacy}))
+    except PortalError as exc:
+        raise PortalError("portal_settings_failed") from exc
+    if not isinstance(output, str) or output.strip() != "MIGA_OK":
+        raise PortalError("portal_settings_failed")
 
 
 def stage_files(directory):
@@ -382,6 +585,7 @@ def provision(args, mirror, owner, directory, cleanup):
         for file in ("config.php", "security.key", "db-name"):
             shutil.copyfile(CURRENT / file, backup / file)
             shutil.copyfile(backup / file, directory / file)
+        migrate_existing_portal(args, mirror, directory, backup / "database.sql")
         payload = {}
     else:
         name = "miga" + secrets.token_hex(8)
@@ -393,13 +597,18 @@ def provision(args, mirror, owner, directory, cleanup):
         cleanup.append("DROP USER " + user)
         sql("GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,REFERENCES ON " + name + ".* TO " + user)
         (directory / "db-name").write_text(name)
-        payload = dict(login=owner["login"], password=owner["password"], url=args.origin + "/miga/", config={
+        payload = dict(login=owner["login"], password=owner["password"], config={
             "host": "localhost", "port": 3306, "database": name, "user": name, "password": password})
     # Refuse unrecognised live schemas instead of migrating them in place.
     if runtime().selected():
-        runtime().php(INSTALL, json.dumps(payload), directory)
+        output = runtime().php(INSTALL, json.dumps(payload), directory)
     else:
-        run("php", "-r", "chdir('" + str(directory) + "');" + INSTALL, data=json.dumps(payload))
+        output = run("php", "-r", "chdir('" + str(directory) + "');" + INSTALL, data=json.dumps(payload))
+    text = output.strip() if isinstance(output, str) else ""
+    if text == "MIGA_OWNER_TAKEN":
+        raise PortalError("owner_taken")
+    if text == "MIGA_INSTALL_FAILED":
+        raise PortalError("install_failed")
     if payload:
         sql("REVOKE CREATE,REFERENCES ON " + name + ".* FROM " + user)
     for path in [directory, *directory.rglob("*")]:
@@ -698,7 +907,28 @@ def apply(args, mirror, result, owner):
                 mirror.write_atomic(request_path, owner["owner_request_id"].encode(), 0o600)
             else:
                 request_path.unlink(missing_ok=True)
+        if full:
+            code = update_download_links(args, mirror)
+            if code not in ("ok", "light"):
+                mirror.journal(args.state_dir, "portal_links", code)
+            elif code == "ok":
+                try:
+                    state = mirror.load_state(args.state_dir)
+                    if state.pop("portal_links_error", None) is not None:
+                        mirror.save_state(args.state_dir, state)
+                except Exception:
+                    pass
+        if directory:
+            (directory / ".miga-database-backup").unlink(missing_ok=True)
     except BaseException:
+        if full and directory:
+            marker = directory / ".miga-database-backup"
+            if marker.is_file():
+                try:
+                    info = json.loads(marker.read_text("utf8"))
+                    restore_database(info["database"], info["dump"])
+                except (OSError, ValueError, TypeError, KeyError, PortalError):
+                    mirror.journal(args.state_dir, "portal_rollback", "database_restore_failed")
         if switched:
             nginx.switch(after, before, run, mirror.write_atomic, PortalError)
         if channel and snapshots.get(args.unit_dir / "miga-github.timer") is None and (args.unit_dir / "miga-github.timer").exists():

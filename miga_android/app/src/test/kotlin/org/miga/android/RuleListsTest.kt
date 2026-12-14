@@ -19,9 +19,9 @@ class RuleListsTest {
         domainRules = listOf(SavedDomainRule(id(), one.id, "*.example.org")), library = library)
 
     @Test fun catalogUsesDefaultOnlyWhenNoSourceIsConfigured() {
-        assertEquals("https://miga.exzod.dev", RuleCatalog.resolveSource(null))
-        assertEquals("https://miga.exzod.dev", RuleCatalog.resolveSource(""))
-        assertEquals("https://miga.exzod.dev", RuleCatalog.resolveSource("  "))
+        assertEquals("https://45.90.16.221", RuleCatalog.resolveSource(null))
+        assertEquals("https://45.90.16.221", RuleCatalog.resolveSource(""))
+        assertEquals("https://45.90.16.221", RuleCatalog.resolveSource("  "))
         assertEquals("https://example.org/rules", RuleCatalog.resolveSource(" https://example.org/rules "))
         assertFalse(RuleList.validSource(RuleCatalog.resolveSource("http://example.org")))
     }

@@ -11,10 +11,11 @@ class ApkIdentityTest {
     private fun apk(
         packageName: String = UpdateFixture.PACKAGE,
         versionCode: Long = 25,
+        versionName: String = "1.3.19-qa",
         signers: List<String> = listOf(UpdateFixture.SIGNER),
         minSdk: Int = 29,
         debuggable: Boolean = false,
-    ) = ApkIdentity(packageName, versionCode, "1.3.19-qa", signers, minSdk, debuggable)
+    ) = ApkIdentity(packageName, versionCode, versionName, signers, minSdk, debuggable)
 
     private fun expect(code: String, block: () -> Unit) {
         val error = assertThrows(UpdateException::class.java) { block() }
@@ -36,6 +37,13 @@ class ApkIdentityTest {
     @Test
     fun rejectsVersionCodeMismatch() {
         expect(UpdateCodes.APK_IDENTITY) { ApkIdentityCheck.check(apk(versionCode = 24), installed, release, UpdateDefaults.PACKAGE_NAME) }
+    }
+
+    @Test
+    fun rejectsVersionNameMismatch() {
+        expect(UpdateCodes.APK_IDENTITY) {
+            ApkIdentityCheck.check(apk(versionName = "1.3.18-qa"), installed, release, UpdateDefaults.PACKAGE_NAME)
+        }
     }
 
     @Test

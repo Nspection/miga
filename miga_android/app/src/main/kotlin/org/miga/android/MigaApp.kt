@@ -135,6 +135,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val snack = remember { SnackbarHostState() }
     val serverScroll = rememberScrollState()
     val vpsScroll = rememberScrollState()
+    val updateScroll = rememberScrollState()
+    val updateUi by model.update.state.collectAsStateWithLifecycle()
+    var handledUpdateCheckId by rememberSaveable { mutableStateOf(0L) }
     LaunchedEffect(sshVpsId) { vpsScroll.scrollTo(0) }
     val needInvitation = stringResource(R.string.invitation_required)
     val needRoutes = stringResource(R.string.need_routes)
@@ -160,6 +163,19 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         if (page == Page.ROUTES && !directAvailable) routeTabName = RouteTab.APPS.name
     }
     LaunchedEffect(page) { onRoutesVisible(page == Page.ROUTES) }
+    LaunchedEffect(page, updateUi.manualCheck, updateUi.checkId, updateUi.stage, updateUi.failurePhase) {
+        val visible = page == Page.UPDATES
+        if (UpdateManualResult.shouldToastNoUpdate(updateUi, visible, handledUpdateCheckId)) {
+            handledUpdateCheckId = updateUi.checkId
+            snack.showSnackbar("Нет доступных обновлений")
+        } else if (UpdateManualResult.shouldConsumeAway(updateUi, visible, handledUpdateCheckId)) {
+            // The result arrived while another page was open: consume it so returning to
+            // the updates screen never scrolls or toasts unexpectedly.
+            handledUpdateCheckId = updateUi.checkId
+        } else if (visible && UpdateManualResult.shouldConsumeCheckFailure(updateUi, handledUpdateCheckId)) {
+            handledUpdateCheckId = updateUi.checkId
+        }
+    }
     BackHandler(enabled = editor == Editor.NONE && page in setOf(Page.SETTINGS, Page.DIAGNOSTICS, Page.ABOUT, Page.UPDATES, Page.UPDATE_SOURCE)) {
         pageName = when (page) {
             Page.SETTINGS -> settingsReturnPage
@@ -535,7 +551,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         VariantRow("О приложении", onClick = { pageName = Page.ABOUT.name })
                     }
                 }
-                Page.UPDATES -> PageColumn(base) {
+                Page.UPDATES -> PageColumn(base, updateScroll) {
                     Header(pageTitle(page), onBack = { pageName = Page.SETTINGS.name })
                     VariantPanel {
                         UpdateSourcePanel(
@@ -549,6 +565,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         coordinator = model.update,
                         tunnelActive = tunnelOn(status.phase),
                         onMessage = { text -> scope.launch { snack.showSnackbar(text) } },
+                        scrollToResultCheckId = UpdateManualResult.scrollTarget(
+                            updateUi, page == Page.UPDATES, handledUpdateCheckId),
+                        onAutoScrollDone = { id -> handledUpdateCheckId = id },
                     )
                 }
                 Page.UPDATE_SOURCE -> PageColumn(base) {

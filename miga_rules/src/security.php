@@ -165,7 +165,8 @@ function verifyFactor(PDO $db, int $id, array $state, string $code): string {
     throw new InvalidArgumentException('Код неверен или уже использован. Введите новый код.');
 }
 
-function checkPassword(PDO $db, string $name, string $password, ?int $expected = null): array {
+function checkPassword(PDO $db, string $name, string $password, ?int $expected = null,
+    string $failure = 'Неверные данные или учётная запись не активирована'): array {
     throttle($db, 'login-ip', origin(), 30, 900);
     $row = sql($db, "SELECT u.id,u.password_hash,IFNULL(s.epoch,'') epoch,s.seed IS NOT NULL AS otp
         FROM miga_users u LEFT JOIN miga_security s ON s.user_id=u.id WHERE u.name=? AND u.state='active'", [$name])->fetch();
@@ -175,7 +176,7 @@ function checkPassword(PDO $db, string $name, string $password, ?int $expected =
     $valid = $row && password_verify($password, $row['password_hash']);
     if (!$valid || strlen($password) > 72 || ($expected !== null && $id !== $expected)) {
         recordEvent($db, 'password.failed', $id);
-        throw new InvalidArgumentException('Неверные данные или учётная запись не активирована');
+        throw new InvalidArgumentException($failure);
     }
     resetAttempts($db, 'password', $id);
     return $row;

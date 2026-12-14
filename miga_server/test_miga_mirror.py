@@ -260,7 +260,8 @@ class MirrorTestCase(unittest.TestCase):
         page_html = (self.site_root / "miga" / "index.html").read_text(encoding="utf-8")
         self.assertIn("вводить адрес вручную не нужно", page_html)
         self.assertIn(state["installers"][0]["sha256"], page_html)
-        self.assertNotIn("<script", page_html.lower())
+        self.assertEqual(1, page_html.lower().count("<script"))
+        self.assertIn(page.COPY_SCRIPT, page_html)
         journal = (self.state_dir / "journal.log").read_text(encoding="utf-8")
         self.assertIn("publish release=%s" % RELEASE, journal)
 
@@ -601,6 +602,123 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(ORIGIN + "/update/%s/v2/manifest.json" % CHANNEL, result["update_url"])
         self.assertIn("publish", "\n".join(result["journal"]))
 
+    def test_status_full_portal_urls_and_capabilities(self):
+        self.deploy()
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        result = mirror.op_status(self.arguments((mirror.op_status, {}), service_dir=service))
+        self.assertEqual("full", result["site_mode"])
+        self.assertEqual(ORIGIN + "/", result["site_url"])
+        self.assertEqual(ORIGIN + "/?p=login", result["login_url"])
+        self.assertEqual(ORIGIN + "/?p=download", result["download_url"])
+        self.assertTrue(result["site_update_supported"])
+        self.assertEqual(mirror.PORTAL_SCHEMA_REQUIRED, 7)
+        self.assertEqual(result["portal_schema_required"], 7)
+        self.assertEqual(mirror.MODULE_REVISION, "3.4.0")
+
+    def _latest(self, release="1.4.0", sequence=SEQUENCE + 1, manifest_sha="c" * 64):
+        return {"channel": CHANNEL, "sequence": sequence, "manifest_sha256": manifest_sha,
+                "windows_path": "/update/releases/%s/site/MIGA-%s-site-x64.msi" % (release, release),
+                "android_path": "/update/releases/%s/site/MIGA-%s-site.apk" % (release, release)}
+
+    def test_site_update_check_states(self):
+        self.deploy()
+        args = self.arguments((mirror.op_site_update_check, {"origin": ORIGIN}))
+        newer = self._latest()
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(newer, b"signed", "https://example.org/", set())):
+            result = mirror.op_site_update_check(args)
+        self.assertEqual("update_available", result["state"])
+        self.assertEqual("1.3.40", result["published"]["release"])
+        self.assertEqual("1.4.0", result["latest"]["release"])
+        equal = self._latest(release="1.3.40", sequence=SEQUENCE)
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(equal, b"signed", "https://example.org/", set())):
+            result = mirror.op_site_update_check(args)
+        self.assertEqual("up_to_date", result["state"])
+        with mock.patch.object(mirror, "github_release",
+                               side_effect=mirror.MirrorError("github_release_missing")):
+            with self.assertRaises(mirror.MirrorError) as error:
+                mirror.op_site_update_check(args)
+        self.assertEqual("github_release_missing", error.exception.code)
+
+    def test_site_update_check_unpublished_and_unconfigured(self):
+        args = self.arguments((mirror.op_site_update_check, {"origin": ORIGIN}))
+        with self.assertRaises(mirror.MirrorError) as error:
+            mirror.op_site_update_check(args)
+        self.assertEqual("not_configured", error.exception.code)
+        mirror.save_state(self.state_dir, {"schema": 1, "origin": ORIGIN, "channel": CHANNEL,
+                                            "enabled": True, "installers": []})
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(self._latest(), b"signed", "https://example.org/", set())):
+            result = mirror.op_site_update_check(args)
+        self.assertEqual("not_published", result["state"])
+        with mock.patch.object(mirror, "github_release",
+                               side_effect=mirror.MirrorError("github_release_missing")):
+            result = mirror.op_site_update_check(args)
+        self.assertEqual("no_release", result["state"])
+        self.assertIsNone(result["published"])
+
+    def test_site_update_publishes_newer_and_preserves_settings(self):
+        self.deploy()
+        state = mirror.load_state(self.state_dir)
+        state.update(source="folder", enabled=False)
+        mirror.save_state(self.state_dir, state)
+        msi = b"MSI-1.4.0" * 32
+        apk = b"APK-1.4.0" * 32
+        manifest = {
+            "channel": CHANNEL, "sequence": SEQUENCE + 1, "manifest_sha256": "c" * 64,
+            "windows_path": "/update/releases/1.4.0/MIGA-1.4.0-x64.msi",
+            "windows_size": len(msi), "windows_sha256": hashlib.sha256(msi).hexdigest(),
+            "android_path": "/update/releases/1.4.0/MIGA-1.4.0.apk",
+            "android_size": len(apk), "android_sha256": hashlib.sha256(apk).hexdigest(),
+            "msp_path": None, "msp_size": None, "msp_sha256": None, "window_notes": "new",
+        }
+        def fetch(url, destination, limit, timeout=60):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(msi if url.endswith(".msi") else apk)
+        args = self.arguments((mirror.op_site_update, {
+            "origin": ORIGIN, "expected_release": "1.3.40",
+            "expected_manifest_sha256": state["manifest_sha256"]}))
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(manifest, b"signed-new", "https://example.org/",
+                                             {"MIGA-1.4.0-x64.msi", "MIGA-1.4.0.apk"})), \
+                mock.patch.object(mirror, "github_fetch", side_effect=fetch), \
+                mock.patch.object(mirror, "ensure_timer"):
+            result = mirror.op_site_update(args)
+        self.assertEqual("1.4.0", result["release"])
+        self.assertEqual("1.3.40", result["previous_release"])
+        self.assertFalse(result["up_to_date"])
+        after = mirror.load_state(self.state_dir)
+        self.assertEqual("folder", after["source"])
+        self.assertFalse(after["enabled"])
+        self.assertEqual(ORIGIN, after["origin"])
+        self.assertEqual(CHANNEL, after["channel"])
+        self.assertEqual("1.4.0", after["release"])
+
+    def test_site_update_refuses_changed_or_current_site(self):
+        self.deploy()
+        before = mirror.load_state(self.state_dir)
+        equal = self._latest(release="1.3.40", sequence=SEQUENCE)
+        args = self.arguments((mirror.op_site_update, {
+            "origin": ORIGIN, "expected_release": "1.3.40",
+            "expected_manifest_sha256": before["manifest_sha256"]}))
+        with mock.patch.object(mirror, "github_release",
+                               return_value=(equal, b"signed", "https://example.org/", set())):
+            result = mirror.op_site_update(args)
+        self.assertTrue(result["up_to_date"])
+        self.assertEqual(before, mirror.load_state(self.state_dir))
+        wrong = self.arguments((mirror.op_site_update, {
+            "origin": ORIGIN, "expected_release": "1.3.39",
+            "expected_manifest_sha256": before["manifest_sha256"]}))
+        with mock.patch.object(mirror, "github_release") as release:
+            with self.assertRaises(mirror.MirrorError) as error:
+                mirror.op_site_update(wrong)
+            release.assert_not_called()
+        self.assertEqual("site_changed", error.exception.code)
+        self.assertEqual(before, mirror.load_state(self.state_dir))
+
     def test_publish_accepts_manage_service_and_prepares_runtime(self):
         """B3/B4: `publish --manage-service` must work and prepare a runnable runtime."""
         parser = mirror.build_parser()
@@ -813,9 +931,34 @@ class PageTests(unittest.TestCase):
         # D19: the disclosure title says that it expands.
         self.assertIn("<summary>SHA-256 файлов (раскрывается)</summary>", html)
         self.assertIn("Предыдущая версия 1.3.39 сохранена только для ручной установки", html)
-        self.assertNotIn("<script", html.lower())
+        self.assertEqual(1, html.lower().count("<script"))
+        self.assertIn(page.COPY_SCRIPT, html)
+        self.assertIn("Списки правил", html)
+        self.assertIn("Обновление приложения", html)
         self.assertNotIn("http://", html.replace("https://", ""))
         self.assertNotIn("<form", html.lower())
+
+    def test_share_cards_and_copy_script(self):
+        full = page.render(self.state(origin=ORIGIN, full_portal=True, enabled=True))
+        self.assertIn('aria-label="Адрес каталога правил" value="https://vps.miga.test"', full)
+        self.assertIn('href="https://vps.miga.test/"', full)
+        self.assertIn('aria-label="Адрес обновлений MIGA" value="https://vps.miga.test"', full)
+        self.assertIn('href="https://vps.miga.test/miga/"', full)
+        self.assertIn("Списки правил", full)
+        self.assertIn("Настройки → Источник правил", full)
+        self.assertIn("Настройки → Обновления → Изменить источник…", full)
+        self.assertIn("<script>" + page.COPY_SCRIPT + "</script>", full)
+        self.assertNotIn("Официальный каталог правил", full)
+        light = page.render(self.state(origin=ORIGIN, full_portal=False, enabled=True))
+        self.assertIn('aria-label="Адрес каталога правил" value="https://45.90.16.221"', light)
+        self.assertIn("Официальный каталог правил; для каталога на своём домене", light)
+        self.assertIn('aria-label="Адрес обновлений MIGA" value="https://vps.miga.test"', light)
+        self.assertTrue(site.SCRIPT_SOURCE.startswith("'sha256-"))
+        self.assertEqual(site.SCRIPT_SOURCE, page.script_source())
+        empty = page.render(self.state(enabled=False, release=None, full_portal=False))
+        self.assertIn("Сайт отключён", empty)
+        self.assertIn("share-cards", empty)
+        self.assertIn("<script>" + page.COPY_SCRIPT + "</script>", empty)
 
     def test_pull_page_is_honest(self):
         state = self.state(mode="pull", installers=[])

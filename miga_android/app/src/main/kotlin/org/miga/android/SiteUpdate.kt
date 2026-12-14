@@ -1,0 +1,313 @@
+package org.miga.android
+
+import org.json.JSONObject
+import org.miga.android.update.UpdateOrigin
+
+/** Addresses advertised by the server `status` operation (MIGA-11 point 1). */
+internal data class SiteLinks(
+    val origin: String,
+    val full: Boolean,
+    val siteUrl: String?,
+    val loginUrl: String?,
+    val downloadUrl: String?,
+)
+
+internal fun siteLinks(reply: JSONObject?): SiteLinks {
+    val origin = reply?.siteOrigin() ?: ""
+    val base = origin.ifBlank { null }
+    val full = reply?.optString("site_mode") == "full"
+    fun field(name: String) = (reply?.opt(name) as? String)?.takeIf { it.isNotBlank() }
+    // Older modules have no explicit URL fields: derive them from the site type.
+    val siteUrl = field("site_url") ?: base?.let { if (full) "$it/" else "$it/miga/" }
+    val loginUrl = field("login_url") ?: if (full && base != null) "$base/?p=login" else null
+    val downloadUrl = field("download_url") ?: base?.let { if (full) "$it/?p=download" else "$it/miga/" }
+    return SiteLinks(origin, full, siteUrl, loginUrl, downloadUrl)
+}
+
+internal fun plannedSiteUrl(origin: String, light: Boolean): String? =
+    UpdateOrigin.normalizeOrNull(origin)?.let { if (light) "$it/miga/" else "$it/" }
+
+/** First-owner credentials validation shared with the server (`credentials` in miga_portal.py). */
+internal object SiteOwnerRules {
+    private val loginPattern = Regex("[\\w.-]{3,64}")
+
+    fun validLogin(value: String): Boolean = loginPattern.matches(value)
+
+    private fun bytes(value: String) = value.encodeToByteArray().size
+
+    fun validPassword(value: String): Boolean =
+        '\u0000' !in value && bytes(value) in 12..72
+
+    fun loginError(value: String): String? = when {
+        value.isEmpty() -> "Введите логин."
+        !validLogin(value) -> "Логин: от 3 до 64 символов: латинские буквы, цифры, точка, дефис, подчёркивание."
+        else -> null
+    }
+
+    fun passwordError(value: String): String? = when {
+        '\u0000' in value -> "Пароль содержит недопустимый символ."
+        bytes(value) < 12 -> "Пароль: не короче 12 байт."
+        bytes(value) > 72 -> "Пароль: не длиннее 72 байт."
+        else -> null
+    }
+}
+
+internal fun siteOwnerCheckArguments(origin: String, login: String): List<String> {
+    val url = requireNotNull(UpdateOrigin.normalizeOrNull(origin))
+    require(SiteOwnerRules.validLogin(login))
+    return listOf("site-owner-check", "--origin", url, "--login", login, "--json")
+}
+
+internal fun ownerCheckState(reply: JSONObject): String {
+    if (reply.opt("ok") != true) throw AdminCommandFailure(reply.optString("error").ifBlank { "owner_check_failed" })
+    val state = reply.optString("state")
+    if (state !in setOf("available", "invalid", "taken")) throw AdminCommandFailure("invalid_response")
+    return state
+}
+
+internal data class SiteReleaseRef(
+    val release: String,
+    val channel: String? = null,
+    val sequence: Long = 0,
+    val manifestSha256: String = "",
+)
+
+internal enum class SiteUpdateState {
+    IDLE, CHECKING, UPDATE_AVAILABLE, UP_TO_DATE, NOT_PUBLISHED, NO_RELEASE, ERROR, COMPONENTS_OUTDATED
+}
+
+internal data class SiteUpdateCheck(
+    val state: SiteUpdateState = SiteUpdateState.IDLE,
+    val origin: String? = null,
+    val channel: String? = null,
+    val published: SiteReleaseRef? = null,
+    val latest: SiteReleaseRef? = null,
+    val errorCode: String? = null,
+    val detail: String? = null,
+    val moduleRevision: String? = null,
+    val portalSchema: Int? = null,
+    val portalSchemaRequired: Int? = null,
+) {
+    val isBusy: Boolean get() = state == SiteUpdateState.CHECKING
+}
+
+internal fun siteReleaseRef(reply: JSONObject?): SiteReleaseRef? {
+    val release = reply?.optString("release")?.takeIf { it.isNotBlank() } ?: return null
+    return SiteReleaseRef(
+        release = release,
+        channel = reply.optString("channel").takeIf { it.isNotBlank() },
+        sequence = reply.optLong("sequence", 0),
+        manifestSha256 = reply.optString("manifest_sha256").takeIf { it.isNotBlank() }.orEmpty(),
+    )
+}
+
+private fun parsedRelease(reply: JSONObject?): SiteReleaseRef? {
+    if (reply == null) return null
+    val release = reply.optString("release").takeIf { it.isNotBlank() } ?: return null
+    return SiteReleaseRef(
+        release = release,
+        channel = reply.optString("channel").takeIf { it.isNotBlank() },
+        sequence = reply.optLong("sequence", 0),
+        manifestSha256 = reply.optString("manifest_sha256").takeIf { it.isNotBlank() }.orEmpty(),
+    )
+}
+
+internal fun siteComponentsOutdated(reply: JSONObject?): Boolean {
+    if (reply == null || reply.opt("configured") != true) return false
+    if (reply.opt("site_update_supported") != true) return true
+    if (reply.optString("site_mode") == "full") {
+        val schema = (reply.opt("portal_schema") as? Number)?.toInt() ?: return true
+        val required = (reply.opt("portal_schema_required") as? Number)?.toInt() ?: return false
+        if (required > 0 && schema < required) return true
+    }
+    return false
+}
+
+internal fun componentsOutdatedCheck(reply: JSONObject?, channel: String): SiteUpdateCheck {
+    val schema = (reply?.opt("portal_schema") as? Number)?.toInt()
+    val required = (reply?.opt("portal_schema_required") as? Number)?.toInt()
+    return SiteUpdateCheck(
+        state = SiteUpdateState.COMPONENTS_OUTDATED,
+        origin = reply?.siteOrigin(),
+        channel = channel,
+        published = siteReleaseRef(reply),
+        moduleRevision = reply?.optString("module_revision")?.takeIf { it.isNotBlank() },
+        portalSchema = schema,
+        portalSchemaRequired = required,
+    )
+}
+
+private fun incomplete(origin: String, channel: String, published: SiteReleaseRef?) = SiteUpdateCheck(
+    state = SiteUpdateState.ERROR,
+    origin = origin,
+    channel = channel,
+    published = published,
+    errorCode = "invalid_response",
+    detail = "Сервер вернул неполный ответ.",
+)
+
+internal fun parseSiteUpdateCheck(
+    reply: JSONObject,
+    origin: String,
+    channel: String,
+    publishedFallback: SiteReleaseRef? = null,
+): SiteUpdateCheck {
+    val published = parsedRelease(reply.optJSONObject("published")) ?: publishedFallback
+    val latest = parsedRelease(reply.optJSONObject("latest"))
+    if (reply.opt("ok") != true) {
+        val code = reply.optString("error").takeIf { it.isNotBlank() } ?: "check_failed"
+        return SiteUpdateCheck(
+            state = SiteUpdateState.ERROR,
+            origin = origin,
+            channel = channel,
+            published = published,
+            errorCode = code,
+            detail = reply.optString("detail").takeIf { it.isNotBlank() },
+        )
+    }
+    return when (reply.optString("state")) {
+        "update_available" -> if (published != null && latest != null) {
+            SiteUpdateCheck(SiteUpdateState.UPDATE_AVAILABLE, origin, channel, published, latest)
+        } else incomplete(origin, channel, published)
+        "up_to_date" -> if (latest != null) {
+            SiteUpdateCheck(SiteUpdateState.UP_TO_DATE, origin, channel, published ?: latest, latest)
+        } else incomplete(origin, channel, published)
+        "not_published" -> if (latest != null) {
+            SiteUpdateCheck(SiteUpdateState.NOT_PUBLISHED, origin, channel, published, latest)
+        } else incomplete(origin, channel, published)
+        "no_release" -> SiteUpdateCheck(SiteUpdateState.NO_RELEASE, origin, channel, published, null)
+        else -> incomplete(origin, channel, published)
+    }
+}
+
+internal fun siteUpdateCheckArguments(origin: String, channel: String): List<String> {
+    val url = requireNotNull(UpdateOrigin.normalizeOrNull(origin))
+    require(channel == "qa" || channel == "stable")
+    return listOf("site-update-check", "--origin", url, "--channel", channel, "--json")
+}
+
+internal fun siteUpdateArguments(
+    origin: String,
+    channel: String,
+    expectedRelease: String,
+    expectedManifestSha256: String,
+): List<String> {
+    val url = requireNotNull(UpdateOrigin.normalizeOrNull(origin))
+    require(channel == "qa" || channel == "stable")
+    require(expectedRelease.isEmpty() || expectedRelease.length <= 64 && expectedRelease.none { it.isWhitespace() })
+    require(expectedManifestSha256.isEmpty() || expectedManifestSha256.matches(Regex("[0-9a-fA-F]{64}")))
+    require((expectedRelease.isEmpty() && expectedManifestSha256.isEmpty()) ||
+        (expectedRelease.isNotEmpty() && expectedManifestSha256.isNotEmpty()))
+    return buildList {
+        add("site-update")
+        add("--origin"); add(url)
+        add("--channel"); add(channel)
+        if (expectedRelease.isNotEmpty()) { add("--expected-release"); add(expectedRelease) }
+        if (expectedManifestSha256.isNotEmpty()) { add("--expected-manifest-sha256"); add(expectedManifestSha256) }
+        add("--json")
+    }
+}
+
+internal fun siteUpdateFailureReason(code: String, detail: String?): String {
+    val base = when (code) {
+        "github_unavailable" -> "GitHub недоступен"
+        "github_release_missing" -> "Подписанный выпуск не найден"
+        "signature_invalid", "folder_signature_mismatch" -> "Подпись выпуска не подтверждена"
+        "not_configured" -> "Сайт не настроен"
+        "mirror_busy" -> "Сервер занят другой операцией"
+        "invalid_channel" -> "Неизвестный канал выпусков"
+        "site_origin_mismatch", "site_changed" -> "Состояние сайта изменилось"
+        "owner_invalid" -> "Некорректные данные владельца"
+        "owner_taken" -> "Логин владельца уже занят"
+        "owner_check_failed" -> "Не удалось проверить логин"
+        "missing_tool" -> "Модуль сайта недоступен"
+        "github_channel_conflict" -> "Сервер не подтвердил смену канала"
+        "portal_links_failed", "portal_links_error" -> "Не удалось обновить автоматические ссылки портала"
+        else -> siteFailure(code)
+    }
+    val clean = detail?.lineSequence()?.firstOrNull()?.trim()?.take(120)?.takeIf { value ->
+        value.isNotEmpty() && value.none { it.isISOControl() }
+    }
+    return if (clean == null) base else "$base: $clean"
+}
+
+internal data class SiteBannerText(
+    val title: String,
+    val text: String,
+    val action: String? = null,
+    val actionDetail: String? = null,
+    val retry: Boolean = false,
+    val error: Boolean = false,
+    val warning: Boolean = false,
+    val success: Boolean = false,
+)
+
+internal fun componentsOutdatedText(check: SiteUpdateCheck): String {
+    val parts = mutableListOf<String>()
+    check.moduleRevision?.takeIf { it.isNotBlank() }?.let { parts += "Модуль сайта $it" }
+    val schema = check.portalSchema
+    val required = check.portalSchemaRequired
+    when {
+        schema != null && required != null -> parts += "схема портала $schema, нужна $required"
+        required != null -> parts += "нужна схема портала $required"
+        schema != null -> parts += "схема портала $schema"
+    }
+    val head = if (parts.isEmpty()) "Нужно обновление компонентов сайта." else parts.joinToString(" · ") + "."
+    return "$head Обновление сохранит пользователей, 2FA, списки и настройки; VPN не перезапустится."
+}
+
+internal fun siteUpdateBanner(check: SiteUpdateCheck, enabled: Boolean, publishedFallback: String?): SiteBannerText? {
+    val channel = check.channel ?: check.published?.channel ?: check.latest?.channel
+    val published = check.published?.release ?: publishedFallback
+    val latest = check.latest?.release
+    return when (check.state) {
+        SiteUpdateState.IDLE -> null
+        SiteUpdateState.CHECKING -> {
+            val status = if (!published.isNullOrBlank()) "Опубликована $published (канал $channel)."
+            else "На сайте пока нет опубликованного выпуска."
+            SiteBannerText("Проверяем доступный выпуск…", "$status Основные действия доступны.")
+        }
+        SiteUpdateState.UPDATE_AVAILABLE -> SiteBannerText(
+            title = "Сайт устарел: опубликована ${published ?: "—"}, доступна ${latest ?: "—"}",
+            text = "Канал $channel. Текущая публикация сохранится, если обновление не удастся." +
+                if (!enabled) " Сайт отключён: обновление сохранит отключённое состояние." else "",
+            action = "Обновить сайт",
+            actionDetail = "$latest · канал $channel",
+            warning = true,
+        )
+        SiteUpdateState.UP_TO_DATE -> SiteBannerText(
+            title = "Сайт актуален: опубликована ${check.published?.release ?: latest ?: "—"} (канал $channel).",
+            text = "Обновлений нет.",
+            success = true,
+        )
+        SiteUpdateState.NOT_PUBLISHED -> SiteBannerText(
+            title = "На сайте ещё нет опубликованного выпуска. Доступна ${latest ?: "—"}.",
+            text = "Опубликуйте подписанный выпуск — ссылки на MSI и APK появятся автоматически.",
+            action = "Обновить сайт",
+            actionDetail = "$latest · канал $channel",
+            warning = true,
+        )
+        SiteUpdateState.NO_RELEASE -> SiteBannerText(
+            title = "Подписанный выпуск пока недоступен.",
+            text = "Текущая публикация не изменена.",
+        )
+        SiteUpdateState.ERROR -> {
+            val reason = siteUpdateFailureReason(check.errorCode ?: "check_failed", check.detail)
+            val publication = if (!published.isNullOrBlank()) " Текущая публикация $published не изменена."
+            else " Текущая публикация не изменена."
+            SiteBannerText(
+                title = "Не удалось проверить обновления сайта",
+                text = reason + "." + publication,
+                action = "Повторить проверку",
+                retry = true,
+                error = true,
+            )
+        }
+        SiteUpdateState.COMPONENTS_OUTDATED -> SiteBannerText(
+            title = "Компоненты сайта устарели",
+            text = componentsOutdatedText(check),
+            action = "Обновить компоненты сайта",
+            warning = true,
+        )
+    }
+}

@@ -80,6 +80,53 @@ internal object UpdateStateRules {
 }
 
 /**
+ * MIGA-11 point 10: local-APK fallback is offered only after a failed download when a
+ * signed manifest was already verified and is still held in memory. A user-picked
+ * manifest is never accepted in the normal flow.
+ */
+internal object UpdateFallback {
+    private val downloadCodes = setOf(
+        UpdateCodes.FETCH, UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.TLS, UpdateCodes.STORAGE,
+        UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.URL, UpdateCodes.LOCAL_SOURCE,
+    )
+    private val rejectedLocalFileCodes = setOf(UpdateCodes.APK_IDENTITY, UpdateCodes.APK_SIGNER)
+
+    fun isDownloadError(state: UpdateUiState): Boolean =
+        state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.BEFORE_INSTALL &&
+            (state.errorCode in downloadCodes ||
+                state.errorCode in rejectedLocalFileCodes && state.fallbackManifestAvailable)
+
+    fun visible(state: UpdateUiState): Boolean = isDownloadError(state)
+
+    fun canInstall(state: UpdateUiState): Boolean = isDownloadError(state) && state.fallbackManifestAvailable
+}
+
+/**
+ * MIGA-11 point 10: one-shot presentation rules for a manual check result. The UI keeps
+ * the last handled check id in hoisted saveable state, so background checks and returning
+ * to the screen never trigger the scroll/toast again.
+ */
+internal object UpdateManualResult {
+    fun scrollTarget(state: UpdateUiState, pageVisible: Boolean, handledId: Long): Long? =
+        if (pageVisible && state.manualCheck && state.stage == UpdateStage.AVAILABLE &&
+            state.checkId != 0L && state.checkId != handledId) state.checkId else null
+
+    fun shouldToastNoUpdate(state: UpdateUiState, pageVisible: Boolean, handledId: Long): Boolean =
+        pageVisible && state.manualCheck && state.stage == UpdateStage.NO_UPDATE &&
+            state.checkId != 0L && state.checkId != handledId
+
+    fun isCheckFailure(state: UpdateUiState): Boolean =
+        state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK
+
+    fun shouldConsumeCheckFailure(state: UpdateUiState, handledId: Long): Boolean =
+        state.manualCheck && isCheckFailure(state) && state.checkId != 0L && state.checkId != handledId
+
+    fun shouldConsumeAway(state: UpdateUiState, pageVisible: Boolean, handledId: Long): Boolean =
+        !pageVisible && state.manualCheck && state.checkId != 0L && state.checkId != handledId &&
+            state.stage in setOf(UpdateStage.AVAILABLE, UpdateStage.NO_UPDATE, UpdateStage.FAILED)
+}
+
+/**
  * Signed pause (`revoked:true`). The pause is authenticated and persisted, so it survives a
  * restart and blocks every install from a cached artifact. It is lifted only by a newer
  * trusted manifest (`sequence > pauseSequence`, `revoked:false`) that passes the full

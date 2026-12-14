@@ -44,12 +44,39 @@ function navigation(string $page, ?array $user): void {
     }
     echo '</nav><div class="account">';
     if ($user) {
-        echo '<a class="profile" href="?p=security" title="Безопасность учётной записи"><span>',
-            icon('user'),h($user['name']),'</span></a>';
+        echo '<a class="profile" href="?p=account" title="Личный кабинет" aria-label="Личный кабинет"><span>',
+            icon('user'),h($user['name']),' · Личный кабинет</span></a>';
         form('logout');
         echo '<button class="plain" title="Выйти" aria-label="Выйти">',icon('logout'),'</button></form>';
     } else echo '<a class="button secondary" href="?p=login">',icon('user'),'Войти</a>';
     echo '</div></div></header>';
+}
+
+function publicOrigin(): string {
+    $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+    if (strlen($host) > 253 || preg_match('/^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/', $host) !== 1) $host = '';
+    if ($host === '') return '';
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (string)($_SERVER['SERVER_PORT'] ?? '') === '443';
+    return ($https ? 'https://' : 'http://') . $host;
+}
+
+function publicShareCards(): void {
+    $origin = publicOrigin();
+    echo '<section class="share-cards" aria-label="Адреса для настройки MIGA">',
+        '<article class="panel share-card"><h2>',icon('list'),'Списки правил</h2>',
+        '<p>Добавьте каталог правил в MIGA: <b>Настройки → Источник правил</b>, затем <b>Списки правил → Из каталога</b>.</p>',
+        '<div class="share-copy"><input readonly aria-label="Адрес каталога правил" value="',h($origin),'">',
+        '<button type="button" class="secondary">',icon('copy'),'Копировать</button>',
+        '<small role="status"></small></div>',
+        '<a class="more" href="?p=catalog">',icon('grid'),'Открыть каталог',icon('arrow'),'</a></article>',
+        '<article class="panel share-card"><h2>',icon('download'),'Обновление приложения</h2>',
+        '<p>Укажите источник обновлений в MIGA: <b>Настройки → Обновления → Изменить источник…</b>. ',
+        'Установщики Windows и Android доступны на странице загрузки.</p>',
+        '<div class="share-copy"><input readonly aria-label="Адрес обновлений MIGA" value="',h($origin),'">',
+        '<button type="button" class="secondary">',icon('copy'),'Копировать</button>',
+        '<small role="status"></small></div>',
+        '<a class="more" href="?p=download">',icon('download'),'Скачать MIGA',icon('arrow'),'</a></article></section>';
 }
 
 function illustration(): void {
@@ -140,6 +167,7 @@ function showCatalog(PDO $db, ?array $user): void {
             <a class="button" href="?p=publish"><?=icon('plus')?>Опубликовать список</a>
         </div>
     </section>
+    <?php publicShareCards(); ?>
     <div class="layout">
         <section class="panel results" aria-label="Списки правил">
             <form class="search">

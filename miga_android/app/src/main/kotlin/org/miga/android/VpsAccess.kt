@@ -152,7 +152,8 @@ internal object VpsAccess {
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 response = json.loads(result.stdout)
                 if result.returncode != 0:
-                    response = dict(ok=False, error=response.get("error", "mirror_failed"))
+                    response = dict(ok=False, error=response.get("error", "mirror_failed"),
+                                    detail=response.get("detail", ""))
                 print(json.dumps(response))
             """.trimIndent()
         }
@@ -180,6 +181,65 @@ internal object VpsAccess {
                 result
             } finally {
                 secret?.fill(0)
+            }
+        }
+
+        /** Applies the site type/address/channel on an existing site without owner credentials. */
+        suspend fun applySiteMode(expected: VpnIdentity, origin: String, mode: String,
+                                  channel: String): JSONObject = withContext(Dispatchers.IO) {
+            siteAction(expected, siteArguments(origin, mode, channel = channel)).also {
+                check(it.optString("mode") == mode)
+            }
+        }
+
+        /**
+         * Read-only first-owner login availability check. No password is read or sent;
+         * only `site-owner-check --origin ... --login ... --json` runs.
+         */
+        suspend fun siteOwnerCheck(expected: VpnIdentity, origin: String, login: String): String =
+            withContext(Dispatchers.IO) {
+                val result = siteRaw(expected, siteOwnerCheckArguments(origin, login), 60_000)
+                ownerCheckState(result)
+            }
+
+        /** Read-only site update offer check; failure codes are returned to the UI, not thrown. */
+        suspend fun checkSiteUpdate(expected: VpnIdentity, origin: String, channel: String): JSONObject =
+            withContext(Dispatchers.IO) {
+                siteRaw(expected, siteUpdateCheckArguments(origin, channel), 120_000)
+            }
+
+        /** Explicit confirmed site update; the server validates the signed release and publishes. */
+        suspend fun updateSite(expected: VpnIdentity, origin: String, channel: String,
+                              expectedRelease: String, expectedManifestSha256: String): JSONObject =
+            withContext(Dispatchers.IO) {
+                siteRaw(expected, siteUpdateArguments(origin, channel, expectedRelease, expectedManifestSha256), 900_000)
+            }
+
+        /** Raw mirror reply: `ok:false` error/detail is preserved for the UI instead of thrown. */
+        private suspend fun siteRaw(expected: VpnIdentity, args: List<String>, timeoutMillis: Long): JSONObject {
+            val result = execute(session, siteCommand(expected, args), probeRights = true,
+                timeoutMillis = timeoutMillis, maxReplyBytes = 256 * 1024)
+            if (result.optString("state") == "denied") throw AdminCommandFailure("permission_denied")
+            if (!result.has("ok") && result.has("error")) throw AdminCommandFailure(result.optString("error"))
+            return result
+        }
+
+        /** State of miga-admin.service, or null when systemd cannot answer. */
+        suspend fun adminServiceActive(expected: VpnIdentity): Boolean? = withContext(Dispatchers.IO) {
+            val script = requireIdentity(expected) + """
+                import subprocess
+                if not os.path.isdir("/run/systemd/system"):
+                    print(json.dumps(dict(active=None)))
+                else:
+                    code = subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet",
+                                           "miga-admin.service"]).returncode
+                    print(json.dumps(dict(active=code == 0)))
+            """.trimIndent()
+            val answer = execute(session, script, probeRights = true, timeoutMillis = 15_000)
+            when (answer.opt("active")) {
+                true -> true
+                false -> false
+                else -> null
             }
         }
 

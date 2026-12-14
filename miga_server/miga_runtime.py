@@ -155,6 +155,10 @@ class Runtime:
         self.run(*DOCKER, "exec", "-i", self._name(), "sh", "-ec", ADMIN, "miga",
                  "mariadb", "--protocol=socket", "-uroot", data=statement + ";\n")
 
+    def restore(self, name, sql_text):
+        self.run(*DOCKER, "exec", "-i", self._name(), "sh", "-ec", ADMIN, "miga",
+                 "mariadb", "--protocol=socket", "-uroot", name, data=sql_text)
+
     def dump(self, name, dump):
         _, running = self._state()
         try:

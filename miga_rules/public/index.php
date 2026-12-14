@@ -157,20 +157,10 @@ function handle(PDO $db, string $action, ?array $user, int $version): void {
     if ($action === 'register') {
         if (captchaOptions($db)['registration']) checkCaptcha('register');
         throttle($db, 'register', origin(), 5, 3600);
-        $settings = mailSettings($db);
         $name = trim(param('name'));
-        $email = !empty($settings['enabled']) || trim(param('email')) !== '' ? emailAddress(param('email')) : '';
-        if (!empty($settings['enabled'])) throttle($db,'email-destination',strtolower($email),5,900);
-        $state = registerUser($db, $name, accountPassword(), $_SESSION['invite'] ?? '', $email);
+        $state = registerUser($db, $name, accountPassword(), $_SESSION['invite'] ?? '');
         unset($_SESSION['invite']);
         $message = $state === 'active' ? 'Теперь можно войти.' : 'Заявка отправлена администратору.';
-        if (!empty($settings['enabled'])) {
-            $id = (int)sql($db,'SELECT id FROM miga_users WHERE name=?',[$name])->fetchColumn();
-            $token = makeAccountLink($db,$id,'confirm',$email);
-            $message .= sendAccountLink($db,$settings,$id,$email,$name,'confirm',$token)
-                ? ' Проверьте почту, чтобы подтвердить адрес для восстановления доступа.'
-                : ' Отправить письмо не удалось. После входа запросите новое в разделе «Безопасность».';
-        }
         go('login', $message);
     }
     ensure($user !== null, 'Войдите в учётную запись');
@@ -224,8 +214,12 @@ function handle(PDO $db, string $action, ?array $user, int $version): void {
 function page(PDO $db, string $page, ?array $user, int $version): void {
     if ($page === 'verify' && $version >= 4 && $version <= SCHEMA) { verificationPage($db, $version); return; }
     if ($version !== SCHEMA) $page = !empty($user['admin']) ? 'upgrade' : 'login';
-    if (in_array($page,['forgot','reset','confirm'],true)) { recoveryPage($db,$page); return; }
-    if ($page === 'security') { securityPage($db, $user); return; }
+    if (in_array($page,['forgot','reset'],true)) { recoveryPage($db,$page); return; }
+    if ($page === 'security') { header('Location: ?p=account', true, 303); exit; }
+    if ($page === 'account') {
+        if (!$user) { header('Location: ?p=login', true, 303); exit; }
+        accountPage($db, $user); return;
+    }
     if ($page === 'audit') { auditPage($db, $user); return; }
     $publishAfterLogin = $page === 'publish' && !$user;
     if ($publishAfterLogin) $page = 'login';
@@ -260,23 +254,38 @@ function page(PDO $db, string $page, ?array $user, int $version): void {
         ensure($options['registration'] !== 'invite' || isset($_SESSION['invite']), 'Откройте ссылку-приглашение');
         form('register');
         credentials(true);
-        $mailEnabled = !empty(mailSettings($db)['enabled']);
-        field('email', $mailEnabled ? 'Электронная почта' : 'Электронная почта (необязательно)', 'email',
-            is_string($_POST['email'] ?? null) ? $_POST['email'] : '', $mailEnabled);
-        if ($mailEnabled) echo '<small>Отправим ссылку для подтверждения адреса. Почта нужна для восстановления пароля.</small>';
         if (captchaOptions($db)['registration']) captchaField('register');
         submit('Зарегистрироваться');
     } elseif ($page === 'download') {
         echo '<h1>Скачать MIGA</h1>';
+        $automatic = [];
+        foreach (sql($db,'SELECT * FROM miga_downloads')->fetchAll() as $row)
+            $automatic[(string)$row['platform']] = $row;
         echo '<div class="downloads">';
         foreach (CLIENTS as $key => $label) {
-            $url = $options[$key.'_url'];
-            if (preg_match('~^https://localhost(?::[0-9]+)?(/downloads/[a-z0-9_.-]+\.(?:msi|apk))$~iD', $url, $match))
-                $url = $match[1];
-            echo '<article class="panel"><span class="file ',$key,'">',icon($key),'</span><h2>',h($label),'</h2>',
-                $url ? '<a class="button" href="'.h($url).'">'.icon('download').'Скачать</a>' : '<small>Ссылка пока не задана</small>','</article>';
+            $manual = trim((string)($options[$key.'_url'] ?? ''));
+            if ($manual !== '') {
+                $url = $manual;
+                if (preg_match('~^https://localhost(?::[0-9]+)?(/downloads/[a-z0-9_.-]+\.(?:msi|apk))$~iD', $url, $match))
+                    $url = $match[1];
+                echo '<article class="panel"><span class="file ',$key,'">',icon($key),'</span><h2>',h($label),'</h2>',
+                    '<a class="button" href="',h($url),'">',icon('download'),'Скачать</a></article>';
+                continue;
+            }
+            $row = $automatic[$key] ?? null;
+            $autoUrl = is_array($row) ? (string)$row['url'] : '';
+            echo '<article class="panel"><span class="file ',$key,'">',icon($key),'</span><h2>',h($label),'</h2>';
+            if ($autoUrl !== '' && filter_var($autoUrl, FILTER_VALIDATE_URL) &&
+                parse_url($autoUrl, PHP_URL_SCHEME) === 'https') {
+                echo '<a class="button" href="',h($autoUrl),'">',icon('download'),'Скачать</a>',
+                    '<small>Версия ',h($row['release']),' · канал ',h(strtoupper((string)$row['channel'])),'</small>';
+            } else {
+                echo '<small>Выпуск ещё не опубликован. Ссылки появятся после публикации.</small>';
+            }
+            echo '</article>';
         }
         echo '</div>';
+        publicShareCards();
     } elseif ($page === 'admin') {
         ensure(!empty($user['admin']), 'Нет доступа');
         adminPage($db,$user,$options);
@@ -335,7 +344,7 @@ try {
         try {
             handle($db, $action, $user, $version);
         } catch (InvalidArgumentException $e) {
-            if ($version !== SCHEMA || !in_array($action, ['login','verify','register','forgot','reset','confirm'], true)) throw $e;
+            if ($version !== SCHEMA || !in_array($action, ['login','verify','register','reset'], true)) throw $e;
             http_response_code(400);
             $current = $action === 'login' && ($_POST['next'] ?? '') === 'publish' && !$user ? 'publish' : $action;
             echo '<p role="alert" class="form-error">',h($e->getMessage()),'</p>';
@@ -350,11 +359,10 @@ try {
     $back = match ($action) {
         'login','register','verify'=>'?p=' . $action,
         'install'=>'?p=admin-account',
-        'begin','enable','disable','replace','change-password','bind-email'=>'?p=security',
-        'smtp-save','smtp-test'=>'?p=admin&section=smtp',
+        'begin','enable','disable','replace','change-password'=>'?p=account',
         'settings'=>'?p=admin&section=settings',
         'admin-reset','invite','review'=>'?p=admin',
-        'forgot','reset','confirm'=>'?p=forgot',
+        'reset'=>'?p=login',
         'publish'=>'?p=publish',
         'upgrade'=>'?p=upgrade',
         default=>'?'
@@ -372,8 +380,8 @@ $content = ob_get_clean();
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title><?=h(match ($current) {
     'publish'=>'Публикации', 'admin'=>'Управление', 'download'=>'Скачать MIGA', 'login'=>'Вход',
-    'security'=>'Безопасность', 'verify'=>'Подтверждение входа', 'audit'=>'Журнал безопасности',
-    'forgot'=>'Восстановление пароля', 'reset'=>'Новый пароль', 'confirm'=>'Подтверждение почты',
+    'account'=>'Личный кабинет', 'verify'=>'Подтверждение входа', 'audit'=>'Журнал безопасности',
+    'forgot'=>'Восстановление пароля', 'reset'=>'Новый пароль',
     'register'=>'Регистрация', 'upgrade'=>'Обновление', 'setup'=>'Установка', default=>'Каталог правил'
 })?> · M.I.G.A.</title>
 <link rel="icon" type="image/x-icon" href="favicon.ico?v=2">
@@ -381,7 +389,7 @@ $content = ob_get_clean();
 </head>
 <body>
 <?php navigation($current, $user); ?>
-<main class="wrap<?=in_array($current, ['login','register','setup','upgrade','error','verify','security','forgot','reset','confirm'],true) || ($current === 'publish' && !$user) ? ' compact' : ''?>">
+<main class="wrap<?=in_array($current, ['login','register','setup','upgrade','error','verify','account','forgot','reset'],true) || ($current === 'publish' && !$user) ? ' compact' : ''?>">
 <?php if (!empty($_SESSION['message'])): ?>
     <div class="notice" role="status"><?=icon('tick')?><?=h($_SESSION['message'])?><button class="plain" type="button" aria-label="Закрыть"><?=icon('close')?></button></div>
 <?php endif;
@@ -441,6 +449,23 @@ if (source) {
         } catch {
             address.select()
             status.textContent = 'Скопируйте выделенный адрес'
+        }
+    })
+}
+for (const box of document.querySelectorAll('.share-copy')) {
+    const input = box.querySelector('input')
+    const button = box.querySelector('button')
+    const status = box.querySelector('[role=status]')
+    if (!input || !button) continue
+    if (location.protocol === 'https:') input.value = location.origin
+    input.addEventListener('click', () => input.select())
+    button.addEventListener('click', async () => {
+        input.select()
+        try {
+            await navigator.clipboard.writeText(input.value)
+            if (status) status.textContent = 'Скопировано'
+        } catch {
+            if (status) status.textContent = 'Не удалось скопировать. Адрес выделен — нажмите Ctrl+C.'
         }
     })
 }

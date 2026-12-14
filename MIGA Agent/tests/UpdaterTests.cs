@@ -1336,7 +1336,7 @@ internal static class UpdaterTests
             var user = new RegistryUpdateSourceStore(registryRoot + @"\User\UpdateSource", registryRoot + @"\User\Unused", RegistryHive.CurrentUser);
             var config = fixture.Options(fixture.NewRoot());
             var catalog = Path.Combine(config.UpdatesRoot, "rules-source");
-            var expected = full ? "https://portal.example.org" : "https://miga.exzod.dev";
+            var expected = full ? "https://portal.example.org" : "https://45.90.16.221";
             UpdateCoordinator StartGui() => new(config, fixture.Store(config),
                 sourceStore: new UserUpdateSourceStore(machine, user),
                 lastCheck: new UpdateLastCheckStore(Path.Combine(config.UpdatesRoot, "last-check.json")));
@@ -1407,23 +1407,26 @@ internal static class UpdaterTests
             try
             {
                 var file = Path.Combine(catalogDir.FullName, "rules-source");
-                Check(RuleCatalog.ReadSource(file, store) == "https://miga.exzod.dev",
+                Check(RuleCatalog.ReadSource(file, store) == "https://45.90.16.221",
                     "legacy update mirror does not supply a catalog");
                 using var seedKey = Registry.CurrentUser.OpenSubKey(seedPath, writable: true)!;
                 seedKey.SetValue("FullPortal", "0");
-                Check(RuleCatalog.ReadSource(file, store) == "https://miga.exzod.dev",
+                Check(RuleCatalog.ReadSource(file, store) == "https://45.90.16.221",
                     "explicit update-only mirror keeps the default catalog");
                 seedKey.SetValue("FullPortal", "1");
                 File.WriteAllText(file, "https://manual.example.com/rules");
                 Check(RuleCatalog.ReadSource(file, store) == "https://manual.example.com/rules",
                     "existing manual choice wins on a portal install");
+                File.WriteAllText(file, "https://miga.exzod.dev");
+                Check(RuleCatalog.ReadSource(file, store) == "https://miga.exzod.dev",
+                    "explicitly saved old default is never migrated or overwritten");
                 File.WriteAllText(file, "");
                 Check(RuleCatalog.ReadSource(file, store) == registryResolved.Origin,
                     "reset uses the portal for the catalog and updates");
                 Check(RuleCatalog.ReadSource(file, new InMemoryUpdateSourceStore()) == registryResolved.Origin,
                     "shared MSI upgrade retains the adopted portal");
                 seedKey.DeleteValue("FullPortal");
-                cases += 5;
+                cases += 6;
             }
             finally { catalogDir.Delete(recursive: true); }
 

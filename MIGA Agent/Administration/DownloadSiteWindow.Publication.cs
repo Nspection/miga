@@ -19,6 +19,28 @@ internal sealed partial class DownloadSiteWindow
         _portal = Text(root, "site_mode") == "full";
         _publishedOrigin = string.IsNullOrEmpty(Text(root, "origin")) ? "" : _origin;
         _release = Text(root, "release");
+        _siteUpdateSupported = Flag(root, "site_update_supported");
+        _moduleRevision = Text(root, "module_revision");
+        _portalSchema = Number(root, "portal_schema");
+        _portalSchemaRequired = Number(root, "portal_schema_required");
+        var schemaOld = _portal && (!_portalSchema.HasValue ||
+            ((_portalSchemaRequired ?? 0) > 0 && _portalSchema!.Value < _portalSchemaRequired!.Value));
+        _componentsOutdated = _configured && !_legacySite && (!_siteUpdateSupported || schemaOld);
+
+        // MIGA-11 §2.1: use the server's addresses, falling back to origin + site_mode for old modules.
+        var links = SiteLinks.Resolve(root, _origin, _publishedChannel, _portal);
+        _siteUrl = links.SiteUrl;
+        _loginUrl = links.LoginUrl;
+        _downloadUrl = links.DownloadUrl;
+        _updateUrl = links.UpdateUrl;
+        _addressText.Text = _siteUrl;
+        _downloadUrlText.Text = _downloadUrl;
+        _updateAddressText.Text = _updateUrl;
+        if (_ownerInfo.Visibility == Visibility.Visible)
+            _ownerLoginUrl.Text = _loginUrl.Length > 0
+                ? _loginUrl
+                : _origin.Length > 0 ? _origin + "/?p=login" : "";
+
         var source = Text(root, "source");
         _githubActive = source == "github";
         _folderActive = source == "folder";
@@ -35,14 +57,17 @@ internal sealed partial class DownloadSiteWindow
         if (Text(root, "last_error") is { Length: > 0 } code)
             details += "\n" + MirrorErrors.GetValueOrDefault(code, "Проверка не удалась. Откройте журнал сайта.");
         _updates.Text = details;
+        UpdateComponentsText();
+        _verified = true;
+        UpdateSiteBanner();
         if (_pending != null && _portal && _pending.RequestId == Text(root, "owner_request_id"))
             ShowOwner(_pending);
-        _verified = true;
+        UpdateControls();
     }
 
     private static SiteOwner NewOwner(string? login = null) => new(
-        login ?? "owner-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(5)),
-        Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)),
+        login ?? SiteOwnerRules.GenerateLogin(),
+        SiteOwnerRules.GeneratePassword(),
         Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
 
     private void ShowOwner(SiteOwner owner)
@@ -50,9 +75,17 @@ internal sealed partial class DownloadSiteWindow
         _pending = null;
         _ownerLogin.Text = owner.Login;
         _secret = owner.Password;
+        _ownerLoginUrl.Text = _loginUrl.Length > 0
+            ? _loginUrl
+            : _origin.Length > 0 ? _origin + "/?p=login" : "";
         RevealSecret(false);
         _ownerInfo.Visibility = Visibility.Visible;
-        Dispatcher.InvokeAsync(() => _ownerInfo.BringIntoView());
+        UpdateControls();
+        Dispatcher.InvokeAsync(() =>
+        {
+            _ownerInfo.BringIntoView();
+            _show.Focus();
+        });
     }
 
     private async Task<JsonDocument> WithOwnerAsync(string command, SiteOwner? owner, TimeSpan timeout)
@@ -68,6 +101,9 @@ internal sealed partial class DownloadSiteWindow
             if (Flag(response.RootElement, "ok")) return response;
             var code = Text(response.RootElement, "error");
             response.Dispose();
+            // An explicit server rejection is not an unconfirmed request: never show the
+            // password for a failed owner creation/reset later.
+            _pending = null;
             if (code != null && MirrorErrors.TryGetValue(code, out var message)) throw new InvalidDataException(message);
             throw new InvalidDataException("Изменение сайта не подтверждено. Проверьте состояние.");
         }
@@ -80,9 +116,11 @@ internal sealed partial class DownloadSiteWindow
         using var info = await ExecuteMirrorAsync("site-owner --json", StatusTimeout);
         var login = Text(info.RootElement, "login");
         if (string.IsNullOrWhiteSpace(login)) throw new InvalidDataException("Владелец не найден.");
-        if (!Confirm("Сбросить пароль владельца?",
-            $"Сайт {_publishedOrigin}. Логин владельца — {login}. Прежний пароль перестанет действовать. Сохраните новый пароль до закрытия окна.",
-            "Сбросить пароль"))
+        _ownerLoginCurrent.Text = login;
+        if (!Confirm("Получить доступ к сайту?",
+            $"MIGA задаст новый пароль владельцу {login}. Старый пароль перестанет работать, двухфакторная проверка сохранится, остальные сеансы завершатся.\n" +
+            $"Адрес входа: {(_loginUrl.Length > 0 ? _loginUrl : _origin + "/?p=login")}\nПосле подтверждения MIGA покажет новый пароль один раз.",
+            "Получить доступ"))
         {
             _operation.Text = "Пароль не изменён.";
             return;
@@ -95,31 +133,66 @@ internal sealed partial class DownloadSiteWindow
         _operation.Text = "Пароль владельца изменён.";
     }
 
+    private async Task LoadOwnerLoginAsync()
+    {
+        if (_busy || !_portal || !_configured || !_setupV2) return;
+        try
+        {
+            using var info = await ExecuteMirrorAsync("site-owner --json", StatusTimeout);
+            if (Text(info.RootElement, "login") is { Length: > 0 } login) _ownerLoginCurrent.Text = login;
+        }
+        catch (Exception)
+        {
+            // Showing the owner tab must not break the rest of the settings.
+        }
+    }
+
     private async Task RemoveSiteAsync()
     {
         var origin = _publishedOrigin;
         if (origin.Length == 0) throw new InvalidOperationException("Сначала проверьте адрес сайта.");
+        var siteAddress = _siteUrl.Length > 0
+            ? _siteUrl
+            : _portal && origin.Length > 0 ? origin + "/" : origin + "/miga/";
         var input = new TextBox();
         var remove = RemovalButton("Удалить сайт");
         remove.IsEnabled = false;
         var cancel = ActionButton("Отмена");
         cancel.IsCancel = cancel.IsDefault = true;
+        var dialogPanel = new StackPanel
+        {
+            Margin = new Thickness(20, 20, 20, 0),
+            Children =
+            {
+                Paragraph("Сайт, службы публикации и каталог будут сняты с публикации. Данные перенесутся в закрытый архив на VPS. VPN продолжит работать."),
+                new Label { Target = input, Content = "Для подтверждения введите адрес сайта:" },
+                Paragraph(siteAddress, 15), input
+            }
+        };
+        var dialogButtons = new WrapPanel { Margin = new Thickness(20, 10, 20, 16), HorizontalAlignment = HorizontalAlignment.Right };
+        dialogButtons.Children.Add(cancel);
+        dialogButtons.Children.Add(remove);
+        var dialogLayout = new DockPanel();
+        DockPanel.SetDock(dialogButtons, Dock.Bottom);
+        dialogLayout.Children.Add(dialogButtons);
+        dialogLayout.Children.Add(new ScrollViewer
+        {
+            Content = dialogPanel,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        });
         var dialog = new Window
         {
             Title = "Удалить сайт?", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Width = 480, SizeToContent = SizeToContent.Height, ShowInTaskbar = false,
-            Content = new StackPanel
-            {
-                Margin = new Thickness(20),
-                Children =
-                {
-                    Paragraph("Загрузки, каталог и обновления станут недоступны. Данные сайта будут архивированы на VPS. VPN продолжит работать."),
-                    new Label { Target = input, Content = "Введите адрес для подтверждения" },
-                    Paragraph(origin, 15), input, new WrapPanel { Children = { cancel, remove } }
-                }
-            }
+            Width = 480, MaxWidth = SystemParameters.WorkArea.Width, SizeToContent = SizeToContent.Height,
+            MaxHeight = SystemParameters.WorkArea.Height - 30, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            Content = dialogLayout
         };
-        input.TextChanged += (_, _) => remove.IsEnabled = input.Text.Trim() == origin;
+        dialog.SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+        dialog.SetResourceReference(ForegroundProperty, "TextFillColorPrimaryBrush");
+        string Normalize(string value) => value.Trim().TrimEnd('/');
+        input.TextChanged += (_, _) =>
+            remove.IsEnabled = Normalize(input.Text) == Normalize(siteAddress) && Normalize(input.Text).Length > 0;
         remove.Click += (_, _) => dialog.DialogResult = true;
         if (dialog.ShowDialog() != true) { _operation.Text = "Удаление отменено."; return; }
         using var result = await ExecuteMirrorAsync($"site-remove --origin {Quote(origin)} --json", ActionTimeout);
@@ -134,28 +207,21 @@ internal sealed partial class DownloadSiteWindow
         _operation.Text = $"Сайт снят с публикации. Архив на VPS — {archive}";
     }
 
+    /// <summary>
+    /// MIGA-11 §2.6/§2.8: «Проверить выпуск без публикации» is read-only. Only the explicit
+    /// «Обновить сайт» confirmation (site-update) may publish a new release.
+    /// </summary>
     private async Task CheckReleaseAsync()
     {
-        if (_githubActive && _enabled)
-        {
-            var channel = _publishedChannel;
-            var address = _publishedOrigin;
-            using var sync = await ExecuteMirrorAsync("github --scheduled --json", MergeTimeout);
-            await RefreshAsync();
-            if (Flag(sync.RootElement, "skipped") || !_githubActive || !_enabled || _release == null ||
-                channel != _publishedChannel || address != _publishedOrigin || _release != Text(sync.RootElement, "release"))
-                throw new InvalidDataException("Состояние сайта изменилось. Проверьте источник и версию.");
-            _operation.Text = Flag(sync.RootElement, "up_to_date")
-                ? $"На сайте актуальная версия {_release}."
-                : $"Сайт обновлён до версии {_release}. " + _https.Text;
-            return;
-        }
-        var origin = _simple.Visibility == Visibility.Visible ? _origin : SuggestedOrigin(_siteOrigin.Text, "");
+        var origin = _configured ? _origin : SuggestedOrigin(_siteOrigin.Text, "");
         if (origin.Length == 0) throw new InvalidOperationException("Укажите адрес сайта.");
-        using var check = await ExecuteMirrorAsync($"github --origin {Quote(origin)} --channel {_channel.SelectedItem} --check-only --json", ActionTimeout);
+        using var check = await ExecuteMirrorAsync(
+            $"github --origin {Quote(origin)} --channel {Quote(_channel.SelectedItem as string ?? "stable")} --check-only --json",
+            ActionTimeout);
         var version = Text(check.RootElement, "release") ?? throw new InvalidDataException(MirrorErrors["github_release_missing"]);
-        _operation.Text = version == _release ? $"На сайте актуальная версия {version}." :
-            $"Доступна версия {version}. Публикация не изменена.";
+        _operation.Text = version == _release
+            ? $"На сайте актуальная версия {version}."
+            : $"Доступна версия {version}. Публикация не изменена.";
     }
 
     private async Task PublishSourceAsync()
@@ -168,7 +234,7 @@ internal sealed partial class DownloadSiteWindow
         var channel = _channel.SelectedItem as string ?? "stable";
         var full = _siteType.SelectedIndex == 1;
         var replaceLegacy = _legacySite || !_setupV2;
-        if (!_setupV2)
+        if (!_setupV2 || !_siteUpdateSupported)
         {
             await InstallMirrorAsync();
             _siteOrigin.Text = address;
@@ -178,35 +244,41 @@ internal sealed partial class DownloadSiteWindow
             _local.IsChecked = local;
             _automatic.IsChecked = !local;
         }
-        async Task PublishAsync(string? staging)
+
+        async Task<bool> PublishAsync(string? staging)
         {
             bool first = !_configured;
             if (_legacySite || _publishedOrigin.Length == 0 || _portal != full || !_configured)
             {
-                await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, staging);
+                if (!await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, staging))
+                    return false;
                 await RefreshAsync();
                 if (_portal != full || _publishedOrigin != address)
                     throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
                 if (first && _configured && _enabled && _release != null && _publishedChannel == channel &&
-                    (local ? _folderActive : _githubActive)) return;
+                    (local ? _folderActive : _githubActive)) return true;
             }
             _operation.Text = local ? "Проверяем подписи и публикуем обе сборки…" :
                 "Получаем выпуск Nspection/miga на GitHub и проверяем подписи…";
             var folder = staging == null ? "" : $" --folder {Quote(staging)}";
             using var result = await ExecuteMirrorAsync($"github --origin {Quote(address)} --channel {channel}{folder} --json", MergeTimeout);
             await RefreshAsync();
+            return true;
         }
 
-        if (pair is { } files) await WithStagedPairAsync(files, PublishAsync);
-        else await PublishAsync(null);
-        if (!_configured || !_enabled || _publishedOrigin != address || _release == null || (local ? !_folderActive : !_githubActive) || _publishedChannel != channel)
+        var proceed = pair is { } files
+            ? await WithStagedPairAsync(files, PublishAsync)
+            : await PublishAsync(null);
+        if (!proceed) return;
+        if (!_configured || !_enabled || _publishedOrigin != address || _release == null ||
+            (local ? !_folderActive : !_githubActive) || _publishedChannel != channel)
             throw new InvalidDataException("Публикация не подтверждена. Проверьте состояние сайта и журнал.");
         _files = null;
         _folderDetails.Text = "";
         _operation.Text = $"Опубликована версия {_release}. " + _https.Text;
     }
 
-    private async Task WithStagedPairAsync((string Windows, string Android) files, Func<string, Task> publish)
+    private async Task<bool> WithStagedPairAsync((string Windows, string Android) files, Func<string, Task<bool>> publish)
     {
         var staging = "/var/lib/miga-mirror/staging/" + Guid.NewGuid().ToString("N");
         var token = _waiting!.Token;
@@ -222,7 +294,7 @@ internal sealed partial class DownloadSiteWindow
             }
             token.ThrowIfCancellationRequested();
             _operation.Text = "Проверяем подписи и публикуем обе сборки…";
-            await publish(staging);
+            return await publish(staging);
         }
         finally
         {
@@ -230,4 +302,5 @@ internal sealed partial class DownloadSiteWindow
             catch { /* A disconnected SSH session must not hide the publication result. */ }
         }
     }
+
 }

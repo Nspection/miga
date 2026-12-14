@@ -15,6 +15,13 @@ function rejected(callable $test, string $type = InvalidArgumentException::class
     throw new RuntimeException('Expected rejection');
 }
 
+if (!function_exists('param')) {
+    function param(string $key): string {
+        $value = $_POST[$key] ?? '';
+        return is_string($value) ? $value : '';
+    }
+}
+
 function testCaptcha(PDO $db): void {
     $options = captchaOptions($db);
     check($options['registration'] && $options['login']);
@@ -56,47 +63,103 @@ function testCaptcha(PDO $db): void {
 
 function testRecovery(PDO $db): void {
     $name = 'RecoveryUser';
-    $address = emailAddress('recovery@example.org');
     $password = bin2hex(random_bytes(16));
     $next = bin2hex(random_bytes(16));
-    rejected(fn()=>emailAddress("user@example.org\r\nBcc:test@example.org"));
+    rejected(fn()=>makeAccountLink($db,999999,'reset',1));
     sql($db,"INSERT INTO miga_users(name,password_hash,state) VALUES(?,?,'active')",[$name,password_hash($password,PASSWORD_DEFAULT)]);
     $id = (int)$db->lastInsertId();
-    $token = makeAccountLink($db,$id,'confirm',$address);
-    rejected(fn()=>makeAccountLink($db,$id,'reset',$address));
-    rejected(fn()=>finishAccountChange($db,'reset',$token,$next));
-    finishAccountChange($db,'confirm',$token);
-    check(accountContact($db,$id)['email'] === $address);
-    rejected(fn()=>finishAccountChange($db,'confirm',$token));
-    $old = makeAccountLink($db,$id,'reset',$address);
-    $link = makeAccountLink($db,$id,'reset',null,1);
-    rejected(fn()=>finishAccountChange($db,'reset',$old,$next));
-    sql($db,'UPDATE miga_contacts SET reset_until=0 WHERE user_id=?',[$id]);
+    rejected(fn()=>makeAccountLink($db,$id,'confirm'));
+    $first = makeAccountLink($db,$id,'reset',1);
+    $link = makeAccountLink($db,$id,'reset',1);
+    rejected(fn()=>finishAccountChange($db,'reset',$first,$next));
+    rejected(fn()=>finishAccountChange($db,'reset',$link,$password));
+    sql($db,'UPDATE miga_resets SET expires=0 WHERE user_id=?',[$id]);
     rejected(fn()=>finishAccountChange($db,'reset',$link,$next));
     $seed = bin2hex(random_bytes(16));
     [$epoch] = factorAction($db,'enable',$id,'',totp(totpSecret($id,$seed),intdiv(time(),30)),$seed);
-    $token = makeAccountLink($db,$id,'reset',$address);
-    rejected(fn()=>finishAccountChange($db,'reset',$token,$password));
-    finishAccountChange($db,'reset',$token,$next);
-    rejected(fn()=>finishAccountChange($db,'reset',$token,$password));
-    check(sql($db,'SELECT epoch FROM miga_security WHERE user_id=?',[$id])->fetchColumn() !== $epoch);
-    $user = checkPassword($db,$name,$next);
-    check((bool)$user['otp']);
-    $token = makeAccountLink($db,$id,'reset',$address);
-    finishAccountChange($db,'change-password','',$password,$user);
+    sql($db,'DELETE FROM miga_resets WHERE user_id=?',[$id]);
+    $token = makeAccountLink($db,$id,'reset',1);
+    rejected(fn()=>finishAccountChange($db,'reset','',$next));
+    $newEpoch = finishAccountChange($db,'reset',$token,$next);
+    check($newEpoch !== $epoch);
     rejected(fn()=>finishAccountChange($db,'reset',$token,$next));
+    $user = ['name'=>$name] + checkPassword($db,$name,$next);
+    check((bool)$user['otp']);
+    $_POST = ['password'=>$next,'code'=>'','new_password'=>$password,'repeat'=>$password];
+    rejected(fn()=>authorizeAccountChange($db,$user));
+    $code = totp(totpSecret($id,$seed),intdiv(time(),30)+1);
+    $_POST = ['password'=>$next,'code'=>$code,'new_password'=>$password,'repeat'=>$password];
+    authorizeAccountChange($db,$user);
     rejected(fn()=>finishAccountChange($db,'change-password','',$next,$user));
+    $changed = finishAccountChange($db,'change-password','',$password,$user);
+    check($changed !== $user['epoch']);
+    rejected(fn()=>checkPassword($db,$name,$next));
     check((bool)checkPassword($db,$name,$password)['otp']);
-    $input = ['base'=>'https://example.org','host'=>'smtp.example.org','port'=>'587','mode'=>'starttls',
-        'sender'=>$address,'login'=>'','enabled'=>true];
-    check(smtpConfiguration([],$input,'')['port'] === 587);
-    $sealed = smtpConfiguration([],['login'=>'qa/test']+$input,$password);
-    check(smtpPassword($sealed) === $password);
-    rejected(fn()=>smtpPassword(['host'=>'other.example.org']+$sealed));
-    rejected(fn()=>smtpPassword(['secret'=>'bad']+$sealed));
-    rejected(fn()=>smtpConfiguration([],['base'=>'http://example.org']+$input,''));
-    rejected(fn()=>smtpConfiguration([],['mode'=>'plain']+$input,''));
-    rejected(fn()=>smtpConfiguration([],['login'=>'mail']+$input,''));
+    rejected(fn()=>finishAccountChange($db,'change-password','',$password,$user));
+    $_POST = [];
+    $adminName = 'RecoveryAdmin';
+    sql($db,"INSERT INTO miga_users(name,password_hash,state,admin) VALUES(?,?,'active',1)",
+        [$adminName,password_hash($password,PASSWORD_DEFAULT)]);
+    $adminId = (int)$db->lastInsertId();
+    rejected(fn()=>makeAccountLink($db,$adminId,'reset',1));
+}
+
+function testMigrationFromSix(PDO $db): void {
+    $users = (int)$db->query('SELECT COUNT(*) FROM miga_users')->fetchColumn();
+    $lists = (int)$db->query('SELECT COUNT(*) FROM miga_lists')->fetchColumn();
+    $security = (int)$db->query('SELECT COUNT(*) FROM miga_security')->fetchColumn();
+    $imports = (int)$db->query('SELECT COUNT(*) FROM miga_imports')->fetchColumn();
+    $importKeys = (int)$db->query('SELECT COUNT(*) FROM miga_import_key')->fetchColumn();
+    $password = bin2hex(random_bytes(16));
+    sql($db,"INSERT INTO miga_users(name,password_hash,state) VALUES(?,?,'active')",
+        ['MigrationUser',password_hash($password,PASSWORD_DEFAULT)]);
+    $id = (int)$db->lastInsertId();
+    $token = bin2hex(random_bytes(32));
+    $digest = hash('sha256',$token,true);
+    $until = time()+900;
+    sql($db,'DROP TABLE miga_resets');
+    sql($db,'DROP TABLE miga_downloads');
+    sql($db, "CREATE TABLE miga_contacts (
+        user_id BIGINT UNSIGNED PRIMARY KEY, email VARCHAR(254) UNIQUE, pending VARCHAR(254),
+        confirm_hash BINARY(32) UNIQUE, confirm_until BIGINT, reset_hash BINARY(32) UNIQUE, reset_until BIGINT,
+        FOREIGN KEY (user_id) REFERENCES miga_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_general_ci");
+    sql($db, "CREATE TABLE miga_smtp (id TINYINT PRIMARY KEY, settings TEXT NOT NULL)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    sql($db, "INSERT INTO miga_smtp (id,settings) VALUES(1,'{\"secret\":\"smtp-secret\"}')");
+    sql($db,'INSERT INTO miga_contacts(user_id,email,reset_hash,reset_until) VALUES(?,?,?,?)',
+        [$id,'migration@example.org',$digest,$until]);
+    recordEvent($db,'smtp.save',1);
+    recordEvent($db,'smtp.test',1);
+    recordEvent($db,'mail.failed',1);
+    recordEvent($db,'email.confirm',1);
+    recordEvent($db,'reset.request',1);
+    recordEvent($db,'login.success',$id);
+    recordEvent($db,'password.change',$id);
+    $legacyAudit = (int)$db->query("SELECT COUNT(*) FROM miga_audit WHERE event IN
+        ('smtp.save','smtp.test','mail.failed','email.confirm','reset.request')")->fetchColumn();
+    check($legacyAudit === 5);
+    sql($db,'UPDATE miga_settings SET version=6 WHERE id=1');
+    migrate($db,6);
+    check(schema($db) === 7);
+    check(!tableExists($db,'contacts') && !tableExists($db,'smtp'));
+    check(tableExists($db,'resets') && tableExists($db,'downloads'));
+    $row = sql($db,'SELECT digest,expires FROM miga_resets WHERE user_id=?',[$id])->fetch();
+    check($row && hash_equals($row['digest'],$digest) && (int)$row['expires'] === $until);
+    check((int)$db->query("SELECT COUNT(*) FROM miga_audit WHERE event IN
+        ('smtp.save','smtp.test','mail.failed','email.confirm','reset.request')")->fetchColumn() === 0);
+    check((int)$db->query("SELECT COUNT(*) FROM miga_audit WHERE event='login.success'")->fetchColumn() >= 1);
+    check((int)$db->query("SELECT COUNT(*) FROM miga_audit WHERE event='password.change'")->fetchColumn() >= 1);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_users')->fetchColumn() === $users + 1);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_lists')->fetchColumn() === $lists);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_security')->fetchColumn() === $security);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_imports')->fetchColumn() === $imports);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_import_key')->fetchColumn() === $importKeys);
+    migrate($db,6);
+    check(schema($db) === 7);
+    $next = bin2hex(random_bytes(16));
+    finishAccountChange($db,'reset',$token,$next);
+    check((bool)checkPassword($db,'MigrationUser',$next));
 }
 
 function testSecurity(PDO $db): void {
@@ -107,6 +170,9 @@ function testSecurity(PDO $db): void {
         rejected(fn()=>tablePrefix($invalid));
     migrate($db, 0);
     check(schema($db) === SCHEMA);
+    check(SCHEMA === 7 && tableExists($db,'resets') && tableExists($db,'downloads'));
+    check(!tableExists($db,'contacts') && !tableExists($db,'smtp'));
+    foreach (['smtp','mail','confirm'] as $removed) check(!is_file(__DIR__ . '/../src/' . $removed . '.php'));
     testCaptcha($db);
     $test = '12345678901234567890';
     check(base32Secret($test) === 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
@@ -155,5 +221,28 @@ function testSecurity(PDO $db): void {
     check((int)$db->query('SELECT COUNT(*) FROM miga_imports')->fetchColumn() === 1);
     check((int)$db->query("SELECT COUNT(*) FROM miga_audit WHERE event='factor.enable'")->fetchColumn() === 1);
     testRecovery($db);
+    testMigrationFromSix($db);
+    $saved = ['windows_url'=>'https://mirror.example/win.msi','android_url'=>'https://mirror.example/app.apk'];
+    sql($db,'UPDATE miga_settings SET windows_url=?,android_url=? WHERE id=1',[$saved['windows_url'],$saved['android_url']]);
+    sql($db,'INSERT INTO miga_downloads(platform,`release`,channel,url,updated) VALUES(?,?,?,?,UTC_TIMESTAMP())
+        ON DUPLICATE KEY UPDATE url=VALUES(url)',['windows','1.4.4','qa','https://mirror.example/win.msi']);
+    check((int)$db->query("SELECT COUNT(*) FROM miga_downloads WHERE platform='windows'")->fetchColumn() === 1);
+    $options = sql($db,'SELECT windows_url,android_url FROM miga_settings WHERE id=1')->fetch();
+    check($options['windows_url'] === $saved['windows_url'] && $options['android_url'] === $saved['android_url']);
     echo "Security checks passed\n";
+}
+
+if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    $host = getenv('MIGA_TEST_MYSQL_HOST') ?: '127.0.0.1';
+    $port = (int)(getenv('MIGA_TEST_MYSQL_PORT') ?: 3306);
+    $dbname = getenv('MIGA_TEST_MYSQL_DATABASE') ?: 'miga_test';
+    $user = getenv('MIGA_TEST_MYSQL_USER') ?: 'root';
+    $pass = getenv('MIGA_TEST_MYSQL_PASSWORD') ?: '';
+    if (!preg_match('/^[a-zA-Z0-9_]+$/D', $dbname)) throw new RuntimeException('Bad test database name');
+    $server = new PDO("mysql:host=$host;port=$port;charset=utf8mb4", $user, $pass,
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $server->exec("DROP DATABASE IF EXISTS `$dbname`");
+    $server->exec("CREATE DATABASE `$dbname` CHARACTER SET utf8mb4");
+    $db = new RulesDatabase('miga_', "mysql:host=$host;port=$port;dbname=$dbname;charset=utf8mb4", $user, $pass);
+    testSecurity($db);
 }

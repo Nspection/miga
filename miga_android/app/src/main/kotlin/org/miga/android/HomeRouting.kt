@@ -13,6 +13,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal data class RoutingLabel(val title: String, val detail: String)
+
+/** Pure label rules for the main screen routing row (MIGA-11 point 9). */
+internal fun routingLabel(settings: SavedSettings): RoutingLabel {
+    val profiles = settings.enabledVpnProfiles
+    val primary = settings.primaryVpnProfile
+    val full = settings.full.enabled
+    val counter = settings.routingCounter()
+    val fraction = !full && counter.servers > 1
+    return RoutingLabel(
+        title = when {
+            full -> primary?.name ?: "Добавить сервер"
+            profiles.isEmpty() -> "Добавить сервер"
+            counter.servers == 0 -> "Нет серверов с правилами"
+            fraction -> "${counter.active} из ${counter.servers} с правилами"
+            else -> primary?.name ?: "Добавить сервер"
+        },
+        detail = when {
+            full || profiles.isEmpty() -> "Основной сервер"
+            counter.servers == 0 -> "Назначьте список правил серверу"
+            fraction -> "Раздельное туннелирование"
+            else -> "Основной сервер"
+        },
+    )
+}
+
 @Composable
 internal fun HomeRouting(settings: SavedSettings, phase: Phase,
     applying: Boolean, onEdit: (FullPreferences) -> Unit,
@@ -25,9 +51,8 @@ internal fun HomeRouting(settings: SavedSettings, phase: Phase,
         onEdit(settings.full.copy(profileId = profile, enabled = enabled))
     }
     VariantPanel {
-        val count = profiles.count { profile -> settings.activeLists(profile).any { it.count > 0 } }
-        VariantRow(if (!full && profiles.size > 1) "$count из " + profiles.size + " с правилами" else primary?.name ?: "Добавить сервер",
-            if (!full && profiles.size > 1) "Раздельное туннелирование" else "Основной сервер", enabled = editable,
+        val label = routingLabel(settings)
+        VariantRow(label.title, label.detail, enabled = editable,
             leadingIcon = R.drawable.ic_nav_servers, onClick = when {
                 profiles.isEmpty() -> onAdd
                 profiles.size > 1 -> onPick
