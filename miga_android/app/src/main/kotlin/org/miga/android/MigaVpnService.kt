@@ -433,6 +433,7 @@ class MigaVpnService : VpnService() {
                 settings.domainRules else emptyList(), skipConflicts = true),
             fullProfileId = if (full) settings.profiles.keys.single() else null,
             strictFullMode = settings.strictFullMode,
+            exchangeEcho = { request -> exchangeDirectEcho(this, request) },
             auxiliaryDnsTcp = { query -> auxiliaryDnsTcp?.submit(query) })
         engine = created
         created.start()
