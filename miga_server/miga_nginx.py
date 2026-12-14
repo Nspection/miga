@@ -97,20 +97,34 @@ def retire_old_downloads():
     index = ROOT / "index.html"
     if index.is_symlink() or not index.is_file():
         return
-    html = index.read_text().lower()
-    if not all(word in html for word in ("miga", ".msi", ".apk")):
+    from html.parser import HTMLParser
+
+    if index.stat().st_size > 1024 * 1024:
         return
+    package = re.compile(
+        r"/?(miga-[0-9]+)/(MIGA-[0-9]+\.[0-9]+\.[0-9]+"
+        r"(?:-x64\.msi|(?:-qa)?\.apk))")
+    links = set()
+
+    class Downloads(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag == "a":
+                match = package.fullmatch(dict(attrs).get("href") or "")
+                if match:
+                    links.add(match.groups())
+
+    parser = Downloads()
+    parser.feed(index.read_text(encoding="utf-8"))
+    parser.close()
+    if {Path(name).suffix for _, name in links} != {".msi", ".apk"}:
+        return
+    for directory, name in links:
+        folder = ROOT / directory
+        if folder.is_symlink() or not folder.is_dir() or folder.is_mount():
+            continue
+        item = folder / name
+        if not item.is_symlink() and item.is_file():
+            item.unlink()
+            if not any(folder.iterdir()):
+                folder.rmdir()
     index.unlink()
-    for folder in ROOT.iterdir():
-        if (not re.fullmatch(r"miga-[a-z0-9.-]+", folder.name) or folder.is_symlink()
-                or not folder.is_dir() or folder.is_mount()):
-            continue
-        contents = list(folder.iterdir())
-        if not any(re.fullmatch(r"(?i)miga-[\w.-]+\.(?:msi|apk)", p.name) for p in contents):
-            continue
-        for item in contents:
-            if item.is_file() and not item.is_symlink() and re.fullmatch(
-                    r"(?i)miga-[\w.-]+\.(?:msi|apk|tar\.gz)|SHA256SUMS\.txt", item.name):
-                item.unlink()
-        if not any(folder.iterdir()):
-            folder.rmdir()

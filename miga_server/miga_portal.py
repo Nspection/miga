@@ -599,7 +599,7 @@ def apply(args, mirror, result, owner):
                                               "style.css", "favicon.ico", "portal-host", "site-origin", "owner-request-id", "nginx-managed")]
     changed.append(args.unit_dir / mirror.SERVICE_NAME)
     channel = getattr(args, "channel", None)
-    if channel and not mirror.load_state(args.state_dir).get("origin"):
+    if channel and ((before and nginx.STATIC in before) or not mirror.load_state(args.state_dir).get("origin")):
         changed.extend([mirror.state_path(args.state_dir), mirror.published_manifest_path(args.site_root, channel),
                         args.unit_dir / "miga-github.timer", args.unit_dir / "miga-github.service"])
     else:

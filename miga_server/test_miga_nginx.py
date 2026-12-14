@@ -69,11 +69,23 @@ server {
     def test_cleanup_scope(self):
         folder = self.web / "miga-1332"
         folder.mkdir()
-        for name in ("MIGA-1.3.32-x64.msi", "other.txt"):
+        msi, apk = "MIGA-1.3.32-x64.msi", "MIGA-1.3.19-qa.apk"
+        keep = {"MIGA-family-photos.tar.gz", "SHA256SUMS.txt", "MIGA-1.3.31-x64.msi",
+                "other.txt", "MIGA-family.apk"}
+        for name in keep | {msi, apk}:
             (folder / name).touch()
+        backups = self.web / "miga-backups"
+        backups.mkdir()
+        for name in keep | {msi}:
+            (backups / name).touch()
+        self.index.write_text(
+            f'<a href="/miga-1332/{msi}">Windows</a><a href="miga-1332/{apk}">Android</a>'
+            '<a href="/miga-1332/MIGA-family.apk">Other</a>'
+            f'<a href="/miga-backups/{msi}">Backup</a>')
         nginx.retire_old_downloads()
         self.assertFalse(self.index.exists())
-        self.assertEqual(["other.txt"], [p.name for p in folder.iterdir()])
+        self.assertEqual(keep, {p.name for p in folder.iterdir()})
+        self.assertEqual(keep | {msi}, {p.name for p in backups.iterdir()})
 
     def test_suggestion(self):
         with patch.object(mirror, "DEFAULT_STATE_DIR", self.base), patch.object(
@@ -141,6 +153,20 @@ server {
         self.assertEqual(plan["checks"]["listeners"], {"80": "nginx", "443": "nginx"})
         self.assertEqual(plan["packages"], [])
 
+    def test_interrupted_replacement_offers_retry(self):
+        args = mirror.build_parser().parse_args([
+            "--state-dir", str(self.base / "state"), "--service-dir", str(self.base / "service"),
+            "--site-root", str(self.base / "new"), "status"])
+        with patch.object(nginx, "legacy", return_value=self.original), patch.object(
+                mirror, "_service_active", return_value=True), patch.object(
+                mirror, "op_check_https", return_value={"https": {}}), patch.object(
+                mirror, "load_state", return_value={"origin": "https://8.8.8.8", "enabled": True, "channel": "qa"}):
+            status = mirror.op_status(args)
+        self.assertFalse(status["configured"])
+        self.assertFalse(status["enabled"])
+        self.assertTrue(status["legacy_site"])
+        self.assertEqual("qa", status["channel"])
+
     def test_rollback_after_healthy_page_but_bad_manifest(self):
         from unittest.mock import MagicMock
         args = mirror.build_parser().parse_args([
@@ -153,10 +179,12 @@ server {
         with patch.object(nginx, "legacy", return_value=self.original), patch.object(portal, "run"), \
                 patch.object(Path, "is_socket", return_value=True), patch.object(portal.socket, "create_connection"), \
                 patch.object(portal.ssl, "create_default_context", sock), patch.object(mirror, "_service_active", return_value=False), \
-                patch.object(mirror, "prepare_site_runtime"), patch.object(mirror, "sync_locked", return_value={"release": "1.4.2"}), \
+                patch.object(mirror, "prepare_site_runtime"), patch.object(mirror, "load_state", return_value={"origin": args.origin}), \
+                patch.object(mirror, "sync_locked", return_value={"release": "1.4.2"}) as sync, \
                 patch.object(mirror, "op_check_https", return_value={"https": {"state": "mismatch"}}):
             with self.assertRaisesRegex(portal.PortalError, "site_probe_failed"):
                 portal.apply(args, mirror, plan, None)
+            sync.assert_called_once()
             self.assertEqual(self.original, nginx.CONFIG.read_text())
             self.assertTrue(self.index.exists())
             self.assertFalse((args.service_dir / "nginx-managed").exists())

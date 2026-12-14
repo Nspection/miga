@@ -528,9 +528,11 @@ def op_status(arguments) -> dict:
     service_dir = Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR))
     configured = service_dir / "site-origin"
     origin = state.get("origin") or (configured.read_text("ascii").strip() if configured.is_file() else None)
+    # A crash after staging the release can leave nginx serving the old page.
+    legacy_site = nginx.STATIC in (nginx.legacy() or "")
     result = {
-        "configured": bool(state.get("origin")),
-        "enabled": bool(state.get("enabled")) and not (arguments.site_root / ".manifests-disabled").exists(),
+        "configured": bool(state.get("origin")) and not legacy_site,
+        "enabled": not legacy_site and bool(state.get("enabled")) and not (arguments.site_root / ".manifests-disabled").exists(),
         "origin": origin,
         "host": urllib.parse.urlsplit(origin).hostname if origin else None,
         "channel": state.get("channel"),
@@ -542,7 +544,7 @@ def op_status(arguments) -> dict:
         "site_mode": "full" if (service_dir / "portal-host").is_file() else "light",
         "github_supported": True,
         "site_setup_v2": True,
-        "legacy_site": bool(not origin and nginx.STATIC in (nginx.legacy() or "")),
+        "legacy_site": legacy_site,
         "suggested_channel": state.get("channel") or suggested_channel(arguments),
         "source": state.get("source"),
         "checked_at": state.get("checked_at"),
