@@ -25,7 +25,18 @@ class MigaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         RuleCatalog.initializePortal(this)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        applicationScope.launch {
+            // Persist the signed APK default even when only a service starts, without waiting for an update check.
+            try {
+                org.miga.android.update.UpdateSourceStore(this@MigaApplication).adoptPackageSource()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                android.util.Log.w("MIGA", "Could not save package update source. The updater will retry.")
+            }
+        }
+        applicationScope.launch {
             VpnState.status.map { it.phase }.distinctUntilChanged().collect { phase ->
                 try { VpnJournal.record(this@MigaApplication, phase) }
                 catch (_: IOException) { /* A full disk must not interrupt the VPN. */ }

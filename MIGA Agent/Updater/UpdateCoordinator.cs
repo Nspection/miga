@@ -135,6 +135,13 @@ namespace MIGA_Agent.Updater
                 CurrentSource.Priority != UpdateSourcePriority.Seed) return;
             try
             {
+                // Adopted choices retain Seed priority. Do not rewrite their original timestamp
+                // on every startup or overwrite a choice saved since resolution.
+                if (sourceStore.ReadSelection() != null)
+                {
+                    CurrentSource = UpdateSourceResolver.Resolve(sourceStore, Options);
+                    return;
+                }
                 sourceStore.SaveAdoptedSeed(CurrentSource.Origin);
                 UpdateLog.Info($"installer seed adopted as saved update source: {CurrentSource.Origin}");
                 CurrentSource = UpdateSourceResolver.Resolve(sourceStore, Options);

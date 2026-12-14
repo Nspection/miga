@@ -1,6 +1,8 @@
 package org.miga.android.update
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -284,7 +286,14 @@ private val Context.updateLastCheckDataStore by preferencesDataStore(name = "mig
  * profile, and `.miga` invitations never touch it. Priority: saved choice > seed from the
  * package > official origin from the build.
  */
-internal class UpdateSourceStore(private val context: Context) {
+internal class UpdateSourceStore(
+    private val sources: DataStore<Preferences>,
+    private val checks: DataStore<Preferences>,
+    private val packageOrigin: String,
+) {
+    constructor(context: Context) : this(context.updateSourceDataStore, context.updateLastCheckDataStore,
+        UpdateDefaults.SOURCE_ORIGIN)
+
     private object Keys {
         val KIND = stringPreferencesKey("kind")
         val ORIGIN = stringPreferencesKey("origin")
@@ -299,7 +308,7 @@ internal class UpdateSourceStore(private val context: Context) {
     }
 
     suspend fun selection(): UpdateSourceChoice? {
-        val preferences = context.updateSourceDataStore.data.first()
+        val preferences = sources.data.first()
         val kind = when (preferences[Keys.KIND]) {
             "site" -> UpdateSourceKind.SITE
             "official" -> UpdateSourceKind.OFFICIAL
@@ -315,7 +324,7 @@ internal class UpdateSourceStore(private val context: Context) {
      * The installer seed, accepted only when it is a valid public origin. The shared build
      * keeps the official origin, which is not a site seed: see UpdateSourceResolver.
      */
-    fun seedOrigin(): String? = UpdateOrigin.normalizeOrNull(UpdateDefaults.SOURCE_ORIGIN)
+    fun seedOrigin(): String? = UpdateOrigin.normalizeOrNull(packageOrigin)
 
     suspend fun resolve(): UpdateSource =
         UpdateSourceResolver.resolve(selection(), seedOrigin(), UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
@@ -323,7 +332,7 @@ internal class UpdateSourceStore(private val context: Context) {
     suspend fun saveSite(origin: String) {
         val normalized = UpdateOrigin.normalizeOrNull(origin)
             ?: throw UpdateException(UpdateCodes.URL, "invalid update source origin")
-        context.updateSourceDataStore.edit { preferences ->
+        sources.edit { preferences ->
             preferences[Keys.KIND] = "site"
             preferences[Keys.ORIGIN] = normalized
             preferences[Keys.SET_AT] = Instant.now().toString()
@@ -336,10 +345,17 @@ internal class UpdateSourceStore(private val context: Context) {
      * later shared APK update (which has no owner seed) cannot silently reset the owner site to
      * the official channel. Mirrors windows `RegistryUpdateSourceStore.SaveAdoptedSeed`.
      */
+    suspend fun adoptPackageSource() {
+        val origin = seedOrigin() ?: return
+        if (!UpdateOrigin.sameOrigin(origin, UpdateDefaults.OFFICIAL_ORIGIN)) saveAdoptedSeed(origin)
+    }
+
     suspend fun saveAdoptedSeed(origin: String) {
         val normalized = UpdateOrigin.normalizeOrNull(origin)
             ?: throw UpdateException(UpdateCodes.URL, "invalid update source origin")
-        context.updateSourceDataStore.edit { preferences ->
+        sources.edit { preferences ->
+            // Application startup and an explicit selection can run concurrently.
+            if (preferences[Keys.KIND] != null) return@edit
             preferences[Keys.KIND] = "site"
             preferences[Keys.ORIGIN] = normalized
             preferences[Keys.SET_AT] = Instant.now().toString()
@@ -348,7 +364,7 @@ internal class UpdateSourceStore(private val context: Context) {
     }
 
     suspend fun saveOfficial() {
-        context.updateSourceDataStore.edit { preferences ->
+        sources.edit { preferences ->
             preferences[Keys.KIND] = "official"
             preferences.remove(Keys.ORIGIN)
             preferences[Keys.SET_AT] = Instant.now().toString()
@@ -360,7 +376,7 @@ internal class UpdateSourceStore(private val context: Context) {
     suspend fun recordLastCheck(
         checkedAt: Instant, outcome: String, code: String?, version: String?, origin: String?, sourceBusy: Boolean,
     ) {
-        context.updateLastCheckDataStore.edit { preferences ->
+        checks.edit { preferences ->
             preferences[Keys.CHECK_AT] = checkedAt.toString()
             preferences[Keys.CHECK_OUTCOME] = outcome
             if (code == null) preferences.remove(Keys.CHECK_CODE) else preferences[Keys.CHECK_CODE] = code
@@ -373,7 +389,7 @@ internal class UpdateSourceStore(private val context: Context) {
     }
 
     suspend fun lastCheck(): UpdateLastCheckRecord? {
-        val preferences = context.updateLastCheckDataStore.data.first()
+        val preferences = checks.data.first()
         val checkedAt = preferences[Keys.CHECK_AT] ?: return null
         val instant = runCatching { Instant.parse(checkedAt) }.getOrNull() ?: return null
         return UpdateLastCheckRecord(instant, preferences[Keys.CHECK_OUTCOME].orEmpty(),

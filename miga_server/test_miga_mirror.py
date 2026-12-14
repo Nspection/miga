@@ -352,6 +352,86 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(["windows"], installers)
         return self.deploy(staging=str(staging))
 
+    def test_site_installers_from_github(self):
+        import zipfile
+        from unittest.mock import patch
+        args = self.arguments((None, dict(service_dir=self.root / "service", scheduled=True,
+                                          folder=None, check_only=False)))
+        args.service_dir.mkdir()
+        marker = args.service_dir / "portal-host"
+        marker.write_text("vps.miga.test")
+        signed = self.release["manifest"]
+        manifest = mirror.verify_signed_manifest(signed, self.release["keyring"], mirror.now_utc(), CHANNEL)
+        asset = mirror.site_asset_name(ORIGIN, True)
+        self.assertEqual(asset, mirror.site_asset_name(ORIGIN.upper().replace("HTTPS", "https") + "/", True))
+        assets = {Path(manifest[p + "_path"]).name for p in ("windows", "android")}
+        data = self.release["staging"]
+        payload = json.loads(base64.b64decode(json.loads(data["site-bundle.json"])["payload"]))
+        files = {}
+        for item in payload["installers"]:
+            raw = next(v for k, v in data.items() if k.endswith("/" + item["name"]))
+            item["name"] = "MIGA-" + RELEASE + "-full." + ("msi" if item["platform"] == "windows" else "apk")
+            files[item["name"]] = raw
+
+        def fetch(url, target, limit):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if url.endswith(".zip"):
+                self.assertTrue(url.endswith(asset))
+                with zipfile.ZipFile(target, "w") as z:
+                    z.writestr("site-bundle.json", envelope(payload, KEY_ID, self.release["private"]))
+                    for name, raw in files.items():
+                        z.writestr(name, raw)
+            else:
+                target.write_bytes(next(v for k, v in data.items() if url.endswith("/" + Path(k).name)))
+
+        def sync():
+            return mirror.sync_locked(args, ORIGIN, mirror.GITHUB_ORIGIN, github=True)
+
+        html = self.site_root / "miga/index.html"
+        with patch.object(mirror, "github_release", return_value=(manifest, signed, "https://example.org/", assets)), \
+                patch.object(mirror, "github_fetch", side_effect=fetch) as download:
+            assets.add(mirror.site_asset_name("https://another.example.org", True))
+            sync()
+            original = html.read_bytes()
+            self.assertIn("не настраивают источник", original.decode())
+            assets.add(asset)
+            payload["origin"] = "https://another.example.org"
+            with self.assertRaisesRegex(mirror.MirrorError, "site_bundle_origin_mismatch"):
+                sync()
+            self.assertEqual(original, html.read_bytes())
+            payload["origin"] = ORIGIN
+            files["unexpected"] = b"bad"
+            with self.assertRaisesRegex(mirror.MirrorError, "site_bundle_installers_invalid"):
+                sync()
+            files.pop("unexpected")
+            key = next(iter(files))
+            files[key] = files[key][::-1]
+            with self.assertRaises(mirror.MirrorError):
+                sync()
+            files[key] = files[key][::-1]
+            sync()
+            self.assertIn("Каталог правил также настроен", html.read_text(encoding="utf8"))
+            for name, raw in files.items():
+                path = "update/releases/" + RELEASE + "/site/" + name
+                self.assertEqual(raw, (self.site_root / path).read_bytes())
+                self.assertIn(path.encode(), html.read_bytes())
+            download.reset_mock()
+            sync()
+            download.assert_not_called()
+            marker.unlink()
+            sync()
+            self.assertNotIn("Каталог правил также настроен", html.read_text(encoding="utf8"))
+            self.assertEqual(signed, mirror.published_manifest_path(self.site_root, CHANNEL).read_bytes())
+            # A brand new full portal sees the personal pair on its first sync.
+            args.state_dir = self.root / "fresh-state"
+            args.site_root = self.root / "fresh-www"
+            marker.touch()
+            sync()
+            live = mirror.load_state(args.state_dir)
+            self.assertEqual(asset, live["site_asset"])
+            self.assertEqual({"/" + RELEASE + "/site/" + n for n in files},
+                             {entry["path"].removeprefix("/update/releases") for entry in live["installers"]})
+
     def test_site_bundle_origin_mismatch_is_rejected(self):
         script = (self.staging / "site-bundle.json").read_bytes()
         document = json.loads(script)

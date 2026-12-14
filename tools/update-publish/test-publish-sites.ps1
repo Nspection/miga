@@ -1,0 +1,106 @@
+#Requires -Version 7.2
+# Disposable signing key, real publisher and server verifier, simulated platform builds.
+param([string]$Cli = "$PSScriptRoot/../update-manifest/src/Miga.UpdateManifest.Cli/bin/Release/net10.0/miga-update.exe")
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Path $root | Out-Null
+try {
+    $key = "$root/test-key.json"
+    $msi = "$root/shared.msi"
+    $apk = "$root/shared.apk"
+    $dir = "$root/github"
+    & $Cli keygen --key-id test-sites --out $key --keyring-out "$root/keyring.json" | Out-Null
+    if ($LASTEXITCODE) { throw 'keygen failed' }
+    Set-Content $msi 'shared MSI'
+    Set-Content $apk 'shared APK'
+    $template = Get-Content "$PSScriptRoot/payload-v2.example.json" -Raw | ConvertFrom-Json
+    $template.android.version_name = '1.4.2-qa'
+    $template.android.version_code = 35
+    $template.android.signer_sha256 = 'a' * 64
+    $template | ConvertTo-Json -Depth 8 | Set-Content "$root/template.json"
+    $summary = & "$PSScriptRoot/publish-v2.ps1" -Cli $Cli -KeyFile $key -KeyId test-sites `
+        -PayloadTemplate "$root/template.json" -Sequence 42 -OutDir "$root/out" -Release 1.4.2 `
+        -WindowsPackage $msi -AndroidPackage $apk -SiteOrigin https://example.org `
+        -GitHubReleaseDir $dir -FullPortalOrigins @() | ConvertFrom-Json
+    if (!(Test-Path $summary.site_bundle) -or !(Test-Path $summary.v1_manifest)) { throw 'Legacy output missing' }
+    Copy-Item "$PSScriptRoot/publish-v2.ps1","$PSScriptRoot/publish-sites.ps1","$PSScriptRoot/site-bundle.ps1" -Destination $root
+    Set-Content "$root/personalize-msi.ps1" @'
+param($Msi,$OutFile,$UpdateSource,[switch]$FullPortal,$CertificateThumbprint)
+Set-Content $OutFile "$UpdateSource $FullPortal MSI"
+@{ product_version='1.4.2'; update_source=$UpdateSource; full_portal=$FullPortal.IsPresent
+   sha256=(Get-FileHash $OutFile).Hash.ToLowerInvariant(); authenticode='none' } | ConvertTo-Json
+'@
+    Set-Content "$root/personalize-apk.ps1" @'
+param($OutApk,$UpdateSource,[switch]$FullPortal,$VersionName,$VersionCode,$UpdateChannel,$ServerAssets,$ApkSigner)
+if ($VersionName -cne '1.4.2-qa' -or $VersionCode -ne 35 -or $UpdateChannel -cne 'qa') { throw 'APK version' }
+Set-Content $OutApk "$UpdateSource $FullPortal APK"
+$digest = if ($ApkSigner) { 'b' * 64 } else { 'a' * 64 }
+@{ signer_certificate="Signer #1 certificate SHA-256 digest: $digest"; update_source=$UpdateSource
+   full_portal=$FullPortal.IsPresent; sha256=(Get-FileHash $OutApk).Hash.ToLowerInvariant() } | ConvertTo-Json
+'@
+    $publish = "$root/publish-sites.ps1"
+    if (@(Get-ChildItem $dir).Count -ne 3) { throw 'Unexpected assets in legacy export' }
+    $dir = "$root/sites"
+    $batch = @{
+        Cli=$Cli; KeyFile=$key; KeyId='test-sites'; PayloadTemplate="$root/template.json"
+        Sequence=42; OutDir="$root/batch"; Release='1.4.2'; WindowsPackage=$msi; AndroidPackage=$apk
+        SiteOrigin='https://example.org'; GitHubReleaseDir=$dir; NoSiteBundle=$true
+    }
+    @{full=@('https://ONE.example.org:443/', 'https://two.example.org');light=@('https://one.example.org')} |
+        ConvertTo-Json | Set-Content "$root/sites.json"
+    try {
+        & "$root/publish-v2.ps1" @batch -ApkSigner wrong
+        throw 'Accepted wrong signer in batch'
+    } catch { if ($_.Exception.Message -notlike 'APK signer does not match*') { throw } }
+    if (Test-Path $dir) { throw 'Failed batch exported a partial release' }
+    $summary = & "$root/publish-v2.ps1" @batch | ConvertFrom-Json
+    $options = @{ Cli=$Cli; KeyFile=$key; Msi=$msi; GitHubReleaseDir=$dir; ManifestSha256=$summary.v2_manifest_sha256 }
+    try {
+        & $publish @options -SiteOrigin 'https://bad.example.org' -ApkSigner wrong
+        throw 'Accepted wrong signer'
+    } catch { if ($_.Exception.Message -notlike 'APK signer does not match*') { throw } }
+    if ((Get-FileHash "$dir/manifest.json").Hash -ne $summary.v2_manifest_sha256) { throw 'Changed manifest' }
+    @'
+import hashlib, json, pathlib, runpy, sys, zipfile
+from datetime import datetime, timezone
+mirror = runpy.run_path(sys.argv[1])
+root = pathlib.Path(sys.argv[2])
+ring = json.loads((root/'keyring.json').read_text())
+assets = root/'sites'
+digest = lambda data: hashlib.sha256(data).hexdigest()
+assert len(list(assets.iterdir())) == 6
+for host, mode in [('one','full'), ('two','full'), ('one','light')]:
+    origin = f'https://{host}.example.org'
+    with zipfile.ZipFile(assets/f'miga-site-{digest(origin.encode())}-{mode}.zip') as archive:
+        assert sorted(archive.namelist()) == [f'MIGA-1.4.2-{mode}.apk', f'MIGA-1.4.2-{mode}.msi', 'site-bundle.json']
+        doc = mirror['verify_site_bundle'](archive.read('site-bundle.json'), ring, datetime.now(timezone.utc), origin, 'qa')
+        assert doc['sequence'] == 42 and doc['release'] == '1.4.2' and doc['origin'] == origin
+        # Consume the actual producer output via the GitHub mirror code path.
+        import shutil
+        reader = mirror['github_installers']
+        reader.__globals__['github_fetch'] = lambda url, dest, limit: shutil.copyfile(assets / url, dest)
+        stage = root / (host + '-' + mode)
+        stage.mkdir()
+        signed = mirror['verify_signed_manifest']((assets/'manifest.json').read_bytes(), ring, datetime.now(timezone.utc), 'qa')
+        files = {}
+        items = reader(stage, mirror['site_asset_name'](origin, mode == 'full'), ring, origin, 'qa',
+                       signed, mode == 'full', files)
+        assert len(files) == len(items) == 2
+        assert doc['update_manifest_sha256'] == digest((assets/'manifest.json').read_bytes())
+        assert len(doc['installers']) == 2
+        for item in doc['installers']:
+            data = archive.read(item['name'])
+            assert item['size'] == len(data) and item['sha256'] == digest(data)
+            assert data.decode().startswith(f"{origin} {mode == 'full'} ")
+'@ | python -B - "$PSScriptRoot/../../miga_server/miga-mirror.py" $root
+    if ($LASTEXITCODE) { throw 'Server verification failed' }
+    Add-Content "$dir/manifest.json" 'tampered'
+    try {
+        & $publish @options -SiteOrigin 'https://bad.example.org'
+        throw 'Accepted changed manifest'
+    } catch { if ($_.Exception.Message -ne 'Shared manifest hash mismatch') { throw } }
+    'PASS publish-sites'
+} finally {
+    Remove-Item -LiteralPath $root -Recurse -Force
+}

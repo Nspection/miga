@@ -1,0 +1,84 @@
+package org.miga.android
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.miga.android.update.*
+import java.io.File
+
+class PackageSourceTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val owner = "https://owner.example.org"
+    private val manual = "https://manual.example.org"
+
+    private suspend fun withPackage(directory: File, seed: String, action: suspend (UpdateSourceStore) -> Unit) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val sources = PreferenceDataStoreFactory.create(scope = scope) { directory.resolve("sources.preferences_pb") }
+            val checks = PreferenceDataStoreFactory.create(scope = scope) { directory.resolve("checks.preferences_pb") }
+            action(UpdateSourceStore(sources, checks, seed))
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test fun fullAndLightKeepTheirDefaultsAfterSharedUpgrade() = runBlocking {
+        for (full in listOf(true, false)) {
+            val directory = folder.newFolder()
+            val seed = "https://OWNER.example.org:443/"
+            val portal = RuleCatalog.portalOrigin(null, full, seed)
+            withPackage(directory, seed) {
+                it.adoptPackageSource()
+                assertEquals(owner, it.resolve().origin)
+            }
+            withPackage(directory, UpdateDefaults.OFFICIAL_ORIGIN) {
+                it.adoptPackageSource()
+                assertEquals(owner, it.resolve().origin)
+                assertEquals(UpdateSourcePriority.SEED, it.resolve().priority)
+                val restored = RuleCatalog.portalOrigin(portal, false, UpdateDefaults.OFFICIAL_ORIGIN)
+                assertEquals(if (full) owner else "https://miga.exzod.dev", RuleCatalog.resolveSource(null, restored))
+            }
+        }
+    }
+
+    @Test fun portalFlagIsIndependentOfTheOfficialUpdateAddress() = runBlocking {
+        val official = UpdateDefaults.OFFICIAL_ORIGIN
+        val directory = folder.newFolder()
+        withPackage(directory, official) {
+            it.adoptPackageSource()
+            assertNull(it.selection())
+            assertEquals(official, it.resolve().origin)
+            assertEquals(UpdateSourcePriority.DEFAULT, it.resolve().priority)
+        }
+        val full = RuleCatalog.portalOrigin(null, true, official)
+        assertEquals(official, full)
+        assertEquals(official, RuleCatalog.portalOrigin(full, false, official))
+        assertNull(RuleCatalog.portalOrigin(null, false, official))
+        assertEquals(manual, RuleCatalog.resolveSource(manual, full))
+    }
+
+    @Test fun startupNeverReplacesManualChoicesOrAnEarlierPackage() = runBlocking {
+        for (previous in listOf(manual, UpdateDefaults.OFFICIAL_ORIGIN, "https://first.example.org")) {
+            val directory = folder.newFolder()
+            withPackage(directory, previous) {
+                when (previous) {
+                    manual -> it.saveSite(manual)
+                    UpdateDefaults.OFFICIAL_ORIGIN -> it.saveOfficial()
+                    else -> it.adoptPackageSource()
+                }
+            }
+            for (seed in listOf(owner, UpdateDefaults.OFFICIAL_ORIGIN)) {
+                withPackage(directory, seed) {
+                    val before = it.selection()
+                    it.adoptPackageSource()
+                    assertEquals(before, it.selection())
+                    assertEquals(previous, it.resolve().origin)
+                    assertEquals(manual, RuleCatalog.resolveSource(manual, RuleCatalog.portalOrigin(null, true, seed)))
+                }
+            }
+        }
+    }
+}

@@ -1326,6 +1326,56 @@ internal static class UpdaterTests
             catch (Exception) { }
         }
 
+        // Simulate both hives in isolated HKCU keys. Start the GUI's coordinator and read
+        // the catalog just as MainWindow does, then remove the MSI seed and start again.
+        foreach (bool full in new[] { false, true })
+        {
+            var registryRoot = @"SOFTWARE\MIGA\Tests\" + Guid.NewGuid().ToString("N");
+            var seed = registryRoot + @"\Machine\UpdateSourceSeed";
+            var machine = new RegistryUpdateSourceStore(registryRoot + @"\Machine\UpdateSource", seed, RegistryHive.CurrentUser);
+            var user = new RegistryUpdateSourceStore(registryRoot + @"\User\UpdateSource", registryRoot + @"\User\Unused", RegistryHive.CurrentUser);
+            var config = fixture.Options(fixture.NewRoot());
+            var catalog = Path.Combine(config.UpdatesRoot, "rules-source");
+            var expected = full ? "https://portal.example.org" : "https://miga.exzod.dev";
+            UpdateCoordinator StartGui() => new(config, fixture.Store(config),
+                sourceStore: new UserUpdateSourceStore(machine, user),
+                lastCheck: new UpdateLastCheckStore(Path.Combine(config.UpdatesRoot, "last-check.json")));
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(seed))
+                {
+                    key.SetValue("Kind", "site");
+                    key.SetValue("Source", "installer");
+                    key.SetValue("Origin", "https://portal.example.org");
+                    key.SetValue("FullPortal", full ? "1" : "0");
+                }
+                using (var first = StartGui())
+                {
+                    Check(first.CurrentSource.Origin == "https://portal.example.org" &&
+                          RuleCatalog.ReadSource(catalog, machine) == expected &&
+                          File.Exists(catalog + ".portal") == full, "personalized first launch, full=" + full);
+                }
+                var adopted = user.ReadSelection();
+                Check(adopted is { Source: "installer-adopted" } && machine.ReadSelection() == null,
+                    "only the current user adopts the installer source");
+                Registry.CurrentUser.DeleteSubKeyTree(seed);
+                using (var next = StartGui())
+                {
+                    Check(next.CurrentSource.Origin == "https://portal.example.org" &&
+                          user.ReadSelection() == adopted && RuleCatalog.ReadSource(catalog, machine) == expected,
+                        "shared upgrade keeps both sources and original adoption time, full=" + full);
+                    next.SaveOfficialSource();
+                }
+                Directory.CreateDirectory(config.UpdatesRoot);
+                File.WriteAllText(catalog, "https://manual.example.org/rules");
+                using var manual = StartGui();
+                Check(manual.CurrentSource.IsOfficial && RuleCatalog.ReadSource(catalog, machine) == "https://manual.example.org/rules",
+                    "manual choices remain independent after adoption");
+                cases += 4;
+            }
+            finally { Registry.CurrentUser.DeleteSubKeyTree(registryRoot, throwOnMissingSubKey: false); }
+        }
+
         // ---- B1: the real registry reading path (CurrentUser test hive) -----------------
         // A personalized first-install MSI writes HKLM\SOFTWARE\MIGA\Client\UpdateSourceSeed
         // with Kind=site, Origin=[MIGA_UPDATE_SOURCE], Source=installer. The client must

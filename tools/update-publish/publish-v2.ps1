@@ -22,7 +22,12 @@ param(
     [string]$Cli = '',
     [switch]$NoV1,
     [switch]$NoSiteBundle,
-    [string]$GitHubReleaseDir
+    [string]$GitHubReleaseDir,
+    [string[]]$FullPortalOrigins,
+    [string[]]$LightMirrorOrigins,
+    [string]$ServerAssets,
+    [string]$ApkSigner,
+    [string]$CertificateThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,6 +51,17 @@ function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm
 function Get-Size([string]$Path) { (Get-Item -LiteralPath $Path).Length }
 function Get-Now { [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
 
+# Default targets for official GitHub exports. Explicit lists override the file.
+if ($GitHubReleaseDir -and !$AllowLocalOrigin -and
+    !$PSBoundParameters.ContainsKey('FullPortalOrigins') -and
+    !$PSBoundParameters.ContainsKey('LightMirrorOrigins')) {
+    $targets = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sites.json') -Raw | ConvertFrom-Json
+    $FullPortalOrigins = $targets.full
+    $LightMirrorOrigins = $targets.light
+}
+if (($FullPortalOrigins -or $LightMirrorOrigins) -and !$GitHubReleaseDir) {
+    throw 'Personalized site lists require -GitHubReleaseDir'
+}
 if ($GitHubReleaseDir) {
     $githubDir = [IO.Path]::GetFullPath($GitHubReleaseDir)
     if (Test-Path -LiteralPath $githubDir) { throw "Choose a new GitHub release directory: $githubDir" }
@@ -180,30 +196,10 @@ if (!$NoSiteBundle) {
             size = Get-Size $target; sha256 = Get-Sha256 $target
         }
     }
-    $bundle = [ordered]@{
-        schema = 1
-        purpose = 'miga-site-bundle-v1'
-        product = 'miga'
-        channel = $Channel
-        # B6: one release counter. The site-bundle sequence is the signed manifest
-        # sequence; miga-mirror rejects a mismatch instead of accepting a second counter.
-        sequence = $Sequence
-        release = $Release
-        origin = $SiteOrigin
-        update_manifest_sha256 = Get-Sha256 $v2Manifest
-        installers = $installers
-        generated_at = Get-Now
-        not_before = ([DateTimeOffset]::UtcNow.AddMinutes(-5)).ToString('yyyy-MM-ddTHH:mm:ssZ')
-        not_after = ([DateTimeOffset]::UtcNow.AddDays(30)).ToString('yyyy-MM-ddTHH:mm:ssZ')
-        key_id = $KeyId
-    }
-    $bundlePath = Join-Path $out 'site-bundle.json'
-    $bundlePayload = Join-Path $out '.site-bundle-payload.json'
-    $bundle | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $bundlePayload -Encoding utf8
-    & $Cli sign-generic --key $KeyFile --in $bundlePayload --out $bundlePath | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'site-bundle signing failed' }
-    Remove-Item -LiteralPath $bundlePayload -Force
-    $siteBundle = $bundlePath
+    . (Join-Path $PSScriptRoot 'site-bundle.ps1')
+    $siteBundle = New-MigaSiteBundle -Cli $Cli -KeyFile $KeyFile -KeyId $KeyId -Out $out `
+        -Channel $Channel -Sequence $Sequence -Release $Release -SiteOrigin $SiteOrigin `
+        -ManifestSha256 (Get-Sha256 $v2Manifest) -Installers $installers
 }
 
 Remove-Item -LiteralPath $canonical -Force -ErrorAction SilentlyContinue
@@ -244,6 +240,26 @@ if ($GitHubReleaseDir) {
             if ((Get-Sha256 $dest) -ne $artifact.sha256) { throw "GitHub artifact hash mismatch: $name" }
         }
         [IO.File]::Copy($v2Manifest, (Join-Path $stage 'manifest.json'))
+        if ($FullPortalOrigins -or $LightMirrorOrigins) {
+            # Keep the entire export private until every requested ZIP succeeds.
+            $siteOptions = @{
+                GitHubReleaseDir = $stage
+                ManifestSha256 = Get-Sha256 $v2Manifest
+                KeyFile = $KeyFile
+                Msi = Join-Path $stage $windowsShared.name
+                Cli = $Cli
+                ServerAssets = $ServerAssets
+                ApkSigner = $ApkSigner
+                CertificateThumbprint = $CertificateThumbprint
+            }
+            $publisher = Join-Path $PSScriptRoot 'publish-sites.ps1'
+            if ($FullPortalOrigins) {
+                & $publisher @siteOptions -SiteOrigin $FullPortalOrigins -FullPortal | Out-Null
+            }
+            if ($LightMirrorOrigins) {
+                & $publisher @siteOptions -SiteOrigin $LightMirrorOrigins | Out-Null
+            }
+        }
         [IO.Directory]::Move($stage, $githubDir)
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }

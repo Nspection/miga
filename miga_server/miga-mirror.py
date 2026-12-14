@@ -1116,6 +1116,53 @@ def github_release(channel, folder, keyring, staging, preview=False):
     raise MirrorError("folder_signature_mismatch" if folder else "github_release_missing")
 
 
+def site_asset_name(origin, portal):
+    digest = hashlib.sha256(_require_origin(origin).encode("utf-8")).hexdigest()
+    return "miga-site-%s-%s.zip" % (digest, "full" if portal else "light")
+
+
+def github_installers(staging, url, keyring, origin, channel, manifest, portal, artifacts):
+    """Only the signed envelope authorizes installer bytes, never the ZIP or its name."""
+    import zipfile
+    import zlib
+    archive = staging / "site.zip"
+    github_fetch(url, archive, 2 * MAX_ARTIFACT_BYTES + MAX_BUNDLE_BYTES + 65536)
+    release = _release_from_path(manifest["windows_path"])
+    prefix = "MIGA-%s-%s" % (release, "full" if portal else "light")
+    names = {"windows": prefix + ".msi", "android": prefix + ".apk"}
+    installers = []
+    try:
+        with zipfile.ZipFile(archive) as z:
+            if len(z.infolist()) != 3 or set(z.namelist()) != {"site-bundle.json", *names.values()}:
+                raise MirrorError("site_bundle_installers_invalid")
+            if any(info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                   or info.flag_bits & 1 for info in z.infolist()):
+                raise MirrorError("site_bundle_installers_invalid")
+            if z.getinfo("site-bundle.json").file_size > MAX_BUNDLE_BYTES:
+                raise MirrorError("site_bundle_installers_invalid")
+            bundle = verify_site_bundle(z.read("site-bundle.json"), keyring, now_utc(), origin, channel)
+            if bundle["update_manifest_sha256"] != manifest["manifest_sha256"] or bundle["release"] != release:
+                raise MirrorError("site_bundle_manifest_hash_mismatch")
+            if bundle["sequence"] != manifest["sequence"]:
+                raise MirrorError("site_bundle_sequence_mismatch")
+            if len(bundle["installers"]) != 2:
+                raise MirrorError("site_bundle_installers_invalid")
+            for item in bundle["installers"]:
+                name = names[item["platform"]]
+                if item["name"] != name or z.getinfo(name).file_size != item["size"]:
+                    raise MirrorError("site_bundle_installer_invalid")
+                path = release_directory(release) + "/site/" + name
+                target = staging / name
+                with z.open(name) as src, target.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, 256 * 1024)
+                verify_artifact(target, item["size"], item["sha256"])
+                artifacts[path] = (target, item["size"], item["sha256"])
+                installers.append(dict(item, path=path))
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
+        raise MirrorError("site_bundle_installers_invalid") from exc
+    return installers
+
+
 def ensure_timer(args):
     import subprocess
     if args.unit_dir != DEFAULT_UNIT_DIR or not _is_root():
@@ -1216,6 +1263,11 @@ def sync_locked(arguments, origin, upstream, github=False):
         current = load_state(arguments.state_dir)
         records = publication_history(arguments, current)
         previous = records.get(channel, {})
+        portal = (Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "portal-host").is_file()
+        if getattr(arguments, "operation", None) == "site-mode":
+            portal = arguments.mode == "full"
+        asset = site_asset_name(origin, portal)
+        personalized = github and not arguments.folder and asset in assets
         if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
             # SIGKILL can leave page and state committed before the final
             # manifest rename. Complete only that exact signed publication.
@@ -1245,6 +1297,19 @@ def sync_locked(arguments, origin, upstream, github=False):
                 if not arguments.folder and not arguments.scheduled:
                     ensure_timer(arguments)
                 current.update(source)
+                # Packages can be attached after the common release. Do not fetch
+                # them every hour or replace a previously verified pair on a retry.
+                if (current.get("mode") == "pull" and
+                        (current.get("full_portal") != portal or
+                         (personalized and current.get("site_asset") != asset))):
+                    artifacts = {}
+                    entries = github_installers(staging, base + asset, keyring, origin, channel,
+                                                manifest, portal, artifacts) if personalized else []
+                    current.update(full_portal=portal, site_asset=asset if entries else None)
+                    links = page_entries(origin, current["release"], "push" if entries else "pull",
+                                         entries, current["shared"])
+                    publish_release(arguments.state_dir, arguments.site_root, current,
+                                    manifest_bytes, artifacts, links, "pull")
             if github or current.get("upstream") != upstream:
                 current["upstream"] = upstream
                 save_state(arguments.state_dir, current)
@@ -1295,11 +1360,14 @@ def sync_locked(arguments, origin, upstream, github=False):
             "shared": shared,
             "installers": [],
         }
+        entries = github_installers(staging, base + asset, keyring, origin, channel,
+                                    manifest, portal, artifacts) if personalized else []
+        state.update(full_portal=portal, site_asset=asset if entries else None)
         state.update(source)
         if github and not arguments.folder and not arguments.scheduled:
             ensure_timer(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
-                                artifacts, page_entries(origin, release, "pull", [], shared), "pull")
+                                artifacts, page_entries(origin, release, "push" if entries else "pull", entries, shared), "pull")
         journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
                 % (release, manifest["sequence"], upstream))
         return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": "pull",

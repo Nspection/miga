@@ -198,10 +198,11 @@ namespace MIGA_Agent.Updater
     /// The GUI saves user choices in HKCU and falls back to the existing machine selection and seed.
     /// A missing or unreadable key means "no choice" and never blocks MIGA from starting.
     /// </summary>
-    internal sealed class UserUpdateSourceStore : IUpdateSourceStore
+    internal sealed class UserUpdateSourceStore(RegistryUpdateSourceStore machine, RegistryUpdateSourceStore user)
+        : IUpdateSourceStore
     {
-        private readonly RegistryUpdateSourceStore machine = new();
-        private readonly RegistryUpdateSourceStore user = new(hive: RegistryHive.CurrentUser);
+        internal UserUpdateSourceStore() : this(new(), new(hive: RegistryHive.CurrentUser)) { }
+
         public UpdateSourceChoice? ReadSelection() => user.ReadSelection() ?? machine.ReadSelection();
         public UpdateSourceChoice? ReadSeed() => machine.ReadSeed();
         public void SaveOfficial() => user.SaveOfficial();

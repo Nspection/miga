@@ -90,7 +90,70 @@ Add `-GitHubReleaseDir D:\temp\miga-1.3.40-assets` to a normal
 `publish-v2.ps1` invocation. Choose a new directory outside the served root.
 The script reports its path as `github_release_dir` and makes no network calls.
 Upload only that directory’s contents as individual assets without renaming them.
-It contains the signed v2 `manifest.json`, shared MSI and APK, plus the MSP
-when supplied. Use a prerelease for `-Channel qa` and a regular release for
+It contains the signed v2 `manifest.json`, shared MSI and APK, personalized ZIPs
+for configured sites, and the MSP when supplied. Use a prerelease for `-Channel qa` and a regular release for
 `-Channel stable`. Keep the signing key and the normal site output private
 when preparing the GitHub upload.
+
+### Personalized first installs in the same GitHub release
+
+For automatic packaging, add the following arguments to the existing
+`publish-v2.ps1` release job on every build. Both lists are optional.
+
+```powershell
+-GitHubReleaseDir D:\build\github-assets `
+-FullPortalOrigins 'https://a.example.org','https://b.example.org' `
+-LightMirrorOrigins 'https://mirror.example.org' `
+-ServerAssets D:\build\reviewed-assets
+```
+
+The job uses the shared Windows package, Android version, channel, manifest
+key and CLI automatically. Optional `-CertificateThumbprint` and `-ApkSigner`
+are forwarded to the personalizers. Only after every requested site succeeds
+does the complete GitHub asset directory appear. The release job can upload
+its contents as before. With neither list the publisher reads `sites.json`.
+`-NoSiteBundle` skips only the separate legacy site layout's bundle.
+
+To add sites later on the signing machine (Windows, PowerShell 7.2+, current Release build of
+`miga-update.exe`), save the JSON summary of the original `publish-v2.ps1`
+run outside the asset directory. Use the trusted summary from that build.
+Its `v2_manifest_sha256` pins the exact signed bytes. Never derive that pin
+from a downloaded manifest. The following prepares two full portals locally.
+
+```powershell
+$release = Get-Content D:\private\publish-summary.json -Raw | ConvertFrom-Json
+.\tools\update-publish\publish-sites.ps1 -SiteOrigin 'https://a.example.org','https://b.example.org' `
+    -GitHubReleaseDir $release.github_release_dir -ManifestSha256 $release.v2_manifest_sha256 `
+    -KeyFile D:\private\manifest-key.json -Msi D:\build\MIGA-1.4.2-x64.msi `
+    -ServerAssets D:\build\reviewed-assets -FullPortal
+```
+
+Omit `-FullPortal` for light mirrors. Use the same shared MSI bytes, Android
+source revision, native libraries, server assets, four `MIGA_RELEASE_*` settings
+and manifest signing key as the shared release. The script checks MSI hash,
+product version and APK signer. Use the pre-Authenticode MSI as the shared
+artifact for this workflow. Pass `-CertificateThumbprint` to sign the personalized
+MSI after injection. Without it, only the bundle attests to MSI integrity.
+
+Each successful origin adds one `miga-site-<sha256>-<full|light>.zip` beside
+the original assets. The digest is the 64 lowercase hex digits of SHA-256
+over UTF-8 `https://host` (lowercase, no port or final slash). Use public DNS
+names or public IPv4 addresses accepted by both personalizers. ZIP contents
+are limited to signed `site-bundle.json` and the two files named
+`MIGA-<release>-<full|light>.msi` and `.apk` at the root. The signed origin is
+public. Upload the ZIPs unchanged with the shared release assets. Existing
+ZIPs are never replaced. If a batch fails, retry only the remaining origins.
+
+Run `./tools/update-publish/test-publish-sites.ps1` with Python on PATH for
+a disposable-key test using simulated installers and the server verifier.
+
+### Automatic GitHub installer targets
+
+For GitHub export, `publish-v2.ps1` reads `sites.json` by default. Add each public
+portal origin to `full` (updates and rule catalog) or `light` (updates only).
+Both lists are public release metadata. Explicit target parameters replace
+the file for that invocation. For a shared-only test export, pass
+`-FullPortalOrigins @()`. Local stand exports skip the default targets.
+Upload **all** files in the resulting GitHub directory. A new mirror needs its
+own signed ZIP from the original release checkout before it can automatically
+configure first installs. Existing application update packages stay shared.

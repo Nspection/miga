@@ -88,10 +88,11 @@ def _sha_block(state: dict) -> str:
 
 def _instructions(state: dict) -> str:
     mode = state.get("mode", "push")
-    if mode == "push":
+    if mode == "push" or state.get("site_asset"):
         step3 = ("Откройте MIGA. Источник обновлений уже настроен на этот сайт — вводить адрес "
                  "вручную не нужно.")
-        note = ""
+        note = ('<p class="muted">Каталог правил также настроен на этот сайт. '
+                'Ваш выбор в настройках сохранится.</p>' if state.get("full_portal") else "")
     else:
         host = html.escape(state.get("host", ""))
         step3 = (f"Откройте MIGA → «Настройки» → «Обновления» → «Изменить источник…» и укажите "
