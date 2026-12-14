@@ -70,6 +70,194 @@ class PortalTests(unittest.TestCase):
         self.assertFalse(result["ready"])
         self.assertIn("domain", result["errors"])
 
+    def test_public_ip_preflight(self):
+        for ip in ("127.0.0.1", "10.0.0.1", "100.64.0.1", "192.0.2.1", "224.0.0.1", "8.08.8.8", "256.0.0.1"):
+            self.args.origin = "https://" + ip
+            with self.assertRaisesRegex(portal.PortalError, "invalid_site_ipv4"):
+                portal.preflight(self.args, mirror, False)
+        self.args.origin = "https://8.8.8.8"
+        def command(*args, **kwargs):
+            return {"ip": "inet 8.8.8.8/32", "openssl": "-verify_ip", "certbot": "certbot 5.2.0"}[args[0]]
+        with mock.patch.object(portal.socket, "getaddrinfo", side_effect=AssertionError()), \
+                mock.patch.object(portal, "free", return_value=False), \
+                mock.patch.object(portal.shutil, "which", return_value="/usr/bin/certbot"), \
+                mock.patch.object(portal, "run", side_effect=command) as execute:
+            result = portal.preflight(self.args, mirror, False)
+            self.assertEqual("8.8.8.8", result["checks"]["domain"])
+            self.assertTrue({"port_80_busy", "port_443_busy", "certbot_ip_unsupported"} <= set(result["errors"]))
+            execute.side_effect = None
+            execute.return_value = ""
+            result = portal.preflight(self.args, mirror, False)
+            self.assertIn("ipv4_not_local", result["errors"])
+            self.assertIn("openssl_verify_ip_unsupported", result["errors"])
+
+    def test_ip_renewal_requires_capabilities_and_active_timer(self):
+        with mock.patch.object(portal.shutil, "which", return_value="/snap/bin/certbot"), \
+                mock.patch.object(portal, "run") as execute:
+            execute.side_effect = ["certbot 5.3.0", "--standalone --ip-address"]
+            with self.assertRaisesRegex(portal.PortalError, "certbot_ip_unsupported"):
+                portal.enable_ip_renewal()
+            info = ["certbot 5.3.0", "--standalone --ip-address --preferred-profile", "loaded"]
+            execute.side_effect = info + ["disabled", None, "enabled", "inactive"]
+            with self.assertRaisesRegex(portal.PortalError, "certbot_renewal_unavailable"):
+                portal.enable_ip_renewal()
+            execute.side_effect = info + ["disabled", "", "enabled", "active"]
+            portal.enable_ip_renewal()
+            execute.assert_any_call("systemctl", "enable", "--now", "snap.certbot.renew.timer", optional=True)
+
+    def test_ip_issuance_and_identity(self):
+        host = "8.8.8.8"
+        def command(*args, **kwargs):
+            if args[0] == "certbot":
+                self.assertIn("--standalone", args)
+                self.assertNotIn("-d", args)
+                self.assertEqual(host, args[args.index("--ip-address") + 1])
+                self.assertEqual("shortlived", args[args.index("--preferred-profile") + 1])
+                source = portal.LE / "live" / args[args.index("--cert-name") + 1]
+                source.mkdir(parents=True)
+                (source / "privkey.pem").write_bytes(b"key")
+                (source / "fullchain.pem").write_bytes(b"cert")
+            else:
+                self.assertEqual(("openssl", "verify", "-verify_ip", host), args[:4])
+        with mock.patch.object(portal.ssl, "SSLContext"), mock.patch.object(portal, "run") as execute:
+            execute.side_effect = portal.PortalError("site_command_failed")
+            with self.assertRaisesRegex(portal.PortalError, "certificate_issue_failed"):
+                portal.setup_tls(self.args, mirror, host)
+            execute.side_effect = command
+            _, _, script = portal.setup_tls(self.args, mirror, host)
+            self.assertIn(b"systemctl try-restart miga-site.service", script)
+            self.assertEqual(3, execute.call_count)
+
+    def test_owner_lookup_and_reset(self):
+        marker = self.args.service_dir / "owner-request-id"
+        self.args.reset = False
+        owner = {"login": "owner", "password": "uniquePassword23", "owner_request_id": "a" * 32}
+        with mock.patch.object(mirror, "_is_root", return_value=True), \
+                mock.patch.object(mirror, "DEFAULT_SERVICE_DIR", self.args.service_dir), \
+                mock.patch.object(portal, "run", return_value="owner") as command, \
+                mock.patch.object(portal, "CURRENT") as current:
+            with self.assertRaisesRegex(portal.PortalError, "site_not_configured"):
+                portal.owner_access(self.args, mirror)
+            command.assert_not_called()
+            current.is_symlink.return_value = True
+            (self.args.service_dir / "portal-host").write_text("test.example")
+            self.assertEqual({"ok": True, "login": "owner", "owner_reset": False},
+                             portal.owner_access(self.args, mirror))
+            self.assertEqual("null", command.call_args.kwargs["data"])
+            self.args.reset = True
+            for invalid in (dict(owner, owner_request_id="bad"), {"login": "owner", "password": owner["password"]}):
+                with mock.patch.object(portal.sys, "stdin", io.StringIO(json.dumps(invalid))), \
+                        self.assertRaisesRegex(portal.PortalError, "invalid_owner"):
+                    portal.owner_access(self.args, mirror)
+            self.assertEqual(1, command.call_count)
+            command.return_value = ""
+            with mock.patch.object(portal.sys, "stdin", io.StringIO(json.dumps(owner))), \
+                    self.assertRaisesRegex(portal.PortalError, "owner_mismatch"):
+                portal.owner_access(self.args, mirror)
+            self.assertFalse(marker.exists())
+            command.return_value = "owner"
+            with mock.patch.object(portal.sys, "stdin", io.StringIO(json.dumps(owner))):
+                result = portal.owner_access(self.args, mirror)
+            self.assertEqual({"ok": True, "login": "owner", "owner_reset": True}, result)
+            self.assertEqual(owner["owner_request_id"], marker.read_text())
+            self.assertNotIn(owner["password"], str(command.call_args.args))
+            self.assertEqual(owner, json.loads(command.call_args.kwargs["data"]))
+
+    def test_owner_creation_once(self):
+        owner = {"login": "owner", "password": "uniquePassword23", "owner_request_id": "a" * 32}
+        result = {"checks": {"tls": "valid", "domain": "test.example"}, "mode": "light", "packages": []}
+        with mock.patch.object(portal, "run"), mock.patch.object(mirror, "_service_active", return_value=False), \
+                mock.patch.object(mirror, "prepare_site_runtime"), mock.patch.object(portal, "start_portal", side_effect=[True, False]), \
+                mock.patch.object(portal.socket, "create_connection"), mock.patch.object(portal, "CURRENT") as current, \
+                mock.patch.object(portal.ssl, "create_default_context") as context:
+            context.return_value.wrap_socket.return_value.__enter__.return_value.recv.return_value = b" 200 "
+            current.is_symlink.side_effect = [False, True, True, True]
+            self.assertTrue(portal.apply(self.args, mirror, result, owner)["owner_created"])
+            self.assertFalse(portal.apply(self.args, mirror, result, None)["owner_created"])
+            self.assertEqual(owner["owner_request_id"], (self.args.service_dir / "owner-request-id").read_text())
+
+    def prepare_removal(self):
+        for key in ("service_dir", "unit_dir", "site_root", "state_dir", "tls_dir"):
+            patcher = mock.patch.object(mirror, "DEFAULT_" + key.upper(), getattr(self.args, key))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(mirror, "_is_root", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.args.unit_dir.mkdir()
+        self.args.site_root.mkdir()
+        (self.args.site_root / "page").write_text("published")
+        (self.args.service_dir / "site-origin").write_text(self.args.origin)
+        mirror.save_state(self.args.state_dir, {"schema": 1, "origin": self.args.origin})
+        script = self.args.service_dir / "miga-site.py"
+        script.write_text("site")
+        (self.args.unit_dir / mirror.SERVICE_NAME).write_text(
+            f"User=miga-site\nExecStart=/usr/bin/python3 {script} --root {self.args.site_root} "
+            f"--certificate {self.args.tls_dir}/cert.pem --private-key {self.args.tls_dir}/key.pem --port 443\n")
+        for suffix in ("timer", "service"):
+            (self.args.unit_dir / ("miga-github." + suffix)).write_text("# Managed by MIGA GitHub mirror\n")
+        def command(*args, **kwargs):
+            if args[1] == "show":
+                return str(self.args.unit_dir / args[2]) if args[4] == "FragmentPath" else ""
+            return {"is-enabled": "enabled", "is-active": "active"}.get(args[1], "")
+        return command
+
+    def test_remove_owns_origin_and_units(self):
+        with mock.patch.object(portal, "run", side_effect=self.prepare_removal()) as execute:
+            origin = self.args.origin
+            self.args.origin = "https://other.example"
+            with self.assertRaisesRegex(portal.PortalError, "site_origin_mismatch"):
+                portal.remove_site(self.args, mirror)
+            execute.assert_not_called()
+            self.args.origin = origin
+            timer = self.args.unit_dir / "miga-github.timer"
+            timer.write_text("foreign")
+            with self.assertRaisesRegex(portal.PortalError, "foreign_service"):
+                portal.remove_site(self.args, mirror)
+            execute.assert_not_called()
+            timer.write_text("# Managed by MIGA GitHub mirror\n")
+            archive = Path(portal.remove_site(self.args, mirror)["archive"])
+            self.assertEqual("published", (archive / "www/page").read_text())
+            self.assertEqual(origin, json.loads((archive / "state.json").read_text())["origin"])
+            self.assertFalse(self.args.site_root.exists())
+            self.assertFalse((self.args.service_dir / "site-origin").exists())
+            self.assertFalse(mirror.load_state(self.args.state_dir)["enabled"])
+            execute.assert_any_call("systemctl", "disable", "--now", "miga-github.timer")
+            self.assertNotIn("miga_server.service", str(execute.call_args_list))
+
+    def test_remove_restores_on_interruption(self):
+        move = portal.shutil.move
+        def fail(source, target):
+            if source == str(mirror.state_path(self.args.state_dir)):
+                raise OSError("full")
+            return move(source, target)
+        with mock.patch.object(portal, "run", side_effect=self.prepare_removal()) as execute, \
+                mock.patch.object(portal.shutil, "move", side_effect=fail):
+            with self.assertRaisesRegex(portal.PortalError, "site_remove_failed"):
+                portal.remove_site(self.args, mirror)
+            self.assertEqual("published", (self.args.site_root / "page").read_text())
+            execute.assert_any_call("systemctl", "start", mirror.SERVICE_NAME, optional=True)
+
+    def test_remove_private_database_backup(self):
+        command = self.prepare_removal()
+        self.base.mkdir()
+        (self.base / "config.php").write_text("private")
+        database = "miga" + "a" * 16
+        def dump(*args, **kwargs):
+            if args[0] == "mysqldump":
+                self.assertEqual(database, args[-1])
+                kwargs["output"].write(b"database backup")
+            else:
+                return command(*args, **kwargs)
+        def create_link(path, target, **kwargs):
+            path.write_text(str(target))
+        with mock.patch.object(portal, "removal_plan", return_value=([mirror.SERVICE_NAME], database)), \
+                mock.patch.object(Path, "symlink_to", create_link), \
+                mock.patch.object(portal, "run", side_effect=dump):
+            archive = Path(portal.remove_site(self.args, mirror)["archive"])
+            self.assertEqual("private", (archive / "rules/config.php").read_text())
+            self.assertEqual(b"database backup", (archive / "database.sql").read_bytes())
+
     def test_tls_retry(self):
         host = "test.example"
         directory = self.args.tls_dir
@@ -197,7 +385,8 @@ class PortalTests(unittest.TestCase):
         self.base.mkdir()
         cleanup = []
         with mock.patch.object(portal, "run") as run, mock.patch.object(mirror, "_ensure_mode"):
-            portal.provision(self.args, mirror, {"login": "owner", "password": "0123456789ab"}, self.base, cleanup)
+            created = portal.provision(self.args, mirror, {"login": "owner", "password": "0123456789ab"}, self.base, cleanup)
+            self.assertTrue(created)
         self.assertEqual(["DATABASE", "USER"], [item.split()[1] for item in cleanup])
         self.assertIn("REVOKE CREATE,REFERENCES", run.call_args.kwargs["data"])
         self.assertNotIn("0123456789ab", str([c.args for c in run.call_args_list]))

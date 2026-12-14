@@ -9,8 +9,9 @@
         <Style x:Key="PrimaryRuleAction" TargetType="Button" BasedOn="{StaticResource RuleAction}">
             <Style.Triggers>
                 <Trigger Property="IsEnabled" Value="True">
+                    <Setter Property="Template" Value="{StaticResource PrimaryActionTemplate}"/>
                     <Setter Property="Background" Value="{DynamicResource MigaPrimaryActionBrush}"/>
-                    <Setter Property="Foreground" Value="White"/>
+                    <Setter Property="Foreground" Value="{DynamicResource MigaPrimaryTextBrush}"/>
                 </Trigger>
             </Style.Triggers>
         </Style>

@@ -226,7 +226,7 @@
                         Visibility="{Binding ShowServerLifecycleAction, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" Padding="12,6" Margin="0,0,8,0"/>
                 <Button DataContext="{Binding SshActionServer}" Content="Переустановить службу…" Command="{Binding ReinstallFoundCommand}"
                         Visibility="{Binding CanReinstallFound, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" Padding="12,6" Margin="0,0,8,0"/>
-                <Button DataContext="{Binding SshActionServer}" Content="Сайт загрузок и зеркало…" Command="{Binding OpenDownloadSiteCommand}"
+                <Button DataContext="{Binding SshActionServer}" Content="Сайт загрузок…" Command="{Binding OpenDownloadSiteCommand}"
                         Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" IsEnabled="{Binding IsNotBusy}"
                         ToolTip="Управление сайтом владельца по SSH" Padding="12,6" Margin="0,0,8,0"/>
                 <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click"
@@ -288,10 +288,6 @@
                   <Button Content="Применить настройки службы" Click="ApplyCardLegacySettings_Click" HorizontalAlignment="Left" Padding="12,6"/>
                 </StackPanel>
               </GroupBox>
-              <GroupBox Header="Удаление с сервера" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}" Margin="0,12,0,0">
-                <Button Content="Удалить службу с сервера…" Command="{Binding RemoveFromVpsCommand}"
-                        HorizontalAlignment="Left" Margin="10" Padding="12,6"/>
-              </GroupBox>
               </StackPanel>
               </StackPanel>
               <StackPanel Visibility="{Binding HasIdentity, Converter={StaticResource ShowWhenAuthorized}}" Margin="0,8,0,0">
@@ -317,6 +313,14 @@
                             Visibility="{Binding HasSeveralPending, Converter={StaticResource ShowWhenAuthorized}}"/>
                   </WrapPanel>
                 </StackPanel>
+              </StackPanel>
+              <StackPanel Visibility="{Binding HasSsh, Converter={StaticResource ShowWhenAuthorized}}">
+                <GroupBox Header="Удаление с сервера" DataContext="{Binding Ssh}" IsEnabled="{Binding IsNotBusy}"
+                          Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}"
+                          Margin="0,20,0,0">
+                  <Button Content="Удалить службу с сервера…" Command="{Binding RemoveFromVpsCommand}"
+                          HorizontalAlignment="Left" Margin="10" Padding="12,6"/>
+                </GroupBox>
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

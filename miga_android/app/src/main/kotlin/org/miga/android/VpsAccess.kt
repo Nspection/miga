@@ -8,6 +8,7 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -151,7 +152,7 @@ internal object VpsAccess {
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 response = json.loads(result.stdout)
                 if result.returncode != 0:
-                    response = dict(ok=False, error="mirror_failed")
+                    response = dict(ok=False, error=response.get("error", "mirror_failed"))
                 print(json.dumps(response))
             """.trimIndent()
         }
@@ -160,6 +161,7 @@ internal object VpsAccess {
             require(operation in setOf("status", "journal", "enable", "disable", "check-https"))
             val result = execute(session, siteCommand(expected, listOf(operation)), probeRights = true,
                 timeoutMillis = 35000, maxReplyBytes = 128 * 1024)
+            if (result.opt("error") == "missing_tool") throw AdminCommandFailure("missing_tool")
             check(result.optString("state") != "denied" && !result.has("error") && result.opt("ok") != false)
             result
         }
@@ -172,11 +174,76 @@ internal object VpsAccess {
             try {
                 val result = execute(session, siteCommand(expected, args), probeRights = true,
                     timeoutMillis = if (mode == null) 60_000 else 900_000,
-                    maxReplyBytes = 128 * 1024, stdin = secret)
+                    maxReplyBytes = 128 * 1024, stdin = secret ?: byteArrayOf())
                 check(result.opt("ok") == true && (mode == null || result.optString("mode") == mode))
                 result
             } finally {
                 secret?.fill(0)
+            }
+        }
+
+        private suspend fun siteAction(expected: VpnIdentity, args: List<String>, access: SiteAccess? = null): JSONObject {
+            val secret = access?.stdin()?.toString()?.encodeToByteArray()
+            try {
+                val result = execute(session, siteCommand(expected, args), probeRights = true,
+                    timeoutMillis = 900_000, maxReplyBytes = 128 * 1024, stdin = secret ?: byteArrayOf())
+                if (result.opt("ok") != true) throw AdminCommandFailure(result.optString("error"))
+                return result
+            } finally { secret?.fill(0) }
+        }
+
+        suspend fun siteOwner(expected: VpnIdentity, reset: SiteAccess? = null) = withContext(Dispatchers.IO) {
+            val result = siteAction(expected, listOf("site-owner", "--json") +
+                if (reset == null) emptyList() else listOf("--reset"), reset)
+            val login = result.getString("login")
+            check(login.isNotBlank() && (reset == null || login == reset.login && result.opt("owner_reset") == true))
+            login
+        }
+
+        suspend fun removeSite(expected: VpnIdentity, origin: String) = withContext(Dispatchers.IO) {
+            siteAction(expected, listOf("site-remove", "--origin", origin, "--json")).getString("archive")
+        }
+
+        suspend fun checkActiveSite(expected: VpnIdentity) = withContext(Dispatchers.IO) {
+            siteAction(expected, listOf("github", "--scheduled", "--json"))
+        }
+
+        suspend fun publishSite(context: Context, expected: VpnIdentity, origin: String, channel: String,
+                                preview: Boolean = false, folder: SiteFolder? = null) = withContext(Dispatchers.IO) {
+            if (folder == null) return@withContext siteAction(expected, githubArguments(origin, channel, preview, null))
+            val stage = execute(session, requireIdentity(expected) + """
+                import tempfile
+                path = tempfile.mkdtemp(prefix="miga-site-", dir="/tmp")
+                os.chown(path, int(os.environ.get("SUDO_UID", "0")), int(os.environ.get("SUDO_GID", "0")))
+                print(json.dumps(dict(stage=path)))
+            """.trimIndent()).getString("stage")
+            val args = githubArguments(origin, channel, preview, stage)
+            try {
+                val upload = session.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
+                try {
+                    upload.connect(8000)
+                    val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                    val monitor = object : com.jcraft.jsch.SftpProgressMonitor {
+                        override fun init(op: Int, src: String?, dest: String?, max: Long) {}
+                        override fun count(count: Long) = job?.isActive != false
+                        override fun end() {}
+                    }
+                    for ((doc, name) in listOf(folder.msi to "MIGA.msi", folder.apk to "MIGA.apk")) {
+                        checkNotNull(context.contentResolver.openInputStream(doc.uri)).use {
+                            upload.put(it, "$stage/$name", monitor)
+                        }
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    }
+                } finally { upload.disconnect() }
+                siteAction(expected, args)
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { execute(session, """
+                        import shutil
+                        shutil.rmtree("$stage")
+                        print("{}")
+                    """.trimIndent()) }
+                }
             }
         }
 
@@ -240,7 +307,18 @@ internal object VpsAccess {
         }
 
         suspend fun installVpn(context: Context, host: String, update: VpnIdentity? = null,
-                               id: UUID = UUID.randomUUID()): JSONObject = withContext(Dispatchers.IO) {
+                               id: UUID = UUID.randomUUID()): JSONObject =
+            installServerBundle(context, host, update, id, mirrorOnly = false)
+
+        suspend fun updateSiteTool(context: Context, expected: VpnIdentity) {
+            check(identity == expected)
+            val result = installServerBundle(context, expected.host, expected, UUID.randomUUID(), mirrorOnly = true)
+            check(result.opt("state") == "installed")
+        }
+
+        private suspend fun installServerBundle(context: Context, host: String, update: VpnIdentity?,
+                                                id: UUID, mirrorOnly: Boolean): JSONObject = withContext(Dispatchers.IO) {
+            require(!mirrorOnly || update != null)
             val prefix = "vpn-server/"
             val filename = "server-bundle.dat"
             val archive = context.assets.open(prefix + filename).use { it.readBytes() }
@@ -274,7 +352,11 @@ internal object VpsAccess {
             try {
                 upload.connect(8000)
                 archive.inputStream().use { upload.put(it, "$stage/package.tar.gz") }
-                val installer = if (update != null) """
+                val installer = if (mirrorOnly) """
+                    subprocess.run(["bash", private + "/install-admin.sh", "--mirror-only"], check=True,
+                                   stdout=subprocess.DEVNULL)
+                    result = dict(state="installed")
+                """.trimIndent() else if (update != null) """
                     subprocess.run(["bash", private + "/install.sh", "--update", clean], check=True,
                                    stdout=subprocess.DEVNULL)
                     result = dict(state="installed")
@@ -301,7 +383,8 @@ internal object VpsAccess {
                 """.trimIndent() + "\n" + installer.prependIndent("    ") + "\nprint(json.dumps(result))"
                 val script = apply.replace("CLEAN_ADDRESS", address)
                     .replace("STAGE_EXPECTED", stage).replace("HASH_EXPECTED", actual)
-                lifecycleRequest(context, id, script, timeoutMillis = if (update == null) 420_000 else 900_000)
+                if (mirrorOnly) execute(session, script, probeRights = true, timeoutMillis = 120_000)
+                else lifecycleRequest(context, id, script, timeoutMillis = if (update == null) 420_000 else 900_000)
             } finally {
                 upload.disconnect()
                 runCatching { execute(session, """

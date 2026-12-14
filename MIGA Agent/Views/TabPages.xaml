@@ -1,6 +1,28 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <SolidColorBrush x:Key="MigaBrandBrush" Color="#008CFF"/>
+    <!-- Fluent's ordinary button template replaces an accent background with a pale
+         hover fill. Keep the caption and its surface together for every primary action. -->
+    <ControlTemplate x:Key="PrimaryActionTemplate" TargetType="Button">
+        <Border x:Name="Surface" CornerRadius="4" Padding="{TemplateBinding Padding}"
+                Background="{TemplateBinding Background}" BorderThickness="{TemplateBinding BorderThickness}"
+                BorderBrush="Transparent" SnapsToDevicePixels="True">
+            <ContentPresenter RecognizesAccessKey="True"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource MigaPrimaryHoverBrush}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource MigaPrimaryPressedBrush}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource MigaPrimaryTextBrush}"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
     <SolidColorBrush x:Key="MigaPrimaryActionBrush" Color="#075EA8"/>
     <SolidColorBrush x:Key="MigaIconHoverBrush" Color="#261674C5"/>
     <Style x:Key="KeyboardFocusMarker" TargetType="Control">

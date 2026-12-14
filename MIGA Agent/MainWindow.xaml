@@ -314,8 +314,9 @@
                                     <Style TargetType="Button" BasedOn="{StaticResource ShellActionStyle}">
                                         <Style.Triggers>
                                             <Trigger Property="IsEnabled" Value="True">
+                                                <Setter Property="Template" Value="{StaticResource PrimaryActionTemplate}"/>
                                                 <Setter Property="Background" Value="{DynamicResource MigaPrimaryActionBrush}"/>
-                                                <Setter Property="Foreground" Value="White"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource MigaPrimaryTextBrush}"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">
                                                 <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>

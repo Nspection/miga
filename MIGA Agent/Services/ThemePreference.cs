@@ -79,6 +79,20 @@ internal static class ThemePreference
         application.Resources["MigaNavigationSelectionBrush"] = light ? LightNavigationSelectionBrush : application.Resources[BrandBrushKey];
         application.Resources["MigaNavigationSelectionTextBrush"] = application.Resources[light
             ? "TextFillColorPrimaryBrush" : "TextOnAccentFillColorSelectedTextBrush"];
+        var resources = application.Resources;
+        var highContrast = SystemParameters.HighContrast;
+        resources["MigaPrimaryTextBrush"] = highContrast ? SystemColors.HighlightTextBrush : Brushes.White;
+        resources["MigaPrimaryHoverBrush"] = highContrast ? SystemColors.HighlightBrush :
+            new SolidColorBrush(Color.FromRgb(5, 78, 139));
+        resources["MigaPrimaryPressedBrush"] = highContrast ? SystemColors.HighlightBrush :
+            new SolidColorBrush(Color.FromRgb(4, 56, 101));
+        if (highContrast)
+            resources["MigaPrimaryActionBrush"] = SystemColors.HighlightBrush;
+        else
+            resources.Remove("MigaPrimaryActionBrush");
+        // Shared by Fluent buttons and our custom icon, navigation and tab templates.
+        resources["TextFillColorDisabledBrush"] = highContrast ? SystemColors.GrayTextBrush :
+            new SolidColorBrush(light ? Color.FromRgb(95, 100, 108) : Color.FromRgb(172, 179, 188));
         Selected = selected;
         useDarkFrame = suffix == "Dark";
         foreach (var window in application.Windows.OfType<Window>().ToArray())

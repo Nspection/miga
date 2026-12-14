@@ -83,3 +83,14 @@ Downloaded lists keep their own source URL and remote ID.
 Keep personalized first-install packages separate from signed update artifacts.
 Changing package bytes changes the SHA-256. Continue serving the original shared
 MSI/APK referenced by each signed v2 manifest at its original path.
+
+## GitHub release assets for miga-mirror
+
+Add `-GitHubReleaseDir D:\temp\miga-1.3.40-assets` to a normal
+`publish-v2.ps1` invocation. Choose a new directory outside the served root.
+The script reports its path as `github_release_dir` and makes no network calls.
+Upload only that directory’s contents as individual assets without renaming them.
+It contains the signed v2 `manifest.json`, shared MSI and APK, plus the MSP
+when supplied. Use a prerelease for `-Channel qa` and a regular release for
+`-Channel stable`. Keep the signing key and the normal site output private
+when preparing the GitHub upload.

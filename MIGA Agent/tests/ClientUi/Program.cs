@@ -75,6 +75,7 @@ internal static class Program
                     var config = new ClientConfigService(Path.Combine(directory.FullName, "update-config.json"));
                     var model = new MainViewModel(new DelayedService(), config, DispatchProxy.Create<IDialogService, TestDialogs>());
                     await model.Initialization;
+                    ButtonContrastTests.Check(model, DispatchProxy.Create<IDialogService, TestDialogs>());
                     await UpdateIntegrationTests.RunAsync(directory.FullName, model);
                     app.Shutdown();
                     return;

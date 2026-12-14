@@ -350,7 +350,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 if (canRestore) connectDeviceButton("Подключить это устройство", canEditProfiles, ::restoreConnection)
                 shareInvitationAction()
                 directAction()
-                VariantPanel { VariantRow("Сайт загрузки и зеркало", "Требуется подтверждённый SSH владельца", enabled = false) }
+                VariantPanel { VariantRow("Сайт загрузок", "Требуется подтверждённый SSH владельца", enabled = false) }
                 VariantPanel {
                     VariantRow("Управление сервером", enabled = access.route != null,
                         leadingIcon = R.drawable.ic_settings) { administration = true }
@@ -606,7 +606,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 directAction()
                 if (connection != null && lifecycleIdentity != null && pendingLifecycle == null)
                     key(connection, lifecycleIdentity) { MirrorPanel(connection, lifecycleIdentity) }
-                else VariantPanel { VariantRow("Сайт загрузки и зеркало", "Требуется подтверждённый SSH владельца", enabled = false) }
+                else VariantPanel { VariantRow("Сайт загрузок", "Требуется подтверждённый SSH владельца", enabled = false) }
                 VariantPanel {
                     VariantRow("Управление сервером", enabled = access.route != null,
                         leadingIcon = R.drawable.ic_settings) { administration = true }

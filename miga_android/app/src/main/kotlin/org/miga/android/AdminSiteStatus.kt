@@ -14,6 +14,7 @@ internal data class SitePanelState(
         if (configured && enabled == null) throw AdminCommandFailure("invalid_response")
         val release = reply.opt("release") as? String
         val status = when {
+            !configured && reply.siteOrigin() != null -> "Адрес сайта настроен. Выпуск ещё не опубликован."
             !configured -> "Сайт загрузок не настроен на этом VPS."
             enabled != true -> "Сайт отключён. Клиенты не получают обновления с этого адреса."
             release.isNullOrEmpty() -> "Сайт включён, но выпуск ещё не опубликован."

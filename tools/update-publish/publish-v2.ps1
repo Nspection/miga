@@ -21,7 +21,8 @@ param(
     [string]$NotesRu,
     [string]$Cli = '',
     [switch]$NoV1,
-    [switch]$NoSiteBundle
+    [switch]$NoSiteBundle,
+    [string]$GitHubReleaseDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,10 @@ function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm
 function Get-Size([string]$Path) { (Get-Item -LiteralPath $Path).Length }
 function Get-Now { [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
 
+if ($GitHubReleaseDir) {
+    $githubDir = [IO.Path]::GetFullPath($GitHubReleaseDir)
+    if (Test-Path -LiteralPath $githubDir) { throw "Choose a new GitHub release directory: $githubDir" }
+}
 $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $releases = Join-Path $out "update\releases\$Release"
@@ -96,10 +101,10 @@ if ($MspPackage) {
     $mspShared = Copy-Shared $MspPackage '.msp'
     if (!$BaseProductVersion) { throw '-BaseProductVersion is required with -MspPackage' }
     $shared += $mspShared
-    $payload.windows.msp = [pscustomobject]@{
+    $payload.windows | Add-Member -Force -NotePropertyName msp -NotePropertyValue ([pscustomobject]@{
         path = $mspShared.path; size = $mspShared.size; sha256 = $mspShared.sha256
         base_product_version = $BaseProductVersion
-    }
+    })
 } else {
     $payload.windows.PSObject.Properties.Remove('msp')
 }
@@ -222,7 +227,30 @@ if ($PrimaryMsi -or $PrimaryApk) {
 }
 $siteState | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'page-state.json') -Encoding utf8
 
-[pscustomobject]@{
+# Export only the files authorized by the signed v2 manifest. Publish the
+# directory in one rename so a failed copy never leaves a partial release.
+if ($GitHubReleaseDir) {
+    $parent = Split-Path -Parent $githubDir
+    $stage = Join-Path $parent ('.github-' + [guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        foreach ($artifact in $shared) {
+            $name = $artifact.name
+            if ($name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' -or $artifact.size -gt 250MB) {
+                throw "Unsupported mirror artifact: $name"
+            }
+            $dest = Join-Path $stage $name
+            [IO.File]::Copy((Join-Path $releases $name), $dest)
+            if ((Get-Sha256 $dest) -ne $artifact.sha256) { throw "GitHub artifact hash mismatch: $name" }
+        }
+        [IO.File]::Copy($v2Manifest, (Join-Path $stage 'manifest.json'))
+        [IO.Directory]::Move($stage, $githubDir)
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+}
+
+$summary = [pscustomobject]@{
     release = $Release
     channel = $Channel
     sequence_v2 = $Sequence
@@ -236,4 +264,6 @@ $siteState | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 
     site_bundle_sha256 = if ($siteBundle) { Get-Sha256 $siteBundle } else { $null }
     artifacts = $shared
     out_dir = $out
-} | ConvertTo-Json -Depth 6
+}
+if ($GitHubReleaseDir) { $summary | Add-Member -NotePropertyName github_release_dir -NotePropertyValue $githubDir }
+$summary | ConvertTo-Json -Depth 6

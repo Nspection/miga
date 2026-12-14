@@ -589,6 +589,15 @@ internal static class AdministrationCardTests
                 buttons.All(button => !Equals(button.Content, "Подключиться по MIGA") &&
                     !Equals(button.Content, "Подключиться по SSH")) && ssh.ConnectCalls == 1,
                 "restoring the card must preserve the same SSH login and display only its disconnect action below device setup");
+            card.Ssh = card.SshActionServer;
+            window.UpdateLayout();
+            var actions = Buttons(view).Where(button => button.IsVisible).ToArray();
+            double Top(string caption) => actions.Single(button => Equals(button.Content, caption))
+                .TranslatePoint(new Point(), view).Y;
+            var removal = Top("Удалить службу с сервера…");
+            Require(Top("Приглашения") < removal && Top("Диагностика сервера") < removal &&
+                Top("Сайт загрузок…") < removal && actions.All(button => button.TranslatePoint(new Point(), view).Y <= removal),
+                "server removal must follow administration and download site actions");
         }
         finally { window.Close(); }
     }

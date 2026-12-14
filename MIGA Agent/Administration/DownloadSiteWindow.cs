@@ -20,7 +20,7 @@ namespace MIGA_Agent.Views.Dialogs;
 /// can disable/enable the site. Publication and disabling never restart the VPN service: the
 /// mirror module only manages a static site tree and miga-site.service.
 /// </summary>
-internal sealed class DownloadSiteWindow : Window
+internal sealed partial class DownloadSiteWindow : Window
 {
     private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(40);
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(20);
@@ -69,7 +69,7 @@ internal sealed class DownloadSiteWindow : Window
     private bool _cancelRequested;
     private CancellationTokenSource? _waiting;
     private readonly TextBox _siteOrigin = new() { MaxLength = 256, MinWidth = 240 };
-    private readonly ComboBox _channel = new() { ItemsSource = new[] { "qa", "stable" }, SelectedIndex = 0, MinWidth = 100 };
+    private readonly ComboBox _channel = new() { ItemsSource = new[] { "qa", "stable" }, SelectedIndex = 1, MinWidth = 100 };
     private readonly TextBox _adminPort = new() { Width = 90, MaxLength = 5 };
     private readonly Button _installAdmin = new() { Content = "Установить службу…", Margin = new Thickness(8, 0, 0, 0) };
 
@@ -82,21 +82,35 @@ internal sealed class DownloadSiteWindow : Window
     {
         _ssh = sshManager;
         _host = host;
-        // The origin is the public site address the owner pointed DNS at; without it the
-        // window still shows the state and can sync from the official channel.
-        _origin = string.IsNullOrWhiteSpace(origin) ? string.Empty : origin!.TrimEnd('/');
+        _origin = SuggestedOrigin(origin, host);
+        _siteOrigin.Text = _origin;
         Title = $"Сайт загрузок — {displayName} · {host}";
-        Width = 680;
+        Width = 590;
+        MaxWidth = SystemParameters.WorkArea.Width;
+        SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+        SetResourceReference(ForegroundProperty, "TextFillColorPrimaryBrush");
         SizeToContent = SizeToContent.Height;
-        MaxHeight = Math.Max(520, SystemParameters.WorkArea.Height - 40);
+        MaxHeight = SystemParameters.WorkArea.Height - 30;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = BuildLayout();
+        SizeChanged += (_, _) =>
+        {
+            var area = SystemParameters.WorkArea;
+            if (!IsVisible || !area.Contains(new Point(Left, Top))) return;
+            if (Top + ActualHeight > area.Bottom) Top = Math.Max(area.Top, area.Bottom - ActualHeight);
+            if (Left + ActualWidth > area.Right) Left = Math.Max(area.Left, area.Right - ActualWidth);
+        };
         Loaded += async (_, _) => await RunAsync("Проверяем состояние сайта…", RefreshAsync);
         Closing += (_, e) =>
         {
-            if (!_busy) return;
+            if (!_busy)
+            {
+                if (_secret != null && !Confirm("Закрыть сайт загрузок?", "После закрытия пароль больше не покажем. Данные владельца сохранены?", "Закрыть"))
+                    e.Cancel = true;
+                return;
+            }
             e.Cancel = true;
             _operation.Text = "Дождитесь завершения операции или отмените ожидание.";
         };
@@ -104,10 +118,13 @@ internal sealed class DownloadSiteWindow : Window
 
     private FrameworkElement BuildLayout()
     {
-        var panel = new StackPanel { Margin = new Thickness(18) };
+        var content = new StackPanel { Margin = new Thickness(18) };
+        BuildSimple(content);
+        var panel = _advanced;
+        content.Children.Add(panel);
         panel.Children.Add(new TextBlock
         {
-            Text = "Сайт загрузок",
+            Text = "Полная настройка",
             FontSize = 20,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 8),
@@ -131,6 +148,7 @@ internal sealed class DownloadSiteWindow : Window
         modes.Children.Add(_siteType);
         modes.Children.Add(_applySite);
         panel.Children.Add(modes);
+        BuildSources(panel);
         var owner = new WrapPanel { Visibility = Visibility.Collapsed };
         owner.Children.Add(new Label { Content = "Первый владелец", Target = _login });
         owner.Children.Add(_login);
@@ -192,10 +210,10 @@ internal sealed class DownloadSiteWindow : Window
                 _operation.Text = "Отменяем ожидание…";
             }
         };
-        foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal, _cancel })
+        foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
             actions.Children.Add(button);
         panel.Children.Add(actions);
-        panel.Children.Add(_checklist);
+
         panel.Children.Add(new TextBlock
         {
             Text = "«Обновить сайт» синхронизирует общий подписанный выпуск с официального канала. " +
@@ -205,7 +223,13 @@ internal sealed class DownloadSiteWindow : Window
             FontSize = 12,
             Margin = new Thickness(0, 6, 0, 8),
         });
-        panel.Children.Add(_operation);
+        _remove.Click += async (_, _) => await RunAsync("Проверяем адрес сайта…", RemoveSiteAsync);
+        panel.Children.Add(Card(Paragraph("Удаление сайта", 16),
+            Paragraph("Сайт будет снят с публикации. Архив останется на VPS. VPN продолжит работать."), _remove));
+        BuildResult(content);
+        content.Children.Add(_checklist);
+        var footer = new StackPanel { Margin = new Thickness(18, 4, 18, 12) };
+        footer.Children.Add(_operation);
         var close = new Button
         {
             Content = "Закрыть",
@@ -216,18 +240,44 @@ internal sealed class DownloadSiteWindow : Window
             Margin = new Thickness(0, 10, 0, 0),
         };
         close.Click += (_, _) => Close();
-        panel.Children.Add(close);
-        return new ScrollViewer
+        BuildFooter(footer, close);
+        var layout = new DockPanel();
+        layout.SetResourceReference(Panel.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+        DockPanel.SetDock(footer, Dock.Bottom);
+        layout.Children.Add(footer);
+        layout.Children.Add(new ScrollViewer
         {
-            Content = panel,
+            Content = content,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        };
+        });
+        return layout;
     }
 
     private const string Module = "module=/usr/local/lib/miga-mirror/current/miga-mirror.py; " +
         "if [ ! -f \"$module\" ]; then module=/usr/local/lib/miga-admin/current/miga-mirror.py; fi; " +
         "/usr/bin/python3 \"$module\"";
+
+    private async Task InstallMirrorAsync()
+    {
+        if (!ServerBundle.HasArchive)
+            throw new InvalidOperationException("В установке MIGA нет комплекта Linux. Установите полный MSI.");
+        if (!Confirm("Обновить модуль сайта?", $"На {_host} будет установлен модуль сайта из комплекта MIGA. VPN и служба администрирования не перезапустятся.", "Обновить"))
+        {
+            _operation.Text = "Обновление отменено.";
+            return;
+        }
+        var staging = ServerBundle.NewStaging();
+        await _ssh.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
+        try
+        {
+            await ServerBundle.UploadPackageAsync(_ssh, staging);
+            await _ssh.ExecuteCheckedAsync($"cd {staging} && bash install-admin.sh --mirror-only", TimeSpan.FromMinutes(3));
+        }
+        finally { await _ssh.ExecuteCheckedAsync(ServerBundle.CleanupPackage(staging)); }
+        await RefreshAsync();
+        _operation.Text = _modern ? "Модуль сайта обновлён." : "Комплект Linux не поддерживает GitHub Releases. Обновите MIGA.";
+    }
 
     private async Task InstallAdminAsync()
     {
@@ -242,9 +292,13 @@ internal sealed class DownloadSiteWindow : Window
 
     private void ReadPublicationSource()
     {
-        if (!UpdateOrigin.TryNormalize(_siteOrigin.Text, out var origin, out var error))
+        var address = _siteOrigin.Text.Trim();
+        if (!address.Contains("://")) address = "https://" + address;
+        if (!UpdateOrigin.TryNormalize(address, out var origin, out var error))
             throw new InvalidOperationException(error);
-        _origin = origin;
+        if (_publishedOrigin.Length > 0 && _publishedOrigin != origin)
+            throw new InvalidOperationException("Адрес отличается от действующего сайта. Проверьте состояние.");
+        _origin = _siteOrigin.Text = origin;
     }
 
     private void CopyToClipboard(string? text, Button button)
@@ -253,18 +307,18 @@ internal sealed class DownloadSiteWindow : Window
         try
         {
             Clipboard.SetText(text);
-            _operation.Text = "Адрес скопирован.";
+            _operation.Text = "Скопировано.";
         }
         catch (Exception error)
         {
-            _operation.Text = "Не удалось скопировать адрес: " + error.Message;
+            _operation.Text = "Не удалось скопировать: " + error.Message;
         }
     }
 
     /// <summary>D17 «Открыть страницу»: opens the published page in the default browser.</summary>
-    private void OpenPage()
+    private void OpenPage(bool login = false)
     {
-        var url = string.IsNullOrWhiteSpace(_addressText.Text)
+        var url = login ? _origin + "/?p=login" : string.IsNullOrWhiteSpace(_addressText.Text)
             ? (_origin.Length > 0 ? _origin + "/" : null)
             : _addressText.Text;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var page) || page.Scheme != "https" ||
@@ -325,6 +379,7 @@ internal sealed class DownloadSiteWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
+        UpdateControls();
         foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
             button.IsEnabled = !busy;
         _applySite.IsEnabled = _siteType.IsEnabled = _login.IsEnabled = _password.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled = _adminPort.IsEnabled = !busy;
@@ -338,7 +393,7 @@ internal sealed class DownloadSiteWindow : Window
     {
         if (_busy) return;
         _cancelRequested = false;
-        if (action != InstallAdminAsync) _waiting = new CancellationTokenSource();
+        if (action != InstallAdminAsync && action != InstallMirrorAsync) _waiting = new CancellationTokenSource();
         SetBusy(true);
         _operation.Text = caption;
         try
@@ -348,7 +403,8 @@ internal sealed class DownloadSiteWindow : Window
         }
         catch (Exception error)
         {
-            _operation.Text = _cancelRequested ? "Ожидание отменено. Проверьте журнал перед повтором." :
+            if (action != CheckReleaseAsync) _verified = false;
+            _operation.Text = _cancelRequested ? "Ожидание отменено. Сервер может продолжить работу. Проверьте состояние перед повтором." :
                 error is SshCommandFailure { ServerErrorCode: { } code } && MirrorErrors.TryGetValue(code, out var text)
                     ? text : error is InvalidOperationException or InvalidDataException ? error.Message :
                     "Операция не подтверждена. Проверьте SSH, комплект Linux и журнал сайта.";
@@ -363,6 +419,21 @@ internal sealed class DownloadSiteWindow : Window
 
     private static readonly Dictionary<string, string> MirrorErrors = new(StringComparer.Ordinal)
     {
+        ["signature_invalid"] = "Не удалось подтвердить подпись выпуска. Проверьте источник и канал.",
+        ["site_origin_mismatch"] = "Адрес не совпадает с настройками сайта. Проверьте режим и адрес в полной настройке.",
+        ["github_channel_conflict"] = "Канал отличается от опубликованного. Проверьте выбранный канал.",
+        ["database_backup_failed"] = "Не удалось сохранить базу данных сайта. Удаление прервано.",
+        ["invalid_site_domain"] = "Укажите домен сайта в полной настройке. Проверьте поддержку IP-адресов на сервере.",
+        ["invalid_owner"] = "Проверьте логин и пароль владельца.",
+        ["owner_access_failed"] = "Не удалось определить единственного активного владельца. Проверьте учётные записи на сайте.",
+        ["owner_mismatch"] = "Владелец изменился. Проверьте состояние сайта перед повтором.",
+        ["site_not_configured"] = "Полный портал не настроен.",
+        ["domain"] = "Убедитесь, что домен указывает на этот VPS и совпадает с адресом сайта.",
+        ["ports"] = "Порт 443 или 80 занят. Освободите нужный порт и повторите проверку.",
+        ["github_unavailable"] = "GitHub недоступен. Повторите проверку позже.",
+        ["github_release_missing"] = "Подписанный выпуск пока недоступен.",
+        ["folder_signature_mismatch"] = "Подпись выпуска не подтверждена. Выберите доверенные MSI и APK одной версии.",
+        ["github_timer_failed"] = "Не удалось включить автоматическую проверку. Проверьте состояние сайта и журнал.",
         ["certificate_incomplete"] = "Выпуск сертификата был прерван. Проверьте запись Certbot по имени из .miga-certbot и восстановите эту запись из резервной копии перед повтором.",
         ["not_configured"] = "Сайт загрузок не настроен на этом VPS.",
         ["staging_missing"] = "Папка публикации не найдена на VPS. Повторите выбор папки.",
@@ -391,41 +462,50 @@ internal sealed class DownloadSiteWindow : Window
     private async Task ApplySiteModeAsync()
     {
         ReadPublicationSource();
-        var full = _siteType.SelectedIndex == 1;
+        if (await ConfigureSiteAsync(_siteType.SelectedIndex == 1, generate: false))
+            await RefreshAsync();
+    }
+
+    private async Task<bool> ConfigureSiteAsync(bool full, bool generate)
+    {
         var origin = Quote(_origin!);
         var mode = full ? "full" : "light";
         using var check = await ExecuteMirrorAsync($"site-preflight --mode {mode} --origin {origin} --json", StatusTimeout);
         var status = check.RootElement;
         var checks = status.GetProperty("checks");
-        if (status.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array &&
-            errors.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.GetString() == "certificate_incomplete"))
-            throw new InvalidOperationException(MirrorErrors["certificate_incomplete"]);
         if (!status.GetProperty("ready").GetBoolean())
+        {
+            if (status.TryGetProperty("errors", out var errors))
+                foreach (var item in errors.EnumerateArray())
+                    if (MirrorErrors.TryGetValue(item.GetString() ?? "", out var message))
+                        throw new InvalidOperationException(message);
             throw new InvalidOperationException("Сайт не готов. " + string.Join(", ",
                 checks.EnumerateObject().Select(item => item.Name + " — " + item.Value)));
+        }
         var tls = Text(checks, "tls") == "certbot"
             ? " Для сертификата будет использован Certbot. Продолжая, вы принимаете условия Let's Encrypt (https://letsencrypt.org/repository/)."
             : "";
         bool create = full && status.GetProperty("owner_required").GetBoolean();
-        if (create && (_login.Text.Trim().Length < 3 || System.Text.Encoding.UTF8.GetByteCount(_password.Password) is < 12 or > 72))
+        if (create && !generate && (_login.Text.Trim().Length < 3 || System.Text.Encoding.UTF8.GetByteCount(_password.Password) is < 12 or > 72))
             throw new InvalidOperationException("Введите логин владельца и пароль длиной 12–72 байта.");
-        if (!Confirm("Изменить сайт?", (full
-            ? "На VPS будут установлены PHP, база данных и каталог. Регистрация и публикации настраиваются в кабинете."
-            : "Останутся загрузки и зеркало. Каталог будет недоступен.") + tls, "Применить")) return;
-        var data = create ? JsonSerializer.SerializeToUtf8Bytes(new { login = _login.Text.Trim(), password = _password.Password })
-                          : JsonSerializer.SerializeToUtf8Bytes(new { });
-        _password.Clear();
-        try
+        if (!Confirm("Настроить сайт " + _origin + "?", (full
+            ? "На VPS будут установлены PHP, база данных и каталог." + (create && generate ? " Создадим владельца и покажем пароль." : "")
+            : "Останутся загрузки и зеркало. Каталог будет недоступен.") + tls, "Применить"))
         {
-            _operation.Text = "Настраиваем сайт…";
-            var result = await _ssh.ExecuteWithInputAsync($"{Module} site-mode --origin {origin} --mode {mode} --json",
-                data, ActionTimeout, _waiting!.Token);
-            using var response = JsonDocument.Parse(result);
-            if (!response.RootElement.GetProperty("ok").GetBoolean() || Text(response.RootElement, "mode") != mode)
-                throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
-            await RefreshAsync();
+            _operation.Text = "Настройка отменена.";
+            return false;
         }
-        finally { Array.Clear(data); }
+        SiteOwner? owner = !create ? null : generate ? NewOwner() :
+            new SiteOwner(_login.Text.Trim(), _password.Password, Guid.NewGuid().ToString("N"));
+        _password.Clear();
+        _operation.Text = "Настраиваем HTTPS и сайт…";
+        using var response = await WithOwnerAsync($"site-mode --origin {origin} --mode {mode} --json", owner);
+        if (Text(response.RootElement, "mode") != mode)
+            throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
+        if (owner != null && (Flag(response.RootElement, "owner_created") ||
+            (!_modern && response.RootElement.TryGetProperty("owner_required", out var required) && required.ValueKind == JsonValueKind.False)))
+            ShowOwner(owner);
+        return true;
     }
 
     private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
@@ -455,28 +535,29 @@ internal sealed class DownloadSiteWindow : Window
         var root = document.RootElement;
         if (!root.TryGetProperty("configured", out _) || !root.TryGetProperty("enabled", out _))
             throw new InvalidDataException("Не удалось подтвердить состояние сайта. Обновите комплект Linux.");
-        if (Text(root, "origin") is { } value)
+        if (Text(root, "origin") is { Length: > 0 } value)
         {
             if (!UpdateOrigin.TryNormalize(value, out var origin, out var error)) throw new InvalidDataException(error);
             _siteOrigin.Text = _origin = origin;
         }
-        _siteType.SelectedIndex = Text(root, "site_mode") == "full" ? 1 : 0;
+
         var configured = root.TryGetProperty("configured", out var configuredElement) && configuredElement.GetBoolean();
         var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
         var release = Text(root, "release");
         var channel = Text(root, "channel");
         _configured = configured;
         _enabled = enabled;
-        if (channel is "qa" or "stable") _channel.SelectedItem = channel;
+        _channel.SelectedItem = channel is "qa" or "stable" ? channel : "stable";
+        _siteType.SelectedIndex = !configured || Text(root, "site_mode") == "full" ? 1 : 0;
         var site = Text(root, "site_url") ?? (_origin.Length > 0 ? _origin + "/miga/" : "");
         var update = Text(root, "update_url") ??
-                     (_origin.Length > 0 ? _origin + "/update/" + (channel ?? "qa") + "/v2/manifest.json" : "");
+                     (_origin.Length > 0 ? _origin + "/update/" + (channel ?? "stable") + "/v2/manifest.json" : "");
         _addressText.Text = site;
         _updateAddressText.Text = update;
         var lines = new List<string>
         {
             !configured ? "Сайт загрузок не настроен на этом VPS." :
-            enabled ? (release == null ? "Сайт включён, но выпуск ещё не опубликован." : $"Сайт включён. Опубликована версия {release}, канал {(channel ?? "qa").ToUpperInvariant()}.")
+            enabled ? (release == null ? "Сайт включён, но выпуск ещё не опубликован." : $"Сайт включён. Опубликована версия {release}, канал {(channel ?? "stable").ToUpperInvariant()}.")
                     : "Сайт отключён. Клиенты не получают обновления с этого адреса.",
         };
         if (release != null && root.TryGetProperty("previous_release", out var previous) && previous.ValueKind == JsonValueKind.String)
@@ -512,6 +593,7 @@ internal sealed class DownloadSiteWindow : Window
         _enable.IsEnabled = !_busy && configured && !enabled && _httpsReady;
         _disable.IsEnabled = !_busy && configured && enabled;
         ShowHttpsFromStatus(root);
+        PresentStatus(root);
         _operation.Text = "Сайт загрузок: " + (enabled ? "включён" : configured ? "отключён" : "не настроен") + ".";
     }
 

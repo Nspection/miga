@@ -521,6 +521,12 @@ def op_status(arguments) -> dict:
         "manifest_sha256": state.get("manifest_sha256"),
         "mode": state.get("mode"),
         "site_mode": "full" if (service_dir / "portal-host").is_file() else "light",
+        "github_supported": True,
+        "source": state.get("source"),
+        "checked_at": state.get("checked_at"),
+        "last_error": state.get("last_error"),
+        "owner_request_id": ((service_dir / "owner-request-id").read_text().strip()
+                             if (service_dir / "owner-request-id").is_file() else None),
         "upstream": state.get("upstream"),
         "site_url": origin.rstrip("/") + "/miga/" if origin else None,
         "update_url": (state["origin"].rstrip("/") + "/update/%s/v2/manifest.json" % state["channel"])
@@ -966,94 +972,279 @@ def _download(url: str, destination: Path, limit: int) -> None:
         raise MirrorError("upstream_unreachable", str(error)) from error
 
 
+RELEASE_KEYS = {'schema': 1, 'keys': [{'key_id': 'miga-upd-2026a', 'alg': 'ES256-DER', 'public_key_spki': 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoY/KEGh9oFtBQGJjbDXGBnKICu/r9Cd6SrDiI6KJ2esSXHjC7wA0pKhHjGATGY/dnPoXWB2QT2UEOoDB4UK/Tg==', 'spki_sha256': 'c2f6bad3bc70de167766c05e68bb50a8b626069e9b06bf782e6e259776b7357a', 'valid_from': '2026-01-01T00:00:00Z', 'valid_to': '2031-01-01T00:00:00Z'}, {'key_id': 'miga-upd-2026b', 'alg': 'ES256-DER', 'public_key_spki': 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAESr7dFyx5JVbsK9eVpHU4scB9MR4JkfV3m0Tz5F7Vg5tZFz7affHSnv9xcTUGgF08AXgLNJT0ZlIWB5KKNNJmPw==', 'spki_sha256': '251c8989b20daf4b2abd1ab80fb731b6de72818232b31c23510facad0366374b', 'valid_from': '2026-01-01T00:00:00Z', 'valid_to': '2031-01-01T00:00:00Z'}]}
+
+
+GITHUB_REPO = "Nspection/miga"
+GITHUB_ORIGIN = "https://github.com"
+GITHUB_API = "https://api.github.com/repos/" + GITHUB_REPO + "/releases"
+UNIT_MARKER = "# Managed by MIGA GitHub mirror\n"
+
+
+class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urllib.parse.urlsplit(newurl)
+        if url.scheme != "https" or url.netloc not in {
+                "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}:
+            raise MirrorError("github_unavailable")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def github_fetch(url, dest, limit):
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "MIGA-site/1.4.2"})
+        with urllib.request.build_opener(ReleaseRedirect()).open(request, timeout=60) as response:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("wb") as stream:
+                size = 0
+                while chunk := response.read(256 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise MirrorError("artifact_too_large")
+                    stream.write(chunk)
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        raise MirrorError("github_unavailable") from exc
+
+
+def github_release(channel, folder, keyring, staging):
+    # The tag selects a candidate. Only a signed v2 manifest authorizes its files.
+    index = staging / "releases.json"
+    github_fetch(GITHUB_API + "?per_page=50", index, 8 * 1024 * 1024)
+    try:
+        releases = json.loads(index.read_bytes())
+    except ValueError as exc:
+        raise MirrorError("github_unavailable") from exc
+    if not isinstance(releases, list):
+        raise MirrorError("github_unavailable")
+    if folder:
+        for name in ("MIGA.msi", "MIGA.apk"):
+            path = folder / name
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_ARTIFACT_BYTES:
+                raise MirrorError("folder_signature_mismatch")
+        pair = (sha256_file(folder / "MIGA.msi"), sha256_file(folder / "MIGA.apk"))
+    for item in releases:
+        if not isinstance(item, dict) or item.get("draft") is not False:
+            continue
+        if item.get("prerelease") is not (channel == "qa"):
+            continue
+        tag = item.get("tag_name", "")
+        if not isinstance(tag, str) or not NAME.fullmatch(tag):
+            continue
+        entries = item.get("assets")
+        if not isinstance(entries, list):
+            raise MirrorError("github_release_missing")
+        assets = {a["name"] for a in entries if isinstance(a, dict) and isinstance(a.get("name"), str)}
+        name = next((x for x in ("manifest-" + channel + ".json", "manifest.json") if x in assets), None)
+        if not name:
+            if folder:
+                continue
+            raise MirrorError("github_release_missing")
+        base = f"{GITHUB_ORIGIN}/{GITHUB_REPO}/releases/download/{tag}/"
+        path = staging / "manifest.json"
+        github_fetch(base + name, path, MAX_MANIFEST_BYTES)
+        raw = path.read_bytes()
+        manifest = verify_signed_manifest(raw, keyring, now_utc(), channel)
+        if not manifest["windows_path"] or not manifest["android_path"]:
+            raise MirrorError("github_release_missing")
+        release = _release_from_path(manifest["windows_path"])
+        if _release_from_path(manifest["android_path"]) != release:
+            raise MirrorError("github_release_missing")
+        if folder and pair != (manifest["windows_sha256"], manifest["android_sha256"]):
+            continue
+        return manifest, raw, base, assets
+    raise MirrorError("folder_signature_mismatch" if folder else "github_release_missing")
+
+
+def ensure_timer(args):
+    import subprocess
+    if args.unit_dir != DEFAULT_UNIT_DIR or not _is_root():
+        raise MirrorError("github_timer_failed")
+    # Use the active module, so a module upgrade also updates scheduled jobs.
+    executable = "/usr/local/lib/miga-mirror/current/miga-mirror.py"
+    if not Path(executable).is_file():
+        executable = "/usr/local/lib/miga-admin/current/miga-mirror.py"
+    service = ("[Unit]\nDescription=MIGA signed GitHub releases\nAfter=network-online.target\n"
+               "[Service]\nType=oneshot\nUMask=0077\nTimeoutStartSec=15min\n"
+               f"ExecStart=/usr/bin/python3 {executable} github --scheduled --json\n")
+    timer = ("[Timer]\nOnCalendar=hourly\nPersistent=true\nRandomizedDelaySec=60\n"
+             "Unit=miga-github.service\n[Install]\nWantedBy=timers.target\n")
+    try:
+        units = [(args.unit_dir / ("miga-github." + ext), UNIT_MARKER + content)
+                 for ext, content in (("service", service), ("timer", timer))]
+        for path, content in units:
+            if path.is_symlink() or (path.exists() and not path.read_text().startswith(UNIT_MARKER)):
+                raise MirrorError("github_timer_failed")
+        for path, content in units:
+            write_atomic(path, content.encode("ascii"))
+        for command in (["daemon-reload"], ["enable", "--now", "miga-github.timer"]):
+            subprocess.run(["systemctl", *command], timeout=30, check=True, stdout=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        raise MirrorError("github_timer_failed") from exc
+
+
+def op_github(args):
+    with MirrorLock(args.lock):
+        state = load_state(args.state_dir)
+        if args.scheduled:
+            if state.get("source") != "github" or not state.get("enabled"):
+                return {"ok": True, "skipped": True}
+            args.origin, args.channel = state["origin"], state["channel"]
+        if not args.origin:
+            raise MirrorError("invalid_origin")
+        origin = _require_origin(args.origin)
+        configured = args.service_dir / "site-origin"
+        if not args.check_only and (state.get("origin") not in (None, origin) or
+                not configured.is_file() or configured.read_text().strip() != origin):
+            raise MirrorError("site_origin_mismatch")
+        try:
+            return sync_locked(args, origin, GITHUB_ORIGIN, github=True)
+        except (mv.VerifyError, MirrorError, OSError) as error:
+            if not args.check_only and state.get("origin") == origin:
+                current = load_state(args.state_dir)
+                current["checked_at"] = iso(now_utc())
+                current["last_error"] = getattr(error, "code", "github_unavailable")
+                save_state(args.state_dir, current)
+            if isinstance(error, OSError):
+                raise MirrorError("github_unavailable") from error
+            raise
+
+
+def op_owner_or_remove(args):
+    import miga_portal
+    with MirrorLock(args.lock):
+        try:
+            if args.operation == "site-owner":
+                return miga_portal.owner_access(args, sys.modules[__name__])
+            args.origin = _require_origin(args.origin)
+            return miga_portal.remove_site(args, sys.modules[__name__])
+        except miga_portal.PortalError as error:
+            raise MirrorError(error.code, error.detail) from error
+        except (OSError, ValueError) as error:
+            raise MirrorError("site_operation_failed") from error
+
+
 def op_sync(arguments) -> dict:
     origin = _require_origin(arguments.origin)
     upstream = _require_origin(arguments.upstream)
-    channel = arguments.channel
-    keyring = load_keyring(arguments.keyring)
-    manifest_url = upstream.rstrip("/") + "/update/%s/v2/manifest.json" % channel
     with MirrorLock(arguments.lock):
-        try:
-            staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
-        except OSError as error:
-            raise MirrorError("staging_unavailable", "cannot create sync staging directory") from error
-        try:
-            manifest_file = staging / "manifest.json"
+        return sync_locked(arguments, origin, upstream)
+
+
+def sync_locked(arguments, origin, upstream, github=False):
+    channel = arguments.channel
+    keyring = (RELEASE_KEYS if github and arguments.keyring == DEFAULT_KEYRING and not DEFAULT_KEYRING.exists()
+               else load_keyring(arguments.keyring))
+    manifest_url = upstream.rstrip("/") + "/update/%s/v2/manifest.json" % channel
+    source = {}
+    try:
+        staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+    except OSError as error:
+        raise MirrorError("staging_unavailable", "cannot create sync staging directory") from error
+    try:
+        manifest_file = staging / "manifest.json"
+        now = now_utc()
+        if github:
+            manifest, manifest_bytes, base, assets = github_release(channel, arguments.folder, keyring, staging)
+            source = {"source": "folder" if arguments.folder else "github", "checked_at": iso(now), "last_error": None}
+            if arguments.check_only:
+                return {"ok": True, "release": _release_from_path(manifest["windows_path"]), "channel": channel}
+        else:
             _download(manifest_url, manifest_file, MAX_MANIFEST_BYTES)
             manifest_bytes = manifest_file.read_bytes()
-            now = now_utc()
             manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
-            current = load_state(arguments.state_dir)
-            records = publication_history(arguments, current)
-            previous = records.get(channel, {})
-            if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
-                # SIGKILL can leave page and state committed before the final
-                # manifest rename. Complete only that exact signed publication.
-                published = published_manifest_path(arguments.site_root, channel)
-                if not current.get("enabled"):
-                    write_atomic(arguments.site_root / ".manifests-disabled", b"")
-                    published = published.with_suffix(".json.disabled")
-                expected = previous.get("manifest_sha256")
-                if not published.is_file() or sha256_file(published) != expected:
-                    if (manifest["sequence"] != previous["sequence"]
-                            or manifest["manifest_sha256"] != expected):
-                        raise MirrorError("published_manifest_mismatch")
-                    verify_published_artifacts(arguments.site_root, manifest)
-                    write_atomic(published, manifest_bytes)
-                    journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
+        current = load_state(arguments.state_dir)
+        records = publication_history(arguments, current)
+        previous = records.get(channel, {})
+        if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
+            # SIGKILL can leave page and state committed before the final
+            # manifest rename. Complete only that exact signed publication.
+            published = published_manifest_path(arguments.site_root, channel)
+            if not current.get("enabled"):
+                write_atomic(arguments.site_root / ".manifests-disabled", b"")
+                published = published.with_suffix(".json.disabled")
+            expected = previous.get("manifest_sha256")
+            recovered = not published.is_file() or sha256_file(published) != expected
+            if github and current.get("channel") != channel:
+                raise MirrorError("github_channel_conflict")
+            if recovered:
+                if (manifest["sequence"] != previous["sequence"]
+                        or manifest["manifest_sha256"] != expected):
+                    raise MirrorError("published_manifest_mismatch")
+                verify_published_artifacts(arguments.site_root, manifest)
+                write_atomic(published, manifest_bytes)
+                journal(arguments.state_dir, "sync", "recovered manifest sequence=%s" % previous["sequence"])
+                if not github:
                     return {"ok": True, "recovered": True, "release": previous.get("release"),
                             "sequence": previous["sequence"]}
-                if manifest["sequence"] != previous["sequence"] or manifest["manifest_sha256"] != expected:
-                    raise MirrorError("published_manifest_mismatch")
-                if current.get("upstream") != upstream:
-                    current["upstream"] = upstream
-                    save_state(arguments.state_dir, current)
-                journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
-                return {"ok": True, "up_to_date": True, "release": previous.get("release"),
-                        "sequence": previous.get("sequence")}
-            shared = []
-            artifacts: dict[str, tuple[Path, int, str]] = {}
-            for path_key, size_key, sha_key, kind, platform in (
-                    ("windows_path", "windows_size", "windows_sha256", "msi", "windows"),
-                    ("android_path", "android_size", "android_sha256", "apk", "android"),
-                    ("msp_path", "msp_size", "msp_sha256", "msp", "windows")):
-                path = manifest.get(path_key)
-                if not path:
-                    continue
-                target = staging / path.lstrip("/")
+            if manifest["sequence"] != previous["sequence"] or manifest["manifest_sha256"] != expected:
+                raise MirrorError("published_manifest_mismatch")
+            if github:
+                if not recovered:
+                    verify_published_artifacts(arguments.site_root, manifest)
+                if not arguments.folder and not arguments.scheduled:
+                    ensure_timer(arguments)
+                current.update(source)
+            if github or current.get("upstream") != upstream:
+                current["upstream"] = upstream
+                save_state(arguments.state_dir, current)
+            journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
+            return {"ok": True, "up_to_date": True, "recovered": recovered, "release": previous.get("release"),
+                    "sequence": previous.get("sequence")}
+        shared = []
+        artifacts: dict[str, tuple[Path, int, str]] = {}
+        for path_key, size_key, sha_key, kind, platform in (
+                ("windows_path", "windows_size", "windows_sha256", "msi", "windows"),
+                ("android_path", "android_size", "android_sha256", "apk", "android"),
+                ("msp_path", "msp_size", "msp_sha256", "msp", "windows")):
+            path = manifest.get(path_key)
+            if not path:
+                continue
+            target = staging / path.lstrip("/")
+            if github:
+                name = Path(path).name
+                if arguments.folder and kind in ("msi", "apk"):
+                    target = arguments.folder / ("MIGA." + kind)
+                else:
+                    if name not in assets or not NAME.fullmatch(name):
+                        raise MirrorError("github_release_missing")
+                    github_fetch(base + name, target, MAX_ARTIFACT_BYTES)
+            else:
                 _download(upstream.rstrip("/") + path, target, MAX_ARTIFACT_BYTES)
-                verify_artifact(target, manifest[size_key], manifest[sha_key])
-                artifacts[path] = (target, manifest[size_key], manifest[sha_key])
-                shared.append({"kind": kind, "platform": platform, "name": Path(path).name,
-                               "path": path, "size": manifest[size_key], "sha256": manifest[sha_key]})
-            if not shared:
-                raise MirrorError("manifest_has_no_artifacts")
-            release = _release_from_path(manifest.get("windows_path") or manifest["android_path"])
-            state = {
-                "schema": 1,
-                "origin": origin,
-                "host": urllib.parse.urlsplit(origin).hostname,
-                "channel": channel,
-                "release": release,
-                "previous_release": previous.get("release"),
-                "publications": records,
-                "enabled": not current.get("origin") or bool(current.get("enabled")),
-                "sequence": manifest["sequence"],
-                "mode": "pull",
-                "upstream": upstream,
-                "generated_at": iso(now),
-                "notes_ru": manifest.get("window_notes"),
-                "shared": shared,
-                "installers": [],
-            }
-            state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
-                                    artifacts, page_entries(origin, release, "pull", [], shared), "pull")
-            journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
-                    % (release, manifest["sequence"], upstream))
-            return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": "pull",
-                    "origin": origin, "upstream": upstream, "url": origin.rstrip("/") + "/miga/"}
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
+            verify_artifact(target, manifest[size_key], manifest[sha_key])
+            artifacts[path] = (target, manifest[size_key], manifest[sha_key])
+            shared.append({"kind": kind, "platform": platform, "name": Path(path).name,
+                           "path": path, "size": manifest[size_key], "sha256": manifest[sha_key]})
+        if not shared:
+            raise MirrorError("manifest_has_no_artifacts")
+        release = _release_from_path(manifest.get("windows_path") or manifest["android_path"])
+        state = {
+            "schema": 1,
+            "origin": origin,
+            "host": urllib.parse.urlsplit(origin).hostname,
+            "channel": channel,
+            "release": release,
+            "previous_release": previous.get("release"),
+            "publications": records,
+            "enabled": not current.get("origin") or bool(current.get("enabled")),
+            "sequence": manifest["sequence"],
+            "mode": "pull",
+            "upstream": upstream,
+            "generated_at": iso(now),
+            "notes_ru": manifest.get("window_notes"),
+            "shared": shared,
+            "installers": [],
+        }
+        state.update(source)
+        if github and not arguments.folder and not arguments.scheduled:
+            ensure_timer(arguments)
+        state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
+                                artifacts, page_entries(origin, release, "pull", [], shared), "pull")
+        journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
+                % (release, manifest["sequence"], upstream))
+        return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": "pull",
+                "origin": origin, "upstream": upstream, "url": origin.rstrip("/") + "/miga/"}
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _release_from_path(path: str) -> str:
@@ -1197,6 +1388,23 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--origin", required=True)
         sub.add_argument("--mode", required=name == "site-mode", default="full", choices=("light", "full"))
         sub.set_defaults(handler=op_site)
+
+    sub = subparsers.add_parser("github")
+    common(sub, True)
+    sub.set_defaults(handler=op_github, channel="stable")
+    sub.add_argument("--origin")
+    modes = sub.add_mutually_exclusive_group()
+    modes.add_argument("--scheduled", action="store_true")
+    modes.add_argument("--check-only", action="store_true")
+    modes.add_argument("--folder", type=Path)
+    sub = subparsers.add_parser("site-owner")
+    common(sub)
+    sub.add_argument("--reset", action="store_true")
+    sub.set_defaults(handler=op_owner_or_remove)
+    sub = subparsers.add_parser("site-remove")
+    common(sub)
+    sub.add_argument("--origin", required=True)
+    sub.set_defaults(handler=op_owner_or_remove)
 
     sub = subparsers.add_parser("status")
     common(sub)

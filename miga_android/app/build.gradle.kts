@@ -11,7 +11,7 @@ val releaseStorePath = providers.environmentVariable("MIGA_RELEASE_STORE_FILE").
 val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
-val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.1"
+val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.2"
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull?.toBooleanStrict()
     ?: requestedVersion.endsWith("-qa")
 check(qaRelease || !requestedVersion.endsWith("-qa")) { "A QA version requires the QA update channel" }
@@ -41,8 +41,8 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 33).also {
-            require(it > 32) { "The merged Android client must upgrade versionCode 32." }
+        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 34).also {
+            require(it > 33) { "The merged Android client must upgrade versionCode 33." }
         }
         versionName = requestedVersion
         buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
@@ -181,7 +181,7 @@ if (!serverAssets.isPresent) {
         include("miga_server/prepare-dependencies.sh", "miga_server/update-v2.py")
         include("miga_server/ADMIN_GRANT_PROTOCOL.md", "miga_server/admin_*.py", "miga_server/install-admin.sh")
         include("miga_server/miga-mirror.py", "miga_server/miga-site.*", "miga_server/miga_site_page.py")
-        include("miga_server/miga_fastcgi.py", "miga_server/miga_portal.py", "miga_rules/src/**", "miga_rules/public/**")
+        include("miga_server/miga_*.py", "miga_rules/src/**", "miga_rules/public/**")
         include("tools/update-manifest/python/miga_manifest_verify.py")
         include("LICENSE.txt", "MigaInstaller.Wix/OpenSSL-LICENSE.txt")
         include("dependencies/manifest.json", "dependencies/libsodium-*.tar.gz", "dependencies/noise-c-*.tar.gz")
