@@ -161,8 +161,8 @@ internal object VpsAccess {
             require(operation in setOf("status", "journal", "enable", "disable", "check-https"))
             val result = execute(session, siteCommand(expected, listOf(operation)), probeRights = true,
                 timeoutMillis = 35000, maxReplyBytes = 128 * 1024)
-            if (result.opt("error") == "missing_tool") throw AdminCommandFailure("missing_tool")
-            check(result.optString("state") != "denied" && !result.has("error") && result.opt("ok") != false)
+            if (result.has("error")) throw AdminCommandFailure(result.optString("error"))
+            check(result.optString("state") != "denied" && result.opt("ok") != false)
             result
         }
 
@@ -175,7 +175,8 @@ internal object VpsAccess {
                 val result = execute(session, siteCommand(expected, args), probeRights = true,
                     timeoutMillis = if (mode == null) 60_000 else 900_000,
                     maxReplyBytes = 128 * 1024, stdin = secret ?: byteArrayOf())
-                check(result.opt("ok") == true && (mode == null || result.optString("mode") == mode))
+                if (result.opt("ok") != true) throw AdminCommandFailure(result.optString("error"))
+                check(mode == null || result.optString("mode") == mode)
                 result
             } finally {
                 secret?.fill(0)
@@ -210,15 +211,33 @@ internal object VpsAccess {
 
         suspend fun publishSite(context: Context, expected: VpnIdentity, origin: String, channel: String,
                                 preview: Boolean = false, folder: SiteFolder? = null) = withContext(Dispatchers.IO) {
-            if (folder == null) return@withContext siteAction(expected, githubArguments(origin, channel, preview, null))
+            require(!preview || folder == null)
+            withSiteFolder(context, expected, folder) { stage ->
+                siteAction(expected, githubArguments(origin, channel, preview, stage))
+            }
+        }
+
+        suspend fun setupSite(context: Context, expected: VpnIdentity, origin: String, mode: String,
+                              channel: String, replace: Boolean, owner: SiteAccess?, folder: SiteFolder?) =
+            withContext(Dispatchers.IO) {
+                require(owner == null || mode == "full")
+                withSiteFolder(context, expected, folder) { stage ->
+                    val args = siteArguments(origin, mode, channel = channel, replaceLegacy = replace, folder = stage)
+                    siteAction(expected, args, owner).also { check(it.opt("mode") == mode) }
+                }
+            }
+
+        private suspend fun withSiteFolder(context: Context, expected: VpnIdentity, folder: SiteFolder?,
+                                           action: suspend (String?) -> JSONObject): JSONObject {
+            if (folder == null) return action(null)
             val stage = execute(session, requireIdentity(expected) + """
                 import tempfile
                 path = tempfile.mkdtemp(prefix="miga-site-", dir="/tmp")
                 os.chown(path, int(os.environ.get("SUDO_UID", "0")), int(os.environ.get("SUDO_GID", "0")))
                 print(json.dumps(dict(stage=path)))
             """.trimIndent()).getString("stage")
-            val args = githubArguments(origin, channel, preview, stage)
-            try {
+            require(validSiteStage(stage))
+            return try {
                 val upload = session.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
                 try {
                     upload.connect(8000)
@@ -235,7 +254,7 @@ internal object VpsAccess {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     }
                 } finally { upload.disconnect() }
-                siteAction(expected, args)
+                action(stage)
             } finally {
                 withContext(kotlinx.coroutines.NonCancellable) {
                     runCatching { execute(session, """

@@ -44,6 +44,15 @@ def run(*argv, data="", optional=False, output=subprocess.PIPE, timeout=45, help
         raise PortalError("site_command_failed", Path(argv[0]).name) from exc
 
 
+import miga_nginx as nginx
+import miga_runtime
+import miga_acme
+
+
+def runtime():
+    return miga_runtime.Runtime(BASE, run, PortalError)
+
+
 def candidate(package):
     info = run("apt-cache", "policy", package, optional=True) or ""
     match = re.search(r"Candidate:\s+(?:\d+:)?(\d+)\.(\d+)", info)
@@ -185,25 +194,45 @@ def preflight(args, mirror, full=True):
     elif current.get("origin") not in (None, args.origin) or (
             marker.exists() and marker.read_text().strip() != host):
         errors.append("domain")
+    listeners = nginx.listeners(run)
+    checks["listeners"] = listeners
+    config = nginx.legacy(host) if ipv4 and listeners.get("443") == "nginx" else None
+    if config:
+        checks["legacy_site"] = nginx.STATIC in config
+        if (nginx.PROXY in config and not (args.service_dir / "nginx-managed").is_file()
+                or listeners.get("80") != "nginx" or run("nginx", "-t", optional=True) is None):
+            errors.append("nginx_conflict")
+        if run("systemctl", "is-active", "miga-site-cert.timer", optional=True) != "active":
+            errors.append("certbot_renewal_unavailable")
+        try:
+            nginx.trusted(host)
+        except (OSError, ValueError):
+            errors.append("nginx_tls_invalid")
     try:
-        tls = tls_plan(args.tls_dir, host)[0]
+        tls = "nginx" if config else tls_plan(args.tls_dir, host)[0]
     except PortalError as exc:
         errors.append(exc.code)
         tls = "blocked"
     checks["tls"] = tls
     if tls == "invalid":
         errors.append("tls")
-    if ipv4:
+    if ipv4 and not config:
         if "-verify_ip" not in (run("openssl", "verify", "-help", optional=True, help_text=True) or ""):
             errors.append("openssl_verify_ip_unsupported")
         if tls in ("certbot", "resume"):
-            if not shutil.which("certbot") and candidate("certbot") >= (5, 3):
+            if miga_acme.root(args.tls_dir, LE) != LE:
+                miga_acme.Acme(args, run, PortalError).preflight(checks, errors, packages, candidate)
+            elif not shutil.which("certbot") and candidate("certbot") >= (5, 3):
                 packages.append("certbot")
             else:
                 try:
                     checks["renewal"] = ip_certbot_timer()
                 except PortalError as exc:
-                    errors.append(exc.code)
+                    if (tls == "certbot" and not (args.tls_dir / ".miga-certbot").exists()
+                            and not listeners and free(80) and free(443)):
+                        miga_acme.Acme(args, run, PortalError).preflight(checks, errors, packages, candidate)
+                    else:
+                        errors.append(exc.code)
     elif tls == "certbot":
         if not shutil.which("certbot"):
             if not candidate("certbot"):
@@ -214,7 +243,7 @@ def preflight(args, mirror, full=True):
     if site_unit.exists() and not managed:
         errors.append("foreign_site")
     busy80 = tls == "certbot" and not free(80)
-    busy443 = not (free(443) or (managed and mirror._service_active()))
+    busy443 = not config and not (free(443) or (managed and mirror._service_active()))
     if ipv4:
         if busy80:
             errors.append("port_80_busy")
@@ -223,8 +252,18 @@ def preflight(args, mirror, full=True):
     elif busy80 or busy443:
         errors.append("ports")
     checks["ports"] = "busy" if busy80 or busy443 else "443 ready" + (", 80 ready" if tls == "certbot" else "")
+    if config:
+        checks["ports"] = "nginx"
     if full:
-        dependencies(checks, errors, packages)
+        native_errors, native_packages = [], []
+        if not runtime().selected():
+            dependencies(checks, native_errors, native_packages)
+        if runtime().selected() or (native_errors and not CURRENT.is_symlink()):
+            runtime().preflight(checks, errors, packages, candidate)
+        else:
+            errors.extend(native_errors)
+            packages.extend(native_packages)
+        packages = list(dict.fromkeys(packages))
         if CURRENT.is_symlink() and not all((CURRENT / n).is_file() for n in ("config.php", "security.key", "db-name")):
             errors.append("incomplete_install")
         unit = args.unit_dir / UNIT
@@ -279,7 +318,7 @@ def owner_access(arguments, mirror):
     if owner and "owner_request_id" not in owner:
         raise PortalError("invalid_owner")
     try:
-        login = run("runuser", "-u", RULES, "--", "php", "-r", OWNER_ACCESS, data=json.dumps(owner))
+        login = runtime().php(OWNER_ACCESS, json.dumps(owner)) if runtime().selected() else run("runuser", "-u", RULES, "--", "php", "-r", OWNER_ACCESS, data=json.dumps(owner))
     except PortalError as exc:
         raise PortalError("owner_access_failed") from exc
     if owner and login != owner["login"]:
@@ -307,6 +346,8 @@ ensure((bool)sql($db, "SELECT 1 FROM miga_users WHERE admin=1 AND state='active'
 
 
 def sql(statement):
+    if runtime().selected():
+        return runtime().sql(statement)
     run("mysql", "--protocol=socket", data=statement + ";\n")
 
 
@@ -333,8 +374,11 @@ def provision(args, mirror, owner, directory, cleanup):
             raise PortalError("invalid_portal_database")
         backup = Path(tempfile.mkdtemp(dir=BASE, prefix="backup-"))
         with (backup / "database.sql").open("xb") as dump:
-            run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", name,
-                output=dump, timeout=300)
+            if runtime().selected():
+                runtime().dump(name, dump)
+            else:
+                run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", name,
+                    output=dump, timeout=300)
         for file in ("config.php", "security.key", "db-name"):
             shutil.copyfile(CURRENT / file, backup / file)
             shutil.copyfile(backup / file, directory / file)
@@ -352,7 +396,10 @@ def provision(args, mirror, owner, directory, cleanup):
         payload = dict(login=owner["login"], password=owner["password"], url=args.origin + "/miga/", config={
             "host": "localhost", "port": 3306, "database": name, "user": name, "password": password})
     # Refuse unrecognised live schemas instead of migrating them in place.
-    run("php", "-r", "chdir('" + str(directory) + "');" + INSTALL, data=json.dumps(payload))
+    if runtime().selected():
+        runtime().php(INSTALL, json.dumps(payload), directory)
+    else:
+        run("php", "-r", "chdir('" + str(directory) + "');" + INSTALL, data=json.dumps(payload))
     if payload:
         sql("REVOKE CREATE,REFERENCES ON " + name + ".* FROM " + user)
     for path in [directory, *directory.rglob("*")]:
@@ -408,7 +455,8 @@ def tls_plan(directory, host):
     # Reserve an unpredictable lineage before certbot so even a killed process
     # can resume without claiming an administrator's existing certificate.
     pending = directory / ".miga-certbot"
-    hook = LE / "renewal-hooks/deploy/miga-downloads"
+    le = miga_acme.root(directory, LE)
+    hook = le / "renewal-hooks/deploy/miga-downloads"
     if os.path.lexists(pending):
         if pending.is_symlink() or not pending.is_file():
             raise PortalError("tls")
@@ -419,12 +467,12 @@ def tls_plan(directory, host):
         state = tls_check(directory, host)
         if state != "certbot":
             return state, None
-        if os.path.lexists(LE / "live/miga-downloads") or os.path.lexists(hook):
+        if os.path.lexists(le / "live/miga-downloads") or os.path.lexists(hook):
             raise PortalError("certificate_exists")
         return state, None
 
-    source = LE / "live" / name
-    script = RENEW.replace("/live/miga-downloads", "/live/" + name).encode()
+    source = le / "live" / name
+    script = RENEW.replace("/etc/letsencrypt", str(le) if le != LE else "/etc/letsencrypt").replace("/live/miga-downloads", "/live/" + name).encode()
     if os.path.lexists(hook) and (hook.is_symlink() or not hook.is_file() or hook.read_bytes() != script):
         raise PortalError("certificate_exists")
     issued = os.path.lexists(source)
@@ -437,7 +485,7 @@ def tls_plan(directory, host):
             path = source / original
             if not path.is_file() or not path.stat().st_size:
                 raise PortalError("certificate_incomplete", name)
-    elif any(os.path.lexists(path) for path in (LE / "archive" / name, LE / "renewal" / (name + ".conf"), hook)):
+    elif any(os.path.lexists(path) for path in (le / "archive" / name, le / "renewal" / (name + ".conf"), hook)):
         raise PortalError("certificate_incomplete", name)
     for target, original in (("key.pem", "privkey.pem"), ("cert.pem", "fullchain.pem")):
         path = directory / target
@@ -450,19 +498,23 @@ def tls_plan(directory, host):
 
 def setup_tls(args, mirror, host):
     directory = args.tls_dir
+    le = miga_acme.root(directory, LE)
     pending = directory / ".miga-certbot"
     state, plan = tls_plan(directory, host)
     if state == "certbot":
         if not plan:
             name = "miga-downloads-" + secrets.token_hex(16)
-            if any(os.path.lexists(path) for path in (LE / "live" / name, LE / "archive" / name,
-                                                       LE / "renewal" / (name + ".conf"))):
+            if any(os.path.lexists(path) for path in (le / "live" / name, le / "archive" / name,
+                                                       le / "renewal" / (name + ".conf"))):
                 raise PortalError("certificate_exists")
             mirror.write_atomic(pending, (host + "\n" + name).encode(), 0o600)
             _, plan = tls_plan(directory, host)
         identity = ("--ip-address", host, "--preferred-profile", "shortlived") if is_ipv4(host) else ("-d", host)
         try:
-            run("certbot", "certonly", "--standalone", "--non-interactive", "--agree-tos",
+            if le != LE:
+                miga_acme.Acme(args, run, PortalError).issue(host, plan[0].name)
+            else:
+                run("certbot", "certonly", "--standalone", "--non-interactive", "--agree-tos",
                 "--register-unsafely-without-email", "--cert-name", plan[0].name, *identity, timeout=180)
         except PortalError as exc:
             if is_ipv4(host):
@@ -487,16 +539,22 @@ def point(directory):
 
 
 def start_portal(args, mirror, owner, directory, cleanup):
-    run("php", "-r", PHP_CHECK)
-    version = run("php", "-r", 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
-    if not re.fullmatch(r"\d+\.\d+", version):
-        raise PortalError("php_version")
-    if not database_supported(run("mysql", "--protocol=socket", "-NBe", "SELECT VERSION()")):
-        raise PortalError("database_version")
+    rt = runtime()
     mirror._ensure_run_user(RULES)
+    if getattr(args, "docker_runtime", False):
+        rt.prepare()
+        version, conf, service = None, rt.fpm_conf(FPM), rt.unit()
+    else:
+        run("php", "-r", PHP_CHECK)
+        version = run("php", "-r", 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
+        if not re.fullmatch(r"\d+\.\d+", version):
+            raise PortalError("php_version")
+        if not database_supported(run("mysql", "--protocol=socket", "-NBe", "SELECT VERSION()")):
+            raise PortalError("database_version")
+        conf, service = FPM, FPM_UNIT % version
     owner_created = provision(args, mirror, owner, directory, cleanup)
-    mirror.write_atomic(directory / "php-fpm.conf", FPM.encode())
-    mirror.write_atomic(args.unit_dir / UNIT, (FPM_UNIT % version).encode())
+    mirror.write_atomic(directory / "php-fpm.conf", conf.encode())
+    mirror.write_atomic(args.unit_dir / UNIT, service.encode())
     point(directory)
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", UNIT)
@@ -526,10 +584,26 @@ def apply(args, mirror, result, owner):
     previous = CURRENT.resolve(strict=True) if CURRENT.is_symlink() else None
     owner_created = False
     request_path = args.service_dir / "owner-request-id"
+    args.nginx = result["checks"]["tls"] == "nginx"
+    args.docker_runtime = result["checks"].get("runtime") == "docker"
+    before = nginx.legacy(host) if args.nginx else None
+    if before and nginx.STATIC in before and (not getattr(args, "replace_legacy", False)
+                                             or not getattr(args, "channel", None)):
+        raise PortalError("legacy_confirmation_required")
+    if args.nginx and not before:
+        raise PortalError("nginx_conflict")
+    after = before.replace(nginx.STATIC, nginx.PROXY).replace(nginx.EMPTY, nginx.PROXY) if before else None
+    switched = False
     running = mirror._service_active()
     changed = [args.service_dir / n for n in ("miga-site.py", "miga_fastcgi.py", "miga_site_page.py",
-                                              "style.css", "favicon.ico", "portal-host", "site-origin")]
+                                              "style.css", "favicon.ico", "portal-host", "site-origin", "owner-request-id", "nginx-managed")]
     changed.append(args.unit_dir / mirror.SERVICE_NAME)
+    channel = getattr(args, "channel", None)
+    if channel and not mirror.load_state(args.state_dir).get("origin"):
+        changed.extend([mirror.state_path(args.state_dir), mirror.published_manifest_path(args.site_root, channel),
+                        args.unit_dir / "miga-github.timer", args.unit_dir / "miga-github.service"])
+    else:
+        channel = None
     if full:
         changed.append(args.unit_dir / UNIT)
     if not page.exists():
@@ -545,7 +619,9 @@ def apply(args, mirror, result, owner):
         run(*cmd, "-y", timeout=600)
     renewal = None
     if result["checks"]["tls"] in ("certbot", "resume"):
-        if is_ipv4(host):
+        if result["checks"].get("renewal") == miga_acme.TIMER:
+            miga_acme.Acme(args, run, PortalError).reserve(mirror)
+        elif is_ipv4(host):
             enable_ip_renewal()
         renewal = setup_tls(args, mirror, host)
     try:
@@ -560,6 +636,21 @@ def apply(args, mirror, result, owner):
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", mirror.SERVICE_NAME)
         run("systemctl", "restart", mirror.SERVICE_NAME)
+        if full:
+            mirror.write_atomic(marker, host.encode())
+        if channel:
+            publication = mirror.sync_locked(args, args.origin, mirror.GITHUB_ORIGIN, github=True)
+            result["release"] = publication["release"]
+        if args.nginx:
+            for _ in range(50):
+                if Path(nginx.SOCKET).is_socket():
+                    break
+                time.sleep(.1)
+            else:
+                raise PortalError("site_probe_failed")
+            mirror.write_atomic(args.service_dir / "nginx-managed", host.encode())
+            nginx.switch(before, after, run, mirror.write_atomic, PortalError)
+            switched = before != after
         # Verify the actual local TLS listener with SNI before opening the portal.
         for _ in range(50):
             try:
@@ -573,17 +664,34 @@ def apply(args, mirror, result, owner):
             time.sleep(.1)
         else:
             raise PortalError("site_probe_failed")
-        if full:
-            mirror.write_atomic(marker, host.encode())
-        elif marker.exists():
+        if args.nginx and full:
+            # A static page alone does not prove that the login route reached PHP.
+            import http.client
+            conn = http.client.HTTPSConnection(host, timeout=10)
+            try:
+                conn.request("GET", "/?p=login")
+                response = conn.getresponse()
+                if response.status != 200 or b"password" not in response.read(1024 * 1024).lower():
+                    raise PortalError("portal_probe_failed")
+            finally:
+                conn.close()
+        if channel:
+            check = mirror.op_check_https(args)["https"]
+            if not check.get("manifest_ok"):
+                raise PortalError("site_probe_failed")
+        if not full and marker.exists():
             marker.unlink()
             run("systemctl", "disable", "--now", UNIT)
+            if runtime().selected():
+                runtime().stop()
         mirror.write_atomic(args.service_dir / "site-origin", args.origin.encode())
         mirror.journal(args.state_dir, "site_mode", args.mode)
         if renewal:
             pending, hook, script = renewal
             tls_plan(args.tls_dir, host)
             mirror.write_atomic(hook, script, 0o700)
+            if result["checks"].get("renewal") == miga_acme.TIMER:
+                miga_acme.Acme(args, run, PortalError).enable(mirror, host, pending.read_text().splitlines()[1])
             pending.unlink()
         if owner_created:
             if "owner_request_id" in owner:
@@ -591,6 +699,10 @@ def apply(args, mirror, result, owner):
             else:
                 request_path.unlink(missing_ok=True)
     except BaseException:
+        if switched:
+            nginx.switch(after, before, run, mirror.write_atomic, PortalError)
+        if channel and snapshots.get(args.unit_dir / "miga-github.timer") is None and (args.unit_dir / "miga-github.timer").exists():
+            run("systemctl", "disable", "--now", "miga-github.timer", optional=True)
         if directory and CURRENT.is_symlink() and CURRENT.resolve() == directory:
             run("systemctl", "disable", "--now", UNIT, optional=True)
             if previous:
@@ -604,6 +716,8 @@ def apply(args, mirror, result, owner):
                 mirror.write_atomic(path, data)
         run("systemctl", "daemon-reload", optional=True)
         if result["mode"] == "full":
+            if runtime().selected():
+                runtime().start()
             run("systemctl", "enable", "--now", UNIT)
         if running:
             run("systemctl", "restart", mirror.SERVICE_NAME)
@@ -613,7 +727,14 @@ def apply(args, mirror, result, owner):
             sql(statement)
         if directory:
             shutil.rmtree(directory)
+        if args.docker_runtime and result["mode"] == "light" and runtime().selected():
+            runtime().stop()
         raise
+    if switched and nginx.STATIC in before:
+        try:
+            nginx.retire_old_downloads()
+        except (OSError, ValueError):
+            mirror.journal(args.state_dir, "cleanup", "legacy_cleanup_incomplete")
     return dict(result, mode=args.mode, owner_required=not CURRENT.is_symlink(),
                 owner_created=owner_created, packages=[])
 
@@ -655,12 +776,14 @@ def removal_plan(args, mirror):
             check_unit(name, lambda text: text.startswith("# Managed by MIGA GitHub mirror\n"))
     expected = (f"ExecStart=/usr/bin/python3 {script} --root {args.site_root} "
                 f"--certificate {args.tls_dir}/cert.pem --private-key {args.tls_dir}/key.pem --port 443")
+    if (args.service_dir / "nginx-managed").is_file():
+        expected = f"ExecStart=/usr/bin/python3 {script} --root {args.site_root} --nginx"
     check_unit(mirror.SERVICE_NAME, lambda text: expected in text.splitlines() and "User=miga-site" in text.splitlines())
     database = None
     if marker.exists() or os.path.lexists(CURRENT) or os.path.lexists(args.unit_dir / UNIT):
         if not CURRENT.is_symlink() or CURRENT.resolve().parent != BASE or not CURRENT.resolve().name.startswith("release-"):
             raise PortalError("foreign_service", UNIT)
-        check_unit(UNIT, lambda text: re.sub(r"php-fpm\d+\.\d+ ", "php-fpmVERSION ", text) == FPM_UNIT % "VERSION")
+        check_unit(UNIT, lambda text: text == runtime().unit() if runtime().selected() else re.sub(r"php-fpm\d+\.\d+ ", "php-fpmVERSION ", text) == FPM_UNIT % "VERSION")
         database = (CURRENT / "db-name").read_text().strip()
         if not re.fullmatch("miga[a-f0-9]{16}", database):
             raise PortalError("invalid_portal_database")
@@ -678,9 +801,16 @@ def remove_site(args, mirror):
         paths.append((BASE, "rules"))
     paths.extend((args.service_dir / name, "runtime/" + name) for name in (
         "miga-site.py", "miga_fastcgi.py", "miga_site_page.py", "style.css", "favicon.ico",
-        "portal-host", "site-origin", "owner-request-id"))
+        "portal-host", "site-origin", "owner-request-id", "nginx-managed"))
     paths.extend((args.unit_dir / name, "units/" + name) for name in units)
     mirror.write_atomic(archive / "origin", args.origin.encode(), 0o600)
+    old_nginx = None
+    if (args.service_dir / "nginx-managed").is_file():
+        old_nginx = nginx.legacy(urlsplit(args.origin).hostname)
+        if not old_nginx or nginx.PROXY not in old_nginx:
+            raise PortalError("nginx_conflict")
+        detached = old_nginx.replace(nginx.PROXY, nginx.EMPTY)
+        nginx.switch(old_nginx, detached, run, mirror.write_atomic, PortalError)
     stopped, moved = [], []
     try:
         for name in units:
@@ -693,8 +823,12 @@ def remove_site(args, mirror):
                 run("systemctl", "stop", name)
         if database:
             with (archive / "database.sql").open("xb") as dump:
-                run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", database,
-                    output=dump, timeout=300)
+                if runtime().selected():
+                    runtime().dump(database, dump)
+                    runtime().stop()
+                else:
+                    run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", database,
+                        output=dump, timeout=300)
                 if not dump.tell():
                     raise PortalError("database_backup_failed")
         for path, relative in paths:
@@ -718,11 +852,15 @@ def remove_site(args, mirror):
                 # Leave this item recoverable in the archive and restore the others.
                 continue
         run("systemctl", "daemon-reload", optional=True)
+        if database and (args.service_dir / "portal-host").exists() and runtime().selected():
+            runtime().start()
         for name, enabled, active in reversed(stopped):
             if enabled:
                 run("systemctl", "enable", name, optional=True)
             if active and name != "miga-github.service":
                 run("systemctl", "start", name, optional=True)
+        if old_nginx:
+            nginx.switch(detached, old_nginx, run, mirror.write_atomic, PortalError)
         raise PortalError("site_remove_failed", str(archive)) from exc
     return {"ok": True, "archive": str(archive)}
 
@@ -740,5 +878,9 @@ def manage(args, mirror):
     result = preflight(args, mirror, args.mode == "full")
     if not result["ready"]:
         raise PortalError("site_preflight_failed", ", ".join(result["errors"]))
+    if result["checks"].get("legacy_site") and not getattr(args, "replace_legacy", False):
+        raise PortalError("legacy_confirmation_required")
+    if result["checks"].get("legacy_site") and not args.channel:
+        raise PortalError("github_release_missing")
     owner = credentials(sys.stdin) if args.mode == "full" and result["owner_required"] else None
     return apply(args, mirror, result, owner)

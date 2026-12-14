@@ -104,22 +104,69 @@ internal static class UpdateIntegrationTests
         var fake = (SiteSsh)ssh;
         fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"channel":null,"origin":null}""";
         Click("_refresh");
-        if (Field<ComboBox>("_siteType").SelectedIndex != 1 || Field<ComboBox>("_channel").SelectedItem as string != "stable" ||
-            !Field<Button>("_checkNow").IsEnabled || !Field<TextBlock>("_updates").Text.Contains("Nspection/miga"))
+        if (Field<ComboBox>("_siteType").SelectedIndex != 1 || Field<ComboBox>("_channel").SelectedItem as string != UpdateOptions.BuildChannel ||
+            Field<TextBlock>("_moduleNote").Visibility != Visibility.Visible ||
+            !Equals(Field<Button>("_primary").Content, "Настроить или заменить сайт MIGA"))
             throw new Exception("new deployment defaults not selected");
-        Click("_checkNow");
+        // Exercise the real package staging sequence with an in-memory SSH peer only.
+        var fixtures = new List<string>();
+        try
+        {
+            foreach (var file in new[] { "miga-server-linux-x86_64.tar.gz", "miga_server" })
+            {
+                var path = Path.Combine(AppContext.BaseDirectory, file);
+                if (File.Exists(path)) continue;
+                using var stream = new FileStream(path, FileMode.CreateNew);
+                fixtures.Add(path);
+                stream.WriteByte(1);
+            }
+            fake.PortBusy = true;
+            Click("_primary");
+            for (int i = 0; i < 500 && !Field<Button>("_refresh").IsEnabled; i++) await Task.Delay(10);
+            if (!fake.MirrorOnly || !fake.Cleaned || fake.Input != null ||
+                !Field<TextBlock>("_operation").Text.Contains("Порт 443 — apache2"))
+                throw new Exception("automatic module upgrade or occupied port diagnostics failed: " + Field<TextBlock>("_operation").Text);
+            fake.PortBusy = false;
+        }
+        finally { foreach (var path in fixtures) File.Delete(path); }
+        fake.CustomStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"suggested_channel":"qa","origin":null}""";
+        Click("_refresh");
+        if (Field<ComboBox>("_channel").SelectedItem as string != "qa" || !Field<TextBlock>("_plan").Text.Contains("Тестовый выпуск (qa)") ||
+            !Equals(Field<Button>("_primary").Content, "Создать сайт"))
+            throw new Exception("verified channel recommendation ignored");
+        Click("_toggle");
+        Field<ComboBox>("_channel").SelectedItem = "stable";
+        Click("_toggle");
+        if (Field<ComboBox>("_channel").SelectedItem as string != "stable" || !Field<TextBlock>("_plan").Text.Contains("stable"))
+            throw new Exception("channel was reset on return");
+        Click("_manualCheck");
         if (!Field<TextBlock>("_operation").Text.Contains("1.4.2"))
             throw new Exception("read-only release check did not report version");
-        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","configured":true,"enabled":true,"github_supported":true,"source":"folder","channel":"stable","release":"1.4.2","https":{"state":"working"}}""";
+        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"folder","channel":"stable","release":"1.4.2","https":{"state":"working"}}""";
         Click("_refresh");
         if (!Field<Button>("_access").IsEnabled || !Field<Button>("_remove").IsEnabled ||
             Field<Button>("_checkNow").Visibility != Visibility.Collapsed || Field<RadioButton>("_local").IsChecked != true)
             throw new Exception("folder source, recovery and removal were not restored");
-        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"stable","release":"1.4.2","checked_at":"2026-12-14T09:30:00Z","https":{"state":"working","not_after":"2027-02-10"}}""";
+        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"stable","release":"1.4.2","checked_at":"2026-12-14T09:30:00Z","https":{"state":"working","not_after":"2027-02-10"}}""";
         Click("_refresh");
         Click("_checkNow");
         if (!fake.Scheduled || !Field<TextBlock>("_operation").Text.Contains("актуальная версия 1.4.2"))
             throw new Exception("active source did not check the locked channel");
+        static void Snapshot(DockPanel frame, string theme, string mode)
+        {
+            if (Environment.GetEnvironmentVariable("MIGA_SITE_SNAPSHOTS") is { Length: > 0 } snapshots)
+            {
+                var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(frame.ActualWidth),
+                    (int)Math.Ceiling(frame.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                bitmap.Render(frame);
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+                using var output = File.Create(Path.Combine(snapshots, $"site-{theme}-{mode}.png"));
+                encoder.Save(output);
+            }
+        }
+
+        var maxHeight = site.MaxHeight;
         site.MaxHeight = 440;
         site.ShowActivated = false;
         site.Show();
@@ -139,21 +186,34 @@ internal static class UpdateIntegrationTests
                 if (frame.Background is not System.Windows.Media.SolidColorBrush { Color.A: 255 } background ||
                     (background.Color.R < 128) != (theme == "Dark"))
                     throw new Exception("window did not follow the selected theme");
-                if (Environment.GetEnvironmentVariable("MIGA_SITE_SNAPSHOTS") is { Length: > 0 } snapshots)
-                {
-                    var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(frame.ActualWidth),
-                        (int)Math.Ceiling(frame.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
-                    bitmap.Render(frame);
-                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-                    using var output = File.Create(Path.Combine(snapshots, $"site-{theme}-{mode}.png"));
-                    encoder.Save(output);
-                }
+                Snapshot(frame, theme, mode);
                 Click("_toggle");
             }
         }
+        site.MaxHeight = maxHeight;
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MIGA_SITE_SNAPSHOTS")))
+        {
+            var liveStatus = fake.CustomStatus;
+            foreach (var theme in new[] { "Light", "Dark" })
+            {
+                ThemePreference.Apply(Application.Current, theme);
+                foreach (var mode in new[] { "live", "replace", "create", "old" })
+                {
+                    fake.CustomStatus = mode switch
+                    {
+                        "live" => liveStatus,
+                        "replace" => """{"configured":false,"enabled":false,"site_setup_v2":true,"legacy_site":true,"suggested_channel":"qa"}""",
+                        "create" => """{"configured":false,"enabled":false,"site_setup_v2":true,"suggested_channel":"qa"}""",
+                        _ => """{"configured":false,"enabled":false}""",
+                    };
+                    Click("_refresh");
+                    await site.Dispatcher.InvokeAsync(site.UpdateLayout, System.Windows.Threading.DispatcherPriority.Background);
+                    Snapshot((DockPanel)site.Content, theme, mode);
+                }
+            }
+        }
         // A failed publication must not discard the already confirmed owner.
-        fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"origin":null}""";
+        fake.CustomStatus = """{"configured":false,"enabled":false,"github_supported":true,"site_setup_v2":true,"legacy_site":true,"origin":null}""";
 
         Click("_refresh");
         void ConfirmNext(string expected)
@@ -169,7 +229,8 @@ internal static class UpdateIntegrationTests
                 else button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
         }
-        ConfirmNext("Применить");
+        if (!Equals(Field<Button>("_primary").Content, "Заменить сайт MIGA") ||
+            !Field<TextBlock>("_operation").Text.Contains("прежний сайт MIGA")) throw new Exception("replacement not explicit");
         Click("_primary");
         if (fake.Input == null || fake.Input.Any(b => b != 0) || !fake.AttemptedGitHub ||
             fake.Password.Length < 24 || Field<TextBox>("_ownerLogin").Text != fake.Login ||
@@ -179,7 +240,7 @@ internal static class UpdateIntegrationTests
         Click("_show");
         if (Field<TextBox>("_ownerSecret").Text != fake.Password)
             throw new Exception("revealed password differs from stdin");
-        Click("_primary");
+        Click("_saved");
         if (Field<TextBox>("_ownerSecret").Text.Length != 0 || Field<StackPanel>("_ownerInfo").IsVisible)
             throw new Exception("acknowledged owner was retained");
         Click("_primary");
@@ -189,8 +250,8 @@ internal static class UpdateIntegrationTests
         Click("_show");
         if (fake.Password == oldPassword || Field<TextBox>("_ownerSecret").Text != fake.Password)
             throw new Exception("owner password recovery failed");
-        Click("_primary");
-        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"stable","release":"1.4.2"}""";
+        Click("_saved");
+        fake.CustomStatus = """{"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"stable","release":"1.4.2"}""";
         Click("_refresh");
         fake.LoseReply = true;
         ConfirmNext("Сбросить пароль");
@@ -201,13 +262,25 @@ internal static class UpdateIntegrationTests
         if (Field<StackPanel>("_ownerInfo").IsVisible)
             throw new Exception("owner was restored without matching request id");
         fake.CustomStatus = fake.CustomStatus!.Replace("{", "{\"owner_request_id\":\"" + fake.RequestId + "\",");
-        Click("_primary");
+        Click("_refresh");
         Click("_show");
         if (Field<TextBox>("_ownerSecret").Text != fake.Password)
             throw new Exception("owner was not recovered by confirmed request id");
+        Click("_saved");
+        fake.LoseReply = false;
+        fake.CustomStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"legacy_site":true,"suggested_channel":"qa"}""";
+        Click("_refresh");
+        Click("_toggle");
+        Field<RadioButton>("_local").IsChecked = true;
+        typeof(DownloadSiteWindow).GetField("_files", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(site, ("windows.msi", "android.apk"));
+        Click("_toggle");
         Click("_primary");
+        if (!fake.PairApplied || !fake.PairCleaned || !Field<TextBlock>("_operation").Text.Contains("Опубликована версия"))
+            throw new Exception("first folder publication was not atomic: " + Field<TextBlock>("_operation").Text);
+        Click("_saved");
         site.Close();
-        Console.WriteLine("Windows updater UI: mirror compatibility, stable channel, GitHub, folder selection, small-window themes, partial publication, owner reset, cancellation and retry passed");
+        Console.WriteLine("Windows updater UI: mirror-only upgrade, busy port, QA/stable selection, GitHub, atomic folder staging, small-window themes, partial publication, owner reset, cancellation and retry passed");
     }
 
     public class SiteSsh : DispatchProxy
@@ -217,11 +290,39 @@ internal static class UpdateIntegrationTests
         public byte[]? Input { get; private set; }
         public bool LoseReply { get; set; }
         public string RequestId { get; private set; } = "";
+        private string? _stage;
+        private readonly List<string> _uploads = new();
+        public bool PairApplied { get; private set; }
+        public bool PairCleaned { get; private set; }
+        public bool MirrorOnly { get; private set; }
+        public bool Cleaned { get; private set; }
+        public bool PortBusy { get; set; }
         public bool Scheduled { get; private set; }
         public bool AttemptedGitHub { get; private set; }
         public string? CustomStatus { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
+            if (method?.Name == nameof(ISshManager.UploadFileAsync) && args is [string _, string destination])
+            {
+                _uploads.Add(destination);
+                return Task.CompletedTask;
+            }
+            if (method?.Name == nameof(ISshManager.UploadFileAsync) && args is [Stream _, string remote] &&
+                remote.EndsWith("/miga-server-linux-x86_64.tar.gz")) return Task.CompletedTask;
+            if (method?.Name == nameof(ISshManager.ExecuteCheckedAsync) && args is [string setup, _])
+            {
+                if (setup.StartsWith("mkdir -m 700 -p -- /var/lib/miga-mirror/staging/")) _stage = setup.Split(' ').Last();
+                else if (_stage != null && setup.EndsWith($"rmdir -- {_stage}")) PairCleaned = true;
+                else if (setup.EndsWith("bash install-admin.sh --mirror-only"))
+                {
+                    MirrorOnly = true;
+                    CustomStatus = """{"configured":false,"enabled":false,"site_setup_v2":true,"legacy_site":true}""";
+                }
+                else if (setup.StartsWith("rm -rf -- /usr/local/.miga-package-")) Cleaned = true;
+                else if (!setup.StartsWith("mkdir -m 700 /usr/local/.miga-package-") && !setup.Contains("sha256sum -c SHA256SUMS"))
+                    throw new Exception("unexpected module upgrade command");
+                return Task.FromResult("");
+            }
             if (method?.Name == nameof(ISshManager.ExecuteWithInputAsync) &&
                 args is [string action, byte[] input, TimeSpan _, CancellationToken _])
             {
@@ -236,16 +337,25 @@ internal static class UpdateIntegrationTests
                 if (LoseReply) throw new IOException("connection closed");
                 if (action.EndsWith("site-owner --reset --json"))
                     return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, owner_reset = true, login = Login }));
-                if (!action.EndsWith("site-mode --origin 'https://mirror.example.org' --mode full --json"))
+                if (_stage != null && action.EndsWith($"site-mode --origin 'https://mirror.example.org' --mode full --channel qa --replace-legacy --folder '{_stage}' --json") &&
+                    _uploads.SequenceEqual(new[] { _stage + "/MIGA.msi", _stage + "/MIGA.apk" }))
+                {
+                    PairApplied = true;
+                    CustomStatus = """{"configured":true,"enabled":true,"site_setup_v2":true,"origin":"https://mirror.example.org","site_mode":"full","channel":"qa","source":"folder","release":"1.4.3"}""";
+                    return Task.FromResult("""{"ok":true,"mode":"full","owner_created":true}""");
+                }
+                if (!action.EndsWith("site-mode --origin 'https://mirror.example.org' --mode full --channel stable --replace-legacy --json"))
                     throw new Exception("wrong site mode");
-                CustomStatus = """{"configured":false,"enabled":false,"site_mode":"full","github_supported":true,"origin":"https://mirror.example.org"}""";
+                CustomStatus = """{"configured":false,"enabled":false,"site_mode":"full","site_setup_v2":true,"github_supported":true,"origin":"https://mirror.example.org"}""";
                 return Task.FromResult("""{"ok":true,"mode":"full","owner_created":true}""");
             }
             if (method?.Name != nameof(ISshManager.ExecuteCheckedAsync) ||
                 args is not [string command, TimeSpan _, Func<string, CancellationToken, Task> onLine, CancellationToken token])
                 throw new Exception("unexpected SSH operation");
             if (command.EndsWith("site-preflight --mode full --origin 'https://mirror.example.org' --json"))
-                return Task.FromResult("""{"ok":true,"ready":true,"checks":{},"owner_required":true}""");
+                return Task.FromResult(PortBusy
+                    ? """{"ok":true,"ready":false,"checks":{"listeners":{"443":"apache2"}},"errors":["port_443_busy"]}"""
+                    : """{"ok":true,"ready":true,"checks":{},"owner_required":true}""");
             if (command.EndsWith("github --scheduled --json"))
             {
                 Scheduled = true;

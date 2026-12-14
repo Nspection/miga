@@ -77,7 +77,7 @@ class PortalTests(unittest.TestCase):
                 portal.preflight(self.args, mirror, False)
         self.args.origin = "https://8.8.8.8"
         def command(*args, **kwargs):
-            return {"ip": "inet 8.8.8.8/32", "openssl": "-verify_ip", "certbot": "certbot 5.2.0"}[args[0]]
+            return {"ss": "", "ip": "inet 8.8.8.8/32", "openssl": "-verify_ip", "certbot": "certbot 5.2.0"}[args[0]]
         with mock.patch.object(portal.socket, "getaddrinfo", side_effect=AssertionError()), \
                 mock.patch.object(portal, "free", return_value=False), \
                 mock.patch.object(portal.shutil, "which", return_value="/usr/bin/certbot"), \

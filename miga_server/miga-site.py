@@ -24,6 +24,8 @@ import mimetypes
 import os
 import re
 import socket
+import ipaddress
+import socketserver
 import ssl
 import stat
 import sys
@@ -78,6 +80,12 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
         if not host_file.is_file():
             return False
         from miga_fastcgi import dispatch
+        if self.server.address_family == getattr(socket, "AF_UNIX", None):
+            try:
+                self.client_address = (str(ipaddress.ip_address(self.headers.get("X-Real-IP", ""))), 0)
+            except ValueError:
+                self.send_error(400)
+                return True
         return dispatch(self, host_file, with_body)
 
     def do_PUT(self) -> None:
@@ -129,7 +137,8 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
 
     def _serve(self, with_body: bool) -> None:
         path = self.path.split("?", 1)[0].split("#", 1)[0]
-        if path in PAGE_PATHS:
+        if path in PAGE_PATHS or (path == "/" and not Path(__file__).with_name("portal-host").is_file() and
+                                  self.server.address_family == getattr(socket, "AF_UNIX", None)):
             self._serve_file(self.root / "miga" / "index.html", "no-store", with_body)
             return
         manifest = MANIFEST_PATH.match(path)
@@ -234,6 +243,21 @@ class SiteServer(http.server.ThreadingHTTPServer):
             self._slots.release()
 
 
+class ProxyServer(SiteServer):
+    address_family = getattr(socket, "AF_UNIX", None)
+    server_bind = socketserver.TCPServer.server_bind
+
+    def __init__(self, path, root):
+        self.root = root
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        socketserver.TCPServer.__init__(self, path, SiteHandler)
+        os.chmod(path, 0o660)
+
+    def get_request(self):
+        conn, _ = self.socket.accept()
+        return conn, ("127.0.0.1", 0)
+
+
 def load_tls_context(certificate: str, private_key: str) -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -245,8 +269,9 @@ def load_tls_context(certificate: str, private_key: str) -> ssl.SSLContext:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="MIGA static download site (read-only HTTPS).")
     parser.add_argument("--root", required=True, help="Published site root, e.g. /var/lib/miga-site/www")
-    parser.add_argument("--certificate", required=True)
-    parser.add_argument("--private-key", required=True)
+    parser.add_argument("--certificate")
+    parser.add_argument("--nginx", action="store_true")
+    parser.add_argument("--private-key")
     parser.add_argument("--listen", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=443)
     arguments = parser.parse_args(argv)
@@ -255,13 +280,21 @@ def main(argv: list[str]) -> int:
         print("site_root_missing", file=sys.stderr)
         return 1
     try:
-        context = load_tls_context(arguments.certificate, arguments.private_key)
+        if not arguments.nginx and not (arguments.certificate and arguments.private_key):
+            parser.error("TLS certificate and key required")
+        context = None if arguments.nginx else load_tls_context(arguments.certificate, arguments.private_key)
     except (ssl.SSLError, OSError) as error:
         print("tls_identity_invalid: %s" % error, file=sys.stderr)
         return 1
     SiteHandler.root = root
     try:
-        server = SiteServer((arguments.listen, arguments.port), SiteHandler, context, root)
+        if arguments.nginx:
+            path = Path("/run/miga-site-nginx/http.sock")
+            if path.is_socket():
+                path.unlink()
+            server = ProxyServer(str(path), root)
+        else:
+            server = SiteServer((arguments.listen, arguments.port), SiteHandler, context, root)
     except OSError as error:
         print("site_port_busy: %s" % error, file=sys.stderr)
         return 1
@@ -277,7 +310,8 @@ def main(argv: list[str]) -> int:
                 os.setuid(account.pw_uid)
         except (ImportError, KeyError):
             pass
-    print("miga-site listening on %s:%d root=%s" % (arguments.listen, arguments.port, root), file=sys.stderr)
+    print("miga-site behind nginx" if arguments.nginx else
+          "miga-site listening on %s:%d root=%s" % (arguments.listen, arguments.port, root), file=sys.stderr)
     try:
         server.serve_forever(poll_interval=1.0)
     except KeyboardInterrupt:

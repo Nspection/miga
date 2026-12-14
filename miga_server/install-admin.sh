@@ -50,7 +50,7 @@ if [[ $1 = --mirror-only ]]; then
     target="$mirror/versions/$version"
     [[ ! -L "$target" && ( ! -e "$mirror/current" || -L "$mirror/current" ) ]] ||
         { echo unsafe_mirror_install_paths >&2; exit 1; }
-    files=(miga-mirror.py miga-site.py miga_site_page.py miga-site.service miga_manifest_verify.py miga_portal.py miga_fastcgi.py miga_rules.zip)
+    files=(miga-mirror.py miga-site.py miga_site_page.py miga-site.service miga_manifest_verify.py miga_portal.py miga_runtime.py miga_acme.py miga_nginx.py miga_fastcgi.py miga_rules.zip)
     if [[ ! -d "$target" ]]; then
         staged=$(mktemp -d "$mirror/versions/.new.XXXXXX")
         trap 'rm -rf -- "$staged"' EXIT
@@ -275,7 +275,7 @@ if [[ ! -d "$target" ]]; then
     for file in admin_grants.py admin_proof.py admin_rpc.py admin_https.py admin_vpn_ops.py admin_host_ops.py \
         server-lifecycle.py control-ports.py install.sh install-v2.sh update-v2.py prepare-dependencies.sh \
         ServerVersion.inc miga_server SHA256SUMS ADMIN_GRANT_PROTOCOL.md install-admin.sh OpenSSL-LICENSE.txt Noise-C-LICENSE.txt libsodium-LICENSE.txt LICENSE.txt \
-        miga-mirror.py miga-site.py miga_site_page.py miga-site.service miga_manifest_verify.py miga_portal.py miga_fastcgi.py miga_rules.zip; do
+        miga-mirror.py miga-site.py miga_site_page.py miga-site.service miga_manifest_verify.py miga_portal.py miga_runtime.py miga_acme.py miga_nginx.py miga_fastcgi.py miga_rules.zip; do
         install -m 0600 "$file" "$staged/$file"
     done
     chmod 0700 "$staged/miga_server"

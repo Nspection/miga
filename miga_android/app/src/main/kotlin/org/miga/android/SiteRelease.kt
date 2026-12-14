@@ -85,9 +85,11 @@ internal fun readSiteFolder(context: Context, tree: Uri): SiteFolder {
     return SiteFolder(files.single { it.name == msi }, files.single { it.name == apk })
 }
 
+internal fun validSiteStage(folder: String) = folder.matches(Regex("/tmp/miga-site-[a-z0-9_]{8}"))
+
 internal fun githubArguments(origin: String, channel: String, preview: Boolean, folder: String?): List<String> {
     require(channel == "stable" || channel == "qa")
-    require(folder == null || !preview && folder.matches(Regex("/tmp/miga-site-[a-z0-9_]{8}")))
+    require(folder == null || !preview && validSiteStage(folder))
     return listOf("github", "--origin", requireNotNull(UpdateOrigin.normalizeOrNull(origin)), "--channel", channel, "--json") +
         when {
             preview -> listOf("--check-only")
@@ -97,6 +99,33 @@ internal fun githubArguments(origin: String, channel: String, preview: Boolean, 
 }
 
 internal fun siteFailure(code: String): String = when (code) {
+    "nginx_conflict" -> "Настройки nginx пересекаются с другим сайтом. Проверьте адреса и порты."
+    "nginx_tls_invalid" -> "Сертификат nginx не подходит для этого адреса. Проверьте настройки HTTPS."
+    "nginx_reload_failed" -> "Не удалось применить настройки nginx. Проверьте журнал службы."
+    "legacy_confirmation_required" -> "Обнаружен прежний сайт MIGA. Обновите состояние и выберите замену."
+    "docker_runtime_invalid" -> "Проверьте конфигурацию компонентов сайта в Docker."
+    "docker_database_unavailable" -> "База данных сайта в Docker недоступна."
+    "package_changes_existing" -> "Установка затронет существующие пакеты. Проверьте зависимости сервера."
+    "site_preflight_failed", "site_setup_failed" -> "Не удалось подготовить сайт. Проверьте адрес, порты и журнал сайта."
+    "docker_failed" -> "Не удалось подготовить компоненты в Docker. Проверьте журнал службы."
+    "port_443_busy" -> "Порт 443 занят другой службой. Выберите другой сервер или освободите порт."
+    "port_80_busy" -> "Порт 80 занят другой службой. Для выпуска сертификата освободите порт."
+    "os" -> "Нужен сервер Debian или Ubuntu с systemd."
+    "domain", "invalid_site_domain" -> "Проверьте домен, его DNS-записи и адрес сайта на сервере."
+    "ipv4_not_local", "invalid_site_ipv4" -> "Укажите публичный IPv4-адрес этого сервера."
+    "foreign_site", "foreign_service" -> "Адрес занят другой службой. Проверьте конфигурацию сервера."
+    "docker_unavailable" -> "Docker недоступен. Проверьте службу Docker на сервере."
+    "certbot_ip_unsupported", "openssl_verify_ip_unsupported" -> "Сервер не поддерживает сертификат для IP-адреса. Укажите домен."
+    "certbot_renewal_unavailable" -> "Недоступно автоматическое продление сертификата."
+    "certbot", "certificate_issue_failed" -> "Не удалось получить сертификат. Проверьте Certbot и доступность порта 80."
+    "tls", "tls_identity_invalid", "certificate_exists", "certificate_incomplete" -> "Проверьте сертификат HTTPS и его соответствие адресу сайта."
+    "php", "php_version", "php_extensions" -> "Нужны PHP 8.2 или новее и расширения для портала."
+    "database", "existing_database", "database_version" -> "Проверьте версию и доступность базы данных портала."
+    "site_probe_failed", "portal_probe_failed" -> "Сайт не прошёл проверку. Проверьте HTTPS и журнал сайта."
+    "portal_bundle", "invalid_portal_bundle", "incomplete_install" -> "Не хватает компонентов портала. Проверьте установку сайта."
+    "owner_access_failed", "invalid_owner" -> "Не удалось подтвердить доступ владельца портала."
+    "site_changed" -> "Состояние сайта изменилось. Проверьте адрес и настройки перед применением."
+    "missing_tool" -> "Модуль сайта недоступен. Проверьте установку и права SSH."
     "github_unavailable" -> "GitHub недоступен. Проверьте связь с GitHub на VPS."
     "github_release_missing" -> "Подписанный выпуск пока недоступен."
     "folder_signature_mismatch", "signature_invalid" -> "Подпись выпуска не подтверждена. Публикация отклонена."
@@ -129,4 +158,46 @@ internal fun localSiteCheckTime(utc: String, zone: ZoneId = ZoneId.systemDefault
     Instant.parse(utc).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm"))
 } catch (_: DateTimeParseException) {
     "время неизвестно"
+}
+
+internal fun siteChannel(status: JSONObject?, selected: String?, client: String): String {
+    fun valid(value: Any?) = (value as? String)?.takeIf { it == "qa" || it == "stable" }
+    return valid(selected) ?: valid(status?.opt("channel")) ?: when {
+        status?.opt("configured") == true -> "stable"
+        status?.opt("site_setup_v2") == true -> valid(status.opt("suggested_channel")) ?: "stable"
+        else -> valid(client) ?: "stable"
+    }
+}
+
+internal fun siteSetupLabel(status: JSONObject?) = when {
+    status?.opt("legacy_site") == true || status?.siteOrigin() != null -> "Заменить сайт MIGA"
+    status?.opt("site_setup_v2") != true -> "Настроить или заменить сайт MIGA"
+    else -> "Создать сайт"
+}
+
+internal fun sitePreflightErrors(result: JSONObject): String {
+    val errors = result.optJSONArray("errors") ?: return siteFailure("site_preflight_failed")
+    val listeners = result.optJSONObject("checks")?.optJSONObject("listeners")
+    return (0 until errors.length()).map { index ->
+        val code = errors.optString(index)
+        val port = when (code) {
+            "port_80_busy" -> "80"
+            "port_443_busy" -> "443"
+            else -> null
+        }
+        val service = port?.let { listeners?.opt(it) as? String }
+        if (service != null && service != "unknown" && service.matches(Regex("[a-zA-Z0-9_.-]{1,64}")))
+            "Порт $port занят службой $service. Выберите другой сервер или освободите порт."
+        else siteFailure(code)
+    }.distinct().joinToString("\n").ifBlank { siteFailure("site_preflight_failed") }
+}
+
+internal fun confirmSiteTarget(previous: JSONObject?, current: JSONObject, address: String): Boolean {
+    if (current.opt("site_setup_v2") != true) throw AdminCommandFailure("missing_tool")
+    val replace = current.opt("legacy_site") == true
+    if (current.opt("configured") != false || current.opt("origin") is String && current.siteOrigin() != address ||
+        previous?.siteOrigin() != current.siteOrigin() ||
+        previous?.opt("site_setup_v2") == true && (previous.opt("legacy_site") == true) != replace)
+        throw AdminCommandFailure("site_changed")
+    return replace
 }

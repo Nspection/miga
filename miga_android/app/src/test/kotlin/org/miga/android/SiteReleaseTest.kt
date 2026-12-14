@@ -5,6 +5,61 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SiteReleaseTest {
+    @Test fun sitePlanKeepsExplicitChoiceAndUsesVerifiedSuggestionOnlyForNewSites() {
+        val status = JSONObject().put("site_setup_v2", true).put("suggested_channel", "qa")
+        assertEquals("qa", siteChannel(status, null, "stable"))
+        assertEquals("stable", siteChannel(status, "stable", "qa"))
+        status.put("configured", true).put("channel", "stable")
+        assertEquals("stable", siteChannel(status, null, "qa"))
+        assertEquals("qa", siteChannel(status, "qa", "stable"))
+        assertEquals("qa", siteChannel(null, null, "qa"))
+        assertEquals("stable", siteChannel(JSONObject().put("site_setup_v2", true), null, "qa"))
+    }
+
+    @Test fun replacementIsExplicitAndFolderIsVerifiedInTheSameSetup() {
+        val status = JSONObject()
+        assertEquals("Настроить или заменить сайт MIGA", siteSetupLabel(status))
+        assertEquals("Создать сайт", siteSetupLabel(status.put("site_setup_v2", true)))
+        assertEquals("Заменить сайт MIGA", siteSetupLabel(status.put("legacy_site", true)))
+        val origin = "https://example.org"
+        assertEquals(listOf("--channel", "qa", "--replace-legacy"),
+            siteArguments(origin, "full", channel = "qa", replaceLegacy = true).takeLast(3))
+        val stage = "/tmp/miga-site-abc12_34"
+        assertEquals(listOf("--channel", "stable", "--replace-legacy", "--folder", stage),
+            siteArguments(origin, "light", channel = "stable", replaceLegacy = true, folder = stage).takeLast(5))
+        assertThrows(IllegalArgumentException::class.java) { siteArguments(origin, "light", folder = stage) }
+        assertThrows(IllegalArgumentException::class.java) {
+            siteArguments(origin, "light", channel = "qa", folder = "/tmp/..")
+        }
+        assertFalse("--replace-legacy" in siteArguments(origin, "full", channel = "stable"))
+        assertThrows(IllegalArgumentException::class.java) { siteArguments(origin, null, replaceLegacy = true) }
+        assertThrows(IllegalArgumentException::class.java) { siteArguments(origin, "full", channel = "custom") }
+    }
+
+    @Test fun changingSiteRequiresAReviewButUpgradingOldModuleHonorsTheCombinedAction() {
+        val address = "https://example.org"
+        val before = JSONObject().put("configured", false)
+        val current = JSONObject().put("configured", false).put("site_setup_v2", true).put("legacy_site", true)
+        assertTrue(confirmSiteTarget(before, current, address))
+        assertTrue(confirmSiteTarget(null, current, address))
+        before.put("site_setup_v2", true).put("legacy_site", false)
+        assertThrows(AdminCommandFailure::class.java) { confirmSiteTarget(before, current, address) }
+        current.put("legacy_site", false)
+        assertFalse(confirmSiteTarget(before, current, address))
+        current.put("configured", true)
+        assertThrows(AdminCommandFailure::class.java) { confirmSiteTarget(before, current, address) }
+        current.put("configured", false).put("origin", "https://other.example.org")
+        assertThrows(AdminCommandFailure::class.java) { confirmSiteTarget(before, current, address) }
+    }
+
+    @Test fun preflightExplainsConflictsWithoutExposingRawErrorCodes() {
+        val reply = JSONObject("""{"errors":["port_443_busy","docker_unavailable","unknown_reason"],
+            "checks":{"listeners":{"443":"apache2"}}}""")
+        val text = sitePreflightErrors(reply)
+        assertTrue(text.contains("443") && text.contains("apache2") && text.contains("Docker"))
+        assertFalse(text.contains("_"))
+    }
+
     @Test fun defaultAddressExcludesNonPublicHosts() {
         assertEquals("https://8.8.8.8", publicSiteOrigin("8.8.8.8"))
         assertEquals("https://vpn.example.org", publicSiteOrigin("VPN.EXAMPLE.ORG"))

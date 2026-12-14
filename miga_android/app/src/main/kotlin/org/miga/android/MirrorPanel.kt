@@ -18,13 +18,21 @@ import org.json.JSONObject
 import org.miga.android.update.UpdateDefaults
 import org.miga.android.update.UpdateOrigin
 
-internal fun siteArguments(origin: String, mode: String?, lightCheck: Boolean = false): List<String> {
+internal fun siteArguments(origin: String, mode: String?, lightCheck: Boolean = false,
+                           channel: String? = null, replaceLegacy: Boolean = false,
+                           folder: String? = null): List<String> {
     val url = requireNotNull(UpdateOrigin.normalizeOrNull(origin))
     require(mode == null || mode == "light" || mode == "full")
     require(!lightCheck || mode == null)
+    require(channel == null || mode != null && channel in setOf("qa", "stable"))
+    require(!replaceLegacy || mode != null)
+    require(folder == null || channel != null && validSiteStage(folder))
     return if (mode == null) listOf("site-preflight", "--origin", url, "--json") +
         (if (lightCheck) listOf("--mode", "light") else emptyList())
-        else listOf("site-mode", "--origin", url, "--mode", mode, "--json")
+        else listOf("site-mode", "--origin", url, "--mode", mode, "--json") +
+            (if (channel != null) listOf("--channel", channel) else emptyList()) +
+            (if (replaceLegacy) listOf("--replace-legacy") else emptyList()) +
+            (if (folder != null) listOf("--folder", folder) else emptyList())
 }
 
 internal fun mirrorArguments(body: JSONObject): List<String> {
@@ -51,6 +59,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     var task by remember { mutableStateOf<Job?>(null) }
     var log by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
+    var stableMissing by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
     var domain by remember(identity) { mutableStateOf("") }
     var lightCheck by remember(identity) { mutableStateOf(false) }
@@ -63,7 +72,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     var showSource by remember { mutableStateOf(false) }
     var sourceFolder by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<SiteFolder?>(null) }
-    var selectedChannel by remember { mutableStateOf("stable") }
+    var chosenChannel by remember(identity) { mutableStateOf<String?>(null) }
+    var lightSite by remember(identity) { mutableStateOf(false) }
+    val selectedChannel = siteChannel(state.reply, chosenChannel, BuildConfig.UPDATE_CHANNEL)
+    val modern = state.reply?.opt("site_setup_v2") == true
+    val legacy = state.reply?.opt("legacy_site") == true
     var waitingAccess by remember { mutableStateOf<SiteAccess?>(null) }
     var access by remember { mutableStateOf<SiteAccess?>(null) }
     var existingLogin by remember { mutableStateOf("") }
@@ -73,6 +86,8 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     val enabled = state.reply?.opt("enabled") == true
     val origin = state.reply?.siteOrigin().orEmpty()
     val siteAddress = origin.ifBlank { if (!configured && (state.reply?.opt("origin") as? String).isNullOrBlank()) publicSiteOrigin(identity.host).orEmpty() else "" }
+    val installing = !configured || legacy
+    val planAddress = UpdateOrigin.normalizeOrNull(domain).orEmpty()
     val supported = state.reply?.opt("github_supported") == true
     val full = state.reply?.opt("site_mode") == "full"
     val source = state.reply?.opt("source") as? String
@@ -88,12 +103,9 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     fun changeMode(toSource: Boolean = false) {
         showSource = toSource
         manual = !manual
-        domain = siteAddress
+        if (domain.isBlank()) domain = siteAddress
         report = null
         password = ""
-        folder = null
-        sourceFolder = source == "folder"
-        selectedChannel = if (channel == "qa") "qa" else "stable"
     }
 
     suspend fun refresh() {
@@ -107,6 +119,8 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
             if (failure.reason != "missing_tool") throw failure
             missingTool = true
             state = SitePanelState(statusText = "Модуль сайта не установлен на этом VPS.")
+            if (domain.isBlank()) domain = publicSiteOrigin(identity.host).orEmpty()
+            ready = true
             return
         }
         missingTool = false
@@ -117,10 +131,13 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 waitingAccess = null
             }
         }
-        if (!manual) {
-            selectedChannel = (status.opt("channel") as? String)?.takeIf { it == "qa" } ?: "stable"
-            sourceFolder = status.opt("source") == "folder"
+        if (domain.isBlank() || status.opt("configured") == true && !manual) {
+            domain = status.siteOrigin().orEmpty().ifBlank {
+                if (status.opt("configured") == false && (status.opt("origin") as? String).isNullOrBlank())
+                    publicSiteOrigin(identity.host).orEmpty() else ""
+            }
         }
+        if (!manual && status.opt("configured") == true) sourceFolder = status.opt("source") == "folder"
         ready = true
     }
     suspend fun publish(site: String, releaseChannel: String, preview: Boolean = false, pair: SiteFolder? = null) {
@@ -138,49 +155,44 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     fun run(operation: String) {
         if (task != null) return
         notice = ""
+        stableMissing = false
         task = scope.launch {
             try {
                 when (operation) {
-                    "module" -> {
-                        notice = "Обновляем модуль сайта…"
-                        connection.updateSiteTool(context, identity)
-                        refresh()
-                        check(state.reply?.opt("github_supported") == true)
-                        notice = "Модуль сайта обновлён."
-                    }
                     "setup" -> {
-                        check(canChange && siteAddress.isNotBlank() && origin.isEmpty())
-                        if (!supported) {
-                            notice = "Обновляем модуль сайта…"
+                        check(canChange && planAddress.isNotBlank() && installing)
+                        val pair = if (sourceFolder) checkNotNull(folder) else null
+                        if (!modern) {
+                            notice = "Обновляем модуль сайта без перезапуска VPN…"
                             connection.updateSiteTool(context, identity)
-                            refresh()
                         }
-                        notice = "Проверяем адрес и порты…"
+                        notice = "Проверяем сервер, адрес и порты…"
                         val current = connection.site(identity, "status")
-                        check(current.opt("configured") == false && (current.opt("origin") as? String).isNullOrBlank() &&
-                            current.opt("github_supported") == true)
-                        val conditions = connection.manageSite(identity, siteAddress)
+                        val replace = confirmSiteTarget(state.reply, current, planAddress)
+                        val conditions = connection.manageSite(identity, planAddress, lightCheck = lightSite)
                         if (conditions.opt("ready") != true) {
-                            val errors = conditions.optJSONArray("errors")?.join(", ").orEmpty()
-                            notice = when {
-                                "port_443_busy" in errors -> "Порт 443 занят. Освободите порт и повторите проверку."
-                                "port_80_busy" in errors -> "Порт 80 занят. Освободите порт и повторите проверку."
-                                else -> "Откройте полную настройку и проверьте условия установки. $errors"
-                            }
+                            notice = sitePreflightErrors(conditions)
+                            refresh()
                             return@launch
                         }
-                        val generated = if (conditions.getBoolean("owner_required")) SiteAccess.generate() else null
+                        val generated = if (!lightSite && conditions.getBoolean("owner_required")) SiteAccess.generate() else null
                         waitingAccess = generated
-                        notice = "Настраиваем HTTPS, каталог и владельца сайта…"
-                        val result = connection.manageSite(identity, siteAddress, "full", generated?.stdin())
+                        notice = if (pair == null) "Подготавливаем компоненты, проверяем подписи и подключаем сайт…"
+                            else "Отправляем MSI и APK, проверяем подписи и подключаем сайт…"
+                        val mode = if (lightSite) "light" else "full"
+                        val result = connection.setupSite(context, identity, planAddress, mode, selectedChannel,
+                            replace, generated, pair)
                         if (result.opt("owner_created") == true) access = checkNotNull(generated)
                         waitingAccess = null
+                        notice = "Проверяем HTTPS и загрузки…"
                         refresh()
-                        check(state.reply?.siteOrigin() == siteAddress)
-                        publish(siteAddress, "stable")
+                        val published = checkNotNull(state.reply)
+                        check(published.opt("site_mode") == mode)
+                        notice = publicationNotice(result, published, planAddress, selectedChannel, pair != null)
+                        if (pair != null && published.opt("source") == "folder") folder = null
                     }
                     "preview" -> publish(if (manual) requireNotNull(UpdateOrigin.normalizeOrNull(domain)) else siteAddress,
-                        if (manual) selectedChannel else channel.ifBlank { "stable" }, preview = true)
+                        selectedChannel, preview = true)
                     "check" -> {
                         notice = "Проверяем GitHub и подписи пакетов…"
                         val result = connection.checkActiveSite(identity)
@@ -188,8 +200,16 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                         notice = if (result.opt("skipped") == true) "Проверка пропущена. Состояние сайта изменилось."
                             else publicationNotice(result, checkNotNull(state.reply), origin, channel, folder = false)
                     }
-                    "github" -> publish(origin, selectedChannel)
-                    "folder" -> publish(origin, selectedChannel, pair = checkNotNull(folder))
+                    "github", "folder" -> {
+                        if (!modern) {
+                            notice = "Обновляем модуль сайта без перезапуска VPN…"
+                            connection.updateSiteTool(context, identity)
+                            refresh()
+                            if (state.reply?.siteOrigin() != origin || state.reply?.opt("site_setup_v2") != true)
+                                throw AdminCommandFailure("site_changed")
+                        }
+                        publish(origin, selectedChannel, pair = if (operation == "folder") checkNotNull(folder) else null)
+                    }
                     "owner" -> {
                         existingLogin = connection.siteOwner(identity)
                         action = "reset"
@@ -209,6 +229,10 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                         report = null
                         domain = ""
                         manual = false
+                        chosenChannel = null
+                        sourceFolder = false
+                        folder = null
+                        lightSite = false
                         notice = "Сайт снят с публикации. Архив на VPS · $archive"
                         refresh()
                     }
@@ -222,6 +246,10 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                             JSONObject().put("login", owner.trim()).put("password", password) else null
                         password = ""
                         report = null
+                        if (mode != null && !modern) {
+                            notice = "Обновляем модуль сайта без перезапуска VPN…"
+                            connection.updateSiteTool(context, identity)
+                        }
                         val response = connection.manageSite(identity, site, mode, credentials, lightCheck)
                         if (mode == null) report = response
                         else {
@@ -272,7 +300,9 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 notice = "Ожидание прекращено. Проверьте результат на сервере."
                 throw cancelled
             } catch (failure: AdminCommandFailure) {
-                notice = siteFailure(failure.reason)
+                stableMissing = failure.reason == "github_release_missing" && selectedChannel == "stable"
+                notice = if (stableMissing) "В стабильном канале пока нет подписанного выпуска."
+                    else siteFailure(failure.reason)
                 if (operation == "status") state = state.refreshFailed("Проверьте версию службы сайта.")
                 if (operation !in setOf("preview", "status")) {
                     ready = false
@@ -280,7 +310,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 }
             } catch (_: Exception) {
                 ready = false
-                if (operation in setOf("full", "light", "setup", "reset", "remove", "check", "github", "folder", "module")) {
+                if (operation in setOf("full", "light", "setup", "reset", "remove", "check", "github", "folder")) {
                     notice = "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором."
                 } else if (operation.startsWith("preflight")) {
                     notice = "Проверка недоступна. Проверьте адрес и версию службы сайта."
@@ -318,12 +348,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 manual = false
                 access = null
                 waitingAccess = null
-                folder = null
                 task?.cancel()
             }
         }
         if (opened) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(state.statusText)
+            Text(if (legacy && ready) "На этом адресе уже есть сайт MIGA." else state.statusText)
             if (origin.isNotBlank()) {
                 SelectionContainer { Text("$origin/miga/") }
                 state.https?.let { Text(it.text) }
@@ -334,6 +363,11 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton({ task?.cancel() }) { Text("Прекратить ожидание") }
             } else {
+                if (stableMissing && selectedChannel == "stable" && !sourceFolder) {
+                    OutlinedButton({ chosenChannel = "qa"; stableMissing = false; notice = "" }) {
+                        Text("Выбрать тестовую версию (qa)")
+                    }
+                }
                 access?.let { credentials ->
                     var visible by remember(credentials) { mutableStateOf(false) }
                     Text("Владелец сайта", style = MaterialTheme.typography.titleMedium)
@@ -346,18 +380,35 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                     if (origin.isNotBlank()) TextButton({ openSite("/?p=login") }) { Text("Войти на сайт") }
                     Button({ access = null }) { Text("Данные сохранены") }
                 }
-                if (!manual && origin.isBlank() && ready) {
-                    SelectionContainer { Text(if (siteAddress.isBlank()) "Адрес не определён. Укажите домен в полной настройке."
-                        else "$siteAddress/miga/") }
-                    Text("MIGA настроит HTTPS, каталог правил и загрузку обновлений. Для нового портала создадим владельца.")
+                if (ready && !modern)
+                    Text("При применении MIGA автоматически обновит модуль сайта. VPN не перезапустится.")
+                if (!manual && installing && ready) {
+                    if (legacy || !modern || origin.isNotBlank())
+                        Text("Заменим главную страницу и загрузки, если сайт MIGA уже есть. VPN продолжит работать.")
+                    SelectionContainer { Text(if (planAddress.isBlank()) "Укажите адрес в полной настройке."
+                        else "$planAddress/miga/") }
+                    Text(if (lightSite) "Только загрузки" else "Портал с каталогом правил")
+                    Text(if (sourceFolder) "Из папки · MSI и APK" else "GitHub · Nspection/miga · обновления каждый час")
+                    Text(if (selectedChannel == "qa") "Тестовая версия (qa)" else "Стабильная версия (stable)")
+                    Text("Установим компоненты и настроим HTTPS для Windows и Android.")
+                    if (!lightSite) Text("Для нового портала создадим владельца и покажем пароль.")
+                    Button({ run("setup") }, enabled = canChange && planAddress.isNotBlank() &&
+                        (!sourceFolder || folder != null)) { Text(siteSetupLabel(state.reply)) }
                 }
-                if (origin.isNotBlank()) {
-                    VariantRow("Открыть сайт") { openSite("/miga/") }
-                    VariantRow("Копировать ссылку") { copyValue("$origin/miga/") }
+                if (!manual && !installing && origin.isNotBlank()) {
+                    Button({ openSite("/miga/") }, enabled = enabled) { Text("Открыть сайт ↗") }
+                    OutlinedButton({ copyValue("$origin/miga/") }) { Text("Копировать ссылку") }
                     if (supported && full && access == null)
-                        VariantRow("Получить доступ", enabled = canChange) { run("owner") }
+                        OutlinedButton({ run("owner") }, enabled = canChange) { Text("Получить доступ") }
+                    OutlinedButton({ action = if (enabled) "disable" else "enable" },
+                        enabled = canChange && (enabled || state.https?.canEnable == true)) {
+                        Text(if (enabled) "Отключить сайт" else "Включить сайт")
+                    }
+                    if (supported) OutlinedButton({ action = "remove" }, enabled = canChange) {
+                        Text("Удалить сайт", color = MaterialTheme.colorScheme.error)
+                    }
                 }
-                if (supported) {
+                if (supported && !installing) {
                     HorizontalDivider()
                     Text("Обновления", style = MaterialTheme.typography.titleMedium)
                     if (source == "folder") Text("Из папки · автоматическая замена выключена.")
@@ -373,25 +424,23 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                     (state.reply?.opt("checked_at") as? String)?.let { Text("Последняя проверка · ${localSiteCheckTime(it)}") }
                     (state.reply?.opt("last_error") as? String)?.takeIf { it.isNotBlank() }?.let { Text(siteFailure(it)) }
                     if (!manual && source != "folder") {
-                        VariantRow("Проверить сейчас", enabled = canChange && siteAddress.isNotBlank()) {
-                            run(if (source == "github" && enabled) "check" else "preview")
-                        }
+                        OutlinedButton({ run(if (source == "github" && enabled) "check" else "preview") },
+                            enabled = canChange && siteAddress.isNotBlank()) { Text("Обновить") }
                         if (origin.isNotBlank() && source == null)
-                            VariantRow(if (configured) "Включить обновления с GitHub" else "Продолжить настройку", enabled = canChange) { action = "github" }
+                            OutlinedButton({ action = "github" }, enabled = canChange) { Text("Включить обновления с GitHub") }
                     }
-                    if (!manual) VariantRow("Изменить источник…", enabled = canChange) { changeMode(toSource = true) }
-                } else if (ready || missingTool) {
-                    Text("Для новых возможностей нужен модуль сайта из приложения. VPN не изменится.")
-                    VariantRow(if (missingTool) "Установить модуль сайта" else "Обновить модуль сайта",
-                        enabled = pending == null) { action = "module" }
+                    if (!manual) OutlinedButton({ changeMode(toSource = true) }, enabled = canChange) { Text("Изменить источник") }
                 }
-                if (!manual && origin.isBlank() && !missingTool)
-                    Button({ action = "setup" }, enabled = canChange && siteAddress.isNotBlank()) { Text("Применить") }
-                VariantRow("Проверить состояние") { run("status") }
-                VariantRow(if (manual) "← Простой режим" else "Полная настройка…") {
-                    changeMode()
+                OutlinedButton({ run("status") }) { Text("Проверить состояние") }
+                if (!manual || !installing) OutlinedButton({ changeMode() }, enabled = canChange) {
+                    Text(if (!manual) "Полная настройка" else "К сайту")
                 }
-                if (manual && pending == null && !missingTool && ready) {
+                if (manual && canChange && installing) {
+                    OutlinedTextField(domain, { domain = it }, singleLine = true, label = { Text("Адрес HTTPS") })
+                    FilterChip(!lightSite, { lightSite = false }, { Text("Портал с каталогом правил") })
+                    FilterChip(lightSite, { lightSite = true }, { Text("Только загрузки") })
+                }
+                if (manual && canChange && !installing) {
                     Text("Лёгкий сайт предлагает загрузки и зеркало. Полный добавляет каталог правил и учётные записи.")
                     OutlinedTextField(domain, { domain = it; report = null; password = "" },
                         singleLine = true, label = { Text("Адрес сайта HTTPS") }, placeholder = { Text("https://example.org") })
@@ -415,8 +464,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                         if (packages != null && packages.length() > 0) Text("Пакеты для установки · " + packages.join(", "))
                         val available = result.optBoolean("ready")
                         val needsOwner = result.optBoolean("owner_required")
-                        if (!available) Text((if (lightCheck) "Лёгкий сайт недоступен. " else "Попробуйте лёгкий сайт. ") +
-                            "Проверьте условия · " + result.optJSONArray("errors")?.join(", "))
+                        if (!available) Text(sitePreflightErrors(result))
                         if (!lightCheck && available && needsOwner) {
                             OutlinedTextField(owner, { owner = it }, singleLine = true, label = { Text("Логин владельца") })
                             OutlinedTextField(password, { password = it }, singleLine = true,
@@ -427,7 +475,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                             (owner.trim().length in 3..64 && password.toByteArray().size in 12..72))) { Text("Настроить полный сайт") }
                     }
                 }
-                if (manual && supported && pending == null) {
+                if (manual && canChange) {
                     HorizontalDivider()
                     if (showSource) LaunchedEffect(Unit) {
                         withFrameNanos { }
@@ -443,23 +491,28 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                             FilterChip(sourceFolder, { sourceFolder = true }, { Text("Из папки") })
                         }
                         Row {
-                            FilterChip(selectedChannel == "stable", { selectedChannel = "stable" }, { Text("Стабильный") })
+                            FilterChip(selectedChannel == "stable", { chosenChannel = "stable" }, { Text("Стабильный") })
                             Spacer(Modifier.width(8.dp))
-                            FilterChip(selectedChannel == "qa", { selectedChannel = "qa" }, { Text("QA") })
+                            FilterChip(selectedChannel == "qa", { chosenChannel = "qa" }, { Text("QA") })
                         }
                         val same = origin.isNotBlank() && UpdateOrigin.normalizeOrNull(domain) == origin && canChange
-                        if (!same) Text("Сначала настройте сайт по выбранному адресу и проверьте состояние.")
+                        if (!installing && !same) Text("Сначала настройте сайт по выбранному адресу и проверьте состояние.")
                         if (sourceFolder) {
                             Text("Выберите папку с одним MSI и одним APK из одного подписанного выпуска MIGA. Сервер проверит подпись выпуска на GitHub и сверит оба файла. После публикации автоматическая замена отключится.")
-                            VariantRow(if (folder == null) "Выбрать папку…" else "Сменить папку…") { picker.launch(null) }
+                            OutlinedButton({ picker.launch(null) }) { Text(if (folder == null) "Выбрать папку…" else "Сменить папку…") }
                             folder?.let { Text("Windows · ${it.msi.name}\nAndroid · ${it.apk.name}") }
-                            Button({ action = "folder" }, enabled = same && folder != null) { Text("Опубликовать") }
+                            if (!installing) Button({ action = "folder" }, enabled = same && folder != null) { Text("Опубликовать") }
                         } else {
-                            VariantRow("Проверить выпуск без публикации", enabled = UpdateOrigin.normalizeOrNull(domain) != null) { run("preview") }
-                            Button({ action = "github" }, enabled = same) { Text("Применить источник") }
+                            if (supported) OutlinedButton({ run("preview") }, enabled = planAddress.isNotBlank()) {
+                                Text("Проверить выпуск без публикации")
+                            }
+                            if (!installing) Button({ action = "github" }, enabled = same) { Text("Применить источник") }
                         }
                     }
-                    if (origin.isNotBlank()) VariantRow("Удалить сайт…", enabled = ready, destructive = true) { action = "remove" }
+                    if (installing && planAddress.isBlank()) Text("Укажите публичный адрес HTTPS без пути.")
+                    if (installing) Button({ changeMode() }) {
+                        Text("К плану установки")
+                    }
                 }
                 if (manual && !missingTool || pending != null) {
                     VariantRow("Журнал") { run("journal") }
@@ -482,11 +535,10 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
         }
     }
     action?.let { operation ->
+        var confirmation by remember(operation, origin) { mutableStateOf("") }
         AlertDialog(onDismissRequest = { action = null }, title = { Text("Сайт загрузки") },
-            text = { Text(when (operation) {
-                "module" -> "Установить только модуль сайта из приложения? VPN и настройки службы администрирования не изменятся."
-                "setup" -> (if (supported) "" else "Обновить модуль сайта без изменения VPN. ") +
-                    "Настроить на $siteAddress полный сайт, HTTPS, базу данных и установку нужных пакетов? Сайт будет получать стабильные выпуски с GitHub."
+            text = { Column {
+                Text(when (operation) {
                 "reset" -> "Сбросить пароль владельца $existingLogin на $origin? Прежний пароль перестанет действовать."
                 "remove" -> "Удалить сайт $origin? Сайт будет снят с публикации, данные архивированы на VPS. VPN не изменится."
                 "github" -> "Получить выпуск $selectedChannel из Nspection/miga для $origin и включить ежечасную проверку? Сборки из папки могут быть заменены."
@@ -497,8 +549,14 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 "ack" -> "Результат остался неизвестным. Снять блокировку повтора после проверки журнала?"
                 "disable" -> "Отключить сайт $origin? VPN продолжит работать."
                 else -> "Включить сайт $origin?"
-            }) },
-            confirmButton = { TextButton({ action = null; run(operation) }) { Text("Подтвердить") } },
+                })
+                if (operation == "remove") OutlinedTextField(confirmation, { confirmation = it },
+                    singleLine = true, label = { Text("Для подтверждения введите адрес сайта") })
+            } },
+            confirmButton = { TextButton({ action = null; run(operation) },
+                enabled = operation != "remove" || origin.isNotEmpty() && confirmation.trim() == origin) {
+                Text(if (operation == "remove") "Удалить сайт" else "Подтвердить")
+            } },
             dismissButton = { TextButton({ action = null }) { Text("Отмена") } })
     }
 }

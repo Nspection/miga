@@ -76,7 +76,6 @@ internal sealed partial class DownloadSiteWindow : Window
     private readonly ComboBox _siteType = new() { ItemsSource = new[] { "Лёгкий сайт", "Полный портал с каталогом" }, SelectedIndex = 0 };
     private readonly TextBox _login = new() { Width = 145, MaxLength = 64 };
     private readonly PasswordBox _password = new() { Width = 150, MaxLength = 72 };
-    private readonly Button _applySite = new() { Content = "Применить режим…", Margin = new Thickness(8, 0, 0, 0) };
 
     public DownloadSiteWindow(ISshManager sshManager, string displayName, string host, string? origin)
     {
@@ -146,7 +145,6 @@ internal sealed partial class DownloadSiteWindow : Window
         var modes = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         modes.Children.Add(new Label { Content = "Тип сайта", Target = _siteType });
         modes.Children.Add(_siteType);
-        modes.Children.Add(_applySite);
         panel.Children.Add(modes);
         BuildSources(panel);
         var owner = new WrapPanel { Visibility = Visibility.Collapsed };
@@ -160,7 +158,6 @@ internal sealed partial class DownloadSiteWindow : Window
             owner.Visibility = _siteType.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
             _password.Clear();
         };
-        _applySite.Click += async (_, _) => await RunAsync("Проверяем готовность сайта…", ApplySiteModeAsync);
         var setup = new WrapPanel();
         setup.Children.Add(new Label { Content = "HTTPS-порт управления", Target = _adminPort });
         setup.Children.Add(_adminPort);
@@ -224,8 +221,6 @@ internal sealed partial class DownloadSiteWindow : Window
             Margin = new Thickness(0, 6, 0, 8),
         });
         _remove.Click += async (_, _) => await RunAsync("Проверяем адрес сайта…", RemoveSiteAsync);
-        panel.Children.Add(Card(Paragraph("Удаление сайта", 16),
-            Paragraph("Сайт будет снят с публикации. Архив останется на VPS. VPN продолжит работать."), _remove));
         BuildResult(content);
         content.Children.Add(_checklist);
         var footer = new StackPanel { Margin = new Thickness(18, 4, 18, 12) };
@@ -262,21 +257,18 @@ internal sealed partial class DownloadSiteWindow : Window
     {
         if (!ServerBundle.HasArchive)
             throw new InvalidOperationException("В установке MIGA нет комплекта Linux. Установите полный MSI.");
-        if (!Confirm("Обновить модуль сайта?", $"На {_host} будет установлен модуль сайта из комплекта MIGA. VPN и служба администрирования не перезапустятся.", "Обновить"))
-        {
-            _operation.Text = "Обновление отменено.";
-            return;
-        }
+        _operation.Text = "Обновляем модуль сайта без перезапуска VPN…";
         var staging = ServerBundle.NewStaging();
         await _ssh.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
         try
         {
             await ServerBundle.UploadPackageAsync(_ssh, staging);
+            _waiting!.Token.ThrowIfCancellationRequested();
             await _ssh.ExecuteCheckedAsync($"cd {staging} && bash install-admin.sh --mirror-only", TimeSpan.FromMinutes(3));
         }
         finally { await _ssh.ExecuteCheckedAsync(ServerBundle.CleanupPackage(staging)); }
         await RefreshAsync();
-        _operation.Text = _modern ? "Модуль сайта обновлён." : "Комплект Linux не поддерживает GitHub Releases. Обновите MIGA.";
+        if (!_setupV2) throw new InvalidDataException("Комплект Linux не поддерживает новую настройку сайта. Обновите MIGA.");
     }
 
     private async Task InstallAdminAsync()
@@ -382,10 +374,13 @@ internal sealed partial class DownloadSiteWindow : Window
         UpdateControls();
         foreach (var button in new[] { _refresh, _checkHttps, _sync, _publish, _disable, _enable, _journal })
             button.IsEnabled = !busy;
-        _applySite.IsEnabled = _siteType.IsEnabled = _login.IsEnabled = _password.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled = _adminPort.IsEnabled = !busy;
+        _siteType.IsEnabled = _login.IsEnabled = _password.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled = _adminPort.IsEnabled = !busy;
         _enable.IsEnabled = !busy && _configured && !_enabled && _httpsReady;
         _disable.IsEnabled = !busy && _configured && _enabled;
-        _sync.IsEnabled = !busy && (!_configured || _enabled);
+        _sync.IsEnabled = !busy && !ShouldRefresh && (!_configured || _enabled);
+        _publish.IsEnabled = !busy && !ShouldRefresh;
+        _enable.IsEnabled &= !ShouldRefresh;
+        _disable.IsEnabled &= !ShouldRefresh;
         _cancel.IsEnabled = busy && _waiting != null;
     }
 
@@ -393,7 +388,7 @@ internal sealed partial class DownloadSiteWindow : Window
     {
         if (_busy) return;
         _cancelRequested = false;
-        if (action != InstallAdminAsync && action != InstallMirrorAsync) _waiting = new CancellationTokenSource();
+        if (action != InstallAdminAsync) _waiting = new CancellationTokenSource();
         SetBusy(true);
         _operation.Text = caption;
         try
@@ -403,7 +398,11 @@ internal sealed partial class DownloadSiteWindow : Window
         }
         catch (Exception error)
         {
-            if (action != CheckReleaseAsync) _verified = false;
+            if (action != CheckReleaseAsync || _githubActive)
+            {
+                _verified = false;
+                _checkResult = _cancelRequested || error is IOException and not SshCommandFailure or TimeoutException or JsonException;
+            }
             _operation.Text = _cancelRequested ? "Ожидание отменено. Сервер может продолжить работу. Проверьте состояние перед повтором." :
                 error is SshCommandFailure { ServerErrorCode: { } code } && MirrorErrors.TryGetValue(code, out var text)
                     ? text : error is InvalidOperationException or InvalidDataException ? error.Message :
@@ -429,7 +428,34 @@ internal sealed partial class DownloadSiteWindow : Window
         ["owner_mismatch"] = "Владелец изменился. Проверьте состояние сайта перед повтором.",
         ["site_not_configured"] = "Полный портал не настроен.",
         ["domain"] = "Убедитесь, что домен указывает на этот VPS и совпадает с адресом сайта.",
-        ["ports"] = "Порт 443 или 80 занят. Освободите нужный порт и повторите проверку.",
+        ["ports"] = "Порт 443 или 80 занят другой службой. Проверьте настройки веб-сервера.",
+        ["port_80_busy"] = "Порт 80 занят другой службой. Проверьте настройки веб-сервера.",
+        ["port_443_busy"] = "Порт 443 занят другой службой. Проверьте настройки веб-сервера.",
+        ["nginx_conflict"] = "В nginx уже настроен другой сайт. Проверьте адрес и конфигурацию nginx.",
+        ["nginx_tls_invalid"] = "Сертификат nginx не подходит для сайта. Проверьте адрес и срок действия сертификата.",
+        ["nginx_reload_failed"] = "Не удалось применить настройки nginx. Проверьте состояние сайта и журнал.",
+        ["legacy_confirmation_required"] = "Обнаружен прежний сайт MIGA. Проверьте состояние и подтвердите замену.",
+        ["docker_unavailable"] = "Docker недоступен. Проверьте службу Docker или выберите «Только загрузки».",
+        ["docker_runtime_invalid"] = "Не удалось проверить окружение Docker для портала. Проверьте состояние контейнеров и журнал сайта.",
+        ["docker_database_unavailable"] = "База данных портала в Docker не отвечает. Проверьте состояние контейнеров.",
+        ["certificate_exists"] = "Сертификат с таким именем уже существует. Проверьте его настройки перед повтором.",
+        ["site_command_failed"] = "Не удалось завершить настройку сайта. Проверьте состояние служб и журнал сайта.",
+        ["site_root_required"] = "Для настройки сайта требуется подключение к серверу с правами root.",
+        ["site_remove_failed"] = "Не удалось удалить сайт. Проверьте его состояние и наличие архива.",
+        ["docker_failed"] = "Не удалось запустить компоненты портала в Docker. Проверьте журнал сайта.",
+        ["certbot_ip_unsupported"] = "Certbot на сервере не поддерживает сертификаты для IP-адресов. Укажите домен.",
+        ["certbot_renewal_unavailable"] = "Не удалось подтвердить автоматическое продление сертификата. Проверьте расписание Certbot.",
+        ["certificate_issue_failed"] = "Не удалось выпустить сертификат. Проверьте адрес и доступность порта 80.",
+        ["openssl_verify_ip_unsupported"] = "OpenSSL не поддерживает проверку сертификата по IP. Укажите домен.",
+        ["ipv4_not_local"] = "Указанный IP-адрес не найден на сервере. Проверьте адрес сайта.",
+        ["os"] = "Операционная система сервера не поддерживает автоматическую установку сайта.",
+        ["tls"] = "Не удалось проверить сертификат HTTPS. Проверьте адрес сайта, сертификат и ключ.",
+        ["site_probe_failed"] = "Новый сайт не прошёл проверку. Проверьте состояние сайта и журнал.",
+        ["foreign_site"] = "На сервере уже работает другая служба сайта. Проверьте её настройки.",
+        ["foreign_service"] = "На сервере уже есть одноимённая служба. Проверьте её настройки.",
+        ["site_preflight_failed"] = "Состояние сервера изменилось. Повторите проверку адреса, портов и сертификата.",
+        ["php"] = "Не удалось подготовить PHP для портала. Проверьте доступность пакетов или выберите «Только загрузки».",
+        ["database"] = "Не удалось подготовить базу данных портала. Проверьте журнал сайта.",
         ["github_unavailable"] = "GitHub недоступен. Повторите проверку позже.",
         ["github_release_missing"] = "Подписанный выпуск пока недоступен.",
         ["folder_signature_mismatch"] = "Подпись выпуска не подтверждена. Выберите доверенные MSI и APK одной версии.",
@@ -459,15 +485,10 @@ internal sealed partial class DownloadSiteWindow : Window
         ["nothing_to_enable"] = "Включать нечего: на VPS нет опубликованного выпуска.",
     };
 
-    private async Task ApplySiteModeAsync()
+    private async Task ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string? staging)
     {
-        ReadPublicationSource();
-        if (await ConfigureSiteAsync(_siteType.SelectedIndex == 1, generate: false))
-            await RefreshAsync();
-    }
-
-    private async Task<bool> ConfigureSiteAsync(bool full, bool generate)
-    {
+        if (!_setupV2) throw new InvalidOperationException("Сначала обновите модуль сайта.");
+        _operation.Text = "Проверяем адрес, порты и сертификат…";
         var origin = Quote(_origin!);
         var mode = full ? "full" : "light";
         using var check = await ExecuteMirrorAsync($"site-preflight --mode {mode} --origin {origin} --json", StatusTimeout);
@@ -478,40 +499,40 @@ internal sealed partial class DownloadSiteWindow : Window
             if (status.TryGetProperty("errors", out var errors))
                 foreach (var item in errors.EnumerateArray())
                     if (MirrorErrors.TryGetValue(item.GetString() ?? "", out var message))
+                    {
+                        if (item.GetString() is "ports" or "port_80_busy" or "port_443_busy" &&
+                            checks.TryGetProperty("listeners", out var listeners) && listeners.ValueKind == JsonValueKind.Object)
+                            foreach (var port in new[] { "80", "443" })
+                                if (Text(listeners, port) is { Length: > 0 } service) message += $"\nПорт {port} — {service}.";
                         throw new InvalidOperationException(message);
-            throw new InvalidOperationException("Сайт не готов. " + string.Join(", ",
-                checks.EnumerateObject().Select(item => item.Name + " — " + item.Value)));
+                    }
+            throw new InvalidOperationException("Сервер не готов к настройке. Проверьте адрес, порты, сертификат и журнал сайта.");
         }
-        var tls = Text(checks, "tls") == "certbot"
-            ? " Для сертификата будет использован Certbot. Продолжая, вы принимаете условия Let's Encrypt (https://letsencrypt.org/repository/)."
-            : "";
         bool create = full && status.GetProperty("owner_required").GetBoolean();
+        bool generate = _login.Text.Length == 0 && _password.Password.Length == 0;
         if (create && !generate && (_login.Text.Trim().Length < 3 || System.Text.Encoding.UTF8.GetByteCount(_password.Password) is < 12 or > 72))
             throw new InvalidOperationException("Введите логин владельца и пароль длиной 12–72 байта.");
-        if (!Confirm("Настроить сайт " + _origin + "?", (full
-            ? "На VPS будут установлены PHP, база данных и каталог." + (create && generate ? " Создадим владельца и покажем пароль." : "")
-            : "Останутся загрузки и зеркало. Каталог будет недоступен.") + tls, "Применить"))
-        {
-            _operation.Text = "Настройка отменена.";
-            return false;
-        }
         SiteOwner? owner = !create ? null : generate ? NewOwner() :
             new SiteOwner(_login.Text.Trim(), _password.Password, Guid.NewGuid().ToString("N"));
         _password.Clear();
         _operation.Text = "Настраиваем HTTPS и сайт…";
-        using var response = await WithOwnerAsync($"site-mode --origin {origin} --mode {mode} --json", owner);
+        var options = $" --channel {channel}" + (replaceLegacy ? " --replace-legacy" : "") +
+            (staging == null ? "" : $" --folder {Quote(staging)}");
+        using var response = await WithOwnerAsync($"site-mode --origin {origin} --mode {mode}{options} --json", owner, MergeTimeout);
         if (Text(response.RootElement, "mode") != mode)
             throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
-        if (owner != null && (Flag(response.RootElement, "owner_created") ||
-            (!_modern && response.RootElement.TryGetProperty("owner_required", out var required) && required.ValueKind == JsonValueKind.False)))
-            ShowOwner(owner);
-        return true;
+        if (owner != null && Flag(response.RootElement, "owner_created")) ShowOwner(owner);
     }
 
     private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout)
     {
         string? first = null;
-        var rest = await _ssh.ExecuteCheckedAsync($"{Module} {arguments}", timeout,
+        // A clean server may not have either copy of the site module yet.
+        var command = arguments == "status"
+            ? "if [ ! -e /usr/local/lib/miga-mirror/current/miga-mirror.py ] && [ ! -e /usr/local/lib/miga-admin/current/miga-mirror.py ]; then " +
+              "printf '%s\\n' '{\"configured\":false,\"enabled\":false}'; exit 0; fi; " + Module + " status"
+            : $"{Module} {arguments}";
+        var rest = await _ssh.ExecuteCheckedAsync(command, timeout,
             (value, _) => { first = value; return Task.CompletedTask; }, _waiting?.Token ?? CancellationToken.None);
         var output = first + "\n" + rest;
         var line = output.Split('\n').LastOrDefault(part => part.TrimStart().StartsWith('{'));
@@ -547,7 +568,10 @@ internal sealed partial class DownloadSiteWindow : Window
         var channel = Text(root, "channel");
         _configured = configured;
         _enabled = enabled;
-        _channel.SelectedItem = channel is "qa" or "stable" ? channel : "stable";
+        _publishedChannel = channel is "qa" or "stable" ? channel : "stable";
+        _channel.SelectedItem = configured ? _publishedChannel :
+            Text(root, "suggested_channel") is "qa" or "stable" ? Text(root, "suggested_channel") :
+            Flag(root, "site_setup_v2") ? _publishedChannel : UpdateOptions.BuildChannel;
         _siteType.SelectedIndex = !configured || Text(root, "site_mode") == "full" ? 1 : 0;
         var site = Text(root, "site_url") ?? (_origin.Length > 0 ? _origin + "/miga/" : "");
         var update = Text(root, "update_url") ??
@@ -593,8 +617,12 @@ internal sealed partial class DownloadSiteWindow : Window
         _enable.IsEnabled = !_busy && configured && !enabled && _httpsReady;
         _disable.IsEnabled = !_busy && configured && enabled;
         ShowHttpsFromStatus(root);
+        _editing = false;
+        _checkResult = false;
         PresentStatus(root);
-        _operation.Text = "Сайт загрузок: " + (enabled ? "включён" : configured ? "отключён" : "не настроен") + ".";
+        _operation.Text = _legacySite ? "Обнаружен прежний сайт MIGA. Проверьте план замены." :
+            enabled ? "Сайт загрузок включён." : configured ? "Сайт загрузок отключён." :
+            _setupV2 ? "Проверьте план установки." : "Перед настройкой проверим сервер и обновим модуль сайта.";
     }
 
     private void ShowHttpsFromStatus(JsonElement root)

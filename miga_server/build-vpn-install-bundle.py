@@ -22,7 +22,7 @@ SERVER_FILES = (
     # MIGA-1 (D6/D7): the download-site mirror, its page generator and the static HTTPS
     # service unit. miga_manifest_verify.py is the shared stdlib-only verifier.
     "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service",
-    "miga_portal.py", "miga_fastcgi.py",
+    "miga_portal.py", "miga_runtime.py", "miga_acme.py", "miga_nginx.py", "miga_fastcgi.py",
 )
 # Files that live outside miga_server/ but must be part of the verified bundle.
 EXTRA_FILES = {

@@ -55,6 +55,7 @@ try:
 except ImportError:  # developer checkout: the shared verifier lives in tools/
     sys.path.insert(0, str(HERE.parent / "tools" / "update-manifest" / "python"))
     import miga_manifest_verify as mv  # noqa: E402
+import miga_nginx as nginx
 import miga_site_page as page  # noqa: E402
 
 DEFAULT_STATE_DIR = Path("/var/lib/miga-mirror")
@@ -504,6 +505,24 @@ def _service_active():
     return result.returncode == 0
 
 
+def suggested_channel(arguments):
+    # Only an absent stable release can lead to a QA suggestion. Never accept
+    # a bad signature or silently switch an already published channel.
+    if getattr(arguments, "state_dir", None) == DEFAULT_STATE_DIR:
+        try:
+            keys = load_keyring(DEFAULT_KEYRING) if DEFAULT_KEYRING.exists() else RELEASE_KEYS
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    github_release("stable", None, keys, Path(tmp), preview=True)
+                except MirrorError as exc:
+                    if exc.code == "github_release_missing":
+                        github_release("qa", None, keys, Path(tmp), preview=True)
+                        return "qa"
+        except (MirrorError, mv.VerifyError, OSError):
+            pass
+    return "stable"
+
+
 def op_status(arguments) -> dict:
     state = load_state(arguments.state_dir)
     service_dir = Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR))
@@ -522,6 +541,9 @@ def op_status(arguments) -> dict:
         "mode": state.get("mode"),
         "site_mode": "full" if (service_dir / "portal-host").is_file() else "light",
         "github_supported": True,
+        "site_setup_v2": True,
+        "legacy_site": bool(not origin and nginx.STATIC in (nginx.legacy() or "")),
+        "suggested_channel": state.get("channel") or suggested_channel(arguments),
         "source": state.get("source"),
         "checked_at": state.get("checked_at"),
         "last_error": state.get("last_error"),
@@ -570,7 +592,15 @@ def op_check_https(arguments) -> dict:
     private_key = arguments.tls_dir / "key.pem"
     state = load_state(arguments.state_dir)
     info = {"state": "missing", "not_after": None}
-    if certificate.is_file() and private_key.is_file():
+    if (Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "nginx-managed").exists():
+        try:
+            host = urllib.parse.urlsplit(state.get("origin") or "").hostname
+            peer = nginx.trusted(host)
+            info = {"state": "working", "not_after": iso(datetime.fromtimestamp(
+                ssl.cert_time_to_seconds(peer["notAfter"]), timezone.utc))}
+        except (OSError, ValueError, KeyError):
+            info = {"state": "untrusted", "not_after": None}
+    elif certificate.is_file() and private_key.is_file():
         try:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(str(certificate), str(private_key))
@@ -838,6 +868,23 @@ def prepare_site_runtime(arguments) -> dict:
             write_atomic(service_dir / page_dependency, dependency.read_bytes(), 0o644)
             os.chmod(service_dir / page_dependency, 0o644)
 
+    if getattr(arguments, "nginx", False) or (service_dir / "nginx-managed").is_file():
+        site_root.mkdir(parents=True, exist_ok=True)
+        _ensure_mode(site_root.parent, 0o755, strict=True)
+        _ensure_mode(site_root, 0o755)
+        template = SITE_UNIT_TEMPLATE.read_text()
+        unit = (template.replace("@RUN_USER@", run_user).replace("@ROOT@", str(site_root))
+                .replace("@SERVICE_SCRIPT@", str(script)).replace("@SERVICE_DIR@", str(service_dir))
+                .replace(" --certificate @TLS_DIR@/cert.pem --private-key @TLS_DIR@/key.pem --port @PORT@", " --nginx")
+                .replace(" @TLS_DIR@", "")
+                .replace("Group=" + run_user + "\n", "Group=www-data\nSupplementaryGroups=" + run_user +
+                         "\nRuntimeDirectory=miga-site-nginx\nRuntimeDirectoryMode=0750\n")
+                .replace("=CAP_NET_BIND_SERVICE", "="))
+        target = unit_dir / SERVICE_NAME
+        write_atomic(target, unit.encode())
+        return {"service_script": str(script), "unit": str(target), "run_user": run_user,
+                "site_port": port, "site_root": str(site_root), "tls_dir": str(tls_dir)}
+
     # 2. TLS material: certificate public, private key readable by the service group only.
     # Parent traversal is part of the contract: /etc/miga-site must be traversable by the
     # service user, otherwise the private key is unreadable even with correct file bits.
@@ -990,10 +1037,10 @@ class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def github_fetch(url, dest, limit):
+def github_fetch(url, dest, limit, timeout=60):
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "MIGA-site/1.4.2"})
-        with urllib.request.build_opener(ReleaseRedirect()).open(request, timeout=60) as response:
+        with urllib.request.build_opener(ReleaseRedirect()).open(request, timeout=timeout) as response:
             dest.parent.mkdir(parents=True, exist_ok=True)
             with dest.open("wb") as stream:
                 size = 0
@@ -1006,10 +1053,16 @@ def github_fetch(url, dest, limit):
         raise MirrorError("github_unavailable") from exc
 
 
-def github_release(channel, folder, keyring, staging):
+def github_release(channel, folder, keyring, staging, preview=False):
     # The tag selects a candidate. Only a signed v2 manifest authorizes its files.
     index = staging / "releases.json"
-    github_fetch(GITHUB_API + "?per_page=50", index, 8 * 1024 * 1024)
+    def fetch(url, dest, limit):
+        if preview:
+            github_fetch(url, dest, limit, timeout=4)
+        else:
+            github_fetch(url, dest, limit)
+    if not preview or not index.exists():
+        fetch(GITHUB_API + "?per_page=50", index, 8 * 1024 * 1024)
     try:
         releases = json.loads(index.read_bytes())
     except ValueError as exc:
@@ -1041,7 +1094,7 @@ def github_release(channel, folder, keyring, staging):
             raise MirrorError("github_release_missing")
         base = f"{GITHUB_ORIGIN}/{GITHUB_REPO}/releases/download/{tag}/"
         path = staging / "manifest.json"
-        github_fetch(base + name, path, MAX_MANIFEST_BYTES)
+        fetch(base + name, path, MAX_MANIFEST_BYTES)
         raw = path.read_bytes()
         manifest = verify_signed_manifest(raw, keyring, now_utc(), channel)
         if not manifest["windows_path"] or not manifest["android_path"]:
@@ -1387,7 +1440,9 @@ def build_parser() -> argparse.ArgumentParser:
         common(sub)
         sub.add_argument("--origin", required=True)
         sub.add_argument("--mode", required=name == "site-mode", default="full", choices=("light", "full"))
-        sub.set_defaults(handler=op_site)
+        sub.add_argument("--folder", type=Path)
+        sub.add_argument("--replace-legacy", action="store_true")
+        sub.set_defaults(handler=op_site, channel=None, keyring=DEFAULT_KEYRING, scheduled=False, check_only=False, folder=None)
 
     sub = subparsers.add_parser("github")
     common(sub, True)
