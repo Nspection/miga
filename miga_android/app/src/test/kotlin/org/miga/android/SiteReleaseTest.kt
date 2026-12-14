@@ -67,4 +67,10 @@ class SiteReleaseTest {
         assertEquals("https://vpn.example.org", state.reply?.siteOrigin())
         assertFalse(old.optBoolean("github_supported"))
     }
+
+    @Test fun checkTimeUsesLocalDateAcrossMidnight() {
+        val zone = java.time.ZoneId.of("Europe/Moscow")
+        assertEquals("15.12.2026, 01:05", localSiteCheckTime("2026-12-14T22:05:45Z", zone))
+        assertEquals("время неизвестно", localSiteCheckTime("invalid", zone))
+    }
 }

@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -57,6 +59,8 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     var password by remember(identity) { mutableStateOf("") }
     var missingTool by remember { mutableStateOf(false) }
     var manual by remember { mutableStateOf(false) }
+    val sourceSection = remember { BringIntoViewRequester() }
+    var showSource by remember { mutableStateOf(false) }
     var sourceFolder by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<SiteFolder?>(null) }
     var selectedChannel by remember { mutableStateOf("stable") }
@@ -80,6 +84,17 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
         runCatching { uri.openUri(origin + path) }.onFailure { notice = "Не удалось открыть браузер." }
     }
     val channel = (state.reply?.opt("channel") as? String).orEmpty()
+
+    fun changeMode(toSource: Boolean = false) {
+        showSource = toSource
+        manual = !manual
+        domain = siteAddress
+        report = null
+        password = ""
+        folder = null
+        sourceFolder = source == "folder"
+        selectedChannel = if (channel == "qa") "qa" else "stable"
+    }
 
     suspend fun refresh() {
         ready = false
@@ -355,7 +370,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                         })
                     }
                     (state.reply?.opt("release") as? String)?.let { Text("Windows · MSI $it\nAndroid · APK $it") }
-                    (state.reply?.opt("checked_at") as? String)?.let { Text("Последняя проверка · $it") }
+                    (state.reply?.opt("checked_at") as? String)?.let { Text("Последняя проверка · ${localSiteCheckTime(it)}") }
                     (state.reply?.opt("last_error") as? String)?.takeIf { it.isNotBlank() }?.let { Text(siteFailure(it)) }
                     if (!manual && source != "folder") {
                         VariantRow("Проверить сейчас", enabled = canChange && siteAddress.isNotBlank()) {
@@ -364,6 +379,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                         if (origin.isNotBlank() && source == null)
                             VariantRow(if (configured) "Включить обновления с GitHub" else "Продолжить настройку", enabled = canChange) { action = "github" }
                     }
+                    if (!manual) VariantRow("Изменить источник…", enabled = canChange) { changeMode(toSource = true) }
                 } else if (ready || missingTool) {
                     Text("Для новых возможностей нужен модуль сайта из приложения. VPN не изменится.")
                     VariantRow(if (missingTool) "Установить модуль сайта" else "Обновить модуль сайта",
@@ -373,13 +389,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                     Button({ action = "setup" }, enabled = canChange && siteAddress.isNotBlank()) { Text("Применить") }
                 VariantRow("Проверить состояние") { run("status") }
                 VariantRow(if (manual) "← Простой режим" else "Полная настройка…") {
-                    manual = !manual
-                    domain = siteAddress
-                    report = null
-                    password = ""
-                    folder = null
-                    sourceFolder = source == "folder"
-                    selectedChannel = if (channel == "qa") "qa" else "stable"
+                    changeMode()
                 }
                 if (manual && pending == null && !missingTool && ready) {
                     Text("Лёгкий сайт предлагает загрузки и зеркало. Полный добавляет каталог правил и учётные записи.")
@@ -419,27 +429,35 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
                 }
                 if (manual && supported && pending == null) {
                     HorizontalDivider()
-                    Text("Источник обновлений", style = MaterialTheme.typography.titleMedium)
-                    Row {
-                        FilterChip(!sourceFolder, { sourceFolder = false }, { Text("Автоматически") })
-                        Spacer(Modifier.width(8.dp))
-                        FilterChip(sourceFolder, { sourceFolder = true }, { Text("Из папки") })
+                    if (showSource) LaunchedEffect(Unit) {
+                        withFrameNanos { }
+                        sourceSection.bringIntoView()
+                        showSource = false
                     }
-                    Row {
-                        FilterChip(selectedChannel == "stable", { selectedChannel = "stable" }, { Text("Стабильный") })
-                        Spacer(Modifier.width(8.dp))
-                        FilterChip(selectedChannel == "qa", { selectedChannel = "qa" }, { Text("QA") })
-                    }
-                    val same = origin.isNotBlank() && UpdateOrigin.normalizeOrNull(domain) == origin && canChange
-                    if (!same) Text("Сначала настройте сайт по выбранному адресу и проверьте состояние.")
-                    if (sourceFolder) {
-                        Text("Выберите папку с одним MSI и одним APK. Сервер сверит оба файла с подписанным выпуском на GitHub. После публикации автоматическая замена отключится.")
-                        VariantRow(if (folder == null) "Выбрать папку…" else "Сменить папку…") { picker.launch(null) }
-                        folder?.let { Text("Windows · ${it.msi.name}\nAndroid · ${it.apk.name}") }
-                        Button({ action = "folder" }, enabled = same && folder != null) { Text("Опубликовать") }
-                    } else {
-                        VariantRow("Проверить выпуск без публикации", enabled = UpdateOrigin.normalizeOrNull(domain) != null) { run("preview") }
-                        Button({ action = "github" }, enabled = same) { Text("Применить источник") }
+                    Column(Modifier.fillMaxWidth().bringIntoViewRequester(sourceSection),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Источник обновлений", style = MaterialTheme.typography.titleMedium)
+                        Row {
+                            FilterChip(!sourceFolder, { sourceFolder = false }, { Text("Автоматически") })
+                            Spacer(Modifier.width(8.dp))
+                            FilterChip(sourceFolder, { sourceFolder = true }, { Text("Из папки") })
+                        }
+                        Row {
+                            FilterChip(selectedChannel == "stable", { selectedChannel = "stable" }, { Text("Стабильный") })
+                            Spacer(Modifier.width(8.dp))
+                            FilterChip(selectedChannel == "qa", { selectedChannel = "qa" }, { Text("QA") })
+                        }
+                        val same = origin.isNotBlank() && UpdateOrigin.normalizeOrNull(domain) == origin && canChange
+                        if (!same) Text("Сначала настройте сайт по выбранному адресу и проверьте состояние.")
+                        if (sourceFolder) {
+                            Text("Выберите папку с одним MSI и одним APK из одного подписанного выпуска MIGA. Сервер проверит подпись выпуска на GitHub и сверит оба файла. После публикации автоматическая замена отключится.")
+                            VariantRow(if (folder == null) "Выбрать папку…" else "Сменить папку…") { picker.launch(null) }
+                            folder?.let { Text("Windows · ${it.msi.name}\nAndroid · ${it.apk.name}") }
+                            Button({ action = "folder" }, enabled = same && folder != null) { Text("Опубликовать") }
+                        } else {
+                            VariantRow("Проверить выпуск без публикации", enabled = UpdateOrigin.normalizeOrNull(domain) != null) { run("preview") }
+                            Button({ action = "github" }, enabled = same) { Text("Применить источник") }
+                        }
                     }
                     if (origin.isNotBlank()) VariantRow("Удалить сайт…", enabled = ready, destructive = true) { action = "remove" }
                 }

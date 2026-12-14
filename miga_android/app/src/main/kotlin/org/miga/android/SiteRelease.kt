@@ -9,6 +9,10 @@ import android.provider.DocumentsContract as Documents
 import org.json.JSONObject
 import org.miga.android.update.UpdateOrigin
 import java.security.SecureRandom
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import java.util.Base64
 import java.util.UUID
 
@@ -119,4 +123,10 @@ internal fun publicationNotice(result: JSONObject, status: JSONObject, origin: S
         result.opt("up_to_date") == true -> "На сайте уже последняя версия · $release."
         else -> "Выпуск $release проверен и опубликован."
     }
+}
+
+internal fun localSiteCheckTime(utc: String, zone: ZoneId = ZoneId.systemDefault()): String = try {
+    Instant.parse(utc).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm"))
+} catch (_: DateTimeParseException) {
+    "время неизвестно"
 }
