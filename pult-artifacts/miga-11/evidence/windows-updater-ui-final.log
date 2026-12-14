@@ -18,3 +18,4 @@ Site errors: portal_state_failed shows the specific understandable message
 Download site: cancelled close requested once
 Site management: addresses, first owner, owner reset, update check/update states, old components, tabs and disabled checks passed
 Site window: inferred address, simple/full navigation and package pair checks passed
+updaterui=0

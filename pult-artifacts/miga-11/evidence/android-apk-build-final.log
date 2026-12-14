@@ -16,7 +16,7 @@ Daemon will be stopped at the end of the build
 > Task :app:parseDebugLocalResources
 
 > Task :app:generateServerAssets
-829cbfd9cfa4e83296f453e5b02928ea66a38e6d68d405c61a9bc1ea0f4da7eb  miga-server-linux-x86_64.tar.gz
+7f87e8448b28b5fa12d4aec9a0a95b69b11db6b6cf55149ad2773df5efbdaa2e  miga-server-linux-x86_64.tar.gz
 
 > Task :app:generateDebugRFile
 > Task :app:mergeDebugAssets
@@ -29,16 +29,16 @@ Daemon will be stopped at the end of the build
 > Task :app:compileDebugNavigationResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
+> Task :app:mergeExtDexDebug
 > Task :app:processDebugMainManifest
+> Task :app:mergeDebugResources
 > Task :app:processDebugManifest
-> Task :app:processDebugManifestForPackage
 > Task :app:mergeDebugJniLibFolders
 > Task :app:validateSigningDebug
 > Task :app:writeDebugAppMetadata
 > Task :app:writeDebugSigningConfigVersions
-> Task :app:mergeDebugResources
+> Task :app:processDebugManifestForPackage
 > Task :app:processDebugResources
-> Task :app:mergeExtDexDebug
 > Task :core:compileKotlin
 > Task :core:compileJava NO-SOURCE
 > Task :core:classes UP-TO-DATE
@@ -59,7 +59,7 @@ Unable to strip the following libraries, packaging them as they are: libandroidx
 > Task :app:createDebugApkListingFileRedirect
 > Task :app:assembleDebug
 
-BUILD SUCCESSFUL in 2m 18s
+BUILD SUCCESSFUL in 1m 45s
 43 actionable tasks: 43 executed
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.0/userguide/configuration_cache_enabling.html
 D:\miga-wt\miga-11\Build\android

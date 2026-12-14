@@ -1,19 +1,15 @@
-test_portal_apply_clears_runtime_error_after_successful_restart (test_miga_portal.PortalTests.test_portal_apply_clears_runtime_error_after_successful_restart) ... ok
-test_backfill_portal_state_updates_old_push_state_and_page (test_miga_portal.PortalTests.test_backfill_portal_state_updates_old_push_state_and_page) ... ok
-test_backfill_save_failure_is_journaled (test_miga_portal.PortalTests.test_backfill_save_failure_is_journaled) ... ok
-test_backup_portal_database_failure_is_journaled (test_miga_portal.PortalTests.test_backup_portal_database_failure_is_journaled) ... ok
-test_failed_publication_keeps_old_runtime_scripts (test_miga_mirror.MirrorTestCase.test_failed_publication_keeps_old_runtime_scripts) ... ok
-test_runtime_refresh_error_is_visible_in_state_and_status (test_miga_mirror.MirrorTestCase.test_runtime_refresh_error_is_visible_in_state_and_status) ... ok
 test_runtime_restart_failure_is_not_success (test_miga_mirror.MirrorTestCase.test_runtime_restart_failure_is_not_success) ... ok
+test_runtime_refresh_error_is_visible_in_state_and_status (test_miga_mirror.MirrorTestCase.test_runtime_refresh_error_is_visible_in_state_and_status) ... ok
 test_sync_up_to_date_clears_runtime_error (test_miga_mirror.MirrorTestCase.test_sync_up_to_date_clears_runtime_error) ... ok
 test_sync_recovers_after_process_exit_before_manifest_commit (test_miga_mirror.MirrorTestCase.test_sync_recovers_after_process_exit_before_manifest_commit) ... ok
 test_publish_manage_service_clears_runtime_error_after_install (test_miga_mirror.MirrorTestCase.test_publish_manage_service_clears_runtime_error_after_install) ... ok
 test_site_update_up_to_date_clears_runtime_error (test_miga_mirror.MirrorTestCase.test_site_update_up_to_date_clears_runtime_error) ... ok
-test_push_full_portal_saves_full_portal_and_refreshes_runtime (test_miga_mirror.MirrorTestCase.test_push_full_portal_saves_full_portal_and_refreshes_runtime) ... ok
-test_pull_msp_manifest_does_not_duplicate_windows_rows (test_miga_mirror.MirrorTestCase.test_pull_msp_manifest_does_not_duplicate_windows_rows) ... ok
+test_portal_apply_clears_runtime_error_after_successful_restart (test_miga_portal.PortalTests.test_portal_apply_clears_runtime_error_after_successful_restart) ... ok
+test_backfill_portal_state_updates_old_push_state_and_page (test_miga_portal.PortalTests.test_backfill_portal_state_updates_old_push_state_and_page) ... ok
+test_backfill_save_failure_is_journaled (test_miga_portal.PortalTests.test_backfill_save_failure_is_journaled) ... ok
 
 ----------------------------------------------------------------------
-Ran 13 tests in 4.124s
+Ran 9 tests in 4.658s
 
 OK
 exit=0

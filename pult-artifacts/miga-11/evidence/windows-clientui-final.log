@@ -38,3 +38,4 @@ WPF theme: Light/Dark/System, Fluent roles, title icon and selection indicators 
 Home: .miga, duplicate handling, multiserver split, and automatic session transition passed
 Routing assignments: transfer confirmation, CIDR/IP/IDN, deduplication, narrowing, clearing and save/reopen passed
 Client UI: draft validation, server activation, save/reopen, responsive service start and timeout passed
+clientui=0
