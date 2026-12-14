@@ -506,9 +506,9 @@ class SettingsRepository(
     }
 
     internal suspend fun commitRoutes(expected: SavedSettings, result: SavedSettings) = mutate(allowDuringSession = true) {
-        require(it == expected) { "Настройки изменились. Повторите просмотр." }
+        // Manual conflicts retain the raw snapshot. The UI displays defaults even before the first edit.
+        require(it == expected || routingDefaults(it) == expected) { "Настройки изменились. Повторите просмотр." }
         result.requireConflictFree()
-
     }
     internal suspend fun changeLists(update: (RuleLibrary) -> RuleLibrary) = mutate(allowDuringSession = true) {
         val next = it.copy(library = update(it.library))

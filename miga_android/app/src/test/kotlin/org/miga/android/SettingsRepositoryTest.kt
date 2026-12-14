@@ -13,6 +13,39 @@ import java.io.DataOutputStream
 import java.util.concurrent.Executors
 
 class SettingsRepositoryTest {
+    @Test fun routeMoveFromLegacyDraftAcceptsDisplayedDefaultButRejectsStalePreview() = runBlocking {
+        val store = MemorySettings()
+        val secrets = MemorySecrets()
+        val persistent = SettingsRepository(store, secrets) { false }
+        suspend fun add(name: String, host: String) = persistent.saveProfile(null, name, host, "12000", "12000",
+            InvitationSecret(testInvitation(host))).profiles.last()
+        val a = add("A", "8.8.8.8")
+        val c = add("C", "9.9.9.9")
+        val list = RuleList(name = "Работа", domains = listOf("work.example.org"))
+        persistent.changeLists { it.store(list).assign(a.id, list.id, true) }
+        store.preferences = FullPreferences()
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val draft = SettingsRepository(editor, editor) { false }
+        val shown = routingDefaults(editor.read().decode())
+        assertNull(editor.original.full.profileId)
+        assertNotNull(shown.full.profileId)
+        val row = shown.routingRows().single { it.list == list }
+        val moved = shown.copy(library = shown.library.reassign(row, c, shown.profiles))
+        draft.commitRoutes(shown, moved)
+        assertEquals(moved, draft.load())
+        assertEquals(true, editor.original.library.assignments[a.id]?.get(list.id))
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { draft.commitRoutes(shown, shown) } }
+        assertEquals(moved, draft.load())
+        persistent.applyPackage(editor.changes())
+        assertEquals(moved, SettingsRepository(store, secrets) { false }.load())
+
+        editor.discard()
+        val changed = draft.setStrictFullMode(true)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { draft.commitRoutes(shown, moved) } }
+        assertEquals(changed, draft.load())
+    }
+
     @Test fun conflictingServerAndStaleOrFailedBatchNeverPublishPartialChanges() = runBlocking {
         val store = MemorySettings()
         val repo = SettingsRepository(store, MemorySecrets()) { false }
