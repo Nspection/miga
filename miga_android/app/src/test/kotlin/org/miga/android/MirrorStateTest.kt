@@ -1,7 +1,6 @@
 package org.miga.android
 
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +20,6 @@ import org.junit.Test
 class MirrorStateTest {
     @Test fun rotationKeepsTheControllerAndItsSecretsInMemory() {
         val controller = MirrorController(SavedStateHandle())
-        assertTrue(controller is ViewModel)
         val access = SiteAccess.of("owner-abc", "sentinel-password-1234567890", "a".repeat(32))
         controller.opened = true
         controller.page = MirrorPage.SETTINGS
@@ -307,5 +305,26 @@ class MirrorStateTest {
         assertEquals("stable", controller.chosenChannel)
         assertFalse(controller.ownerCloseWarning)
         assertNull(controller.access)
+    }
+
+    @Test fun runtimeErrorIsParsedShownAndClearedByNextStatus() {
+        val controller = MirrorController(SavedStateHandle())
+        controller.applyStatusRuntimeError(JSONObject().put("runtime_error", "restart_failed"))
+        assertEquals("restart_failed", controller.runtimeError)
+        val text = siteRuntimeErrorText(controller.runtimeError)
+        assertTrue(text?.contains("Компоненты сайта обновлены") == true)
+        assertTrue(text?.contains("служба сайта не перезапущена") == true)
+        assertTrue(text?.contains("restart_failed") == true)
+        assertTrue(text?.contains("возможна старая CSP/скрипт") == true)
+
+        // A later status without runtime_error clears the stored error.
+        controller.applyStatusRuntimeError(JSONObject().put("configured", true))
+        assertNull(controller.runtimeError)
+        assertNull(siteRuntimeErrorText(controller.runtimeError))
+
+        controller.applyStatusRuntimeError(JSONObject().put("runtime_error", "site_permissions_invalid"))
+        assertTrue(siteRuntimeErrorText(controller.runtimeError)?.contains("site_permissions_invalid") == true)
+        controller.applyStatusRuntimeError(null)
+        assertNull(controller.runtimeError)
     }
 }

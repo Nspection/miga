@@ -153,6 +153,22 @@ internal fun sitePublicationReadiness(reply: JSONObject?): SitePublicationReadin
     else SitePublicationReadiness.READY
 }
 
+/** `status.runtime_error` from the site service refresh (e.g. restart_failed). */
+internal fun siteRuntimeError(reply: JSONObject?): String? =
+    (reply?.opt("runtime_error") as? String)?.takeIf { it.isNotBlank() }
+
+/** User-facing explanation of a site runtime refresh failure, or null when healthy. */
+internal fun siteRuntimeErrorText(code: String?): String? {
+    if (code.isNullOrBlank()) return null
+    val detail = when (code) {
+        "restart_failed" -> "служба сайта не перезапущена"
+        "site_permissions_invalid" -> "не удалось обновить файлы службы сайта"
+        else -> "ошибка обновления компонентов сайта"
+    }
+    return "Компоненты сайта обновлены, но $detail ($code): возможна старая CSP/скрипт. " +
+        "Обновите компоненты сайта ещё раз и проверьте журнал."
+}
+
 internal fun componentsOutdatedCheck(reply: JSONObject?, channel: String): SiteUpdateCheck {
     val schema = (reply?.opt("portal_schema") as? Number)?.toInt()
     val required = (reply?.opt("portal_schema_required") as? Number)?.toInt()

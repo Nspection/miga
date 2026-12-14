@@ -23,6 +23,7 @@ internal sealed partial class DownloadSiteWindow
         _moduleRevision = Text(root, "module_revision");
         _portalSchema = Number(root, "portal_schema");
         _portalSchemaRequired = Number(root, "portal_schema_required");
+        _runtimeError = Text(root, "runtime_error") is { Length: > 0 } runtimeError ? runtimeError : null;
         var schemaOld = _configured && _portal && (!_portalSchema.HasValue ||
             ((_portalSchemaRequired ?? 0) > 0 && _portalSchema!.Value < _portalSchemaRequired!.Value));
         // Old modules have no site_update_supported and may also lack portal_schema. Show the
@@ -346,6 +347,13 @@ internal sealed partial class DownloadSiteWindow
             }
             else
             {
+                if (local && staging != null)
+                {
+                    // MIGA-11 R5: a successful folder Apply consumes the selected pair just like
+                    // PublishSourceAsync; the next Apply must not reuse the already published files.
+                    _files = null;
+                    _folderDetails.Text = "";
+                }
                 _operation.Text = _release != null
                     ? (local && staging != null
                         ? $"Сайт настроен, выпуск {_release} опубликован из папки."

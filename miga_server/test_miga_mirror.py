@@ -989,6 +989,22 @@ class MirrorTestCase(unittest.TestCase):
             self.assertEqual("current", mirror.refresh_runtime_safe(args))
         self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
 
+    def test_runtime_restart_failure_is_not_success(self):
+        self.deploy()
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        for name in mirror.SERVICE_SCRIPT_FILES:
+            (service / name).write_text("old runtime")
+        args = self.arguments((mirror.op_status, {}), service_dir=service)
+        with mock.patch.object(mirror, "_systemd_running", return_value=True), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)):
+            self.assertEqual("restart_failed", mirror.refresh_runtime_safe(args))
+        self.assertEqual("restart_failed", mirror.load_state(self.state_dir)["runtime_error"])
+        self.assertEqual("restart_failed", mirror.op_status(args)["runtime_error"])
+        journal = (self.state_dir / "journal.log").read_text(encoding="utf-8")
+        self.assertIn("site_runtime restart_failed", journal)
+
 
 class PageTests(unittest.TestCase):
     def state(self, **overrides) -> dict:

@@ -502,10 +502,24 @@ def backfill_portal_state(arguments, mirror, full):
         return "state_missing"
     if not state.get("origin"):
         return "state_missing"
+    old_state = dict(state)
     changed = state.get("full_portal") is not full
-    save_failed = False
+    page_path = Path(arguments.site_root) / "miga" / "index.html"
+    rendered = None
+    old_page = None
     if changed:
         state["full_portal"] = full
+    if page_path.is_file():
+        try:
+            rendered = mirror.page.render(state).encode("utf-8")
+            old_page = page_path.read_bytes()
+        except (OSError, ValueError, KeyError, TypeError):
+            try:
+                mirror.journal(arguments.state_dir, "portal_page", "render_failed")
+            except Exception:
+                pass
+            return "page_failed"
+    if changed:
         try:
             mirror.save_state(arguments.state_dir, state)
         except Exception:
@@ -513,18 +527,24 @@ def backfill_portal_state(arguments, mirror, full):
                 mirror.journal(arguments.state_dir, "portal_state", "save_failed")
             except Exception:
                 pass
-            save_failed = True
-    page_path = Path(arguments.site_root) / "miga" / "index.html"
-    if page_path.is_file():
+            return "save_failed"
+    if rendered is not None and rendered != old_page:
         try:
-            rendered = mirror.page.render(state).encode("utf-8")
-            if page_path.read_bytes() != rendered:
-                mirror.write_atomic(page_path, rendered)
+            mirror.write_atomic(page_path, rendered)
         except (OSError, ValueError, KeyError, TypeError):
-            mirror.journal(arguments.state_dir, "portal_page", "render_failed")
+            if changed:
+                try:
+                    mirror.save_state(arguments.state_dir, old_state)
+                except Exception:
+                    try:
+                        mirror.journal(arguments.state_dir, "portal_state", "rollback_failed")
+                    except Exception:
+                        pass
+            try:
+                mirror.journal(arguments.state_dir, "portal_page", "write_failed")
+            except Exception:
+                pass
             return "page_failed"
-    if save_failed:
-        return "save_failed"
     return "updated" if changed else "current"
 
 
@@ -980,7 +1000,9 @@ def apply(args, mirror, result, owner):
                 mirror.write_atomic(request_path, owner["owner_request_id"].encode(), 0o600)
             else:
                 request_path.unlink(missing_ok=True)
-        backfill_portal_state(args, mirror, full)
+        state_result = backfill_portal_state(args, mirror, full)
+        if state_result not in ("updated", "current", "state_missing"):
+            raise PortalError("portal_state_failed")
         if full:
             code = update_download_links(args, mirror)
             if code not in ("ok", "light"):

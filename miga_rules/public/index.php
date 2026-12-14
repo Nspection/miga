@@ -261,30 +261,88 @@ function page(PDO $db, string $page, ?array $user, int $version): void {
         $automatic = [];
         foreach (sql($db,'SELECT * FROM miga_downloads')->fetchAll() as $row)
             $automatic[(string)$row['platform']] = $row;
-        echo '<div class="downloads">';
+        $offers = [];
         foreach (CLIENTS as $key => $label) {
             $manual = trim((string)($options[$key.'_url'] ?? ''));
+            $kind = $key === 'windows' ? 'MSI' : 'APK';
             if ($manual !== '') {
                 $url = $manual;
                 if (preg_match('~^https://localhost(?::[0-9]+)?(/downloads/[a-z0-9_.-]+\.(?:msi|apk))$~iD', $url, $match))
                     $url = $match[1];
-                echo '<article class="panel"><span class="file ',$key,'">',icon($key),'</span><h2>',h($label),'</h2>',
-                    '<a class="button" href="',h($url),'">',icon('download'),'Скачать</a></article>';
+                $offers[$key] = ['label'=>$label, 'kind'=>$kind, 'url'=>$url, 'release'=>null, 'channel'=>null];
                 continue;
             }
             $row = $automatic[$key] ?? null;
             $autoUrl = is_array($row) ? (string)$row['url'] : '';
-            echo '<article class="panel"><span class="file ',$key,'">',icon($key),'</span><h2>',h($label),'</h2>';
             if ($autoUrl !== '' && filter_var($autoUrl, FILTER_VALIDATE_URL) &&
                 parse_url($autoUrl, PHP_URL_SCHEME) === 'https') {
-                echo '<a class="button" href="',h($autoUrl),'">',icon('download'),'Скачать</a>',
-                    '<small>Версия ',h($row['release']),' · канал ',h(strtoupper((string)$row['channel'])),'</small>';
-            } else {
-                echo '<small>Выпуск ещё не опубликован. Ссылки появятся после публикации.</small>';
+                $offers[$key] = ['label'=>$label, 'kind'=>$kind, 'url'=>$autoUrl,
+                    'release'=>(string)$row['release'], 'channel'=>(string)$row['channel']];
             }
-            echo '</article>';
         }
-        echo '</div>';
+        $releases = array_values(array_unique(array_filter(array_column($offers, 'release'),
+            fn($value) => is_string($value) && $value !== '')));
+        $channels = array_values(array_unique(array_filter(array_column($offers, 'channel'),
+            fn($value) => is_string($value) && $value !== '')));
+        if ($offers) {
+            $line = 'Прямые ссылки на MSI и APK из опубликованного подписанного выпуска. Кнопки скачивания ведут сразу на файл.';
+            if ($releases) {
+                $line = 'Подписанный выпуск <b>' . h(implode(', ', $releases)) . '</b>' .
+                    ($channels ? ' · канал ' . h(implode(', ', array_map('strtoupper', $channels))) : '') .
+                    '. Кнопки скачивания ведут сразу на файл.';
+            }
+            echo '<p class="share-line">', $line, '</p>';
+        } else {
+            echo '<p class="share-line">Прямые ссылки на MSI и APK из опубликованного подписанного выпуска.</p>';
+        }
+        if (!$offers) {
+            echo '<section class="panel dl-empty"><span class="file">',icon('download'),'</span>',
+                '<h2>Выпуск ещё не опубликован</h2>',
+                '<p>Сайт работает, но подписанный выпуск ещё не опубликован. Кнопки MSI и APK появятся здесь автоматически после публикации — обновлять страницу вручную не нужно.</p>',
+                '<a class="button secondary" href="?p=download">Обновить состояние</a></section>';
+        } else {
+            echo '<div class="downloads">';
+            foreach (CLIENTS as $key => $label) {
+                $kind = $key === 'windows' ? 'MSI' : 'APK';
+                echo '<article class="panel"><span class="file ',$key,'">',icon($key),'</span><div><h2>MIGA для ',h($label),'</h2>';
+                if (isset($offers[$key])) {
+                    $offer = $offers[$key];
+                    $meta = $offer['kind'];
+                    if ($offer['release'] !== null && $offer['release'] !== '')
+                        $meta .= ' · Версия ' . $offer['release'];
+                    if ($offer['channel'] !== null && $offer['channel'] !== '')
+                        $meta .= ' · канал ' . strtoupper($offer['channel']);
+                    echo '<div class="dl-meta">',h($meta),'</div></div>',
+                        '<a class="button" href="',h($offer['url']),'" download>',icon('download'),'Скачать ',h($kind),'</a>';
+                    $name = '';
+                    $path = parse_url($offer['url'], PHP_URL_PATH);
+                    if (is_string($path)) {
+                        $candidate = basename($path);
+                        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/D', $candidate)) $name = $candidate;
+                    }
+                    echo '<div class="dl-note">Один клик — загрузка начинается сразу.',
+                        ($name !== '' ? ' Файл: ' . h($name) : ''), '</div>';
+                } else {
+                    echo '<div class="dl-meta">',h($kind),'</div></div>',
+                        '<div class="dl-note">Выпуск для этой платформы ещё не опубликован.</div>';
+                }
+                echo '</article>';
+            }
+            echo '</div>';
+            if ($releases) {
+                echo '<details class="panel release-notes" open><summary>',
+                    h('Описание выпуска ' . implode(', ', $releases)), '</summary><div class="rn-body"><ul>',
+                    '<li>Подписанный выпуск ',h(implode(', ', $releases)),
+                    ($channels ? ' · канал ' . h(implode(', ', array_map('strtoupper', $channels))) : ''),
+                    '.</li>';
+                foreach ($offers as $offer) {
+                    if ($offer['release'] !== null && $offer['release'] !== '')
+                        echo '<li>',h($offer['kind']),' для ',h($offer['label']),' — версия ',h($offer['release']),'.</li>';
+                }
+                echo '</ul><p class="dl-meta">Файлы доступны по прямым ссылкам выше.</p></div></details>';
+            }
+            echo '<p class="dl-meta" style="margin:14px 0 18px">Установщики на этой странице не настраивают источник обновлений автоматически: адрес источника можно скопировать из карточек ниже.</p>';
+        }
         publicShareCards();
     } elseif ($page === 'admin') {
         ensure(!empty($user['admin']), 'Нет доступа');

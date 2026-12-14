@@ -269,8 +269,15 @@ def main():
     check(status == 200 and 'href="https://mirror.example/MIGA-1.4.4.msi"' in body,
           "automatic windows link is direct MSI")
     check("Версия 1.4.4" in body and "канал QA" in body, "release and channel label")
+    check("Подписанный выпуск" in body and "Описание выпуска 1.4.4" in body,
+          "download subtitle and release notes block")
+    check("MIGA для Windows" in body and "MIGA для Android" in body, "platform cards")
+    check("Скачать MSI" in body, "explicit MSI button label")
+    check("Подключить MIGA к этому сайту" in body and "Настройки → Источник правил" in body and
+          "Настройки → Обновления → Изменить источник…" in body, "shared connect section")
+    check("Один клик — загрузка начинается сразу" in body, "download one-click note")
     check("/miga/" not in body, "full portal download page has no /miga/ link")
-    check("Выпуск ещё не опубликован" in body, "android still shows empty state")
+    check("Выпуск для этой платформы ещё не опубликован" in body, "android still shows empty state")
     db("UPDATE miga_settings SET windows_url='https://manual.example/win.msi',"
        "android_url='https://manual.example/app.apk' WHERE id=1")
     status, _, body = guest.get("/?p=download")
@@ -282,6 +289,7 @@ def main():
        "('android','1.4.4','qa','https://mirror.example/MIGA-1.4.4.apk',UTC_TIMESTAMP())")
     status, _, body = guest.get("/?p=download")
     check('href="https://mirror.example/MIGA-1.4.4.apk"' in body, "automatic android link")
+    check("Скачать APK" in body and "Скачать MSI" not in body, "explicit APK button label")
 
     # API compatibility and list pages.
     status, _, body = guest.get("/api.php?platform=windows")

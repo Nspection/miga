@@ -39,6 +39,8 @@ internal sealed partial class DownloadSiteWindow
     private readonly Button _copyManifest = ActionButton("Копировать адрес");
     private readonly TextBox _ownerLoginCurrent = new() { IsReadOnly = true, MinWidth = 180, Height = 26, Padding = new Thickness(6, 3, 6, 3), FontFamily = new System.Windows.Media.FontFamily("Consolas") };
     private readonly TextBlock _componentsText = Paragraph("");
+    private readonly TextBlock _runtimeErrorText = Paragraph("");
+    private string? _runtimeError;
     private readonly Button _updateComponents = ActionButton("Проверить компоненты");
     private readonly TextBlock _availabilityText = Paragraph("");
     private readonly TabControl _tabs = new() { Margin = new Thickness(0, 8, 0, 0) };
@@ -360,6 +362,10 @@ internal sealed partial class DownloadSiteWindow
         var components = new StackPanel();
         components.Children.Add(Paragraph("Компоненты сайта", 16));
         components.Children.Add(_componentsText);
+        _runtimeErrorText.Visibility = Visibility.Collapsed;
+        _runtimeErrorText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
+        AutomationProperties.SetName(_runtimeErrorText, "Ошибка окружения сайта");
+        components.Children.Add(_runtimeErrorText);
         var componentButtons = new WrapPanel();
         componentButtons.Children.Add(_updateComponents);
         components.Children.Add(componentButtons);

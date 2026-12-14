@@ -58,7 +58,30 @@ internal sealed partial class DownloadSiteWindow
                 : "Сайт ещё не настроен.";
             _updateComponents.Content = "Проверить компоненты";
         }
+        if (_runtimeError is { Length: > 0 } runtimeError)
+        {
+            _runtimeErrorText.Text = RuntimeErrorText(runtimeError);
+            _runtimeErrorText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _runtimeErrorText.Text = "";
+            _runtimeErrorText.Visibility = Visibility.Collapsed;
+        }
     }
+
+    private static string RuntimeErrorText(string code) => code switch
+    {
+        "restart_failed" =>
+            "Компоненты сайта обновлены, но служба сайта не перезапущена (restart_failed): " +
+            "возможна старая CSP/скрипт. Проверьте miga-site.service и повторите обновление компонентов.",
+        "site_permissions_invalid" =>
+            "Компоненты сайта обновлены, но права службы сайта не подготовлены (site_permissions_invalid): " +
+            "возможна старая CSP/скрипт. Проверьте права и повторите обновление компонентов.",
+        _ =>
+            $"Компоненты сайта обновлены, но служба сайта не перезапущена ({code}): " +
+            "возможна старая CSP/скрипт. Проверьте miga-site.service и повторите обновление компонентов.",
+    };
 
     private void QueueSiteUpdateCheck(bool manual = false)
     {

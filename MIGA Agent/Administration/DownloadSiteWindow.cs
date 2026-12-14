@@ -620,6 +620,8 @@ internal sealed partial class DownloadSiteWindow : Window
             foreach (var installer in installers.EnumerateArray())
                 lines.Add($"{(Text(installer, "platform") == "android" ? "Android APK" : "Windows MSI")} {FormatSize(installer.GetProperty("size").GetInt64())}");
         }
+        if (Text(root, "runtime_error") is { Length: > 0 } runtimeError)
+            lines.Add(RuntimeErrorText(runtimeError));
         _state.Text = string.Join("\n", lines);
         // D17: publication mode (push = the installer seeds the source, pull = the client enters
         // the address manually); the page and the admin UI tell the same story (04-UX §2.3/§4.1).

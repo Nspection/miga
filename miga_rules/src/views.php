@@ -63,20 +63,32 @@ function publicOrigin(): string {
 
 function publicShareCards(): void {
     $origin = publicOrigin();
-    echo '<section class="share-cards" aria-label="Адреса для настройки MIGA">',
-        '<article class="panel share-card"><h2>',icon('list'),'Списки правил</h2>',
-        '<p>Добавьте каталог правил в MIGA: <b>Настройки → Источник правил</b>, затем <b>Списки правил → Из каталога</b>.</p>',
+    echo '<section class="panel quick" aria-labelledby="connectTitle">',
+        '<div class="quick-head"><h2 id="connectTitle">Подключить MIGA к этому сайту</h2>',
+        '<span>Доступно без входа · скопируйте адрес и вставьте его в MIGA</span></div>',
+        '<div class="link-grid">',
+        '<article class="link-card" aria-label="Списки правил">',
+        '<div class="link-head"><span class="lk-icon">',icon('list'),'</span><div><h3>Списки правил</h3>',
+        '<small>Каталог правил на этом сайте</small></div></div>',
+        '<div class="addr-note">Адрес источника правил</div>',
         '<div class="share-copy"><input readonly aria-label="Адрес каталога правил" value="',h($origin),'">',
         '<button type="button" class="secondary">',icon('copy'),'Копировать</button>',
         '<small role="status"></small></div>',
-        '<a class="more" href="?p=catalog">',icon('grid'),'Открыть каталог',icon('arrow'),'</a></article>',
-        '<article class="panel share-card"><h2>',icon('download'),'Обновление приложения</h2>',
-        '<p>Укажите источник обновлений в MIGA: <b>Настройки → Обновления → Изменить источник…</b>. ',
-        'Установщики Windows и Android доступны на странице загрузки.</p>',
+        '<ol class="steps"><li><b>Настройки → Источник правил</b></li><li>Вставьте адрес выше и сохраните.</li>',
+        '<li><b>Списки правил → Из каталога</b> — выберите нужный список.</li></ol>',
+        '<div class="link-foot"><a class="more" href="?p=catalog">',icon('grid'),'Открыть каталог',icon('arrow'),'</a></div>',
+        '</article>',
+        '<article class="link-card" aria-label="Обновление приложения">',
+        '<div class="link-head"><span class="lk-icon">',icon('download'),'</span><div><h3>Обновление приложения</h3>',
+        '<small>Страница загрузки и источник обновлений</small></div></div>',
+        '<div class="addr-note">Адрес источника обновлений</div>',
         '<div class="share-copy"><input readonly aria-label="Адрес обновлений MIGA" value="',h($origin),'">',
         '<button type="button" class="secondary">',icon('copy'),'Копировать</button>',
         '<small role="status"></small></div>',
-        '<a class="more" href="?p=download">',icon('download'),'Скачать MIGA',icon('arrow'),'</a></article></section>';
+        '<ol class="steps"><li><b>Настройки → Обновления → Изменить источник…</b></li>',
+        '<li>Вставьте адрес выше, нажмите «Проверить», затем «Сохранить».</li></ol>',
+        '<div class="link-foot"><a class="more" href="?p=download">',icon('download'),'Открыть страницу загрузки',icon('arrow'),'</a></div>',
+        '</article></div></section>';
 }
 
 function illustration(): void {

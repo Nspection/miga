@@ -757,6 +757,10 @@ def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+def _systemd_running() -> bool:
+    return _is_root() and Path("/run/systemd/system").is_dir()
+
+
 SERVICE_SCRIPT_FILES = ("miga-site.py", "miga_site_page.py", "miga_fastcgi.py")
 
 
@@ -790,16 +794,16 @@ def refresh_service_scripts(arguments):
         except OSError:
             pass
         changed = True
-    if changed and _is_root() and Path("/run/systemd/system").is_dir():
+    if changed and _systemd_running():
         import subprocess
 
         try:
             result = subprocess.run(["systemctl", "try-restart", SERVICE_NAME], check=False,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-            if result.returncode != 0:
-                journal(arguments.state_dir, "site_runtime", "restart_failed")
-        except (OSError, subprocess.SubprocessError):
-            journal(arguments.state_dir, "site_runtime", "restart_failed")
+        except (OSError, subprocess.SubprocessError) as error:
+            raise MirrorError("restart_failed") from error
+        if result.returncode != 0:
+            raise MirrorError("restart_failed")
     return "updated" if changed else "current"
 
 

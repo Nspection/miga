@@ -614,8 +614,14 @@ class PortalTests(unittest.TestCase):
         mirror.save_state(self.args.state_dir, {
             "schema": 1, "origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
             "enabled": True, "installers": []})
+        page_path = self.args.site_root / "miga" / "index.html"
+        page_path.parent.mkdir(parents=True)
+        page_path.write_text("old page without cards", encoding="utf-8")
+        before = mirror.load_state(self.args.state_dir)
         with mock.patch.object(mirror, "save_state", side_effect=OSError("disk full")):
             self.assertEqual("save_failed", portal.backfill_portal_state(self.args, mirror, True))
+        self.assertEqual("old page without cards", page_path.read_text(encoding="utf-8"))
+        self.assertEqual(before, mirror.load_state(self.args.state_dir))
         journal = (self.args.state_dir / "journal.log").read_text(encoding="utf-8")
         self.assertIn("portal_state save_failed", journal)
 

@@ -251,6 +251,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     var progressTitle by mutableStateOf("Обновляем сайт…")
     var siteUpdateResult by mutableStateOf<SiteUpdateResult?>(null)
     var adminService by mutableStateOf<Boolean?>(null)
+    var runtimeError by saved<String?>("mirror.runtimeError", null)
 
     fun bind(context: Context, connection: VpsAccess.Connection, identity: VpnIdentity,
              journal: SiteSyncJournal, sync: MirrorSync) {
@@ -273,6 +274,11 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         val text = ownerSecretNotice ?: return
         ownerSecretNotice = null
         notice = text
+    }
+
+    /** Applies `status.runtime_error`; a status without it clears the previous error. */
+    internal fun applyStatusRuntimeError(status: JSONObject?) {
+        runtimeError = siteRuntimeError(status)
     }
 
     private fun hasOwnerSecret(): Boolean =
@@ -513,6 +519,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             if (failure.reason != "missing_tool") throw failure
             missingTool = true
             panel = SitePanelState(statusText = "Модуль сайта не установлен на этом VPS.")
+            runtimeError = null
             if (domain.isBlank()) domain = publicSiteOrigin(identity.host).orEmpty()
             ready = true
             updateCheck = SiteUpdateCheck()
@@ -520,6 +527,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         }
         missingTool = false
         panel = panel.refreshed(status)
+        // Parsed on every successful status: a later status without runtime_error clears it.
+        applyStatusRuntimeError(status)
         waitingAccess?.let {
             if (it.confirmedBy(status)) {
                 access = it
@@ -863,6 +872,16 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         }
     }
 
+    private fun surfaceRuntimeErrorAfterUpdate() {
+        val code = runtimeError ?: return
+        val text = siteRuntimeErrorText(code) ?: return
+        val result = siteUpdateResult
+        if (result == null || !result.error) {
+            siteUpdateResult = SiteUpdateResult("Обновление выполнено с ошибкой службы сайта", text, error = true)
+        }
+        notice = text
+    }
+
     private suspend fun performSiteUpdate(check: SiteUpdateCheck) {
         progressTitle = "Обновляем сайт…"
         siteUpdateProgress = true
@@ -936,6 +955,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         } catch (_: Exception) {
             panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
         }
+        surfaceRuntimeErrorAfterUpdate()
     }
 
     private suspend fun performComponentsUpdate() {
@@ -965,6 +985,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 } catch (_: Exception) {
                     panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
                 }
+                surfaceRuntimeErrorAfterUpdate()
                 return
             }
             val target = status.siteOrigin() ?: throw AdminCommandFailure("not_configured")
@@ -1005,6 +1026,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         } catch (_: Exception) {
             panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
         }
+        surfaceRuntimeErrorAfterUpdate()
     }
 
     fun run(operation: String) {
@@ -1071,6 +1093,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                     lightSite = false
                     updateConfirm = null
                     adminService = null
+                    runtimeError = null
                     notice = "Сайт снят с публикации. Архив на VPS · $archive"
                     refresh()
                 }
@@ -1297,6 +1320,16 @@ private fun SiteNotice(c: MirrorController) {
 }
 
 @Composable
+private fun RuntimeErrorNote(c: MirrorController) {
+    val text = siteRuntimeErrorText(c.runtimeError) ?: return
+    SiteCard(error = true) {
+        Text("Служба сайта обновлена с ошибкой", style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.error)
+        Text(text, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
 private fun SiteBusy(c: MirrorController) {
     val job = c.task ?: return
     if (c.siteUpdateProgress) return
@@ -1431,6 +1464,7 @@ private fun MirrorSummary(c: MirrorController, onOpen: (String?) -> Unit) {
             // (site_update_supported / site-owner-check) before a full portal can be created.
             SiteUpdateBannerView(c, c.updateCheck, c.enabled, null, onOpen)
         }
+        RuntimeErrorNote(c)
         SiteNotice(c)
         SiteBusy(c)
         SiteDetails(c)
@@ -1441,6 +1475,7 @@ private fun MirrorSummary(c: MirrorController, onOpen: (String?) -> Unit) {
             SitePill(if (c.enabled) "Сайт работает" else "Сайт отключён", ok = c.enabled)
             SitePill("HTTPS")
             SitePill(if (c.full) "Полный портал" else "Лёгкий сайт")
+            if (c.runtimeError != null) SitePill("Компоненты: ошибка")
         }
         SelectionContainer {
             Text(links.siteUrl ?: c.origin.ifBlank { "—" }, style = MaterialTheme.typography.bodyLarge,
@@ -1454,6 +1489,7 @@ private fun MirrorSummary(c: MirrorController, onOpen: (String?) -> Unit) {
             Text("Загрузки временно недоступны. Сайт и публикации сохранены.", style = MaterialTheme.typography.bodySmall)
         }
     }
+    RuntimeErrorNote(c)
     if (c.updateCheck.state != SiteUpdateState.IDLE) {
         val fallback = reply?.optString("release")?.takeIf { it.isNotBlank() }
         SiteUpdateBannerView(c, c.updateCheck, c.enabled, fallback, onOpen)
@@ -1722,6 +1758,10 @@ private fun MirrorAdvancedTab(c: MirrorController) {
             }
             (reply.opt("last_error") as? String)?.takeIf { it.isNotBlank() }?.let {
                 Text(siteFailure(it), style = MaterialTheme.typography.bodySmall)
+            }
+            c.runtimeError?.let {
+                Text(siteRuntimeErrorText(it) ?: it, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
             }
         } else {
             Text(c.panel.statusText, style = MaterialTheme.typography.bodySmall)

@@ -711,8 +711,8 @@ internal static class UpdateIntegrationTests
         fake.OwnerRequired = true;
         fake.SiteModeStatusAfter = FolderAfterPublish;
         fake.UpdateCheckResponse = UpToDate142;
-        // Folder publication must work even when GitHub is unavailable.
-        fake.FailGitHubPublication = true;
+        // Folder publication verifies the pair against a signed GitHub release manifest.
+        fake.FailGitHubPublication = false;
         Click("_refresh");
         await WaitFor(() => F<Button>("_primary").Content as string == "Заменить сайт MIGA", "folder replacement ready");
         Click("_toggle");
@@ -824,6 +824,26 @@ internal static class UpdateIntegrationTests
         site.MaxHeight = 760;
         site.Show();
         await WaitFor(() => F<SiteBanner>("_summaryBanner").TitleText.Text.StartsWith("Сайт актуален"), "modern configured site check");
+
+        // MIGA-11 R2: status.runtime_error is shown in diagnostics and cleared by the next
+        // clean status.
+        fake.CustomStatus = InitialStatus.Replace("\"origin\":",
+            "\"runtime_error\":\"restart_failed\",\"origin\":");
+        Click("_refresh");
+        await WaitFor(() => F<TextBox>("_state").Text.Contains("restart_failed") &&
+                             F<TextBlock>("_runtimeErrorText").Visibility == Visibility.Visible,
+            "runtime_error diagnostics");
+        Check(F<TextBox>("_state").Text.Contains("возможна старая CSP/скрипт") &&
+              F<TextBlock>("_runtimeErrorText").Text.Contains("restart_failed") &&
+              F<TextBlock>("_runtimeErrorText").Text.Contains("возможна старая CSP/скрипт"),
+            "MIGA-11 R2: runtime_error is shown in state diagnostics with a clear explanation");
+        fake.CustomStatus = InitialStatus;
+        Click("_refresh");
+        await WaitFor(() => !F<TextBox>("_state").Text.Contains("restart_failed") &&
+                             F<TextBlock>("_runtimeErrorText").Visibility == Visibility.Collapsed,
+            "runtime_error cleared on clean status");
+        Check(F<TextBlock>("_runtimeErrorText").Text.Length == 0,
+            "MIGA-11 R2: clean status clears the runtime_error text");
 
         // MIGA-11 N5: read-only check and explicit GitHub publish are available for the GitHub
         // source, not only for the folder source; the publish button is controlled by UpdateControls.
@@ -1158,8 +1178,10 @@ internal static class UpdateIntegrationTests
             fake.UpdateCheckResponse = UpToDate142;
             fake.OwnerRequired = false;
             fake.SiteModeStatusAfter = legacy ? LegacyAfterOwner : ModernLightStatus;
-            // A folder publication must work without any GitHub release availability.
-            fake.FailGitHubPublication = true;
+            // Folder publication requires a signed GitHub release manifest whose SHA-256 matches
+            // the selected MSI/APK pair.
+            fake.FailGitHubPublication = false;
+            fake.FolderSignatureAvailable = true;
             var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
             site.MaxHeight = 760;
             site.Show();
@@ -1188,15 +1210,77 @@ internal static class UpdateIntegrationTests
                   PublishCount(fake) == 0 && !fake.AttemptedGitHub &&
                   StatusValue(fake.CustomStatus, "source") == "folder" &&
                   StatusValue(fake.CustomStatus, "release") == "1.4.2",
-                "MIGA-11 A4: folder Apply stages MSI/APK, passes --folder, publishes from folder and does not call GitHub");
+                "MIGA-11 A4/R3: folder Apply stages MSI/APK, passes --folder, publishes from folder without a separate github CLI command");
             Check(confirmText != null && confirmText.Contains("папк") && confirmText.Contains("MSI") &&
                   !confirmText.Contains("GitHub"),
                 "MIGA-11 A4: folder Apply confirmation names the folder/MSI+APK source");
+            Check(typeof(DownloadSiteWindow).GetField("_files", BindingFlags.NonPublic | BindingFlags.Instance)!
+                      .GetValue(site) == null &&
+                  FieldOf<TextBlock>(site, "_folderDetails").Text.Length == 0,
+                "MIGA-11 R5: successful folder Apply clears the selected files and folder details");
             site.Close();
         }
+        async Task RunFailure(string status, bool legacy, bool githubUnavailable)
+        {
+            var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+            var fake = (SiteSsh)ssh;
+            fake.CustomStatus = status;
+            fake.UpdateCheckResponse = UpToDate142;
+            fake.OwnerRequired = false;
+            fake.SiteModeStatusAfter = legacy ? LegacyAfterOwner : ModernLightStatus;
+            fake.FailGitHubPublication = githubUnavailable;
+            fake.FolderSignatureAvailable = githubUnavailable;
+            var site = new DownloadSiteWindow(ssh, "Test", "example.org", Origin) { ShowActivated = false };
+            site.MaxHeight = 760;
+            site.Show();
+            await WaitFor(() => FieldOf<Button>(site, "_primary").Content as string ==
+                                (legacy ? "Заменить сайт MIGA" : "Создать сайт"),
+                "folder failure window ready");
+            FieldOf<ComboBox>(site, "_siteType").SelectedIndex = 0;
+            FieldOf<RadioButton>(site, "_local").IsChecked = true;
+            typeof(DownloadSiteWindow).GetField("_files", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .SetValue(site, ("windows.msi", "android.apk"));
+            WhenOwned<Window>(site, prompt =>
+            {
+                var accept = Buttons(prompt.Content).FirstOrDefault(button => Equals(button.Content, "Опубликовать"));
+                accept?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            ClickOf(site, "_apply");
+            var expectedError = githubUnavailable
+                ? "GitHub недоступен. Повторите проверку позже."
+                : "Подпись выпуска не подтверждена. Выберите доверенные MSI и APK одной версии.";
+            await WaitFor(() => FieldOf<TextBlock>(site, "_operation").Text == expectedError && fake.PairCleaned,
+                "folder Apply failure: " + (githubUnavailable ? "github_unavailable" : "folder_signature_mismatch"));
+            Check(fake.CustomStatus == status && !fake.SiteModePublished && !fake.PairApplied &&
+                  fake.PairCleaned && PublishCount(fake) == 0 && !fake.AttemptedGitHub &&
+                  typeof(DownloadSiteWindow).GetField("_files", BindingFlags.NonPublic | BindingFlags.Instance)!
+                      .GetValue(site) != null,
+                "MIGA-11 R3: folder Apply with unavailable GitHub or missing signed manifest must not publish or change the site");
+            site.Close();
+        }
+        // Fake model for the configured-site folder publication path (github --folder).
+        var probeSsh = DispatchProxy.Create<ISshManager, SiteSsh>();
+        var probe = (SiteSsh)probeSsh;
+        async Task<string> GithubFolder() => await probeSsh.ExecuteCheckedAsync(
+            "github --origin 'https://mirror.example.org' --channel qa --folder '/var/lib/miga-mirror/staging/probe' --json",
+            TimeSpan.FromSeconds(5), (_, _) => Task.CompletedTask, CancellationToken.None);
+        probe.FailGitHubPublication = true;
+        Check((await GithubFolder()).Contains("github_unavailable"),
+            "MIGA-11 R3: fake folder publication fails with github_unavailable when GitHub is down");
+        probe.FailGitHubPublication = false;
+        probe.FolderSignatureAvailable = false;
+        Check((await GithubFolder()).Contains("folder_signature_mismatch"),
+            "MIGA-11 R3: fake folder publication fails without a matching signed GitHub manifest");
+        probe.FolderSignatureAvailable = true;
+        Check((await GithubFolder()).Contains("\"ok\":true"),
+            "MIGA-11 R3: fake folder publication succeeds with a matching signed GitHub manifest");
+
         await RunCase(NewSiteStatus, legacy: false);
         await RunCase(LegacyStatus, legacy: true);
-        Console.WriteLine("Site apply folder source: staged MSI/APK uses site-mode --folder, confirmation names folder/MSI+APK, no GitHub release required");
+        await RunFailure(NewSiteStatus, legacy: false, githubUnavailable: true);
+        await RunFailure(NewSiteStatus, legacy: false, githubUnavailable: false);
+        await RunFailure(LegacyStatus, legacy: true, githubUnavailable: true);
+        Console.WriteLine("Site apply folder source: staged MSI/APK uses site-mode --folder, confirmation names folder/MSI+APK, signed GitHub manifest required");
     }
 
     private static async Task CheckCanceledCloseAsync()
@@ -1347,6 +1431,7 @@ internal static class UpdateIntegrationTests
         public bool AttemptedGitHub { get; private set; }
         public bool OwnerRequired { get; set; } = true;
         public bool FailGitHubPublication { get; set; } = true;
+        public bool FolderSignatureAvailable { get; set; } = true;
         public bool EmptySiteMode { get; set; }
         public bool SiteModePublished { get; set; }
         public bool SiteModeChannelIgnored { get; set; }
@@ -1494,6 +1579,15 @@ internal static class UpdateIntegrationTests
                 var actionOrigin = OptionValue(action, "--origin") ?? oldOrigin ?? Origin;
                 var hasFolder = action.Contains("--folder ");
                 var managed = oldConfigured && !string.IsNullOrEmpty(oldOrigin) && !oldLegacy;
+                if (hasFolder && !string.IsNullOrEmpty(actionChannel) && !managed)
+                {
+                    // sync_locked(github=True) with --folder still verifies the MSI/APK pair
+                    // against a signed GitHub release manifest.
+                    if (FailGitHubPublication)
+                        throw new SshCommandFailure("""{"ok":false,"error":"github_unavailable"}""", 1);
+                    if (!FolderSignatureAvailable)
+                        throw new SshCommandFailure("""{"ok":false,"error":"folder_signature_mismatch"}""", 1);
+                }
                 string? baseAfter = SiteModeStatusAfter ?? oldStatus;
                 if (hasFolder && _stage != null && action.Contains($"--folder '{_stage}'") &&
                     _uploads.SequenceEqual(new[] { _stage + "/MIGA.msi", _stage + "/MIGA.apk" }))
@@ -1608,10 +1702,12 @@ internal static class UpdateIntegrationTests
             if (command.Contains("github --origin") && command.EndsWith(" --json"))
             {
                 AttemptedGitHub = true;
-                // A folder publication uses the local signed folder; it does not depend on
-                // GitHub availability. Only a GitHub release fetch fails when GitHub is down.
-                if (FailGitHubPublication && !command.Contains("--folder "))
+                // sync_locked(github=True) always verifies against a signed GitHub release,
+                // even when --folder supplies the MSI/APK pair locally.
+                if (FailGitHubPublication)
                     return Task.FromResult("""{"ok":false,"error":"github_unavailable"}""");
+                if (command.Contains("--folder ") && !FolderSignatureAvailable)
+                    return Task.FromResult("""{"ok":false,"error":"folder_signature_mismatch"}""");
                 return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, release = ReleaseCheckVersion }));
             }
             if (command.Contains("github --scheduled --json"))
