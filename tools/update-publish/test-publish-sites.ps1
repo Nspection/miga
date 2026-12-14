@@ -22,7 +22,7 @@ try {
     $summary = & "$PSScriptRoot/publish-v2.ps1" -Cli $Cli -KeyFile $key -KeyId test-sites `
         -PayloadTemplate "$root/template.json" -Sequence 42 -OutDir "$root/out" -Release 1.4.2 `
         -WindowsPackage $msi -AndroidPackage $apk -SiteOrigin https://example.org `
-        -GitHubReleaseDir $dir -FullPortalOrigins @() | ConvertFrom-Json
+        -GitHubReleaseDir $dir -FullPortalOrigins @() -IssuerOrigin "" | ConvertFrom-Json
     if (!(Test-Path $summary.site_bundle) -or !(Test-Path $summary.v1_manifest)) { throw 'Legacy output missing' }
     Copy-Item "$PSScriptRoot/publish-v2.ps1","$PSScriptRoot/publish-sites.ps1","$PSScriptRoot/site-bundle.ps1" -Destination $root
     Set-Content "$root/personalize-msi.ps1" @'
@@ -39,6 +39,7 @@ $digest = if ($ApkSigner) { 'b' * 64 } else { 'a' * 64 }
 @{ signer_certificate="Signer #1 certificate SHA-256 digest: $digest"; update_source=$UpdateSource
    full_portal=$FullPortal.IsPresent; sha256=(Get-FileHash $OutApk).Hash.ToLowerInvariant() } | ConvertTo-Json
 '@
+    Copy-Item "$PSScriptRoot/site_issuer.py" -Destination $root
     $publish = "$root/publish-sites.ps1"
     if (@(Get-ChildItem $dir).Count -ne 3) { throw 'Unexpected assets in legacy export' }
     $dir = "$root/sites"
@@ -47,8 +48,17 @@ $digest = if ($ApkSigner) { 'b' * 64 } else { 'a' * 64 }
         Sequence=42; OutDir="$root/batch"; Release='1.4.2'; WindowsPackage=$msi; AndroidPackage=$apk
         SiteOrigin='https://example.org'; GitHubReleaseDir=$dir; NoSiteBundle=$true
     }
-    @{full=@('https://ONE.example.org:443/', 'https://two.example.org');light=@('https://one.example.org')} |
-        ConvertTo-Json | Set-Content "$root/sites.json"
+    $auto = $batch.Clone()
+    $auto.GitHubReleaseDir = "$root/auto"
+    $auto.OutDir = "$root/auto-out"
+    $auto.IssuerOrigin = 'https://issuer.example.org'
+    & "$root/publish-v2.ps1" @auto | Out-Null
+    if (!(Test-Path "$root/auto/miga-issuer.json") -or @(Get-ChildItem "$root/auto").Count -ne 4) {
+        throw 'New mirror export must work without sites.json'
+    }
+    $batch.FullPortalOrigins = @('https://ONE.example.org:443/', 'https://two.example.org')
+    $batch.LightMirrorOrigins = @('https://one.example.org')
+    $batch.IssuerOrigin = 'https://issuer.example.org'
     try {
         & "$root/publish-v2.ps1" @batch -ApkSigner wrong
         throw 'Accepted wrong signer in batch'
@@ -69,7 +79,7 @@ root = pathlib.Path(sys.argv[2])
 ring = json.loads((root/'keyring.json').read_text())
 assets = root/'sites'
 digest = lambda data: hashlib.sha256(data).hexdigest()
-assert len(list(assets.iterdir())) == 6
+assert len(list(assets.iterdir())) == 7
 for host, mode in [('one','full'), ('two','full'), ('one','light')]:
     origin = f'https://{host}.example.org'
     with zipfile.ZipFile(assets/f'miga-site-{digest(origin.encode())}-{mode}.zip') as archive:
@@ -93,7 +103,45 @@ for host, mode in [('one','full'), ('two','full'), ('one','light')]:
             data = archive.read(item['name'])
             assert item['size'] == len(data) and item['sha256'] == digest(data)
             assert data.decode().startswith(f"{origin} {mode == 'full'} ")
-'@ | python -B - "$PSScriptRoot/../../miga_server/miga-mirror.py" $root
+from urllib.parse import urlsplit
+from unittest.mock import patch
+issuer = runpy.run_path(str(root/'site_issuer.py'))
+app = issuer['create_app'](assets, signed['manifest_sha256'], root/'shared.msi', root/'test-key.json', sys.argv[3])
+def request(url, peer, expected):
+    parsed = urlsplit(url)
+    status = []
+    body = app(dict(REQUEST_METHOD='GET', PATH_INFO=parsed.path, QUERY_STRING=parsed.query,
+                    REMOTE_ADDR=peer), lambda code, headers: status.append(code))
+    try:
+        assert status[0].startswith(expected), status
+        return b''.join(body)
+    finally:
+        if hasattr(body, 'close'):
+            body.close()
+origin = 'https://new.example.org'
+for full in (True, False):
+    stage = root / ('dynamic-' + str(full))
+    stage.mkdir()
+    url = mirror['issuer_url'](stage, '', ring, origin, signed, full)
+    assert url.startswith('https://issuer.example.org/v1/installers/')
+    with patch('socket.getaddrinfo', return_value=[(None,None,None,None,('8.8.8.8',443))]):
+        assert not request(url, '1.1.1.1', '403')
+        assert not request(url + '&mode=full', '8.8.8.8', '400')
+        raw = request(url, '8.8.8.8', '200')
+        with patch('subprocess.run', side_effect=AssertionError('cache miss')):
+            assert request(url, '8.8.8.8', '200') == raw
+    reader.__globals__['_download'] = lambda url, dest, limit: dest.write_bytes(raw)
+    files = {}
+    entries = reader(stage, url, ring, origin, 'qa', signed, full, files, direct=True)
+    assert len(entries) == len(files) == 2
+    for file, _, _ in files.values():
+        assert file.read_text().startswith(f'{origin} {full} ')
+try:
+    mirror['issuer_url'](stage, '', ring, origin, dict(signed, manifest_sha256='0'*64), True)
+    raise AssertionError('issuer accepted for wrong release')
+except mirror['MirrorError'] as e:
+    assert e.code == 'site_issuer_invalid'
+'@ | python -B - "$PSScriptRoot/../../miga_server/miga-mirror.py" $root $Cli
     if ($LASTEXITCODE) { throw 'Server verification failed' }
     Add-Content "$dir/manifest.json" 'tampered'
     try {

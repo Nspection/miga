@@ -23,6 +23,7 @@ param(
     [switch]$NoV1,
     [switch]$NoSiteBundle,
     [string]$GitHubReleaseDir,
+    [string]$IssuerOrigin = $env:MIGA_ISSUER_ORIGIN,
     [string[]]$FullPortalOrigins,
     [string[]]$LightMirrorOrigins,
     [string]$ServerAssets,
@@ -51,8 +52,7 @@ function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm
 function Get-Size([string]$Path) { (Get-Item -LiteralPath $Path).Length }
 function Get-Now { [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
 
-# Default targets for official GitHub exports. Explicit lists override the file.
-if ($GitHubReleaseDir -and !$AllowLocalOrigin -and
+if (!$IssuerOrigin -and $GitHubReleaseDir -and !$AllowLocalOrigin -and
     !$PSBoundParameters.ContainsKey('FullPortalOrigins') -and
     !$PSBoundParameters.ContainsKey('LightMirrorOrigins')) {
     $targets = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sites.json') -Raw | ConvertFrom-Json
@@ -240,6 +240,17 @@ if ($GitHubReleaseDir) {
             if ((Get-Sha256 $dest) -ne $artifact.sha256) { throw "GitHub artifact hash mismatch: $name" }
         }
         [IO.File]::Copy($v2Manifest, (Join-Path $stage 'manifest.json'))
+        if ($IssuerOrigin) {
+            $issuer = $IssuerOrigin.TrimEnd('/').ToLowerInvariant()
+            if ($issuer -cnotmatch '^https://[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$' -or
+                ([uri]$issuer).Host -cne $issuer.Substring(8)) { throw 'Invalid issuer origin' }
+            $request = Join-Path $stage '.issuer-request.json'
+            @{schema=1; purpose='miga-issuer-v1'; issuer=$issuer; manifest=(Get-Sha256 $v2Manifest); key_id=$KeyId} |
+                ConvertTo-Json | Set-Content -LiteralPath $request -Encoding utf8
+            & $Cli sign-generic --key $KeyFile --in $request --out (Join-Path $stage 'miga-issuer.json') | Out-Null
+            if ($LASTEXITCODE) { throw 'Cannot sign installer issuer' }
+            Remove-Item -LiteralPath $request
+        }
         if ($FullPortalOrigins -or $LightMirrorOrigins) {
             # Keep the entire export private until every requested ZIP succeeds.
             $siteOptions = @{

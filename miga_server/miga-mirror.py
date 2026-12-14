@@ -1121,12 +1121,39 @@ def site_asset_name(origin, portal):
     return "miga-site-%s-%s.zip" % (digest, "full" if portal else "light")
 
 
-def github_installers(staging, url, keyring, origin, channel, manifest, portal, artifacts):
+ISSUER_ASSET = "miga-issuer.json"
+
+
+def issuer_url(staging, base, keyring, origin, manifest, portal):
+    # Never disclose a site to an endpoint supplied only by GitHub metadata.
+    path = staging / ISSUER_ASSET
+    github_fetch(base + ISSUER_ASSET, path, MAX_BUNDLE_BYTES)
+    try:
+        envelope = mv.parse_envelope(read_bounded(path, MAX_BUNDLE_BYTES))
+        mv.verify_signatures(envelope, mv.TrustStore.load(keyring), now_utc())
+        doc = json.loads(envelope.payload)
+        if (not isinstance(doc, dict) or doc.get("schema") != 1 or doc.get("purpose") != "miga-issuer-v1" or
+                doc.get("manifest") != manifest["manifest_sha256"] or
+                mv.canonicalize(doc).encode("utf-8") != envelope.payload):
+            raise MirrorError("site_issuer_invalid")
+        endpoint = _require_origin(doc.get("issuer"))
+    except (ValueError, mv.VerifyError) as exc:
+        raise MirrorError("site_issuer_invalid") from exc
+    query = urllib.parse.urlencode({"origin": _require_origin(origin),
+                                    "mode": "full" if portal else "light"})
+    return endpoint + "/v1/installers/" + manifest["manifest_sha256"] + "?" + query
+
+
+def github_installers(staging, url, keyring, origin, channel, manifest, portal, artifacts, *, direct=False):
     """Only the signed envelope authorizes installer bytes, never the ZIP or its name."""
     import zipfile
     import zlib
     archive = staging / "site.zip"
-    github_fetch(url, archive, 2 * MAX_ARTIFACT_BYTES + MAX_BUNDLE_BYTES + 65536)
+    limit = 2 * MAX_ARTIFACT_BYTES + MAX_BUNDLE_BYTES + 65536
+    if direct:  # Direct issuer requests must not follow redirects.
+        _download(url, archive, limit)
+    else:
+        github_fetch(url, archive, limit)
     release = _release_from_path(manifest["windows_path"])
     prefix = "MIGA-%s-%s" % (release, "full" if portal else "light")
     names = {"windows": prefix + ".msi", "android": prefix + ".apk"}
@@ -1267,7 +1294,18 @@ def sync_locked(arguments, origin, upstream, github=False):
         if getattr(arguments, "operation", None) == "site-mode":
             portal = arguments.mode == "full"
         asset = site_asset_name(origin, portal)
-        personalized = github and not arguments.folder and asset in assets
+        online = github and not arguments.folder
+        dynamic = online and ISSUER_ASSET in assets and asset not in assets
+        personalized = online and (dynamic or asset in assets)
+
+        def site_pair(artifacts):
+            if not personalized:
+                return []
+            url = (issuer_url(staging, base, keyring, origin, manifest, portal)
+                   if dynamic else base + asset)
+            return github_installers(staging, url, keyring, origin, channel, manifest, portal,
+                                     artifacts, direct=dynamic)
+
         if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
             # SIGKILL can leave page and state committed before the final
             # manifest rename. Complete only that exact signed publication.
@@ -1303,8 +1341,7 @@ def sync_locked(arguments, origin, upstream, github=False):
                         (current.get("full_portal") != portal or
                          (personalized and current.get("site_asset") != asset))):
                     artifacts = {}
-                    entries = github_installers(staging, base + asset, keyring, origin, channel,
-                                                manifest, portal, artifacts) if personalized else []
+                    entries = site_pair(artifacts)
                     current.update(full_portal=portal, site_asset=asset if entries else None)
                     links = page_entries(origin, current["release"], "push" if entries else "pull",
                                          entries, current["shared"])
@@ -1360,8 +1397,7 @@ def sync_locked(arguments, origin, upstream, github=False):
             "shared": shared,
             "installers": [],
         }
-        entries = github_installers(staging, base + asset, keyring, origin, channel,
-                                    manifest, portal, artifacts) if personalized else []
+        entries = site_pair(artifacts)
         state.update(full_portal=portal, site_asset=asset if entries else None)
         state.update(source)
         if github and not arguments.folder and not arguments.scheduled:

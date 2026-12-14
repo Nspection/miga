@@ -147,9 +147,46 @@ ZIPs are never replaced. If a batch fails, retry only the remaining origins.
 Run `./tools/update-publish/test-publish-sites.ps1` with Python on PATH for
 a disposable-key test using simulated installers and the server verifier.
 
-### Automatic GitHub installer targets
+### On-demand first installs for new mirrors
 
-For GitHub export, `publish-v2.ps1` reads `sites.json` by default. Add each public
+Set `MIGA_ISSUER_ORIGIN` on the publisher to the public HTTPS origin of the
+issuer. The normal GitHub export signs `miga-issuer.json` for the exact
+manifest and skips sites.json. Upload it alongside the unchanged shared files.
+The mirror supplies its configured public origin and full/light mode when
+publishing. It checks the descriptor before contacting the issuer and checks
+the returned signed bundle against the release, origin and mode. A failed
+request aborts publication. The scheduled sync retries on its next run.
+Explicit ZIPs still take precedence. Old mirrors ignore the descriptor.
+
+On the isolated Windows build host use the trusted checkout for each release.
+Keep its private signing environment and server assets available as for
+publish-sites.ps1. Set the following from the release job, never from HTTP:
+
+* MIGA_EXPORT_DIR, MIGA_MANIFEST_SHA256 (publisher summary v2_manifest_sha256)
+* MIGA_SHARED_MSI (original input matching the manifest), MIGA_MANIFEST_KEY,
+  MIGA_MANIFEST_CLI (absolute paths)
+* MIGA_SERVER_ASSETS for stable, MIGA_APK_SIGNER and MIGA_MSI_CERT when used.
+  MSI Authenticode needs this certificate. The bundle signature is separate.
+
+Run one WSGI worker per manifest from tools/update-publish, for example with
+`waitress-serve --listen=127.0.0.1:9080 --call site_issuer:from_environment`.
+Use a dedicated checkout and cache per worker. Route
+`/v1/installers/<manifest-sha256>` to the matching worker behind TLS.
+Limit requests and concurrent builds at the gateway. Have the gateway
+overwrite forwarded headers and configure the WSGI server to trust only
+that gateway for REMOTE_ADDR (for Waitress on loopback add
+`--trusted-proxy=127.0.0.1 --trusted-proxy-headers=x-forwarded-for`).
+Never expose the worker directly or accept client-supplied forwarded IPs.
+The request IP must match the public IPv4 or a DNS address of the site.
+Shared egress, CDN-only names and IPv6 literals need a prebuilt ZIP.
+This is an address check, not proof of exclusive ownership on shared hosting.
+Keep signing credentials and the sibling cache outside the public tree.
+Warm the Android build cache before rollout. Requests exceeding the mirror's
+120-second timeout can be retried after the build finishes.
+
+### Legacy GitHub installer targets
+
+Without an issuer, `publish-v2.ps1` reads `sites.json` by default. Add each public
 portal origin to `full` (updates and rule catalog) or `light` (updates only).
 Both lists are public release metadata. Explicit target parameters replace
 the file for that invocation. For a shared-only test export, pass

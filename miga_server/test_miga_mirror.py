@@ -352,7 +352,10 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(["windows"], installers)
         return self.deploy(staging=str(staging))
 
-    def test_site_installers_from_github(self):
+    def test_new_site_uses_signed_issuer(self):
+        self.test_site_installers_from_github(dynamic=True)
+
+    def test_site_installers_from_github(self, dynamic=False):
         import zipfile
         from unittest.mock import patch
         args = self.arguments((None, dict(service_dir=self.root / "service", scheduled=True,
@@ -375,8 +378,16 @@ class MirrorTestCase(unittest.TestCase):
 
         def fetch(url, target, limit):
             target.parent.mkdir(parents=True, exist_ok=True)
-            if url.endswith(".zip"):
-                self.assertTrue(url.endswith(asset))
+            if url.endswith(mirror.ISSUER_ASSET):
+                target.write_bytes(envelope(dict(schema=1, purpose="miga-issuer-v1",
+                    issuer="https://issuer.example.org", manifest=manifest["manifest_sha256"],
+                    key_id=KEY_ID), KEY_ID, self.release["private"]))
+            elif url.endswith(".zip") or url.startswith("https://issuer.example.org/v1/installers/"):
+                if dynamic:
+                    from urllib.parse import parse_qs, urlsplit
+                    self.assertEqual(parse_qs(urlsplit(url).query), {"origin": [ORIGIN], "mode": ["full"]})
+                else:
+                    self.assertTrue(url.endswith(asset))
                 with zipfile.ZipFile(target, "w") as z:
                     z.writestr("site-bundle.json", envelope(payload, KEY_ID, self.release["private"]))
                     for name, raw in files.items():
@@ -389,12 +400,13 @@ class MirrorTestCase(unittest.TestCase):
 
         html = self.site_root / "miga/index.html"
         with patch.object(mirror, "github_release", return_value=(manifest, signed, "https://example.org/", assets)), \
+                patch.object(mirror, "_download", side_effect=fetch) as direct, \
                 patch.object(mirror, "github_fetch", side_effect=fetch) as download:
             assets.add(mirror.site_asset_name("https://another.example.org", True))
             sync()
             original = html.read_bytes()
             self.assertIn("не настраивают источник", original.decode())
-            assets.add(asset)
+            assets.add(mirror.ISSUER_ASSET if dynamic else asset)
             payload["origin"] = "https://another.example.org"
             with self.assertRaisesRegex(mirror.MirrorError, "site_bundle_origin_mismatch"):
                 sync()
@@ -416,8 +428,12 @@ class MirrorTestCase(unittest.TestCase):
                 self.assertEqual(raw, (self.site_root / path).read_bytes())
                 self.assertIn(path.encode(), html.read_bytes())
             download.reset_mock()
+            direct.reset_mock()
             sync()
             download.assert_not_called()
+            direct.assert_not_called()
+            if dynamic:
+                return
             marker.unlink()
             sync()
             self.assertNotIn("Каталог правил также настроен", html.read_text(encoding="utf8"))
