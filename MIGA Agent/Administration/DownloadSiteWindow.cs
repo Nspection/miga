@@ -234,7 +234,7 @@ internal sealed partial class DownloadSiteWindow : Window
             IsCancel = true,
             Margin = new Thickness(0, 10, 0, 0),
         };
-        close.Click += (_, _) => Close();
+        // IsCancel already closes this modal window, including on Escape.
         BuildFooter(footer, close);
         var layout = new DockPanel();
         layout.SetResourceReference(Panel.BackgroundProperty, "SolidBackgroundFillColorBaseBrush");

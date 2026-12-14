@@ -296,6 +296,28 @@ internal static class UpdateIntegrationTests
             throw new Exception("first folder publication was not atomic: " + Field<TextBlock>("_operation").Text);
         Click("_saved");
         site.Close();
+        // A cancelled close must not be retried by WPF's implicit IsCancel command.
+        var dialog = new DownloadSiteWindow(DispatchProxy.Create<ISshManager, SiteSsh>(), "Test", "example.org", null)
+            { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+        var attempts = 0;
+        bool testing = true;
+        dialog.Closing += (_, e) =>
+        {
+            if (testing) { attempts++; e.Cancel = true; }
+        };
+        dialog.ContentRendered += (_, _) =>
+        {
+            try
+            {
+                var cancel = (Button)typeof(DownloadSiteWindow).GetField("_cancel", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
+                var close = ((Panel)cancel.Parent).Children.OfType<Button>().Single(b => b.IsCancel);
+                typeof(Button).GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(close, null);
+            }
+            finally { testing = false; dialog.Close(); }
+        };
+        dialog.ShowDialog();
+        if (attempts != 1) throw new Exception($"One click produced {attempts} close attempts");
+        Console.WriteLine("Download site: cancelled close requested once");
         Console.WriteLine("Windows updater UI: mirror-only upgrade, busy port, QA/stable selection, GitHub, atomic folder staging, small-window themes, partial publication, owner reset, cancellation and retry passed");
     }
 
