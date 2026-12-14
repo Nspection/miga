@@ -260,7 +260,7 @@ public partial class MainViewModel
                         old.ProfileId == entry.ProfileId && HasVpnAccess(old)));
                 bool success = stopWithoutRoute ? await StopLocalServiceAsync() : reconnect
                     ? await RestartTunnelAsync(revision)
-                    : _localState == ServiceControllerStatus.Stopped || _localState == ServiceControllerStatus.Running &&
+                    : _windowsService.Matches(false) || _localState == ServiceControllerStatus.Stopped || _localState == ServiceControllerStatus.Running &&
                         await ReloadLocalServiceAsync(expectedRevision: revision, reportOutcome: false);
                 if (!success)
                 {

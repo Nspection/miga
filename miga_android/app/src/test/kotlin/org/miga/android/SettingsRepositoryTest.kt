@@ -13,6 +13,31 @@ import java.io.DataOutputStream
 import java.util.concurrent.Executors
 
 class SettingsRepositoryTest {
+    @Test fun conflictingServerAndStaleOrFailedBatchNeverPublishPartialChanges() = runBlocking {
+        val store = MemorySettings()
+        val repo = SettingsRepository(store, MemorySecrets()) { false }
+        suspend fun add(name: String, host: String) = repo.saveProfile(null, name, host, "12000", "12000",
+            InvitationSecret(testInvitation(host))).profiles.last().id
+        val a = add("A", "8.8.8.8")
+        val b = add("B", "9.9.9.9")
+        repo.setServerEnabled(b, false)
+        val first = RuleList(name = "Первый", apps = listOf("org.example.app"))
+        val second = first.copy(id = java.util.UUID.randomUUID().toString(), name = "Второй")
+        val before = repo.load()
+        val result = before.copy(library = RuleLibrary(listOf(first, second)).assign(a, first.id, true).assign(b, second.id, true))
+        store.failWrite = true
+        assertThrows(IllegalStateException::class.java) { runBlocking { repo.commitRoutes(before, result) } }
+        assertEquals(before, repo.load())
+        store.failWrite = false
+        var commits = 0
+        store.afterCommit = { commits++ }
+        repo.commitRoutes(before, result)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { repo.commitRoutes(before, before) } }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { repo.setServerEnabled(b, true) } }
+        assertEquals(1, commits)
+        assertEquals(result, repo.load())
+    }
+
     @Test fun exactTransfersAreConfirmedAtomicallyAndSurviveReopen() = runBlocking {
         val store = MemorySettings()
         val secrets = MemorySecrets()

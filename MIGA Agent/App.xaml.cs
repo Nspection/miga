@@ -25,6 +25,11 @@ namespace MIGA_Agent
         protected override async void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            if (e.Args is [WindowsServiceControl.Switch, var action])
+            {
+                Shutdown(WindowsServiceControl.Run(action));
+                return;
+            }
             if (e.Args is [ElevatedUpdate.Switch, var pipeName])
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;

@@ -24,6 +24,7 @@ private enum class JournalLevel(val label: String) { OFF("Выключено"), 
 class MigaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        RuleCatalog.initializePortal(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             VpnState.status.map { it.phase }.distinctUntilChanged().collect { phase ->
                 try { VpnJournal.record(this@MigaApplication, phase) }

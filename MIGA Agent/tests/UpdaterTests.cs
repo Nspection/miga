@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 using MIGA_Agent.Updater;
+using MIGA_Agent.Services;
 using Miga.UpdateManifest;
 
 namespace MIGA_Agent.Tests;
@@ -1351,6 +1352,30 @@ internal static class UpdaterTests
                   registryResolved.Origin == "https://vps.example.com",
                 "a personalized MSI seed routes the first check to the owner site");
             cases++;
+
+            var catalogDir = Directory.CreateTempSubdirectory("miga-catalog-");
+            try
+            {
+                var file = Path.Combine(catalogDir.FullName, "rules-source");
+                Check(RuleCatalog.ReadSource(file, store) == "https://miga.exzod.dev",
+                    "legacy update mirror does not supply a catalog");
+                using var seedKey = Registry.CurrentUser.OpenSubKey(seedPath, writable: true)!;
+                seedKey.SetValue("FullPortal", "0");
+                Check(RuleCatalog.ReadSource(file, store) == "https://miga.exzod.dev",
+                    "explicit update-only mirror keeps the default catalog");
+                seedKey.SetValue("FullPortal", "1");
+                File.WriteAllText(file, "https://manual.example.com/rules");
+                Check(RuleCatalog.ReadSource(file, store) == "https://manual.example.com/rules",
+                    "existing manual choice wins on a portal install");
+                File.WriteAllText(file, "");
+                Check(RuleCatalog.ReadSource(file, store) == registryResolved.Origin,
+                    "reset uses the portal for the catalog and updates");
+                Check(RuleCatalog.ReadSource(file, new InMemoryUpdateSourceStore()) == registryResolved.Origin,
+                    "shared MSI upgrade retains the adopted portal");
+                seedKey.DeleteValue("FullPortal");
+                cases += 5;
+            }
+            finally { catalogDir.Delete(recursive: true); }
 
             // Legacy fallback: a seed without Kind but with a valid origin is a site seed.
             using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default))

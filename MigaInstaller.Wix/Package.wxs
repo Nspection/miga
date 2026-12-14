@@ -60,6 +60,7 @@
          packaging system injects it into the Property table BEFORE any Authenticode
          signing (see pult-artifacts/miga-1-update-source/DEVELOPER-REPORT.md). -->
     <Property Id="MIGA_UPDATE_SOURCE" Secure="yes" />
+    <Property Id="MigaFullPortal" Value="0" />
     <Property Id="WINDOWSBUILDNUMBER" Secure="yes">
       <RegistrySearch Id="WindowsBuildNumberSearch" Root="HKLM"
                       Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
@@ -153,6 +154,7 @@
           <RegistryValue Name="Kind" Type="string" Value="site" />
           <RegistryValue Name="Origin" Type="string" Value="[MIGA_UPDATE_SOURCE]" KeyPath="yes" />
           <RegistryValue Name="Source" Type="string" Value="installer" />
+          <RegistryValue Name="FullPortal" Type="string" Value="[MigaFullPortal]" />
         </RegistryKey>
       </Component>
       <!-- Designer §3.3 п.3: uninstall removes both the seed and the explicit saved choice.

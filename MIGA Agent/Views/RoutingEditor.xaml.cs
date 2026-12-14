@@ -23,7 +23,11 @@ public partial class RoutingEditor : UserControl
     private string? _requestedProfile;
     internal NotificationCenter Notifications { get; set; } = new();
 
-    public RoutingEditor() => InitializeComponent();
+    public RoutingEditor()
+    {
+        InitializeComponent();
+        HideDisabled.IsChecked = File.Exists(HideDisabledPath);
+    }
 
     private void Editor_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
@@ -53,7 +57,7 @@ public partial class RoutingEditor : UserControl
 
     internal void ShowProfile(string profileKey)
     {
-        RoutesTab.IsChecked = true;
+        ListFilter.Clear();
         ManualPanel.Visibility = Visibility.Collapsed;
         ListsPanel.Visibility = Visibility.Visible;
         _requestedProfile = profileKey;
@@ -79,8 +83,7 @@ public partial class RoutingEditor : UserControl
         _requestedProfile = null;
         ServerBox.SelectedItem = requested ?? (servers.Contains(selected) ? selected :
             servers.Contains(_model?.HomePrimary) ? _model!.HomePrimary : servers.FirstOrDefault());
-        RouteServer.ItemsSource = servers;
-        RouteServer.SelectedItem = SelectedServer;
+        SetFilterOptions(servers, requested);
         _loading = false;
         RefreshLists();
         if (selected != SelectedServer) ResetInput();

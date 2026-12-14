@@ -192,7 +192,7 @@ namespace MIGA_Agent.Updater
 
     /// <summary>A stored source value. `Kind` is official or site; `Origin` is empty for official.</summary>
     public sealed record UpdateSourceChoice(UpdateSourceKind Kind, string? Origin, DateTimeOffset SetAt,
-        string Source = "");
+        string Source = "", bool FullPortal = false);
 
     /// <summary>
     /// The GUI saves user choices in HKCU and falls back to the existing machine selection and seed.
@@ -296,7 +296,8 @@ namespace MIGA_Agent.Updater
                 var setAt = DateTimeOffset.TryParse(setAtText, CultureInfo.InvariantCulture,
                     DateTimeStyles.RoundtripKind, out var parsed) ? parsed : DateTimeOffset.MinValue;
                 var source = key.GetValue("Source") as string ?? string.Empty;
-                return new UpdateSourceChoice(kind, originText, setAt, source);
+                var fullPortal = isSeed && key.GetValue("FullPortal") is "1";
+                return new UpdateSourceChoice(kind, originText, setAt, source, fullPortal);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {

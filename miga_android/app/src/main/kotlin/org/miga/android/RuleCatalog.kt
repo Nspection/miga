@@ -1,5 +1,7 @@
 package org.miga.android
 
+import android.content.Context
+import org.miga.android.update.UpdateOrigin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -12,7 +14,22 @@ internal data class CatalogItem(val id: Long, val name: String, val author: Stri
 internal object RuleCatalog {
     private const val DEFAULT_SOURCE = "https://miga.exzod.dev"
 
-    fun resolveSource(value: String?) = value.orEmpty().trim().ifEmpty { DEFAULT_SOURCE }
+    private var portalDefault: String? = null
+
+    // Adopt once on application startup, before a later shared APK can remove the seed.
+    fun initializePortal(context: Context) {
+        val prefs = context.getSharedPreferences("rule_catalog", Context.MODE_PRIVATE)
+        val saved = prefs.getString("portal_default", null)
+        val portal = portalOrigin(saved, BuildConfig.FULL_PORTAL, BuildConfig.UPDATE_SOURCE_ORIGIN)
+        portalDefault = portal
+        if (portal != null && portal != saved) prefs.edit().putString("portal_default", portal).apply()
+    }
+
+    internal fun portalOrigin(saved: String?, fullPortal: Boolean, seed: String): String? =
+        saved?.let(UpdateOrigin::normalizeOrNull) ?: if (fullPortal) UpdateOrigin.normalizeOrNull(seed) else null
+
+    fun resolveSource(value: String?, portal: String? = portalDefault) =
+        value.orEmpty().trim().ifEmpty { portal ?: DEFAULT_SOURCE }
 
     suspend fun load(browser: CatalogBrowser, source: String, search: String = "", page: Int = 1, id: Long = 0, importing: Boolean = false): List<CatalogItem> {
         require(RuleList.validSource(source)) { "Укажите источник правил в настройках" }

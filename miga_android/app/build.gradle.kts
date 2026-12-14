@@ -11,7 +11,7 @@ val releaseStorePath = providers.environmentVariable("MIGA_RELEASE_STORE_FILE").
 val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
-val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.0"
+val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.1"
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull?.toBooleanStrict()
     ?: requestedVersion.endsWith("-qa")
 check(qaRelease || !requestedVersion.endsWith("-qa")) { "A QA version requires the QA update channel" }
@@ -24,6 +24,10 @@ val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
 val releaseSigningValues = listOf(releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
 val updateSourceOrigin = providers.gradleProperty("migaUpdateSourceOrigin")
     .orElse("https://45.90.16.221")
+val fullPortal = providers.gradleProperty("migaFullPortal").orNull?.toBooleanStrict() ?: false
+check(!fullPortal || providers.gradleProperty("migaUpdateSourceOrigin").orNull?.isNotBlank() == true) {
+    "A full portal requires an explicit migaUpdateSourceOrigin"
+}
 val releaseSigningEnabled = releaseSigningValues.all { !it.isNullOrBlank() }
 check(releaseSigningValues.none { !it.isNullOrBlank() } || releaseSigningEnabled) {
     "Set all four MIGA_RELEASE_* environment variables to sign the release APK."
@@ -37,8 +41,8 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 32).also {
-            require(it > 31) { "The merged Android client must upgrade versionCode 31." }
+        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 33).also {
+            require(it > 32) { "The merged Android client must upgrade versionCode 32." }
         }
         versionName = requestedVersion
         buildConfigField("boolean", "UPDATE_LOCAL_SOURCE",
@@ -47,6 +51,8 @@ android {
         // system overrides it with -PmigaUpdateSourceOrigin; the shared build keeps the
         // official origin so a first check goes to the official v2 manifest.
         buildConfigField("String", "UPDATE_SOURCE_ORIGIN", "\"${updateSourceOrigin.get()}\"")
+
+        buildConfigField("boolean", "FULL_PORTAL", fullPortal.toString())
 
         testInstrumentationRunner = when {
             endToEnd -> "org.miga.android.EndToEndInstrumentation"

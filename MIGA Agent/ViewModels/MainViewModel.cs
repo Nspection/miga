@@ -150,7 +150,7 @@ namespace MIGA_Agent.ViewModels
         private async Task ApplyConfiguration() => await ApplyConfigurationAsync();
 
         private bool CanApplyConfiguration() => CanInteractWithConfiguration && !_serviceTransitionInProgress &&
-            (!(HasClientEdits || _exchangeNeedsReload || ReconnectRequired) || _localState is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped) &&
+            (!(HasClientEdits || _exchangeNeedsReload || ReconnectRequired) || _windowsService.Matches(false) || _localState is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped) &&
             Servers.All(server => !server.IsBusy) && HasPreparedChanges;
 
         [RelayCommand]
@@ -252,6 +252,7 @@ namespace MIGA_Agent.ViewModels
 
         private void HookTabHandlers(ServerTabViewModel tab)
         {
+            tab.CheckEnable = CanEnableRoutes;
             tab.RemoveRequested += OnTabRemoveRequested;
             tab.PropertyChanged += OnTabPropertyChanged;
             tab.RedirectProcesses.CollectionChanged += OnTabItemsChanged;
@@ -262,6 +263,7 @@ namespace MIGA_Agent.ViewModels
         private void UnhookTabHandlers(ServerTabViewModel tab)
         {
             _ruleComparisons.Remove(tab);
+            tab.CheckEnable = null;
             tab.RemoveRequested -= OnTabRemoveRequested;
             tab.PropertyChanged -= OnTabPropertyChanged;
             tab.RedirectProcesses.CollectionChanged -= OnTabItemsChanged;
@@ -594,13 +596,14 @@ namespace MIGA_Agent.ViewModels
         private async Task UpdateServiceStatusAsync(bool reportError = true)
         {
             var request = ++_serviceStatusRequest;
+            bool windowsRead = false;
             try
             {
                 if (_localService is LocalServiceManager manager)
                 {
-                    var windows = await Task.Run(manager.GetWindowsServiceStatus);
+                    var windows = await Task.Run(() => WindowsServiceControl.Read(manager));
                     if (request != _serviceStatusRequest) return;
-                    WindowsServiceText = windows switch
+                    WindowsServiceText = windows.Status switch
                     {
                         ServiceControllerStatus.Running => "Служба MigaClient работает",
                         ServiceControllerStatus.Stopped => "Служба MigaClient остановлена",
@@ -609,12 +612,15 @@ namespace MIGA_Agent.ViewModels
                         null => "Служба MigaClient не установлена",
                         _ => "Служба MigaClient недоступна"
                     };
+                    PublishWindowsService(windows);
+                    windowsRead = true;
                 }
-                var status = await Task.Run(_localService.GetStatus);
+                var status = _localService is LocalServiceManager && !_windowsService.Running
+                    ? null : await Task.Run(_localService.GetStatus);
                 if (request != _serviceStatusRequest) return;
                 _localState = status;
                 if (_localState != ServiceControllerStatus.Running) ResetHomeSessionStatus();
-                ServiceStatus = status switch
+                ServiceStatus = _windowsService.Matches(false) ? "Служба отключена" : status switch
                 {
                     System.ServiceProcess.ServiceControllerStatus.Running => "Работает",
                     System.ServiceProcess.ServiceControllerStatus.Stopped => "Остановлена",
@@ -630,6 +636,11 @@ namespace MIGA_Agent.ViewModels
             catch (Exception ex)
             {
                 if (request != _serviceStatusRequest) return;
+                if (!windowsRead && _localService is LocalServiceManager)
+                {
+                    WindowsServiceText = "Состояние MigaClient неизвестно";
+                    PublishWindowsService(default);
+                }
                 _localState = null;
                 ResetHomeSessionStatus();
                 ServiceStatus = "Ошибка";

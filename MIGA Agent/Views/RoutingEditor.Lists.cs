@@ -11,21 +11,12 @@ namespace MIGA_Agent.Views;
 
 public partial class RoutingEditor
 {
-    private void Page_Click(object sender, RoutedEventArgs e) => RefreshLists();
     private void Search_Changed(object sender, TextChangedEventArgs e) => RefreshLists();
-
-    private void RouteServer_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_loading) return;
-        ServerBox.SelectedItem = RouteServer.SelectedItem;
-        RefreshLists();
-    }
 
     private void Back_Click(object sender, RoutedEventArgs e)
     {
         ManualPanel.Visibility = Visibility.Collapsed;
         ListsPanel.Visibility = Visibility.Visible;
-        RouteServer.SelectedItem = SelectedServer;
         RefreshLists();
     }
 
@@ -37,11 +28,11 @@ public partial class RoutingEditor
         RefreshRules();
     }
 
-    private static Button ActionButton(string text, Action click)
+    private static Button ActionButton(string text, Action? click = null)
     {
         var button = new Button { Content = text, Margin = new Thickness(6, 2, 0, 2), Padding = new Thickness(10, 5, 10, 5),
             VerticalAlignment = VerticalAlignment.Center };
-        button.Click += (_, _) => click();
+        if (click != null) button.Click += (_, _) => click();
         return button;
     }
 
@@ -71,114 +62,154 @@ public partial class RoutingEditor
         tab.RedirectProcesses.Select(x => x.Value).ToArray(), tab.RedirectDomains.Select(x => x.Value).ToArray(),
         tab.RedirectIps.Select(x => x.Value).ToArray());
 
+    private void Conflicts_Click(object sender, RoutedEventArgs e)
+    {
+        var issues = _model!.PlanLists().Warnings;
+        new IssuesDialog("Конфликты маршрутов", "Правила и серверы", issues, "Закрыть")
+            { Owner = Window.GetWindow(this) }.ShowDialog();
+    }
+
     private void RefreshLists()
     {
         if (_model == null || ListRows == null || _loading || !IsVisible || ListsPanel.Visibility != Visibility.Visible) return;
-        bool library = LibraryTab.IsChecked == true;
-        LibraryTools.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
-        RouteTools.Visibility = library ? Visibility.Collapsed : Visibility.Visible;
-        var target = RouteServer.SelectedItem as ServerTabViewModel;
+        var servers = _model.RouteClientProfiles.ToArray();
         ListRows.Children.Clear();
         ListStatus.Text = "";
-        var lists = _model.RuleLists;
-        var servers = _model.RouteClientProfiles.ToArray();
-        var manual = servers.ToDictionary(t => t, Manual);
-        var all = lists.Concat(manual.Values).ToArray();
-        AssignList.IsEnabled = target != null && lists.Any(l => !target.RuleBinding.Lists.ContainsKey(l.Id));
-        if (!library)
+        var issues = _model.PlanLists().Warnings;
+        Conflicts.Visibility = issues.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Conflicts.Content = $"Конфликты маршрутов ({issues.Count}) · Подробнее…";
+        if (issues.Count > 0) ListStatus.Text = "Устраните конфликты перед применением. " + issues[0];
+        int hidden = 0;
+        var query = ListFilter.Text.Trim();
+        foreach (var server in servers.OrderByDescending(s => s == SelectedServer))
+            Add(Manual(server), server, true);
+        foreach (var list in _model.RuleLists)
         {
-            if (target == null || !manual.ContainsKey(target)) { ListStatus.Text = "Сначала добавьте сервер."; return; }
-            var issues = _model.PlanLists().Warnings;
-            if (issues.Count > 0)
-            {
-                ListStatus.Text = "Разрешите пересечения маршрутов перед применением.";
-                ListRows.Children.Add(ActionButton($"Показать конфликты ({issues.Count})", () =>
-                    new IssuesDialog("Конфликты маршрутов", "Правила и серверы", issues, "Закрыть")
-                    { Owner = Window.GetWindow(this) }.ShowDialog()));
-            }
-            else if (lists.Count == 0)
-                ListStatus.Text = "На вкладке «Списки правил» создайте список или импортируйте его из каталога.";
-            else if (target.RuleBinding.Lists.Count == 0)
-                ListStatus.Text = "Нажмите «Добавить список», чтобы выбрать готовые списки правил для этого сервера.";
-            else if (target.RuleBinding.Lists.ContainsValue(false))
-                ListStatus.Text = "Чтобы включить список, отметьте «Активен» и нажмите «Применить изменения».";
-            else if (!AssignList.IsEnabled)
-                ListStatus.Text = "Все списки уже добавлены к этому серверу.";
-            Add(manual[target], target);
+            var owners = servers.Where(t => t.RuleBinding.Lists.ContainsKey(list.Id)).ToArray();
+            if (owners.Length == 0) Add(list, null, false);
+            foreach (var owner in owners) Add(list, owner, false);
         }
-        foreach (var list in lists)
-            if (library || target!.RuleBinding.Lists.ContainsKey(list.Id)) Add(list, null);
-        if (library && ListRows.Children.Count == 0)
-            ListStatus.Text = lists.Count == 0 ? "Создайте список или импортируйте его из каталога." : "Списки не найдены. Очистите поле поиска.";
-
-        void Add(Rules item, ServerTabViewModel? owner)
+        HiddenCount.Text = hidden > 0 ? $"Скрыто · {hidden}" : "";
+        if (ListRows.Children.Count == 0)
         {
-            if (library && !item.Name.Contains(ListFilter.Text.Trim(), StringComparison.OrdinalIgnoreCase)) return;
-            var row = new DockPanel { Margin = new Thickness(4, 8, 4, 8) };
-            var actions = new StackPanel { Orientation = Orientation.Horizontal };
-            DockPanel.SetDock(actions, Dock.Right);
-            row.Children.Add(actions);
+            ListRows.Children.Add(LabelText(servers.Length == 0 && _model.RuleLists.Count == 0
+                ? "Создайте список или импортируйте его из каталога." : "Ничего не найдено."));
+            if (_filter != AllLists || hidden > 0 || query.Length > 0)
+                ListRows.Children.Add(ActionButton("Сбросить фильтры", () =>
+                {
+                    _filter = AllLists;
+                    ListFilter.Clear();
+                    HideDisabled.IsChecked = false;
+                    RefreshServers();
+                    HideDisabled_Click(this, new RoutedEventArgs());
+                }));
+        }
+
+        void Add(Rules item, ServerTabViewModel? server, bool manual)
+        {
+            if (_filter == Assigned && server == null || _filter == Unassigned && server != null ||
+                _filter.Server != null && _filter.Server != server) return;
+            bool Match(string value) => value.Contains(query, StringComparison.OrdinalIgnoreCase);
+            if (!Match(item.Name) && !(server != null && Match(server.SelectionLabel)) &&
+                !item.Apps.Concat(item.Domains).Concat(item.Ips).Concat(item.InactiveIpv6 ?? []).Any(Match)) return;
+            bool active = server != null && (manual ? server.RuleBinding.Manual : server.RuleBinding.Lists[item.Id]);
+            if (server != null && !active && HideDisabled.IsChecked == true) { hidden++; return; }
+            var row = new Grid { Margin = new Thickness(4, 8, 4, 8) };
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(138) });
+            void Place(FrameworkElement element, int column)
+            {
+                Grid.SetColumn(element, column);
+                element.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(element);
+            }
             var info = new StackPanel();
-            row.Children.Add(info);
+            Place(info, 0);
             info.Children.Add(LabelText(item.Name, true));
             string summary = $"Правил · {item.Count}";
+            if (item.Source != null) summary += $"   ·   Каталог · v{item.Version}";
             if (_model.IsFullRouting) summary += "   ·   Пауза в полном режиме";
+            if (server?.Enabled == false) summary += "   ·   Сервер выключен";
             if (item.InactiveIpv6 is { Length: > 0 }) summary += $"   ·   Неактивных IPv6 · {item.InactiveIpv6.Length}";
-            if (library)
+            info.Children.Add(LabelText(summary));
+            if (item.Source != null)
             {
-                if (!servers.Any(t => t.RuleBinding.Lists.ContainsKey(item.Id))) summary += "   ·   Без назначения";
-                summary += item.Source == null ? "   ·   На устройстве" : $"   ·   Из каталога · v{item.Version}";
-                if (item.Source != null) actions.Children.Add(ActionButton("Обновить", () => Catalog(item)));
+                var update = ActionButton("Обновить", () => Catalog(item));
+                update.ToolTip = item.Source;
+                update.HorizontalAlignment = HorizontalAlignment.Left;
+                info.Children.Add(update);
             }
-            actions.Children.Add(ActionButton("Открыть", () => { if (owner != null) OpenManual(owner); else Edit(item); }));
-            if (library)
-                actions.Children.Add(TrashButton("Удалить список с устройства", $"Удалить список «{item.Name}» с устройства",
-                    () => DeleteList(item, Window.GetWindow(this))));
-            else if (target != null)
+            if (manual) Place(LabelText(server!.DisplayName), 1);
+            else Place(Picker($"Сервер для {item.Name}", _targets, _targets.Single(c => c.Server == server),
+                choice => Assign(item, server, choice.Server, server == null ? item.UnassignedEnabled ?? true : active)), 1);
+            if (server == null) Place(LabelText("Не назначен"), 2);
+            else
             {
-                var other = servers.FirstOrDefault(t => t != target && t.Enabled && t.RuleBinding.Lists.GetValueOrDefault(item.Id));
-                bool active = owner != null ? target.RuleBinding.Manual : target.RuleBinding.Lists[item.Id];
-                if (!target.Enabled) summary += "   ·   Сервер выключен";
-                if (other != null) summary += $"   ·   Активен на «{other.DisplayName}»";
-                var check = new CheckBox { Content = "Активен", IsChecked = active, VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(12, 0, 0, 0) };
+                var check = new CheckBox { Content = "Активен", IsChecked = active, Margin = new Thickness(10, 0, 0, 0) };
+                System.Windows.Automation.AutomationProperties.SetName(check, $"{item.Name} · {server.SelectionLabel} · Активен");
                 check.Click += (_, _) =>
                 {
-                    if (owner != null) target.RuleBinding = target.RuleBinding with { Manual = !active };
-                    else
+                    if (manual && !active) Activate(item, server, [], true);
+                    else if (manual)
                     {
-                        if (!active && other != null && target.Enabled)
-                        {
-                            if (!Confirm($"Перенести активность с «{other.DisplayName}» на «{target.DisplayName}»? Назначения сохранятся."))
-                            { check.IsChecked = false; return; }
-                            other.RuleBinding.Lists[item.Id] = false;
-                        }
-                        target.RuleBinding.Lists[item.Id] = !active;
+                        server.RuleBinding = server.RuleBinding with { Manual = false };
+                        Changed();
                     }
-                    Changed();
+                    else Assign(item, server, server, !active);
                 };
-                actions.Children.Add(check);
-                if (owner != null) actions.Margin = new Thickness(0, 0, RemoveWidth + 6, 0);
-                else actions.Children.Add(TrashButton("Убрать список с сервера", $"Убрать список «{item.Name}» с сервера", () =>
-                {
-                    if (!Confirm($"Убрать список «{item.Name}» с сервера «{target.DisplayName}»? Список останется на устройстве.")) return;
-                    target.RuleBinding.Lists.Remove(item.Id);
-                    Changed();
-                }));
+                Place(check, 2);
             }
-            info.Children.Add(LabelText(summary));
-            if (library)
-                foreach (var peer in all)
-                    if (peer != item && RulePlan.Overlap(item, peer) is { } match)
-                    {
-                        var warning = LabelText($"⚠ Пересечение с «{peer.Name}» · {match}");
-                        warning.SetResourceReference(ForegroundProperty, "SystemFillColorCautionBrush");
-                        info.Children.Add(warning);
-                        break;
-                    }
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            Place(actions, 3);
+            if (manual)
+            {
+                actions.Margin = new Thickness(0, 0, RemoveWidth + 6, 0);
+                actions.Children.Add(ActionButton("Открыть", () => OpenManual(server!)));
+            }
+            else
+            {
+                actions.Children.Add(ActionButton("Изменить", () => Edit(item)));
+                actions.Children.Add(TrashButton("Удалить список с устройства", $"Удалить список «{item.Name}» с устройства",
+                    () => DeleteList(item, Window.GetWindow(this))));
+            }
             ListRows.Children.Add(row);
             ListRows.Children.Add(new Separator());
         }
+    }
+
+    private void Assign(Rules item, ServerTabViewModel? from, ServerTabViewModel? to, bool enable)
+    {
+        if (to == null)
+        {
+            if (from != null && Confirm($"Убрать список «{item.Name}» с сервера «{from.SelectionLabel}»? Список останется на устройстве."))
+            {
+                from.RuleBinding.Lists.Remove(item.Id);
+                Changed();
+            }
+            else RefreshLists();
+            return;
+        }
+        if (from != to && to.RuleBinding.Lists.GetValueOrDefault(item.Id)) enable = true;
+        var transfers = _model!.Servers.Where(s => s != to && s.RuleBinding.Lists.GetValueOrDefault(item.Id)
+            && enable && (s == from || s.Enabled && to.Enabled)).ToArray();
+        if (from != to || transfers.Length > 0)
+        {
+            string message = transfers.Length > 0
+                ? $"Перенести активность «{item.Name}» с {string.Join(", ", transfers.Select(s => $"«{s.SelectionLabel}»"))} на «{to.SelectionLabel}»? Прежние назначения сохранятся выключенными."
+                : $"Назначить список «{item.Name}» серверу «{to.SelectionLabel}»? " +
+                  (enable ? "Список будет активен." : "Список останется выключенным.");
+            if (!to.Enabled) message += " Сервер выключен и не будет запущен.";
+            if (!Confirm(message)) { RefreshLists(); return; }
+        }
+        if (enable)
+        {
+            Activate(item, to, transfers, false);
+            return;
+        }
+        to.RuleBinding.Lists[item.Id] = false;
+        Changed();
     }
 
     private bool Confirm(string text) => MessageDialog.Confirm(Window.GetWindow(this), text, "Списки правил", defaultYes: false);
@@ -204,62 +235,6 @@ public partial class RoutingEditor
         return new Window { Title = title, Owner = parent, Icon = parent.Icon, ShowInTaskbar = false,
             Width = 560, Height = 480, MinWidth = 450, MinHeight = 340, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel };
-    }
-
-    private void Assign_Click(object sender, RoutedEventArgs e)
-    {
-        if (_model == null || SelectedServer is not { } server) return;
-        var dialog = Dialog("Добавить списки правил", out var panel, out var buttons);
-        var heading = LabelText($"Выберите списки для сервера «{server.DisplayName}»", true);
-        DockPanel.SetDock(heading, Dock.Top);
-        panel.Children.Add(heading);
-        var hint = LabelText(server.Enabled
-            ? "Выключенные при переносе списки останутся выключенными. Для запуска правил нажмите «Применить изменения»."
-            : "Выключенные при переносе списки останутся выключенными. Сервер останется выключенным.");
-        DockPanel.SetDock(hint, Dock.Bottom);
-        panel.Children.Add(hint);
-        var options = new StackPanel();
-        panel.Children.Add(new ScrollViewer { Content = options, Margin = new Thickness(0, 8, 0, 8),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        var selected = new HashSet<string>();
-        var add = ActionButton("Добавить", () =>
-        {
-            var transfers = (from other in _model.RouteClientProfiles
-                             where server.Enabled && other != server && other.Enabled
-                             from list in _model.RuleLists
-                             where selected.Contains(list.Id) && list.UnassignedEnabled != false && other.RuleBinding.Lists.GetValueOrDefault(list.Id)
-                             select (other, list)).ToArray();
-            if (transfers.Length > 0)
-            {
-                var details = string.Join(Environment.NewLine, transfers.Select(t => $"«{t.list.Name}» · {t.other.DisplayName}"));
-                if (!MessageDialog.Confirm(dialog, $"Перенести списки ({transfers.Length}) на сервер «{server.DisplayName}»?\n\n{details}\n\nНа прежних серверах списки останутся выключенными.",
-                    "Перенос активности", defaultYes: false)) return;
-                foreach (var (other, list) in transfers) other.RuleBinding.Lists[list.Id] = false;
-            }
-            foreach (var list in _model.RuleLists.Where(list => selected.Contains(list.Id)))
-                server.RuleBinding.Lists[list.Id] = list.UnassignedEnabled ?? true;
-            dialog.Close();
-            Changed();
-        });
-        add.Style = (Style)FindResource("PrimaryRuleAction");
-        add.IsEnabled = false;
-        buttons.Children.Add(add);
-        foreach (var list in _model.RuleLists.Where(l => !server.RuleBinding.Lists.ContainsKey(l.Id)))
-        {
-            var suffix = list.UnassignedEnabled == false ? "   ·   Останется выключен" : "";
-            var option = new CheckBox { Content = LabelText($"{list.Name}   ·   Правил {list.Count}{suffix}"), Margin = new Thickness(0, 4, 0, 4) };
-            option.Checked += UpdateSelection;
-            option.Unchecked += UpdateSelection;
-            void UpdateSelection(object sender, RoutedEventArgs e)
-            {
-                if (option.IsChecked == true) selected.Add(list.Id);
-                else selected.Remove(list.Id);
-                add.IsEnabled = selected.Count > 0;
-                add.Content = selected.Count == 0 ? "Добавить" : $"Добавить ({selected.Count})";
-            }
-            options.Children.Add(option);
-        }
-        dialog.ShowDialog();
     }
 
     private bool DeleteList(Rules list, Window? owner)
@@ -331,113 +306,11 @@ public partial class RoutingEditor
         if (all.Any(l => l.Id != list.Id && l.Name.Equals(list.Name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Список с таким именем уже есть.");
         if (index >= 0) list = list with { InactiveIpv6 = all[index].InactiveIpv6, UnassignedEnabled = all[index].UnassignedEnabled };
-        RulePlan.Validate(new() { RuleLists = [.. all.Where(l => l.Id != list.Id), list] });
+        var candidate = _model.RoutingSnapshot();
+        candidate.RuleLists = [.. all.Where(l => l.Id != list.Id), list];
+        RulePlan.Validate(candidate);
+        RulePlan.Create(candidate).EnsureUnambiguous();
         if (index < 0) all.Add(list); else all[index] = list;
     }
 
-    private void Catalog(Rules? before)
-    {
-        string source;
-        try { source = before?.Source ?? RuleCatalog.Source; }
-        catch (Exception ex) { ListStatus.Text = ex.Message; return; }
-        if (!RuleCatalog.Valid(source)) { ListStatus.Text = "Укажите источник правил в настройках."; return; }
-        var dialog = Dialog(before == null ? "Каталог правил" : "Обновление списка", out var panel, out var buttons);
-        var header = new StackPanel();
-        DockPanel.SetDock(header, Dock.Top);
-        panel.Children.Add(header);
-        header.Children.Add(LabelText(source));
-        var tools = new DockPanel { Margin = new Thickness(0, 8, 0, 8) };
-        if (before == null) header.Children.Add(tools);
-        var search = new TextBox { MaxLength = 100 };
-        System.Windows.Automation.AutomationProperties.SetName(search, "Поиск по каталогу");
-        var status = LabelText("");
-        header.Children.Add(status);
-        var results = (DataGrid)((DataTemplate)FindResource("CatalogTable")).LoadContent();
-        var preview = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            VerticalContentAlignment = VerticalAlignment.Top, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        panel.Children.Add(results);
-        int page = 1;
-        Rules? pending = null;
-        var accept = ActionButton(before == null ? "Импортировать" : "Обновить", () =>
-        {
-            if (pending == null) return;
-            try
-            {
-                Store(pending);
-                dialog.Close();
-                Changed();
-            }
-            catch (Exception ex) { status.Text = ex.Message; }
-        });
-        buttons.Children.Add(accept);
-        var view = new Button { Content = "Просмотр", Margin = new Thickness(6, 0, 0, 0) };
-        results.SelectionChanged += (_, _) => view.IsEnabled = tools.IsEnabled && results.SelectedItem != null;
-        view.Click += (_, _) => { if (results.SelectedItem is RuleCatalog.Result r) Load(r.Id); };
-        results.MouseDoubleClick += (_, e) =>
-        {
-            if (!tools.IsEnabled || e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject hit ||
-                ItemsControl.ContainerFromElement(results, hit) is not DataGridRow { Item: RuleCatalog.Result row }) return;
-            e.Handled = true;
-            Load(row.Id);
-        };
-        if (before == null) buttons.Children.Add(view);
-        foreach (var b in new[] { ActionButton("→", () => { page++; Load(); }), ActionButton("←", () => { if (page > 1) page--; Load(); }),
-            ActionButton("Найти", () => { page = 1; Load(); }) })
-        {
-            DockPanel.SetDock(b, Dock.Right);
-            tools.Children.Add(b);
-        }
-        tools.Children.Add(search);
-        async void Load(long id = 0)
-        {
-            tools.IsEnabled = view.IsEnabled = accept.IsEnabled = false;
-            pending = null;
-            status.Text = "Загрузка…";
-            try
-            {
-                var existing = before == null ? RuleCatalog.LocalCopy(_model!.RuleLists, source, id) : null;
-                var rows = await RuleCatalog.Load(source, id == 0 ? search.Text : "", id, page,
-                    importing: false);
-                if (!dialog.IsVisible) return;
-                panel.Children.Remove(results);
-                panel.Children.Remove(preview);
-                if (id == 0)
-                {
-                    panel.Children.Add(results);
-                    results.ItemsSource = rows;
-                    status.Text = $"Страница {page} · Найдено {rows.Length}";
-                }
-                else
-                {
-                    panel.Children.Add(preview);
-                    var row = rows.Single();
-                    var list = row.ToList(source, before?.Id);
-                    if (before != null && list.Version < before.Version) throw new InvalidDataException("Источник вернул более старую версию.");
-                    status.Text = $"{list.Name} · {row.Author} · {row.PlatformLabel} · v{list.Version} · назначений при импорте не добавляется";
-                    static IEnumerable<string> Lines(Rules l) => l.Apps.Select(x => "Приложение · " + x)
-                        .Concat(l.Domains.Select(x => "Домен · " + x)).Concat(l.Ips.Select(x => "IP · " + x));
-                    var old = before == null ? [] : Lines(before).ToArray();
-                    var current = Lines(list).ToArray();
-                    preview.Text = string.Join(Environment.NewLine, current.Except(old).Select(x => "+ " + x)
-                        .Concat(old.Except(current).Select(x => "− " + x)));
-                    if (preview.Text == "") preview.Text = "Состав правил не изменился.";
-                    if (existing != null)
-                    {
-                        status.Text = $"Список уже добавлен как «{existing.Name}». Для обновления нажмите «Обновить» в «Списках правил».";
-                        return;
-                    }
-                    pending = list;
-                    accept.IsEnabled = true;
-                }
-            }
-            catch (System.Net.Http.HttpRequestException ex) when (ex.HttpRequestError == System.Net.Http.HttpRequestError.SecureConnectionError)
-            {
-                status.Text = "Не удалось установить защищённое соединение. Проверьте адрес репозитория и доверие к сертификату в Windows.";
-            }
-            catch (Exception ex) { status.Text = "Не удалось загрузить список. " + ex.Message; }
-            finally { tools.IsEnabled = true; view.IsEnabled = results.IsVisible && results.SelectedItem != null; }
-        }
-        dialog.Loaded += (_, _) => Load(before?.RemoteId ?? 0);
-        dialog.ShowDialog();
-    }
 }

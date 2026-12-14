@@ -345,8 +345,9 @@
             </Border>
             <Grid Grid.Column="1">
                     <Grid x:Name="HomePanel">
-                        <TextBlock Text="{Binding WindowsServiceText}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,30,24,0"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+                        <Button Content="{Binding WindowsServiceText}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,25,24,0"
+                                Click="OpenWindowsService_Click" ToolTip="Управление службой Windows" BorderThickness="0"
+                                Background="Transparent" AutomationProperties.LiveSetting="Polite"/>
                         <TextBlock Text="Туннель" FontSize="22" FontWeight="Bold" Margin="24,24,0,0" VerticalAlignment="Top"/>
                         <ScrollViewer Margin="0,73,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Width="420" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,0,0,16"
@@ -472,6 +473,16 @@
                     <ScrollViewer x:Name="PreferencesPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel Margin="24">
                             <TextBlock Text="Настройки" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
+                            <Border Style="{StaticResource ShellCardStyle}" HorizontalAlignment="Left" Width="440" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <ToggleButton x:Name="WindowsServiceSwitch" Content="Служба MigaClient" HorizontalAlignment="Left"
+                                                  Style="{StaticResource HomeSplitStyle}" Click="WindowsService_Click"
+                                                  IsChecked="{Binding WindowsServiceEnabled, Mode=OneWay}" IsEnabled="{Binding CanChangeWindowsService}"/>
+                                    <TextBlock Text="{Binding WindowsServiceDetails}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                    <TextBlock Text="Для повторного включения службы понадобятся права администратора."
+                                               TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                            </Border>
                             <Border Style="{StaticResource ShellCardStyle}" HorizontalAlignment="Left" MinWidth="440" Margin="0,0,0,10">
                                 <StackPanel>
                                     <Button x:Name="UpdatesEntryButton" Click="OpenUpdates_Click" HorizontalContentAlignment="Left" Padding="12,8">

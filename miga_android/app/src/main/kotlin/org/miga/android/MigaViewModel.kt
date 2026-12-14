@@ -382,6 +382,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal fun commitRoutes(expected: SavedSettings, result: SavedSettings,
+        success: () -> Unit = {}, failure: (String) -> Unit = {}) =
+        change(onSuccess = success, onFailure = failure) { repository.commitRoutes(expected, result) }
     internal fun changeLists(list: RuleList? = null, importKey: String? = null, update: (RuleLibrary) -> RuleLibrary) = change {
         val updated = repository.changeLists(update)
         if (list != null && importKey != null) catalogImports.stage(list, importKey)

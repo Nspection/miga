@@ -235,7 +235,7 @@
               </WrapPanel>
               <StackPanel Visibility="{Binding HasSsh, Converter={StaticResource ShowWhenAuthorized}}">
               <StackPanel DataContext="{Binding Ssh}" IsEnabled="{Binding IsNotBusy}">
-              <StackPanel Visibility="{Binding Content.LegacyActions, RelativeSource={RelativeSource AncestorType=ContentControl}, Converter={StaticResource ShowWhenAuthorized}}">
+              <StackPanel Visibility="{Binding DataContext.LegacyActions, RelativeSource={RelativeSource AncestorType=ScrollViewer}, FallbackValue=Collapsed, Converter={StaticResource ShowWhenAuthorized}}">
               <WrapPanel Margin="0,0,0,8" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}">
                 <Button Content="Приглашения" Command="{Binding ManageClientsCommand}" Padding="12,6" Margin="0,0,8,0"/>
                 <Button Content="Диагностика сервера" Command="{Binding OpenDiagnosticsCommand}" Padding="12,6"/>
@@ -252,7 +252,7 @@
                       <MultiDataTrigger>
                         <MultiDataTrigger.Conditions>
                           <Condition Binding="{Binding CanManageInstalled}" Value="True"/>
-                          <Condition Binding="{Binding Content.ShowLegacySshSettings, RelativeSource={RelativeSource AncestorType=ContentControl}}" Value="True"/>
+                          <Condition Binding="{Binding DataContext.ShowLegacySshSettings, RelativeSource={RelativeSource AncestorType=ScrollViewer}, FallbackValue=False}" Value="True"/>
                         </MultiDataTrigger.Conditions>
                         <Setter Property="Visibility" Value="Visible"/>
                       </MultiDataTrigger>

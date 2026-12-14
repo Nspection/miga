@@ -99,6 +99,171 @@ internal static class RoutingEditTests
             "library routes not restored");
     }
 
+    private static async Task CheckActivationAsync(Window window, RoutingEditor editor, MainViewModel model)
+    {
+        var first = model.Servers[0];
+        var second = model.Servers[1];
+        var filter = (TextBox)editor.FindName("ListFilter");
+        var rows = (StackPanel)editor.FindName("ListRows");
+        var current = new RuleList(Guid.NewGuid().ToString(), "Пересечения", ["backup.exe", "keep.exe"],
+            ["*.backup.example.org", "keep.example.net"], ["192.0.2.1-192.0.2.4", "2001:db8::1-2001:db8::4"]);
+        var peer = new RuleList(Guid.NewGuid().ToString(), "IPv6", [], [], ["2001:db8::2"]);
+        model.RuleLists.AddRange([current, peer]);
+        first.RuleBinding.Lists[current.Id] = false;
+        second.RuleBinding.Lists[peer.Id] = true;
+        filter.Text = current.Name;
+        CheckBox Toggle() => Program.VisualDescendants(rows).OfType<CheckBox>().First();
+        async Task Resolve(string? button, bool movable)
+        {
+            var answer = window.Dispatcher.InvokeAsync(() =>
+            {
+                var prompt = window.OwnedWindows.OfType<Window>().Single(w => w.Title == "Конфликт маршрутов");
+                try
+                {
+                    Button Command(string content) => Program.VisualDescendants(prompt).OfType<Button>()
+                        .Single(b => Equals(b.Content, content));
+                    Check(Command("На один сервер…").IsEnabled == movable, "Invalid move option");
+                    if (button == null) return;
+                    _ = prompt.Dispatcher.InvokeAsync(() => prompt.OwnedWindows.OfType<MessageDialog>().Single().DialogResult = true,
+                        DispatcherPriority.ApplicationIdle);
+                    Click(Command(button));
+                }
+                finally { if (prompt.IsVisible) prompt.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickToggle(Toggle(), true);
+            await answer;
+            await Layout(window);
+        }
+        await Resolve(null, true);
+        Check(!first.RuleBinding.Lists[current.Id] && model.RuleLists.Contains(current), "Cancel changed assignments or rules");
+        await Resolve("На один сервер…", true);
+        Check(!first.RuleBinding.Lists[current.Id] && !second.RuleBinding.Lists.ContainsKey(current.Id),
+            "Move into a new conflict with the original server succeeded");
+        first.RuleBinding = first.RuleBinding with { Manual = false };
+        await Resolve("На один сервер…", true);
+        Check(!first.RuleBinding.Lists[current.Id] && second.RuleBinding.Lists[current.Id] &&
+            model.RuleLists.Contains(current) && model.PlanLists().Warnings.Count == 0,
+            "Moving did not preserve bindings or allowed a new collision");
+
+        second.RuleBinding.Lists.Remove(current.Id);
+        first.RuleBinding = first.RuleBinding with { Manual = true };
+        first.Enabled = false;
+        first.RuleBinding.Lists[current.Id] = true;
+        first.Enabled = true;
+        Check(!first.Enabled, "Enabling a server with conflicting lists was allowed");
+        first.RuleBinding.Lists[current.Id] = false;
+        first.Enabled = true;
+        await Resolve("Удалить пересечения…", true);
+        var kept = model.RuleLists.Single(l => l.Id == current.Id);
+        Check(kept.Apps.SequenceEqual(["keep.exe"]) && kept.Domains.SequenceEqual(["keep.example.net"]) &&
+            kept.Ips.SequenceEqual(["192.0.2.1", "192.0.2.3-192.0.2.4", "2001:db8::1", "2001:db8::3-2001:db8::4"]) &&
+            first.RuleBinding.Lists[current.Id] && model.RuleLists.Contains(peer) && model.PlanLists().Warnings.Count == 0,
+            "A partial IPv4/IPv6 range, mask or application was resolved incorrectly");
+        first.RuleBinding.Lists.Remove(current.Id);
+        first.RuleBinding = first.RuleBinding with { Manual = false };
+        model.RuleLists[model.RuleLists.IndexOf(kept)] = current;
+        second.RuleBinding.Lists[current.Id] = true;
+        filter.Text = "Ручной список · " + first.DisplayName;
+        await Resolve(null, false);
+        Check(!first.RuleBinding.Manual && first.RedirectDomains.Any(rule => rule.Value == "live.example.org"),
+            "Cancel changed a fixed manual list");
+        second.RuleBinding.Lists.Remove(current.Id);
+        second.RuleBinding.Lists.Remove(peer.Id);
+        model.RuleLists.Remove(current);
+        model.RuleLists.Remove(peer);
+        first.RuleBinding = first.RuleBinding with { Manual = true };
+        model.ListsChanged();
+        filter.Clear();
+    }
+
+    private static async Task CheckCatalogAsync(Window window, RoutingEditor editor, MainViewModel model, RuleList installed)
+    {
+        var update = new RuleCatalog.Result(1, "Музыка", 2, "windows", "Автор", [], ["new.example.org"], []);
+        var fresh = new RuleCatalog.Result(2, "Почта", 4, "windows", "Автор", ["mail.exe"], [], []);
+        var original = model.RuleLists.ToArray();
+        var source = installed.Source!;
+        var single = RoutingEditor.PrepareCatalog(original, source, [fresh]);
+        Check(single.Lists.Count == original.Length + 1 && single.Lists.Last().Source == source,
+            "Single import must preserve the original site");
+        foreach (var bad in new[] { fresh with { Name = original[0].Name }, fresh with { Apps = null },
+                     update with { Version = 1 }, update with { Id = 2 } })
+        {
+            try
+            {
+                RoutingEditor.PrepareCatalog(original, source + "/", [update, bad]);
+                throw new Exception("Duplicate, invalid or conflicting list accepted");
+            }
+            catch (InvalidDataException) { }
+            Check(model.RuleLists.SequenceEqual(original), "Failed preparation mutated lists");
+        }
+        var oldLoader = editor.LoadCatalog;
+        bool fail = true;
+        editor.LoadCatalog = (site, text, id, page) =>
+        {
+            Check(site == source, "Wrong catalog site");
+            if (id == 2 && fail) throw new IOException("test failure");
+            return Task.FromResult(new[] { id == 1 || id == 0 && page == 1 && text == "" ? update : fresh });
+        };
+        try
+        {
+            model.Servers[0].RuleBinding.Lists[installed.Id] = false;
+            model.Servers[1].RuleBinding.Lists[installed.Id] = true;
+            var action = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().Single(w => w.Title == "Каталог правил");
+                try
+                {
+                    Button Command(string title) => Program.VisualDescendants(dialog).OfType<Button>()
+                        .Single(b => Equals(b.Content, title));
+                    CheckBox Option()
+                    {
+                        dialog.UpdateLayout();
+                        return Program.VisualDescendants(dialog).OfType<CheckBox>().Single();
+                    }
+                    ClickToggle(Option(), true);
+                    Click(Command("→"));
+                    ClickToggle(Option(), true);
+                    Program.VisualDescendants(dialog).OfType<TextBox>().Single().Text = "Почта";
+                    Click(Command("Найти"));
+                    Check(Option().IsChecked == true, "Selection lost on search");
+                    Click(Command("Импортировать (2)"));
+                    Check(model.RuleLists.SequenceEqual(original) && Program.VisualDescendants(dialog)
+                        .OfType<TextBlock>().Any(t => t.Text.Contains("test failure")), "Failed batch was partially applied");
+                    fail = false;
+                    Click(Command("Импортировать (2)"));
+                    var diff = Program.VisualDescendants(dialog).OfType<TextBox>().Single(t => t.IsReadOnly).Text;
+                    Check(diff.Contains("music.example.org") && diff.Contains("new.example.org") && diff.Contains("mail.exe"),
+                        "Preview did not show all changes");
+                    Click(Command("К выбору"));
+                    Check(Option().IsChecked == true && model.RuleLists.SequenceEqual(original), "Cancelled comparison changed lists");
+                    Click(Command("Импортировать (2)"));
+                    Click(Command("Добавить (1) и обновить (1)"));
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Click(Program.VisualDescendants(editor).OfType<Button>().Single(b => Equals(b.Content, "Из каталога…")));
+            await action;
+            var added = model.RuleLists.Single(l => l.RemoteId == 2);
+            Check(model.RuleLists.Count == original.Length + 1 && model.RuleLists.Single(l => l.Id == installed.Id).Version == 2 &&
+                model.Servers.All(s => !s.RuleBinding.Lists.ContainsKey(added.Id)) && !model.Servers[0].RuleBinding.Lists[installed.Id] &&
+                model.Servers[1].RuleBinding.Lists[installed.Id], "Mixed batch changed assignments or IDs");
+            try
+            {
+                RoutingEditor.PrepareCatalog(model.RuleLists, source + "/", [fresh]);
+                throw new Exception("Repeat import created a duplicate");
+            }
+            catch (InvalidDataException) { }
+        }
+        finally
+        {
+            editor.LoadCatalog = oldLoader;
+            foreach (var server in model.Servers) server.RuleBinding.Lists.Remove(installed.Id);
+            model.RuleLists.Clear();
+            model.RuleLists.AddRange(original);
+            model.ListsChanged();
+        }
+    }
+
     internal static async Task RunAsync(string directory)
     {
         var empty = new ClientConfigService(Path.Combine(directory, "saved-empty-split.json"));
@@ -129,6 +294,7 @@ internal static class RoutingEditTests
         listStyle.Setters.Add(new Setter(FrameworkElement.MaxHeightProperty, 200d));
         var compactLists = new ResourceDictionary { [typeof(ListBox)] = listStyle };
         resources.Add(compactLists);
+        RoutingEditor.HideDisabledPath = Path.Combine(directory, "hide-disabled-lists");
         await CheckRoutingLibraryAsync(directory);
         var window = new MainWindow(model, new NotificationCenter(), dialogs);
         try
@@ -154,27 +320,26 @@ internal static class RoutingEditTests
             await Layout(window);
             var editor = (RoutingEditor)window.FindName("RoutesPanel");
             var rows = (StackPanel)editor.FindName("ListRows");
-            Check(rows.Children.Count == 0, "Server-specific lists must not appear in the shared library");
-            Click((RadioButton)editor.FindName("RoutesTab"));
-            Check(rows.Children.OfType<DockPanel>().Count() == 1, "The server's manual list is missing from routes");
-            var assign = (Button)editor.FindName("AssignList");
-            var status = (TextBlock)editor.FindName("ListStatus");
-            Check(!assign.IsEnabled && status.Text.Contains("Списки правил"), "No guidance for an empty library");
+            Check(editor.FindName("RoutesTab") == null && rows.Children.OfType<Grid>().Count() == 2,
+                "Both manual lists must be in the shared view");
+            await CheckActivationAsync(window, editor, model);
             var sample = new RuleList(Guid.NewGuid().ToString(), "Видеосвязь", ["video.exe"], [], []);
             model.RuleLists.Add(sample);
-            var imported = new RuleList(Guid.NewGuid().ToString(), "Музыка", [], ["music.example.org"], [], "https://example.org", 1, 1);
+            var imported = new RuleList(Guid.NewGuid().ToString(), "Музыка", [], ["music.example.org"], [], RuleCatalog.Source, 1, 1);
             model.RuleLists.Add(imported);
-            Click((RadioButton)editor.FindName("LibraryTab"));
-            await Layout(window);
-            Check(rows.Children.OfType<DockPanel>().Count() == 2, "Expected only the local and imported lists");
-            Capture(window, "windows-shared-lists.png");
             var filter = (TextBox)editor.FindName("ListFilter");
+            filter.Text = "video.exe";
+            Check(rows.Children.OfType<Grid>().Count() == 1, "Search by rule failed");
+            filter.Clear();
+            await Layout(window);
+            Check(rows.Children.OfType<Grid>().Count() == 4, "Missing manual, local or catalog list");
+            Capture(window, "windows-shared-lists.png");
             filter.Text = "Ручной список";
-            Check(rows.Children.Count == 0, "Search returned a server's manual list");
+            Check(rows.Children.OfType<Grid>().Count() == 2, "Manual lists not searchable");
             foreach (var expected in new[] { sample, imported })
             {
                 filter.Text = expected.Name;
-                Check(rows.Children.OfType<DockPanel>().Count() == 1 &&
+                Check(rows.Children.OfType<Grid>().Count() == 1 &&
                     Program.VisualDescendants(rows).OfType<TextBlock>().Any(t => t.Text == expected.Name), "Library search lost a list");
             }
             async Task DeleteFromLibrary(RuleList item)
@@ -198,80 +363,84 @@ internal static class RoutingEditTests
                         "Library deletion must respect confirmation and clear all assignments");
                 }
             }
-            await DeleteFromLibrary(imported);
-            Check(model.RuleLists.Single() == sample && rows.Children.Count == 0, "Filtered deletion changed another list");
+            await CheckCatalogAsync(window, editor, model, imported);
             filter.Clear();
-            Click((RadioButton)editor.FindName("RoutesTab"));
-            await Layout(window);
-            Check(assign.IsVisible && assign.IsEnabled && status.Text.Contains("Добавить список"), "Adding a list is not discoverable");
-            Capture(window, "windows-add-list.png");
-            async Task ChooseList(Action<Window, Button>? submit = null)
+            filter.Text = imported.Name;
+            await DeleteFromLibrary(imported);
+            Check(model.RuleLists.Single() == sample && !rows.Children.OfType<Grid>().Any(), "Filtered deletion changed another list");
+            filter.Text = sample.Name;
+            var selectedServer = model.Servers[0];
+            var otherServer = model.Servers[1];
+            async Task Choose(ComboBox picker, int index, bool? answer = null)
             {
-                var choose = window.Dispatcher.InvokeAsync(() =>
-                {
-                    var picker = window.OwnedWindows.OfType<Window>().Single(w => w.Title == "Добавить списки правил");
-                    try
-                    {
-                        var confirm = Program.VisualDescendants(picker).OfType<Button>().Single(b => Equals(b.Content, "Добавить"));
-                        Check(!confirm.IsEnabled, "Empty selection can be submitted");
-                        var option = Program.VisualDescendants(picker).OfType<CheckBox>().Single();
-                        option.IsChecked = true;
-                        Check(confirm.IsEnabled && Equals(confirm.Content, "Добавить (1)"), "No selection count");
-                        if (submit == null) Click(confirm);
-                        else submit(picker, confirm);
-                    }
-                    finally { if (picker.IsVisible) picker.Close(); }
-                }, DispatcherPriority.ApplicationIdle);
-                Click(assign);
-                await choose;
+                await Layout(window);
+                if (answer != null)
+                    _ = window.Dispatcher.InvokeAsync(() => window.OwnedWindows.OfType<MessageDialog>().Single().DialogResult = answer,
+                        DispatcherPriority.ApplicationIdle);
+                picker.IsDropDownOpen = true;
+                picker.SelectedIndex = index;
+                picker.IsDropDownOpen = false;
+                await Layout(window);
             }
-            await ChooseList();
-            var selectedServer = (ServerTabViewModel)((ComboBox)editor.FindName("RouteServer")).SelectedItem;
-            Check(selectedServer.RuleBinding.Lists[sample.Id] && !assign.IsEnabled && selectedServer.Enabled &&
-                model.PlanLists().Routes.Any(r => r.RedirectProcesses.Contains("video.exe")),
-                "New lists must be active by default");
-            await Layout(window);
-            Capture(window, "windows-remove-list.png");
-            var remove = Program.VisualDescendants(rows).OfType<Button>().Single(b => Equals(b.ToolTip, "Убрать список с сервера"));
-            Check(remove.Cursor == Cursors.Hand && System.Windows.Automation.AutomationProperties.GetName(remove).Contains(sample.Name),
-                "The removal icon needs a descriptive accessible name and a hand cursor");
-            foreach (var confirmed in new[] { false, true })
+            ComboBox Picker() => Program.VisualDescendants(rows).OfType<ComboBox>().Single();
+            var serverPicker = (ComboBox)((ContentControl)editor.FindName("FilterHost")).Content;
+            Check(Picker().IsEditable && serverPicker.IsEditable && serverPicker.MaxDropDownHeight <= 160,
+                "Missing server search or bounded dropdown");
+            foreach (var picker in new[] { serverPicker, Picker() })
             {
-                var answer = window.Dispatcher.InvokeAsync(() =>
-                {
-                    var prompt = window.OwnedWindows.OfType<MessageDialog>().Single();
-                    prompt.DialogResult = confirmed;
-                }, DispatcherPriority.ApplicationIdle);
-                Click(remove);
-                await answer;
-                Check(selectedServer.RuleBinding.Lists.ContainsKey(sample.Id) == !confirmed && model.RuleLists.Contains(sample),
+                await Layout(window);
+                string initial = picker.Text;
+                var field = (TextBox)picker.Template.FindName("PART_EditableTextBox", picker);
+                field.Focus();
+                field.Text = "ЛЬСИН";
+                await Layout(window);
+                Check(picker.Items.Count == 1 && picker.Items[0].ToString()!.Contains("Хельсинки") &&
+                    picker.IsDropDownOpen, "Case-insensitive partial search failed: " + picker.Text);
+                picker.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), 0, Key.Escape)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                await Layout(window);
+                Check(!picker.IsDropDownOpen && picker.Text == initial, "Escape did not restore the committed server");
+            }
+            await Choose(serverPicker, 1);
+            Check(!rows.Children.OfType<Grid>().Any() && model.Servers.All(s => !s.RuleBinding.Lists.ContainsKey(sample.Id)),
+                "Filtering changed assignments or included unassigned list");
+            await Choose(serverPicker, 4);
+            Capture(window, "windows-add-list.png");
+            await Choose(Picker(), 0, false);
+            Check(!selectedServer.RuleBinding.Lists.ContainsKey(sample.Id), "Cancelled assignment changed rules");
+            await Choose(Picker(), 0, true);
+            await Choose((ComboBox)((ContentControl)editor.FindName("FilterHost")).Content, 0);
+            Check(selectedServer.RuleBinding.Lists[sample.Id] && selectedServer.Enabled &&
+                model.PlanLists().Routes.Any(r => r.RedirectProcesses.Contains("video.exe")), "New lists must be active by default");
+            Capture(window, "windows-remove-list.png");
+            foreach (bool allow in new[] { false, true })
+            {
+                await Choose(Picker(), 2, allow);
+                Check(selectedServer.RuleBinding.Lists.ContainsKey(sample.Id) != allow && model.RuleLists.Contains(sample),
                     "Removing an assignment must respect confirmation and keep the list in the library");
             }
-            var otherServer = model.Servers.Single(s => s != selectedServer);
-            var serverPicker = (ComboBox)editor.FindName("RouteServer");
             otherServer.Enabled = false;
-            serverPicker.SelectedItem = otherServer;
-            await Layout(window);
-            await ChooseList();
-            Check(!otherServer.Enabled && otherServer.RuleBinding.Lists[sample.Id], "Adding a list must not enable a disabled server");
+            await Choose(Picker(), 1, true);
+            Check(!otherServer.Enabled && otherServer.RuleBinding.Lists[sample.Id], "Assigning a list enabled a server");
             otherServer.Enabled = true;
-            serverPicker.SelectedItem = selectedServer;
-            await Layout(window);
-            await ChooseList((picker, confirm) =>
+            foreach (bool allow in new[] { false, true })
             {
-                foreach (var allow in new[] { false, true })
-                {
-                    picker.Dispatcher.InvokeAsync(() => picker.OwnedWindows.OfType<MessageDialog>().Single().DialogResult = allow,
-                        DispatcherPriority.ApplicationIdle);
-                    Click(confirm);
-                    Check(selectedServer.RuleBinding.Lists.GetValueOrDefault(sample.Id) == allow &&
-                        otherServer.RuleBinding.Lists[sample.Id] != allow, "Transfer must require confirmation");
-                }
-            });
-            Click((RadioButton)editor.FindName("LibraryTab"));
+                await Choose(Picker(), 0, allow);
+                Check(selectedServer.RuleBinding.Lists.GetValueOrDefault(sample.Id) == allow &&
+                    otherServer.RuleBinding.Lists[sample.Id] != allow, "Transfer must require confirmation");
+            }
+            Check(rows.Children.OfType<Grid>().Count() == 2, "Transfer lost an assignment");
+            var hide = (CheckBox)editor.FindName("HideDisabled");
+            ClickToggle(hide, true);
+            Check(rows.Children.OfType<Grid>().Count() == 1 && !otherServer.RuleBinding.Lists[sample.Id] &&
+                ((CheckBox)new RoutingEditor().FindName("HideDisabled")).IsChecked == true,
+                "Filter not persisted or inactive assignment lost");
+            ClickToggle(hide, false);
+            await Choose((ComboBox)((ContentControl)editor.FindName("FilterHost")).Content, 1);
             await DeleteFromLibrary(sample);
-            Check(rows.Children.Count == 0 && !apply.IsEnabled, "Deleting the last new list did not restore the original state");
-            Click((RadioButton)editor.FindName("RoutesTab"));
+            await Choose((ComboBox)((ContentControl)editor.FindName("FilterHost")).Content, 0);
+            filter.Clear();
+            Check(rows.Children.OfType<Grid>().Count() == 2 && !apply.IsEnabled, "Deleting the last new list did not restore the original state");
             await Layout(window);
             Click(Program.VisualDescendants(rows).OfType<Button>().First(b => Equals(b.Content, "Открыть")));
             await Layout(window);

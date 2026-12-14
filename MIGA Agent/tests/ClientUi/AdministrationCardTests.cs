@@ -459,6 +459,14 @@ internal static class AdministrationCardTests
             access.Reply = () => Json("""{"management":1}""");
             await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             Require(card.ShowOperations, "periodic refresh did not show confirmed access");
+            window.UpdateLayout();
+            var details = (ContentControl)panel.FindName("VpsDetails");
+            foreach (var caption in new[] { "Приглашения", "Диагностика сервера" })
+                Require(Buttons(details).Count(b => b.IsVisible && Equals(b.Content, caption)) == 1,
+                    $"expected one visible action {caption}");
+            Require(Walk(details).OfType<Expander>().Count(e => e.IsVisible && Equals(e.Header, "Технические настройки")) == 1,
+                "duplicate technical settings");
+
             access.Session = new("recovering") { Protocol = "2.1" };
             await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             Require(!card.ShowOperations && card.VpnStatus.Contains("не готов"),

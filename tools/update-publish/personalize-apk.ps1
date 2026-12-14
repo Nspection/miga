@@ -12,7 +12,9 @@ param(
     [string]$RepoRoot = '',
     [Alias('AdminAssets')][string]$ServerAssets = '',
     [string]$ApkSigner = '',
-    [ValidateSet('qa','stable')][string]$UpdateChannel = 'qa'
+    [ValidateSet('qa','stable')][string]$UpdateChannel = 'qa',
+    # Opt in only for a site that serves both /api.php and the update manifest.
+    [switch]$FullPortal
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,12 +31,17 @@ if ($missing) {
         ($missing -join ', ') + '. Production/QA release keys are never passed through this repository.')
 }
 if (!(Test-Path -LiteralPath $env:MIGA_RELEASE_STORE_FILE)) { throw 'MIGA_RELEASE_STORE_FILE does not exist' }
-if ([string]::IsNullOrWhiteSpace($RepoRoot)) { $RepoRoot = Split-Path (Split-Path -Parent $PSCommandPath) -Parent }
+if ([string]::IsNullOrWhiteSpace($RepoRoot)) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path }
 $android = Join-Path $RepoRoot 'miga_android'
 if (!(Test-Path -LiteralPath (Join-Path $android 'gradlew.bat'))) { throw 'miga_android/gradlew.bat not found' }
 
+# Older Gradle projects silently ignore unknown -P values.
+if ($FullPortal -and !(Select-String -LiteralPath (Join-Path $android 'app/build.gradle.kts') -SimpleMatch '"FULL_PORTAL"' -Quiet)) {
+    throw 'This Android project does not support a full portal seed'
+}
+
 $arguments = @('--offline', ':app:assembleRelease',
-    "-PmigaUpdateSourceOrigin=$origin", "-PmigaVersionCode=$VersionCode", "-PmigaVersionName=$VersionName",
+    "-PmigaUpdateSourceOrigin=$origin", "-PmigaFullPortal=$($FullPortal.IsPresent.ToString().ToLowerInvariant())", "-PmigaVersionCode=$VersionCode", "-PmigaVersionName=$VersionName",
     "-PmigaQaRelease=$(($UpdateChannel -eq 'qa').ToString().ToLowerInvariant())")
 if ($ServerAssets) {
     $assets = (Resolve-Path -LiteralPath $ServerAssets).Path
@@ -86,6 +93,7 @@ try {
 [pscustomobject]@{
     apk = $out
     update_source = $origin
+    full_portal = $FullPortal.IsPresent
     version_code = $VersionCode
     version_name = $VersionName
     signer_certificate = $certificate

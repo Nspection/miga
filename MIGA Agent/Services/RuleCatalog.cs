@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using MIGA_Agent.Models;
+using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 
 namespace MIGA_Agent.Services;
@@ -17,9 +18,35 @@ internal static class RuleCatalog
     private const string DefaultSource = "https://miga.exzod.dev";
     private static Func<string, Task<string>> Document = DirectAsync;
     internal static void UseWebView(Func<string, Task<string>> loader) => Document = loader;
-    internal static string Source => ResolveSource(File.Exists(FileName) ? File.ReadAllText(FileName) : null);
+    internal static string Source => ReadSource(FileName, new RegistryUpdateSourceStore());
 
-    internal static string ResolveSource(string? value) => string.IsNullOrWhiteSpace(value) ? DefaultSource : value.Trim();
+    // Keep the first portal default across shared MSI upgrades, independently of manual choices.
+    internal static string ReadSource(string file, IUpdateSourceStore store)
+    {
+        var choice = File.Exists(file) ? File.ReadAllText(file) : null;
+        var portalFile = file + ".portal";
+        string? portal = null;
+        try
+        {
+            if (File.Exists(portalFile) && UpdateOrigin.TryNormalize(File.ReadAllText(portalFile), out var saved, out _))
+                portal = saved;
+            else if (store.ReadSeed() is { FullPortal: true, Kind: UpdateSourceKind.Site, Origin: { } origin }
+                     && UpdateOrigin.TryNormalize(origin, out var seed, out _))
+            {
+                portal = seed;
+                Directory.CreateDirectory(Path.GetDirectoryName(portalFile)!);
+                File.WriteAllText(portalFile, seed);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UpdateLog.Warn("Cannot access catalog portal default: " + error.Message);
+        }
+        return ResolveSource(choice, portal);
+    }
+
+    internal static string ResolveSource(string? value, string? portal = null) =>
+        string.IsNullOrWhiteSpace(value) ? portal ?? DefaultSource : value.Trim();
 
     internal static bool Valid(string value) => value.Length <= 1024 && Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
         uri.Scheme == "https" && uri.UserInfo.Length + uri.Query.Length + uri.Fragment.Length == 0;
@@ -38,7 +65,7 @@ internal static class RuleCatalog
         Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
         var source = value.TrimEnd('/');
         File.WriteAllText(FileName, source);
-        return ResolveSource(source);
+        return Source;
     }
 
     internal sealed record Result(long Id, string Name, long Version, string Platform, string Author,

@@ -173,6 +173,55 @@ internal sealed class RulePlan
         }
     }
 
+    // Identify original rules for the confirmation preview. Never treat a warning's
+    // abbreviated address or a matching subdomain as the rule to remove.
+    internal static RuleList WithoutOverlaps(RuleList current, IEnumerable<ServerEntry> peers)
+    {
+        var apps = peers.SelectMany(p => p.RedirectProcesses).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var domains = peers.SelectMany(p => p.RedirectDomains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var masks = domains.SelectMany(Wildcards).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var occupied = new List<(BigInteger First, BigInteger Last)>();
+        foreach (var range in peers.SelectMany(p => p.RedirectIps).Select(Range).Order())
+        {
+            if (occupied.Count == 0 || range.First > occupied[^1].Last + 1) occupied.Add(range);
+            else occupied[^1] = (occupied[^1].First, BigInteger.Max(occupied[^1].Last, range.Last));
+        }
+
+        var remaining = new List<string>();
+        foreach (var ip in current.Ips)
+        {
+            var (first, last) = Range(ip);
+            int lo = 0, hi = occupied.Count;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (occupied[mid].Last < first) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo == occupied.Count || occupied[lo].First > last) { remaining.Add(ip); continue; }
+            for (int i = lo; i < occupied.Count && occupied[i].First <= last; i++)
+            {
+                if (first < occupied[i].First) Keep(first, occupied[i].First - 1);
+                first = occupied[i].Last + 1;
+            }
+            if (first <= last) Keep(first, last);
+        }
+
+        void Keep(BigInteger start, BigInteger end)
+        {
+            if (remaining.Count >= Limit)
+                throw new InvalidDataException("После разделения диапазонов слишком много правил. Измените диапазоны вручную.");
+            remaining.Add(start == end ? Address(start) : $"{Address(start)}-{Address(end)}");
+        }
+
+        return current with
+        {
+            Apps = current.Apps.Where(a => !apps.Contains(a)).ToArray(),
+            Domains = current.Domains.Where(d => !domains.Contains(d) && !masks.Contains(d) && !Wildcards(d).Any(domains.Contains)).ToArray(),
+            Ips = remaining.ToArray()
+        };
+    }
+
     internal static string? Overlap(RuleList a, RuleList b)
     {
         var same = a.Apps.Intersect(b.Apps, StringComparer.OrdinalIgnoreCase).FirstOrDefault();

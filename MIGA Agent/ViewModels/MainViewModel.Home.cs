@@ -90,6 +90,7 @@ public partial class MainViewModel
         HomeNeedsProfile ? "Добавьте сервер для подключения" :
         ServiceStatus is "Запускается…" or "Останавливается…" ? ServiceStatus :
         _localState == ServiceControllerStatus.Stopped ? "Не подключено" :
+        _windowsService.Matches(false) ? "Включите службу MigaClient в настройках" :
         _localState != ServiceControllerStatus.Running ? "Подключение недоступно" :
         _exchangeNeedsReload ? "Настройки сохранены. Примените их к текущему подключению." :
         ReconnectRequired ? "Переподключение после применения изменений" :

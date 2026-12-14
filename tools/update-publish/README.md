@@ -67,3 +67,19 @@ script keeps its historical QA default. Pass `-UpdateChannel stable` for a
 stable APK and provide the reviewed server assets. MSI personalization retains
 the channel of the supplied MSI. Changing the source host never changes
 the path `/update/<channel>/v2/manifest.json` or the expected signed channel.
+
+## First-install site type
+
+Use `-UpdateSource https://owner.example.org` with either personalizer for an
+update mirror. Add `-FullPortal` only when the same site also serves the MIGA
+catalog at `/api.php`. The flag requires a portal-aware MSI or Android project
+(1.4.1+). No network probe determines the site type. Old seeds and unmarked
+mirrors leave the standard catalog unchanged.
+
+The application remembers the first portal default locally on launch, separately
+from manual catalog and update settings. Shared upgrades preserve that default.
+Downloaded lists keep their own source URL and remote ID.
+
+Keep personalized first-install packages separate from signed update artifacts.
+Changing package bytes changes the SHA-256. Continue serving the original shared
+MSI/APK referenced by each signed v2 manifest at its original path.

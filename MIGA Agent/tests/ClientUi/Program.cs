@@ -503,9 +503,6 @@ internal static class Program
     private static void OpenManualRules(RoutingEditor editor)
     {
         if (((FrameworkElement)editor.FindName("ManualPanel")).IsVisible) return;
-        var routes = (RadioButton)editor.FindName("RoutesTab");
-        routes.IsChecked = true;
-        routes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         editor.UpdateLayout();
         VisualDescendants((StackPanel)editor.FindName("ListRows")).OfType<Button>()
             .First(button => Equals(button.Content, "Открыть")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -885,6 +882,33 @@ internal static class Program
                 ((Grid)main.FindName("ServersPanel")).IsVisible ||
                 !VisualDescendants(main).OfType<Button>().Any(button => button.IsVisible && Equals(button.Content, "Подключиться")))
                 throw new Exception("home is not the first visible screen");
+
+            var running = new WindowsServiceControl.Snapshot(ServiceControllerStatus.Running, ServiceStartMode.Automatic);
+            var stopped = new WindowsServiceControl.Snapshot(ServiceControllerStatus.Stopped, ServiceStartMode.Disabled);
+            if (!running.Matches(true) || !stopped.Matches(false) || running.Matches(false) || stopped.Matches(true) ||
+                (running with { Mode = ServiceStartMode.Disabled }).Matches(true) ||
+                (stopped with { Mode = ServiceStartMode.Automatic }).Matches(false) ||
+                (running with { Status = ServiceControllerStatus.StartPending }).CanChange ||
+                default(WindowsServiceControl.Snapshot).CanChange || WindowsServiceControl.Run("unknown") != 1)
+                throw new Exception("unexpected Windows service state or helper command accepted");
+            var observed = running;
+            void SetMode(ServiceStartMode mode) => observed = observed with { Mode = mode };
+            void SetState(bool on) => observed = observed with { Status = on ? running.Status : stopped.Status };
+            if (WindowsServiceControl.Transition(false, () => observed, SetMode, SetState) != 0 || observed != stopped ||
+                WindowsServiceControl.Transition(true, () => observed, SetMode, SetState) != 0 || observed != running ||
+                WindowsServiceControl.Transition(false, () => observed, SetMode, _ => throw new UnauthorizedAccessException()) != 1 ||
+                observed != running || WindowsServiceControl.Transition(false, () => observed, SetMode, _ => { }) != 1 ||
+                observed != running)
+                throw new Exception("service transition did not verify or restore startup mode");
+            var serviceEntry = VisualDescendants(main).OfType<Button>()
+                .Single(b => Equals(b.ToolTip, "Управление службой Windows"));
+            serviceEntry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            main.UpdateLayout();
+            if (!((FrameworkElement)main.FindName("PreferencesPanel")).IsVisible ||
+                ((FrameworkElement)main.FindName("WindowsServiceSwitch")).IsEnabled)
+                throw new Exception("Windows service settings must be reachable and disabled for unknown service state");
+            ((RadioButton)main.FindName("NavTunnel")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            main.UpdateLayout();
 
             var connect = restored.HomeToggleCommand.ExecuteAsync(null);
             await local.StartEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));

@@ -8,7 +8,9 @@ param(
     [Parameter(Mandatory)][string]$OutFile,
     # Optional Authenticode certificate thumbprint. Injection happens first; if no
     # certificate is provided the output stays unsigned (open condition Q3).
-    [string]$CertificateThumbprint
+    [string]$CertificateThumbprint,
+    # Opt in only for a site that serves both /api.php and the update manifest.
+    [switch]$FullPortal
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +26,6 @@ if ($hostPart -in @('localhost', '127.0.0.1') -or $hostPart -match '(^10\.)|(^19
 }
 $out = [IO.Path]::GetFullPath($OutFile)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
-Copy-Item -LiteralPath $Msi -Destination $out -Force
 
 # Windows Installer COM can transiently fail while an antivirus scans a freshly written
 # MSI; the helper retries the open instead of failing the personalization run.
@@ -70,7 +71,7 @@ function Set-MsiProperty([string]$Path, [string]$Name, [string]$Value) {
         }
         [void]$statement.Execute()
         [void]$statement.Close()
-        $handle.installer.GetType().InvokeMember('Commit', 'InvokeMethod', $null, $database, @())
+        [void]$handle.installer.GetType().InvokeMember('Commit', 'InvokeMethod', $null, $database, @())
     } finally {
         foreach ($object in @($select, $row, $statement)) {
             if ($object) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) }
@@ -103,8 +104,23 @@ function Read-Identity([string]$Path) {
     }
 }
 
+# Reject a legacy MSI before creating or overwriting the requested portal package.
+if ($FullPortal) {
+    $handle = Open-MsiDatabase ([IO.Path]::GetFullPath($Msi)) 0
+    try {
+        $view = $handle.database.OpenView("SELECT ``Value`` FROM ``Registry`` WHERE ``Name`` = 'FullPortal' AND ``Value`` = '[MigaFullPortal]'")
+        [void]$view.Execute()
+        $supported = $null -ne $view.Fetch()
+        [void]$view.Close()
+        [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+        if (!$supported) { throw 'This MSI does not support a full portal seed' }
+    } finally { Close-MsiDatabase $handle }
+}
+Copy-Item -LiteralPath $Msi -Destination $out -Force
 $before = Read-Identity $out
 Set-MsiProperty $out 'MIGA_UPDATE_SOURCE' $origin
+$portalFlag = if ($FullPortal) { '1' } else { '0' }
+Set-MsiProperty $out 'MigaFullPortal' $portalFlag
 
 # Verify: same identity, the property is present and the seed component still references it.
 $after = Read-Identity $out
@@ -113,6 +129,7 @@ foreach ($name in $before.Keys) {
 }
 $check = Read-Identity $out
 $handle = Open-MsiDatabase $out 0
+$view = $record = $seed = $seedRecord = $null
 try {
     $database = $handle.database
     $view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'MIGA_UPDATE_SOURCE'")
@@ -122,22 +139,39 @@ try {
     $value = $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, 1)
     if ($value -ne $origin) { throw "Injected origin differs: $value" }
     [void]$view.Close()
+    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($record)
+    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+    $view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'MigaFullPortal'")
+    [void]$view.Execute()
+    $record = $view.Fetch()
+    if (!$record -or $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, 1) -ne $portalFlag) {
+        throw 'Incorrect portal flag in MSI'
+    }
+    [void]$view.Close()
     # The MSI SQL grammar treats backslash specially inside literals, so the Registry table is
     # read without a WHERE clause on Key and filtered here.
     $seed = $database.OpenView("SELECT ``Key``, ``Name``, ``Value`` FROM ``Registry``")
     [void]$seed.Execute()
     $seedRecord = $null
+    $hasPortalFlag = $false
     while ($candidate = $seed.Fetch()) {
         $seedKey = $candidate.GetType().InvokeMember('StringData', 'GetProperty', $null, $candidate, 1)
         $seedName = $candidate.GetType().InvokeMember('StringData', 'GetProperty', $null, $candidate, 2)
-        if ($seedKey -eq 'SOFTWARE\MIGA\Client\UpdateSourceSeed' -and $seedName -eq 'Origin') { $seedRecord = $candidate; break }
+        if ($seedKey -eq 'SOFTWARE\MIGA\Client\UpdateSourceSeed' -and $seedName -eq 'Origin') { $seedRecord = $candidate; continue }
+        if ($seedKey -eq 'SOFTWARE\MIGA\Client\UpdateSourceSeed' -and $seedName -eq 'FullPortal') {
+            $hasPortalFlag = $candidate.GetType().InvokeMember('StringData', 'GetProperty', $null, $candidate, 3) -ceq '[MigaFullPortal]'
+        }
         [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($candidate)
     }
+    if ($FullPortal -and !$hasPortalFlag) { throw 'This MSI does not support a full portal seed' }
     if (!$seedRecord) { throw 'The seed component is missing: the shared MSI is not a MIGA-1 package' }
     $seedValue = $seedRecord.GetType().InvokeMember('StringData', 'GetProperty', $null, $seedRecord, 3)
     if ($seedValue -ne '[MIGA_UPDATE_SOURCE]') { throw 'The seed component does not reference MIGA_UPDATE_SOURCE' }
     [void]$seed.Close()
 } finally {
+    foreach ($object in @($view, $record, $seed, $seedRecord)) {
+        if ($object) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) }
+    }
     Close-MsiDatabase $handle
 }
 
@@ -153,6 +187,7 @@ if ($CertificateThumbprint) {
     source_msi = [IO.Path]::GetFullPath($Msi)
     personalized_msi = $out
     update_source = $origin
+    full_portal = $FullPortal.IsPresent
     product_code = $after.ProductCode
     upgrade_code = $after.UpgradeCode
     product_version = $after.ProductVersion

@@ -505,8 +505,14 @@ class SettingsRepository(
         }
     }
 
+    internal suspend fun commitRoutes(expected: SavedSettings, result: SavedSettings) = mutate(allowDuringSession = true) {
+        require(it == expected) { "Настройки изменились. Повторите просмотр." }
+        result.requireConflictFree()
+
+    }
     internal suspend fun changeLists(update: (RuleLibrary) -> RuleLibrary) = mutate(allowDuringSession = true) {
-        it.copy(library = update(it.library))
+        val next = it.copy(library = update(it.library))
+        if (it.newRouteConflicts(next.library).isNotEmpty()) next.requireConflictFree() else next
     }
 
     suspend fun setFullMode(enabled: Boolean) = mutate {
@@ -530,6 +536,7 @@ class SettingsRepository(
         val next = old.copy(profiles = old.profiles.map {
             if (it.id == id) it.copy(hiddenFromRoutes = hidden, enabled = !hidden) else it
         })
+        if (!hidden) next.requireConflictFree()
         val fallback = next.primaryVpnProfile?.id
         next.copy(activeProfileId = if (hidden && old.activeProfileId == id) fallback else old.activeProfileId,
             full = next.full.copy(
@@ -540,7 +547,8 @@ class SettingsRepository(
     internal suspend fun setServerEnabled(id: String, enabled: Boolean) = mutate { old ->
         require(old.profiles.any { it.id == id }) { "Сервер удалён" }
         require(old.routeProfiles.any { it.id == id }) { "Сервер недоступен" }
-        old.copy(profiles = old.profiles.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        val next = old.copy(profiles = old.profiles.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        if (enabled) next.requireConflictFree() else next
     }
 
     internal suspend fun confirmMode(installed: FullPreferences) = mutate(allowDuringSession = true) {
@@ -597,6 +605,7 @@ class SettingsRepository(
                 old.copy(domainRules = rules)
             }
         }
+        if (add) updated.requireConflictFree()
         val used = updated.assignments.values.toSet() + updated.ipv4Rules.map { it.profileId } + updated.domainRules.map { it.profileId }
         updated.copy(dnsProfileId = updated.dnsProfileId?.takeIf { it in used } ?: used.sorted().firstOrNull())
     }
@@ -616,7 +625,9 @@ class SettingsRepository(
         val used = assignments.values.toSet() + it.ipv4Rules.map { rule -> rule.profileId } +
             it.domainRules.map { rule -> rule.profileId }
         it.copy(assignments = assignments, dnsProfileId = it.dnsProfileId?.takeIf { dns -> dns in used }
-            ?: id.takeIf { it in used } ?: used.sorted().firstOrNull())
+            ?: id.takeIf { it in used } ?: used.sorted().firstOrNull()).also { next ->
+            if (name in assignments) next.requireConflictFree()
+        }
     }
 
     suspend fun assignPackage(name: String, profileId: String?, approved: Map<String, String> = emptyMap()): SavedSettings = mutate(allowDuringSession = true) {
@@ -627,7 +638,9 @@ class SettingsRepository(
         val used = assignments.values.toSet() + it.ipv4Rules.map { rule -> rule.profileId } +
             it.domainRules.map { rule -> rule.profileId }
         it.copy(assignments = assignments, dnsProfileId = it.dnsProfileId?.takeIf { dns -> dns in used }
-            ?: it.activeProfileId?.takeIf { active -> active in used } ?: used.sorted().firstOrNull())
+            ?: it.activeProfileId?.takeIf { active -> active in used } ?: used.sorted().firstOrNull()).also { next ->
+            if (profileId != null) next.requireConflictFree()
+        }
     }
 
     suspend fun selectDnsProfile(id: String): SavedSettings = mutate {
@@ -653,7 +666,7 @@ class SettingsRepository(
         }
         val rules = remaining + rule
         val used = old.assignments.values.toSet() + rules.map { it.profileId } + old.domainRules.map { it.profileId }
-        old.copy(ipv4Rules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId)
+        old.copy(ipv4Rules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).requireConflictFree()
     }
 
     suspend fun deleteIpv4Rule(id: String): SavedSettings = mutate(allowDuringSession = true) { old ->
@@ -678,7 +691,7 @@ class SettingsRepository(
         }
         val rules = remaining + rule
         val used = old.assignments.values.toSet() + old.ipv4Rules.map { it.profileId } + rules.map { it.profileId }
-        old.copy(domainRules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId)
+        old.copy(domainRules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).requireConflictFree()
     }
 
     suspend fun deleteDomainRule(id: String): SavedSettings = mutate(allowDuringSession = true) { old ->

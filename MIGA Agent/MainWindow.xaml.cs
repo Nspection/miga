@@ -83,7 +83,7 @@ namespace MIGA_Agent.Views
             _homeRefreshTimer.Tick += async (_, _) =>
             {
                 if (!viewModel.Initialization.IsCompletedSuccessfully) return;
-                if (HomePanel.IsVisible) await viewModel.RefreshHomeAsync();
+                if (HomePanel.IsVisible || PreferencesPanel.IsVisible) await viewModel.RefreshHomeAsync();
                 else if (ManagedServersPane.IsVisible && _adminPanel != null)
                     await _adminPanel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             };
@@ -97,6 +97,20 @@ namespace MIGA_Agent.Views
         }
 
 
+
+        private void OpenWindowsService_Click(object sender, RoutedEventArgs e)
+        {
+            SetSection("Preferences");
+            PreferencesPanel.ScrollToTop();
+            WindowsServiceSwitch.Focus();
+        }
+
+        private async void WindowsService_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is not MainViewModel model) return;
+            WindowsServiceSwitch.SetCurrentValue(ToggleButton.IsCheckedProperty, model.WindowsServiceEnabled);
+            await model.ToggleWindowsServiceAsync();
+        }
 
         private void SetSection(string section)
         {

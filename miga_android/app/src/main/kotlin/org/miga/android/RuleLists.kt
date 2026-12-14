@@ -214,7 +214,7 @@ internal class RoutePlan(saved: SavedSettings) {
         (!directAvailable || ips.isEmpty() && domains.isEmpty())
 
     init {
-        val names = saved.profiles.associate { it.id to it.name }
+        val names = serverLabels(saved.profiles)
         fun warn(value: String, owners: Collection<String>) {
             if (conflicts.size < 100) conflicts.add(value + " · " + owners.joinToString { names.getValue(it) })
             else if (conflicts.size == 100) conflicts.add("Есть и другие пересечения")

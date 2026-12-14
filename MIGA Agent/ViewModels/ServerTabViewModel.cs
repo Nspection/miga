@@ -219,11 +219,24 @@ namespace MIGA_Agent.ViewModels
 
         // ========== Публичные свойства ==========
 
-        [ObservableProperty]
-        [NotifyPropertyChangedFor(nameof(TabTitle))]
-        [NotifyPropertyChangedFor(nameof(CanUseForFullRouting))]
-        [NotifyPropertyChangedFor(nameof(DisplayedConnectionStatus))]
+        internal Func<ServerTabViewModel, bool>? CheckEnable { get; set; }
         private bool _enabled = true;
+        public bool Enabled
+        {
+            get => _enabled;
+            set
+            {
+                if (value && !_enabled && CheckEnable?.Invoke(this) == false)
+                {
+                    OnPropertyChanged();
+                    return;
+                }
+                if (!SetProperty(ref _enabled, value)) return;
+                OnPropertyChanged(nameof(TabTitle));
+                OnPropertyChanged(nameof(CanUseForFullRouting));
+                OnPropertyChanged(nameof(DisplayedConnectionStatus));
+            }
+        }
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(CanUseForFullRouting))]

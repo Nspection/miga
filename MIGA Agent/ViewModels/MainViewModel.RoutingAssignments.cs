@@ -22,6 +22,49 @@ public partial class MainViewModel
 
     internal Services.RulePlan PlanLists() => Services.RulePlan.Create(CaptureClientConfig(validateMss: false));
 
+    internal Models.ClientConfig RoutingSnapshot() => CaptureClientConfig(validateMss: false);
+
+    internal void ApplyManualActivation(ServerTabViewModel server, Models.RuleList kept)
+    {
+        _editingRoutingBatch = true;
+        try
+        {
+            ReplaceIfChanged(server.RedirectProcesses, kept.Apps);
+            ReplaceIfChanged(server.RedirectDomains, kept.Domains);
+            ReplaceIfChanged(server.RedirectIps, kept.Ips);
+            server.RuleBinding = server.RuleBinding with { Manual = true };
+        }
+        finally { _editingRoutingBatch = false; }
+
+        static void ReplaceIfChanged(IList<RedirectItemViewModel> items, string[] keep)
+        {
+            if (items.Select(item => item.Value).SequenceEqual(keep)) return;
+            items.Clear();
+            foreach (var value in keep) items.Add(new RedirectItemViewModel(value));
+        }
+    }
+
+    private bool CanEnableRoutes(ServerTabViewModel server)
+    {
+        if (!UsingRoutingLibrary || _restoringEdits || server.HiddenFromRoutes) return true;
+        int index = SavedClientProfiles.ToList().IndexOf(server);
+        if (index < 0) return true;
+        var candidate = RoutingSnapshot();
+        candidate.Servers[index].Enabled = true;
+        try
+        {
+            Services.RulePlan.Validate(candidate);
+            Services.RulePlan.Create(candidate).EnsureUnambiguous();
+            return true;
+        }
+        catch (System.IO.InvalidDataException ex)
+        {
+            _dialogService.ShowWarning($"Сервер «{server.DisplayName}» остался выключенным. Откройте «Маршрутизация» и отключите конфликтующие списки.\n\n{ex.Message}",
+                "Конфликты маршрутов");
+            return false;
+        }
+    }
+
     private void RefreshEditedRouting(bool offerSplit)
     {
         bool hasRules = HasRoutingRules;
@@ -57,6 +100,34 @@ public partial class MainViewModel
             .Select(entry => new RoutingAssignment(entry.Key,
                 string.Join(", ", entry.Value.Select(owner => owner.Server).Distinct().Select(RoutingServerLabel))))
             .ToList();
+
+    private bool CheckManualEdit(RedirectKind kind, ServerTabViewModel target,
+        List<(ServerTabViewModel Server, int Index)> removals, IEnumerable<string> values, bool replace, ref string report)
+    {
+        if (!UsingRoutingLibrary || !target.Enabled || !target.RuleBinding.Manual || IsFullRouting) return true;
+        var servers = SavedClientProfiles.ToArray();
+        int index = Array.IndexOf(servers, target);
+        if (index < 0) return true;
+        var candidate = RoutingSnapshot();
+        List<string> Category(int i) => kind switch
+        {
+            RedirectKind.Process => candidate.Servers[i].RedirectProcesses,
+            RedirectKind.Domain => candidate.Servers[i].RedirectDomains,
+            _ => candidate.Servers[i].RedirectIps
+        };
+        foreach (var group in removals.GroupBy(row => row.Server))
+        {
+            int owner = Array.IndexOf(servers, group.Key);
+            if (owner < 0) continue;
+            foreach (int removed in group.Select(row => row.Index).OrderDescending()) Category(owner).RemoveAt(removed);
+        }
+        if (replace) Category(index).Clear();
+        Category(index).AddRange(values);
+        var warnings = Services.RulePlan.Create(candidate).Warnings;
+        if (warnings.Count == 0) return true;
+        report = "Список не изменён. Правила активны на разных серверах. " + string.Join(Environment.NewLine, warnings.Take(5));
+        return false;
+    }
 
     public bool AssignRoutingRules(RedirectKind kind, ServerTabViewModel target,
         IEnumerable<string> selected, string pasted, Func<string, IReadOnlyList<string>, bool> confirmTransfer, out string report)
@@ -130,6 +201,7 @@ public partial class MainViewModel
             return false;
         }
 
+        if (!CheckManualEdit(kind, target, removals, insertions, false, ref report)) return false;
         if (conflicts.Count > 0 && !confirmTransfer(RoutingServerLabel(target), conflicts))
         {
             report = "Перенос отменён. Назначения прежние.";
@@ -208,6 +280,7 @@ public partial class MainViewModel
             }
         }
 
+        if (!CheckManualEdit(kind, target, transfers, newRules, true, ref report)) return false;
         if (preview.Count == 0) preview.Add("Обновить порядок или запись правил в списке.");
         bool clear = newRules.Count == 0;
         if (!confirmReplacement(clear ? "Удалить все правила" : "Заменить список", preview)) return false;
