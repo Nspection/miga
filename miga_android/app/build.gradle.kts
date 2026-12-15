@@ -11,7 +11,7 @@ val releaseStorePath = providers.environmentVariable("MIGA_RELEASE_STORE_FILE").
 val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
-val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.4"
+val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.5"
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull?.toBooleanStrict()
     ?: requestedVersion.endsWith("-qa")
 check(qaRelease || !requestedVersion.endsWith("-qa")) { "A QA version requires the QA update channel" }
@@ -41,7 +41,7 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 36).also {
+        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 37).also {
             require(it > 33) { "The merged Android client must upgrade versionCode 33." }
         }
         versionName = requestedVersion
