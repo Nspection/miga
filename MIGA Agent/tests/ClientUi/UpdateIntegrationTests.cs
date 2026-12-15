@@ -42,7 +42,7 @@ internal static class UpdateIntegrationTests
         {"origin":"https://mirror.example.org","site_mode":"full","site_setup_v2":true,"configured":true,"enabled":true,"github_supported":true,"source":"github","channel":"qa","release":"1.4.4-qa","site_url":"https://mirror.example.org/","login_url":"https://mirror.example.org/?p=login","download_url":"https://mirror.example.org/?p=download","update_url":"https://mirror.example.org/update/qa/v2/custom.json","site_update_supported":true,"module_revision":"3.4.0","portal_schema":7,"portal_schema_required":7,"https":{"state":"working","not_after":"2027-02-10"}}
         """;
     private const string UpdateAvailable = """
-        {"ok":true,"state":"update_available","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"},"latest":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"}}
+        {"ok":true,"state":"update_available","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.2","channel":"qa","sequence":36,"manifest_sha256":"aaaa"},"latest":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb","supports_target_hash":true}}
         """;
     private const string UpToDate144 = """
         {"ok":true,"state":"up_to_date","origin":"https://mirror.example.org","channel":"qa","published":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"},"latest":{"release":"1.4.4-qa","channel":"qa","sequence":38,"manifest_sha256":"bbbb"}}
@@ -466,7 +466,7 @@ internal static class UpdateIntegrationTests
         await WaitFor(() => F<TextBlock>("_operation").Text == "Сайт обновлён до 1.4.4-qa.", "site update success text");
         Check(confirmed && fake.SiteUpdateCalls == 1 &&
               fake.LastSiteUpdateCommand!.Contains("site-update --origin 'https://mirror.example.org' --channel 'qa'") &&
-              fake.LastSiteUpdateCommand!.Contains("--expected-release '1.4.2' --expected-manifest-sha256 'aaaa'"),
+              fake.LastSiteUpdateCommand!.Contains("--expected-release '1.4.2' --expected-manifest-sha256 'aaaa' --target-manifest-sha256 'bbbb'"),
             "MIGA-11 §2.8: explicit update command carries expected publication");
         Check(F<string>("_release") == "1.4.4-qa" && fake.UpdateCheckCalls > beforeChecks &&
               summaryBanner.TitleText.Text == "Сайт актуален: опубликована 1.4.4-qa (канал qa)." &&
@@ -482,7 +482,7 @@ internal static class UpdateIntegrationTests
         summaryBanner.ActionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitFor(() => F<TextBlock>("_operation").Text.Contains("Не удалось обновить сайт"), "site update error text");
         Check(F<TextBlock>("_operation").Text.Contains("подпись выпуска не подтверждена") &&
-              F<TextBlock>("_operation").Text.Contains("Текущая публикация 1.4.4-qa не изменена") &&
+              F<TextBlock>("_operation").Text.Contains("Проверьте состояние сайта") &&
               F<string>("_release") == "1.4.4-qa",
             "MIGA-11 §2.8: failed update preserves current publication");
         fake.SiteUpdateError = null;

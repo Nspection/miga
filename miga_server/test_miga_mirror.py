@@ -693,10 +693,24 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual("no_release", result["state"])
         self.assertIsNone(result["published"])
 
+    def test_site_update_pins_confirmed_release(self):
+        self.deploy()
+        before = mirror.load_state(self.state_dir)
+        args = self.arguments((mirror.op_site_update, {
+            "origin": ORIGIN, "expected_release": before["release"], "target_manifest_sha256": "c" * 64}))
+        original = (self._latest(), b"signed", "https://example.org/", set())
+        changed = (self._latest(manifest_sha="d" * 64), b"other", "https://example.org/", set())
+        for replies in ([changed], [original, changed]):
+            with mock.patch.object(mirror, "github_release", side_effect=replies):
+                with self.assertRaises(mirror.MirrorError) as error:
+                    mirror.op_site_update(args)
+            self.assertEqual("site_changed", error.exception.code)
+            self.assertEqual(before, mirror.load_state(self.state_dir))
+
     def test_site_update_publishes_newer_and_preserves_settings(self):
         self.deploy()
         state = mirror.load_state(self.state_dir)
-        state.update(source="folder", enabled=False)
+        state.update(source="folder", enabled=False, runtime_error="restart_failed")
         mirror.save_state(self.state_dir, state)
         msi = b"MSI-1.4.0" * 32
         apk = b"APK-1.4.0" * 32
@@ -718,8 +732,11 @@ class MirrorTestCase(unittest.TestCase):
                                return_value=(manifest, b"signed-new", "https://example.org/",
                                              {"MIGA-1.4.0-x64.msi", "MIGA-1.4.0.apk"})), \
                 mock.patch.object(mirror, "github_fetch", side_effect=fetch), \
-                mock.patch.object(mirror, "ensure_timer"):
+                mock.patch.object(mirror, "ensure_timer"), \
+                mock.patch.object(mirror, "refresh_service_scripts", return_value="restarted") as refresh:
             result = mirror.op_site_update(args)
+        refresh.assert_called_once_with(args, retry_restart=True)
+        self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
         self.assertEqual("1.4.0", result["release"])
         self.assertEqual("1.3.40", result["previous_release"])
         self.assertFalse(result["up_to_date"])

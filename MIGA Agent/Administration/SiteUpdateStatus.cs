@@ -57,7 +57,8 @@ internal sealed record SiteLinks(string SiteUrl, string LoginUrl, string Downloa
             : null;
 }
 
-internal sealed record SitePublication(string? Release, string? Channel, long? Sequence, string? ManifestSha256);
+internal sealed record SitePublication(string? Release, string? Channel, long? Sequence, string? ManifestSha256,
+    bool SupportsTargetHash = false);
 
 /// <summary>
 /// MIGA-11 §2.8: parsed response of the read-only <c>site-update-check</c> command and the
@@ -105,7 +106,8 @@ internal sealed record SiteUpdateCheck(
             SiteLinks.Text(value, "release"),
             SiteLinks.Text(value, "channel"),
             sequence,
-            SiteLinks.Text(value, "manifest_sha256"));
+            SiteLinks.Text(value, "manifest_sha256"),
+            value.TryGetProperty("supports_target_hash", out var support) && support.ValueKind == JsonValueKind.True);
         return publication.Release == null && publication.Channel == null &&
                publication.ManifestSha256 == null
             ? null

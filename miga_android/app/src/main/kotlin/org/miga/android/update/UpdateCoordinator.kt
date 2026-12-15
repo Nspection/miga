@@ -23,8 +23,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.miga.android.BuildConfig
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.time.Instant
+
+/** Reject a long stream without copying its excess bytes into the app cache. */
+internal fun copySelectedApk(input: InputStream, output: OutputStream, expectedSize: Long) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var remaining = expectedSize
+    while (remaining > 0) {
+        val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+        if (count <= 0) updateFailure(UpdateCodes.SIZE, "selected file is shorter than the manifest")
+        output.write(buffer, 0, count)
+        remaining -= count
+    }
+    if (input.read() != -1) updateFailure(UpdateCodes.SIZE, "selected file exceeds the manifest size")
+}
 
 internal enum class UpdateStage {
     IDLE,
@@ -147,7 +162,7 @@ internal class UpdateCoordinator(
             initialization.join()
             while (isActive) {
                 val last = lastCheckRecord()
-                if (canStartCheck(preserveInstallResult = true) && UpdateCheckSchedule.isDue(last, Instant.now())) {
+                if (!operationInFlight && canStartCheck(preserveInstallResult = true) && UpdateCheckSchedule.isDue(last, Instant.now())) {
                     startCheck(manual = false)
                 }
                 delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
@@ -332,9 +347,12 @@ internal class UpdateCoordinator(
         scope.launch(Dispatchers.IO) { refreshInstalled() }
     }
 
+    private val operationInFlight: Boolean
+        get() = job?.isActive == true || queuedSourceCheck?.isActive == true || mutable.value.busy
+
     /** Checks the channel manifest of the effective source. A local stand manifest wins. */
     fun check() {
-        if (job?.isActive == true || queuedSourceCheck?.isActive == true || mutable.value.busy) return
+        if (operationInFlight) return
         startCheck(manual = true)
     }
 
@@ -607,8 +625,8 @@ internal class UpdateCoordinator(
 
     /** Stand-only path: verify a manifest picked from a local file instead of HTTPS. */
     fun selectLocalManifest(uri: Uri, displayName: String?) {
-        if (!allowLocalSource()) return
-        scope.launch {
+        if (!allowLocalSource() || operationInFlight) return
+        job = scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { readUri(uri, UpdateManifestParser.MAX_ENVELOPE_BYTES) }
                 val installed = installedApp()
@@ -657,9 +675,8 @@ internal class UpdateCoordinator(
 
     /** Stand-only path: verify a working-copy APK picked from storage against the manifest. */
     fun selectLocalApk(uri: Uri, displayName: String?) {
-        verified?.release ?: return
         if (!allowLocalSource()) return
-        scope.launch { acceptApkFromUri(uri, displayName) }
+        startApkImport(uri, displayName)
     }
 
     /**
@@ -669,32 +686,33 @@ internal class UpdateCoordinator(
      */
     fun selectFallbackApk(uri: Uri, displayName: String?) {
         if (!UpdateFallback.canInstall(mutable.value)) return
-        verified?.release ?: return
-        if (manifestBytes == null) return
-        scope.launch { acceptApkFromUri(uri, displayName) }
+        startApkImport(uri, displayName)
     }
 
-    private suspend fun acceptApkFromUri(uri: Uri, displayName: String?) {
+    private fun startApkImport(uri: Uri, displayName: String?) {
+        if (operationInFlight || manifestBytes == null || !canStartCheck(preserveInstallResult = true)) return
+        val accepted = verified ?: return
+        publish { it.copy(stage = UpdateStage.VERIFYING, busy = true, errorCode = null, details = null) }
+        job = scope.launch { acceptApkFromUri(uri, displayName, accepted) }
+    }
+
+    private suspend fun acceptApkFromUri(uri: Uri, displayName: String?, accepted: VerifiedUpdate) {
+        val release = accepted.release
+        val destination = cacheFile(release)
+        val staged = File(destination.parentFile, "selected.tmp.apk")
         try {
-            val release = verified?.release ?: return
-            val destination = cacheFile(release)
-            withContext(Dispatchers.IO) {
+            val inspected = withContext(Dispatchers.IO) {
                 destination.parentFile?.mkdirs()
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
+                    staged.outputStream().use { output -> copySelectedApk(input, output, release.size) }
                 } ?: updateFailure(UpdateCodes.LOCAL_SOURCE, "file could not be opened")
-                if (destination.length() != release.size) {
-                    destination.delete()
-                    updateFailure(UpdateCodes.SIZE, "selected file size differs from the manifest")
-                }
-                if (UpdateNetwork.hashFile(destination) != release.sha256) {
-                    destination.delete()
+                if (UpdateNetwork.hashFile(staged) != release.sha256) {
                     updateFailure(UpdateCodes.HASH, "selected file hash differs from the manifest")
                 }
+                inspector.inspect(staged)
             }
-            val inspected = withContext(Dispatchers.IO) { inspector.inspect(destination) }
             ApkIdentityCheck.check(inspected, installedApp(), release, UpdateDefaults.PACKAGE_NAME)
-            val accepted = verified ?: return
+            if (!staged.renameTo(destination)) updateFailure(UpdateCodes.STORAGE, "cannot save selected APK")
             stateStore.write(
                 UpdateDefaults.CHANNEL,
                 accepted.payload.sequence,
@@ -712,6 +730,8 @@ internal class UpdateCoordinator(
             fail(exception.code, exception.message)
         } catch (exception: Exception) {
             fail(UpdateCodes.LOCAL_SOURCE, exception.message)
+        } finally {
+            staged.delete()
         }
     }
 

@@ -889,12 +889,11 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         val targetChannel = check.channel ?: siteChannel(reply, null, BuildConfig.UPDATE_CHANNEL)
         val expectedRelease = check.published?.release.orEmpty()
         val expectedSha = check.published?.manifestSha256.orEmpty()
-        val published = check.published?.release ?: reply?.optString("release")?.takeIf { it.isNotBlank() }
-        val currentPublication = if (published.isNullOrBlank()) "Текущая публикация не изменена; сайт продолжает работать."
-        else "Текущая публикация $published (канал $targetChannel) не изменена; сайт продолжает работать."
+        val targetHash = check.latest?.takeIf { it.supportsTargetHash }?.manifestSha256
+        val currentPublication = "Проверьте состояние сайта и журнал перед повтором."
         try {
             ensureComponentsForPublication()
-            val result = connection.updateSite(identity, targetOrigin, targetChannel, expectedRelease, expectedSha)
+            val result = connection.updateSite(identity, targetOrigin, targetChannel, expectedRelease, expectedSha, targetHash)
             siteUpdateProgress = false
             if (result.opt("ok") == true) {
                 val release = result.optString("release").takeIf { it.isNotBlank() } ?: check.latest?.release.orEmpty()
@@ -941,7 +940,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             siteUpdateProgress = false
             siteUpdateResult = SiteUpdateResult(
                 "Не удалось обновить сайт",
-                "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором. $currentPublication",
+                "Результат неизвестен. $currentPublication",
                 error = true,
             )
             notice = "Результат обновления сайта неизвестен. Проверьте состояние и журнал."

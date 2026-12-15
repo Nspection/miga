@@ -133,6 +133,7 @@ class SiteUpdateTest {
             siteUpdateArguments(origin, "stable", "", ""),
         )
         assertThrows(IllegalArgumentException::class.java) { siteUpdateCheckArguments(origin, "beta") }
+        assertTrue(siteUpdateArguments(origin, "qa", "", "", sha).containsAll(listOf("--target-manifest-sha256", sha)))
         assertThrows(IllegalArgumentException::class.java) { siteUpdateArguments("http://example.org", "qa", "", "") }
         assertThrows(IllegalArgumentException::class.java) { siteUpdateArguments(origin, "qa", "1.4.2", "bad") }
         assertThrows(IllegalArgumentException::class.java) { siteUpdateArguments(origin, "qa", "1.4.2", "") }

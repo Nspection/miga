@@ -230,7 +230,7 @@ internal fun UpdateSection(
             when (state.stage) {
                 UpdateStage.AVAILABLE -> {
                     val release = state.release ?: return@Column
-                    Column(Modifier.fillMaxWidth().bringIntoViewRequester(resultRequester),
+                    Column(Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(UpdateTexts.available(release), style = MaterialTheme.typography.bodyLarge)
                         Text(UpdateTexts.availableDetail(release, state.releaseDate), style = MaterialTheme.typography.bodyMedium)
@@ -243,6 +243,7 @@ internal fun UpdateSection(
                         VariantPrimaryButton(
                             if (state.artifactReady) "Продолжить установку" else UpdateTexts.updateButton(release),
                             onClick = { showConfirm = true },
+                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(resultRequester),
                         )
                     }
                 }

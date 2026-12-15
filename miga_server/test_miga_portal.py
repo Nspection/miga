@@ -37,6 +37,10 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(builder.portal_bundle(), portal.BUNDLE.read_bytes())
         portal.stage_files(self.base)
         self.assertIn("http_response_code(503); exit;", (self.base / "public/index.php").read_text("utf8"))
+        for script in ("index.php", "api.php"):
+            code = (self.base / "public" / script).read_text("utf8")
+            self.assertIn(".miga-database-backup", code)
+            self.assertIn("REQUEST_METHOD", code)
         self.assertTrue((self.base / "src/security.php").is_file())
         self.assertEqual({"api.php", "index.php", "style.css", "favicon.ico"},
                          {p.name for p in (self.base / "public").iterdir()})
@@ -405,6 +409,24 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(b"test.example", marker.read_bytes())
         self.assertEqual([], list(self.base.iterdir()))
 
+    def test_old_workers_stopped_before_snapshot(self):
+        self.base.mkdir()
+        previous = self.base / "old"
+        previous.mkdir()
+        (previous / "db-name").write_text("miga" + "a" * 16)
+        portal.CURRENT.symlink_to(previous, target_is_directory=True)
+        (self.args.service_dir / "portal-host").write_text("test.example")
+        events = []
+        def snapshot(*args):
+            events.append("snapshot")
+            raise portal.PortalError("database_backup_failed")
+        with mock.patch.object(portal, "run", side_effect=lambda *args: events.append(args)), \
+                mock.patch.object(portal, "stage_files"), \
+                mock.patch.object(portal, "backup_portal_database", side_effect=snapshot):
+            with self.assertRaisesRegex(portal.PortalError, "database_backup_failed"):
+                portal.provision(self.args, mirror, None, self.base, [])
+        self.assertEqual([("systemctl", "stop", portal.UNIT), "snapshot"], events)
+
     def test_schema_privileges_expire_before_activation(self):
         portal.BUNDLE.write_bytes(builder.portal_bundle())
         self.base.mkdir()
@@ -470,6 +492,39 @@ class PortalTests(unittest.TestCase):
             with self.assertRaisesRegex(portal.PortalError, "owner_check_failed"):
                 portal.owner_check(
                     type("A", (), {"service_dir": self.args.service_dir, "login": "owner_1"})(), mirror)
+
+    def test_unwritable_rollback_marker_prevents_migration(self):
+        self.base.mkdir()
+        backup = self.root / "database.sql"
+        backup.write_text("-- dump")
+        info = json.dumps({"schema": 6, "target": 7, "database": "miga" + "a" * 16,
+                           "user": "miga" + "a" * 16})
+        with mock.patch.object(portal, "portal_php", return_value=info) as php, \
+                mock.patch.object(portal, "sql") as database, \
+                mock.patch.object(mirror, "write_atomic", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                portal.migrate_existing_portal(self.args, mirror, self.base, backup)
+        database.assert_not_called()
+        php.assert_called_once_with(self.base, portal.PORTAL_INSPECT)
+
+    def test_backup_uses_hex_for_binary_columns_and_restore_preserves_crlf(self):
+        name = "miga" + "a" * 16
+        path = self.root / "database.sql"
+        dump = b"INSERT INTO t VALUES(0xff00, 'a\r\nb');\n"
+        def run(*args, **kwargs):
+            if "output" in kwargs:
+                self.assertIn("--hex-blob", args)
+                kwargs["output"].write(dump)
+            else:
+                self.assertEqual(dump, kwargs["data"].encode("utf8"))
+        with mock.patch.object(portal, "run", side_effect=run):
+            portal.backup_portal_database(self.args, mirror, name, path)
+            portal.restore_database(name, path)
+        rt = portal.runtime()
+        with mock.patch.object(rt, "run", side_effect=run), mock.patch.object(rt, "start"), \
+                mock.patch.object(rt, "_name", return_value="db"), \
+                mock.patch.object(rt, "_state", return_value=("id", True)):
+            rt.dump(name, io.BytesIO())
 
     def test_migrate_existing_portal_grants_then_revokes(self):
         self.base.mkdir()

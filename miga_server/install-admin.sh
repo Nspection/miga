@@ -72,7 +72,10 @@ if [[ $1 = --mirror-only ]]; then
             install -m 0644 "$mirror/current/$file" "$site/$file"
         done
         if [[ -f /etc/systemd/system/miga-site.service ]]; then
-            systemctl try-restart miga-site.service || true
+            if systemctl is-active --quiet miga-site.service; then
+                systemctl try-restart miga-site.service && systemctl is-active --quiet miga-site.service ||
+                    { echo restart_failed >&2; exit 1; }
+            fi
         fi
     fi
     exit 0

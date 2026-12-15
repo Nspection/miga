@@ -119,6 +119,16 @@ esac""")
         for name in ("miga-site.py", "miga_site_page.py", "miga_fastcgi.py"):
             self.assertEqual((site / name).read_text(), "fixture")
 
+    def test_mirror_reports_failed_site_restart(self):
+        site = self.base / "usr/local/lib/miga-site"
+        site.mkdir(parents=True)
+        (site / "miga-site.py").write_text("old")
+        (self.base / "etc/systemd/system/miga-site.service").touch()
+        self.mock("systemctl", 'case "$1" in is-active) test ! -e "$MOCK/tried";; try-restart) touch "$MOCK/tried";; esac')
+        result = self.run_install("--mirror-only")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("restart_failed", result.stderr)
+
     def test_update_existing_preserves_identity_and_grants(self):
         self.assertEqual(self.run_install("--update-existing").returncode, 0)
         self.assertFalse(self.state.exists())

@@ -739,6 +739,8 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         "full_portal": portal,
         "site_asset": current.get("site_asset"),
     }
+    if current.get("runtime_error"):
+        state["runtime_error"] = current["runtime_error"]
     try:
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes, artifacts,
                                 page_entries(origin, release, mode, installers, shared), mode)
@@ -1461,6 +1463,7 @@ def op_site_update_check(arguments):
                 return {"ok": True, "state": "no_release", "origin": origin, "channel": channel,
                         "published": None, "latest": None}
             raise
+        latest["supports_target_hash"] = True
         if published is None:
             result_state = "not_published"
         elif (_version_newer(latest, published) and
@@ -1492,11 +1495,16 @@ def op_site_update(arguments):
             raise MirrorError("site_changed")
         published = _published_summary(state)
         latest = _trusted_latest(arguments, channel)
+        target_hash = getattr(arguments, "target_manifest_sha256", None)
+        if target_hash and (target_hash != latest["manifest_sha256"] or
+                            (not expected_release and published is not None)):
+            raise MirrorError("site_changed")
         newer = _version_newer(latest, published)
         if published is not None and not (newer and
                 (not isinstance(published.get("sequence"), int) or
                  latest["sequence"] > published["sequence"])):
             refresh_runtime_safe(arguments)
+            refresh_portal_links(arguments, sys.modules[__name__])
             return {"ok": True, "up_to_date": True, "release": published["release"],
                     "channel": channel, "origin": origin, "published": published, "latest": latest}
         preserve_source = state.get("source") == "folder"
@@ -1506,7 +1514,7 @@ def op_site_update(arguments):
         arguments.scheduled = False
         arguments.origin = origin
         result = sync_locked(arguments, origin, GITHUB_ORIGIN, github=True,
-                             preserve_source=preserve_source)
+                             preserve_source=preserve_source, target_hash=latest["manifest_sha256"])
         new_state = load_state(arguments.state_dir)
         result = dict(result, origin=origin, channel=channel,
                       previous_release=published.get("release") if published else None,
@@ -1532,7 +1540,7 @@ def op_sync(arguments) -> dict:
         return sync_locked(arguments, origin, upstream)
 
 
-def sync_locked(arguments, origin, upstream, github=False, preserve_source=False):
+def sync_locked(arguments, origin, upstream, github=False, preserve_source=False, target_hash=None):
     channel = arguments.channel
     keyring = (RELEASE_KEYS if github and arguments.keyring == DEFAULT_KEYRING and not DEFAULT_KEYRING.exists()
                else load_keyring(arguments.keyring))
@@ -1547,6 +1555,8 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         now = now_utc()
         if github:
             manifest, manifest_bytes, base, assets = github_release(channel, arguments.folder, keyring, staging)
+            if target_hash and manifest["manifest_sha256"] != target_hash:
+                raise MirrorError("site_changed")
             source = {"source": "folder" if arguments.folder else "github", "checked_at": iso(now), "last_error": None}
             if arguments.check_only:
                 return {"ok": True, "release": _release_from_path(manifest["windows_path"]), "channel": channel}
@@ -1675,6 +1685,8 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         entries = site_pair(artifacts)
         state.update(full_portal=portal, site_asset=asset if entries else None)
         state.update(source)
+        if current.get("runtime_error"):
+            state["runtime_error"] = current["runtime_error"]
         if github and not arguments.folder and not arguments.scheduled:
             ensure_timer(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
@@ -1865,6 +1877,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = subparsers.add_parser("site-update")
     common(sub, True)
     sub.add_argument("--origin", required=True)
+    sub.add_argument("--target-manifest-sha256")
     sub.add_argument("--expected-release", dest="expected_release")
     sub.add_argument("--expected-manifest-sha256", dest="expected_manifest_sha256")
     sub.set_defaults(handler=op_site_update, folder=None, scheduled=False, check_only=False,

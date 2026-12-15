@@ -251,6 +251,12 @@ internal sealed partial class DownloadSiteWindow
             var expected = string.IsNullOrWhiteSpace(published)
                 ? ""
                 : $" --expected-release {Quote(published)} --expected-manifest-sha256 {Quote(expectedManifest)}";
+            if (check.Latest.SupportsTargetHash)
+            {
+                if (string.IsNullOrWhiteSpace(check.Latest.ManifestSha256))
+                    throw new InvalidDataException("Не получена контрольная сумма выпуска");
+                expected += $" --target-manifest-sha256 {Quote(check.Latest.ManifestSha256)}";
+            }
             var upToDate = false;
             var release = latest;
             using (var document = await ExecuteMirrorAsync(
@@ -285,10 +291,7 @@ internal sealed partial class DownloadSiteWindow
                 OperationCanceledException => "операция отменена",
                 _ => SiteUpdateTexts.Reason(null),
             };
-            var publication = string.IsNullOrWhiteSpace(published)
-                ? "Текущая публикация не изменена."
-                : $"Текущая публикация {published} не изменена.";
-            var errorText = $"Не удалось обновить сайт: {reason}. {publication}";
+            var errorText = $"Не удалось обновить сайт: {reason}. Проверьте состояние сайта и журнал перед повтором.";
             try { await RefreshAsync(); }
             catch (Exception) { /* Keep the original update error. */ }
             throw new InvalidOperationException(errorText);

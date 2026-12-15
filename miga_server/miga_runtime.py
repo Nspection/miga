@@ -157,14 +157,14 @@ class Runtime:
 
     def restore(self, name, sql_text):
         self.run(*DOCKER, "exec", "-i", self._name(), "sh", "-ec", ADMIN, "miga",
-                 "mariadb", "--protocol=socket", "-uroot", name, data=sql_text)
+                 "mariadb", "--protocol=socket", "-uroot", name, data=sql_text, timeout=300)
 
     def dump(self, name, dump):
         _, running = self._state()
         try:
             self.start()
             self.run(*DOCKER, "exec", self._name(), "sh", "-ec", ADMIN, "miga", "mariadb-dump",
-                     "--protocol=socket", "-uroot", "--single-transaction", "--no-tablespaces",
+                     "--protocol=socket", "-uroot", "--single-transaction", "--no-tablespaces", "--hex-blob",
                      name, output=dump, timeout=300)
             if not dump.tell():
                 raise self.error("database_backup_failed")

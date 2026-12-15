@@ -443,7 +443,8 @@ def portal_php(directory, code, data="null"):
 
 
 def restore_database(name, dump_path):
-    text = Path(dump_path).read_text("utf8")
+    # Keep CRLF inside SQL literals intact. Binary columns are dumped as hex.
+    text = Path(dump_path).read_bytes().decode("utf8")
     if runtime().selected():
         runtime().restore(name, text)
     else:
@@ -456,7 +457,7 @@ def backup_portal_database(arguments, mirror, name, target):
             if runtime().selected():
                 runtime().dump(name, dump)
             else:
-                run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", name,
+                run("mysqldump", "--protocol=socket", "--single-transaction", "--no-tablespaces", "--hex-blob", name,
                     output=dump, timeout=300)
             if dump.tell() == 0:
                 raise OSError("empty database dump")
@@ -612,37 +613,38 @@ def migrate_existing_portal(arguments, mirror, directory, backup=None):
                  ".* TO '" + user + "'@'localhost'")
         revoke = ("REVOKE CREATE, ALTER, DROP, INDEX, REFERENCES ON " + database +
                   ".* FROM '" + user + "'@'localhost'")
-        sql(grant)
+        if not backup or not Path(backup).is_file():
+            raise PortalError("database_backup_failed")
+        # Persist the rollback location before the first DDL statement can commit.
+        marker = directory / ".miga-database-backup"
+        mirror.write_atomic(marker, json.dumps({"database": database, "dump": str(backup)}).encode(), 0o600)
+        try:
+            sql(grant)
+        except PortalError:
+            marker.unlink(missing_ok=True)
+            raise
         migrated = False
         try:
             output = portal_php(directory, PORTAL_MIGRATE)
             if not isinstance(output, str) or output.strip() != "MIGA_MIGRATED":
                 raise PortalError("portal_migration_failed")
             check = json.loads(portal_php(directory, PORTAL_INSPECT))
-            if not isinstance(check, dict) or check.get("schema") != target:
-                raise PortalError("portal_migration_failed")
-            migrated = True
+            migrated = isinstance(check, dict) and check.get("schema") == target
         except (PortalError, ValueError, TypeError):
             migrated = False
-        try:
-            sql(revoke)
-        except PortalError:
-            migrated = False
-            mirror.journal(arguments.state_dir, "portal_privileges", "revoke_failed")
+        finally:
+            try:
+                sql(revoke)
+            except PortalError:
+                migrated = False
+                mirror.journal(arguments.state_dir, "portal_privileges", "revoke_failed")
         if not migrated:
-            if backup and Path(backup).is_file():
-                try:
-                    restore_database(database, backup)
-                except (PortalError, OSError, ValueError):
-                    mirror.journal(arguments.state_dir, "portal_rollback", "database_restore_failed")
-            else:
-                mirror.journal(arguments.state_dir, "portal_rollback", "database_backup_missing")
+            try:
+                restore_database(database, backup)
+                marker.unlink(missing_ok=True)
+            except (PortalError, OSError, ValueError):
+                mirror.journal(arguments.state_dir, "portal_rollback", "database_restore_failed")
             raise PortalError("portal_migration_failed")
-        # The migration already committed; record the dump that a later failure of this
-        # apply must restore before the previous release is put back.
-        if backup and Path(backup).is_file():
-            mirror.write_atomic(directory / ".miga-database-backup",
-                json.dumps({"database": database, "dump": str(backup)}).encode(), 0o600)
     legacy = (getattr(arguments, "origin", "") or "").rstrip("/") + "/miga/"
     try:
         output = portal_php(directory, PORTAL_LEGACY_URLS, json.dumps({"legacy": legacy}))
@@ -659,12 +661,19 @@ def stage_files(directory):
                 raise PortalError("invalid_portal_bundle")
             files.extract(item, directory)
     # The public wizard remains available in the standalone FTP distribution only.
-    index = directory / "public/index.php"
-    code = index.read_text("utf8")
-    guard = "if (!is_file(__DIR__.'/../config.php')) { http_response_code(503); exit; }"
-    index.write_text(code.replace("declare(strict_types=1);", "declare(strict_types=1);\n" + guard, 1), "utf8")
-    if guard not in index.read_text("utf8"):
-        raise PortalError("invalid_portal_bundle")
+    # Allow read-only health probes while a failed migration can still roll back.
+    guard = """if (!is_file(__DIR__.'/../config.php')) { http_response_code(503); exit; }
+if (is_file(__DIR__.'/../.miga-database-backup') && $_SERVER['REQUEST_METHOD'] !== 'GET') {
+    header('Retry-After: 30');
+    http_response_code(503);
+    exit('Обновление сайта. Повторите запрос позже.');
+}"""
+    for name in ("index.php", "api.php"):
+        script = directory / "public" / name
+        code = script.read_text("utf8")
+        if "declare(strict_types=1);" not in code:
+            raise PortalError("invalid_portal_bundle")
+        script.write_text(code.replace("declare(strict_types=1);", "declare(strict_types=1);\n" + guard, 1), "utf8")
 
 
 def provision(args, mirror, owner, directory, cleanup):
@@ -674,6 +683,10 @@ def provision(args, mirror, owner, directory, cleanup):
         if not re.fullmatch("miga[a-f0-9]{16}", name):
             raise PortalError("invalid_portal_database")
         backup = Path(tempfile.mkdtemp(dir=BASE, prefix="backup-"))
+        # Drain the previous PHP workers before the rollback snapshot. apply() starts
+        # the previous unit again on failure, including failures before point().
+        if (args.service_dir / "portal-host").is_file():
+            run("systemctl", "stop", UNIT)
         backup_portal_database(args, mirror, name, backup / "database.sql")
         for file in ("config.php", "security.key", "db-name"):
             shutil.copyfile(CURRENT / file, backup / file)
@@ -1004,16 +1017,7 @@ def apply(args, mirror, result, owner):
         if state_result not in ("updated", "current", "state_missing"):
             raise PortalError("portal_state_failed")
         if full:
-            code = update_download_links(args, mirror)
-            if code not in ("ok", "light"):
-                mirror.journal(args.state_dir, "portal_links", code)
-            elif code == "ok":
-                try:
-                    state = mirror.load_state(args.state_dir)
-                    if state.pop("portal_links_error", None) is not None:
-                        mirror.save_state(args.state_dir, state)
-                except Exception:
-                    pass
+            mirror.refresh_portal_links(args, mirror)
         if directory:
             (directory / ".miga-database-backup").unlink(missing_ok=True)
     except BaseException:

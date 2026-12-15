@@ -85,6 +85,7 @@ internal data class SiteReleaseRef(
     val channel: String? = null,
     val sequence: Long = 0,
     val manifestSha256: String = "",
+    val supportsTargetHash: Boolean = false,
 )
 
 internal enum class SiteUpdateState {
@@ -113,6 +114,7 @@ internal fun siteReleaseRef(reply: JSONObject?): SiteReleaseRef? {
         channel = reply.optString("channel").takeIf { it.isNotBlank() },
         sequence = reply.optLong("sequence", 0),
         manifestSha256 = reply.optString("manifest_sha256").takeIf { it.isNotBlank() }.orEmpty(),
+        supportsTargetHash = reply.optBoolean("supports_target_hash", false),
     )
 }
 
@@ -124,6 +126,7 @@ private fun parsedRelease(reply: JSONObject?): SiteReleaseRef? {
         channel = reply.optString("channel").takeIf { it.isNotBlank() },
         sequence = reply.optLong("sequence", 0),
         manifestSha256 = reply.optString("manifest_sha256").takeIf { it.isNotBlank() }.orEmpty(),
+        supportsTargetHash = reply.optBoolean("supports_target_hash", false),
     )
 }
 
@@ -237,6 +240,7 @@ internal fun siteUpdateArguments(
     channel: String,
     expectedRelease: String,
     expectedManifestSha256: String,
+    targetHash: String? = null,
 ): List<String> {
     val url = requireNotNull(UpdateOrigin.normalizeOrNull(origin))
     require(channel == "qa" || channel == "stable")
@@ -248,6 +252,11 @@ internal fun siteUpdateArguments(
         add("site-update")
         add("--origin"); add(url)
         add("--channel"); add(channel)
+        if (targetHash != null) {
+            require(targetHash.matches(Regex("[0-9a-fA-F]{64}")))
+            add("--target-manifest-sha256")
+            add(targetHash)
+        }
         if (expectedRelease.isNotEmpty()) { add("--expected-release"); add(expectedRelease) }
         if (expectedManifestSha256.isNotEmpty()) { add("--expected-manifest-sha256"); add(expectedManifestSha256) }
         add("--json")

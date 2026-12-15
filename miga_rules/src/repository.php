@@ -146,9 +146,10 @@ function migrate(PDO $db, int $version): void {
                     ON DUPLICATE KEY UPDATE digest=VALUES(digest), expires=VALUES(expires)',
                     [(int)$row['user_id'], $row['reset_hash'], (int)$row['reset_until']]);
             }
+            sql($db, 'DROP TABLE IF EXISTS miga_contacts');
         }
-        sql($db, 'DROP TABLE IF EXISTS miga_contacts');
-        sql($db, 'DROP TABLE IF EXISTS miga_smtp');
+        // A fresh installation has CREATE and REFERENCES, but no DROP privilege.
+        if (tableExists($db, 'smtp')) sql($db, 'DROP TABLE IF EXISTS miga_smtp');
         sql($db, "DELETE FROM miga_audit WHERE event IN
             ('smtp.save','smtp.test','mail.failed','email.confirm','reset.request')");
         sql($db, 'UPDATE miga_settings SET version=7 WHERE id=1 AND version=6');

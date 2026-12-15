@@ -8,6 +8,23 @@ import org.junit.Test
 import org.miga.android.BuildConfig
 
 class UpdateGatingTest {
+    @Test fun selectedApkIsBoundedByTheSignedSize() {
+        val data = ByteArray(20000) { it.toByte() }
+        for (size in listOf(10000, 20000, 30000)) {
+            val input = data.inputStream()
+            val output = java.io.ByteArrayOutputStream()
+            val failure = runCatching { copySelectedApk(input, output, size.toLong()) }.exceptionOrNull()
+            if (size == data.size) {
+                assertNull(failure)
+                assertTrue(data.contentEquals(output.toByteArray()))
+            } else {
+                assertEquals(UpdateCodes.SIZE, (failure as UpdateException).code)
+                assertEquals(minOf(size, data.size), output.size())
+                assertEquals(maxOf(0, data.size - size - 1), input.available())
+            }
+        }
+    }
+
     @Test fun localStandGatingDoesNotDependOnDebugBuild() {
         // The unit-test variant is a debug build (BuildConfig.DEBUG == true). Without the explicit
         // gradle property -PmigaUpdateLocalSource=true the stand must stay hidden.

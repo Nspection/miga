@@ -210,9 +210,9 @@ internal object VpsAccess {
 
         /** Explicit confirmed site update; the server validates the signed release and publishes. */
         suspend fun updateSite(expected: VpnIdentity, origin: String, channel: String,
-                              expectedRelease: String, expectedManifestSha256: String): JSONObject =
+                              expectedRelease: String, expectedManifestSha256: String, targetHash: String?): JSONObject =
             withContext(Dispatchers.IO) {
-                siteRaw(expected, siteUpdateArguments(origin, channel, expectedRelease, expectedManifestSha256), 900_000)
+                siteRaw(expected, siteUpdateArguments(origin, channel, expectedRelease, expectedManifestSha256, targetHash), 900_000)
             }
 
         /** Raw mirror reply: `ok:false` error/detail is preserved for the UI instead of thrown. */
