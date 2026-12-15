@@ -7,6 +7,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BrandColorsTest {
+    @Test fun ruleDialogIconsContrastWithTheResolvedSurface() {
+        val light = lightColorScheme(surface = Color(0xFFFAF9FD)).withMigaBrand(dark = false)
+        val dark = darkColorScheme(surface = Color(0xFF121316)).withMigaBrand(dark = true)
+        assertEquals(true, light.ruleDialogUsesDarkIcons)
+        assertEquals(false, dark.ruleDialogUsesDarkIcons)
+    }
+
     @Test fun brandColorsFollowTheResolvedThemeAndKeepSystemSurfaces() {
         val lightBase = lightColorScheme(surface = Color(0xFFFFFAF5), onSurface = Color(0xFF28201A))
         val darkBase = darkColorScheme(surface = Color(0xFF23201A), onSurface = Color(0xFFFFE7CD))

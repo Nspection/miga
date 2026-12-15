@@ -14,6 +14,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -87,6 +91,9 @@ internal fun SavedSettings.compositionOwners(): Map<RoutingRow, String> {
     }
 }
 
+internal val ColorScheme.ruleDialogUsesDarkIcons: Boolean
+    get() = surface.luminance() > onSurface.luminance()
+
 @Composable
 internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: SavedSettings, dismiss: () -> Unit,
     save: (RuleList) -> Unit, remove: (() -> Unit)?) = with(draft) {
@@ -127,6 +134,16 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
     }
     Dialog(::cancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
         dismissOnBackPress = !saving, dismissOnClickOutside = !saving)) {
+        // This edge-to-edge dialog owns a different window from MainActivity.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val darkIcons = MaterialTheme.colorScheme.ruleDialogUsesDarkIcons
+        SideEffect {
+            if (window != null) {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = darkIcons
+                bars.isAppearanceLightNavigationBars = darkIcons
+            }
+        }
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
                 .padding(horizontal = 10.dp)) {
