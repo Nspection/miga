@@ -347,7 +347,31 @@ struct V2ServerTests
             V2Server upgrade;
             auto &impl = *upgrade.impl_;
             const auto tun = PrepareServer(impl, directory, privateKey, issued);
-            impl.Start3();
+            // Reuse one identity, including a rollback. Strict 3.0 must never publish a 2.x session.
+            for (bool enabled : {false, true, false, true})
+            {
+                if (enabled) impl.Start3();
+                else impl.enable3 = false;
+                const auto data = BindPort(0, 256 * 1024, impl.listenAddress);
+                assert(data >= 0);
+                ProtocolV2Session client(issued, impl.listenAddress, data);
+                std::promise<bool> outcome;
+                auto result = outcome.get_future();
+                client.SetTransportOffer(v3::Revision,
+                    [&](uint32_t) { outcome.set_value(true); },
+                    [&] { outcome.set_value(false); });
+                std::atomic<bool> running{true};
+                std::thread worker([&] { impl.Run(running); });
+                assert(client.Start(0xc0a80102));
+                assert(result.wait_for(std::chrono::seconds(12)) == std::future_status::ready);
+                assert(result.get() == enabled && !client.Snapshot());
+                client.Stop();
+                running.store(false);
+                worker.join();
+                assert(impl.sessions.empty());
+                close(data);
+            }
+            std::cout << "Strict 3.0: rejected, transferred, rejected, transferred without v2 data" << std::endl;
             for (bool versioned : {false, true})
             {
                 Invitation profile = issued;

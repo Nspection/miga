@@ -209,8 +209,8 @@ object SettingsCodec {
             settings.domainRules.forEach { rule ->
                 out.writeUTF(rule.id); out.writeUTF(rule.profileId); out.writeUTF(rule.pattern)
             }
-            settings.library.write(out)
             out.writeUTF(settings.protocolLimit.value)
+            settings.library.write(out)
         }
         require(bytes.size() <= MAX_SETTINGS_BYTES) { "Настройки превышают допустимый размер" }
         return Base64.getEncoder().encodeToString(bytes.toByteArray())
@@ -262,11 +262,12 @@ object SettingsCodec {
                 if (size !in 0..1000) throw SettingsCorrupt("Invalid domain rule count")
                 List(size) { SavedDomainRule(input.readUTF(), input.readUTF(), input.readUTF()) }
             } else emptyList()
-            val library = if (version >= 9) RuleLibrary.read(input) else RuleLibrary()
             if (version >= 11) {
                 val value = input.readUTF()
                 limit = ProtocolLimit.entries.singleOrNull { it.value == value } ?: throw SettingsCorrupt("Invalid protocol limit")
             }
+            // The optional routing list extension consumes the remainder of the document.
+            val library = if (version >= 9) RuleLibrary.read(input) else RuleLibrary()
             if (input.available() != 0) throw SettingsCorrupt("Invalid settings document")
             val profileIds = profiles.map { it.id }.toSet()
             require(rules.all { it.profileId in profileIds && UUID.fromString(it.id).toString() == it.id })
