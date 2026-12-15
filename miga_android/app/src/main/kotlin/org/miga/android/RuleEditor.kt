@@ -285,18 +285,34 @@ private fun RuleListDraft.Tools(empty: Boolean, clear: () -> Unit, picker: Boole
                 }
             }
         }
-        if (!picker) {
+        if (!picker) BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stack = large
+            val narrow = maxWidth < 300.dp
+            // At 320 dp the toolbar has 300 dp inside its margins. Each button gets
+            // one third of the extra space. Round cumulative edges to avoid pixel drift.
+            val extra = (maxWidth - 300.dp).coerceAtLeast(0.dp) / 3
+            val choose = 115.4.dp + extra
+            val firstTwo = 207.73.dp + extra * 2
+            val enter = with(LocalDensity.current) { (firstTwo.roundToPx() - choose.roundToPx()).toDp() }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (tab == 0) Action("Выбрать…", if (stack) Modifier.fillMaxWidth() else Modifier.weight(115f),
-                    Glyph.Add, tint = true) {
+                if (tab == 0) Action("Выбрать…",
+                    when {
+                        stack -> Modifier.fillMaxWidth()
+                        narrow -> Modifier.weight(115f)
+                        else -> Modifier.width(choose)
+                    }, Glyph.Add, tint = true) {
                     picked = emptySet()
                     pickQuery = ""
                     picking = true
                 }
                 Action(if (tab == 0) "Ввести" else "Ввести правила",
-                    if (stack) Modifier.fillMaxWidth() else Modifier.weight(if (tab == 0) 93f else 170f),
+                    when {
+                        stack -> Modifier.fillMaxWidth()
+                        tab != 0 -> Modifier.weight(170f)
+                        narrow -> Modifier.weight(93f)
+                        else -> Modifier.width(enter)
+                    },
                     Glyph.Write) { raw = ""; replace = false }
                 Action("Очистить", if (stack) Modifier.fillMaxWidth() else Modifier.weight(if (tab == 0) 84f else 126f),
                     flat = true, enabled = !empty, click = clear)
