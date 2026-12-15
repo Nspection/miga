@@ -8,7 +8,7 @@ import org.junit.Test
 class RuleListEditorTest {
     @Test fun replacingDomainsRetainsCatalogAndOtherCategories() {
         val list = RuleList(name = "Каталог", source = "https://example.org", remoteId = 7, version = 3,
-            apps = listOf("org.example.work"), domains = listOf("old.org"), ips = listOf("192.0.2.1"))
+            apps = listOf("org.example.work"), domains = listOf("old.org"), ips = listOf("9.9.9.9"))
         val draft = RuleListDraft(list)
         val invalid = previewRules(1, list.domains, "new.org\n!\n\n!", true)
         assertEquals(listOf("Строка 2 · !", "Строка 4 · !"), invalid.errors)
