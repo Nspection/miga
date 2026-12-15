@@ -57,6 +57,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private var legacyReplyPath = 0L
     private val pathGate = PhysicalPathRebindGate()
 
+    private val recovery3 = V3Recovery(SystemClock.elapsedRealtime())
     private var active3: ProtocolV3Path? = null
     private var candidate3: ProtocolV3Path? = null
     private var candidateNetwork: Network? = null
@@ -107,6 +108,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             check((service ?: MigaVpnService.current)?.protect(socket) != false)
             if (!server.isLoopbackAddress) target.bindSocket(socket)
             val next = ProtocolV3Path(profile, socket, server, previous)
+            recovery3.resuming(started)
             candidate3 = next
             candidateNetwork = target
             kotlin.concurrent.thread(name = "MIGA Resume") {
@@ -134,6 +136,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                                 candidateNetwork = null
                                 boundNetwork = target
                                 pathGate.confirm(path)
+                                recovery3.resumed(SystemClock.elapsedRealtime())
+                                health.replied()
                                 health.usePath(next.generation)
                                 previous.close(false)
                                 flushTcp(next, started)
@@ -146,6 +150,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                 } finally {
                     synchronized(lock) {
                         if (candidate3 === next) {
+                            recovery3.resumeFailed(SystemClock.elapsedRealtime())
+                            Log.w(TAG, "MIGA 3.0 Resume failed: ${next.status}, verifying active path")
                             candidate3 = null
                             candidateNetwork = null
                             next.close(false)
@@ -158,6 +164,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             candidate3 = null
             candidateNetwork = null
             socket.close()
+            recovery3.resumeFailed(SystemClock.elapsedRealtime())
             Log.w(TAG, "Resume preparation failed")
         }
     }
@@ -200,7 +207,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     override fun sessionReady(): Boolean = synchronized(lock) {
-        confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
+        !recovery3.restart && confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
     }
 
     override suspend fun requestSessionAdmin(operation: java.util.UUID, command: ByteArray,
@@ -435,7 +442,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             if (port != it.port || candidate3?.committing == true) return@synchronized null
             val ip = it.receive(datagram)
             health.usePath(it.generation)
-            if (it.replied() || ip != null) health.replied()
+            if (it.replied() || ip != null) {
+                recovery3.replied(SystemClock.elapsedRealtime())
+                health.replied()
+            }
             return@synchronized ip
         }
         if (handle == 0L) return@synchronized null
@@ -488,7 +498,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     override fun checkDataPath(now: Long): Boolean = synchronized(lock) {
         active3?.let {
             val generation = it.generation
-            if (generation == 0L || candidate3 != null) return@synchronized it.failed
+            if (generation == 0L) return@synchronized it.failed
+            if (recovery3.verifying) return@synchronized recovery3.restart
             health.usePath(generation)
             return@synchronized health.check(now) {
                 it.queueProbe().also { queued -> if (queued) Log.i(TAG, "MIGA 3.0 data probe queued") }
@@ -519,7 +530,19 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                 if (closed || retired()) return null
                 if (handle != 0L && ProtocolV2Native.transfer(handle)) activate3()
                 active3?.let {
-                    pendingTcp?.expire(SystemClock.elapsedRealtime())
+                    val now = SystemClock.elapsedRealtime()
+                    pendingTcp?.expire(now)
+                    if (confirmed) when (recovery3.check(now)) {
+                        V3Recovery.Action.RESTART -> {
+                            Log.w(TAG, "MIGA 3.0 recovery expired, opening a new session")
+                            return null
+                        }
+                        V3Recovery.Action.PROBE -> if (it.queueProbe()) {
+                            recovery3.probeSent()
+                            Log.i(TAG, "MIGA 3.0 recovery probe queued")
+                        }
+                        else -> Unit
+                    }
                     it.tick()
                     if (it.failed) throw SocketException("MIGA 3.0 " + it.status)
                 }
