@@ -17,7 +17,8 @@ private fun ServerQr.hasPrefix(prefix: ByteArray) = invitation.startsWith("miga2
     Base64.getUrlDecoder().decode(clientId).copyOf(prefix.size).contentEquals(prefix)
 
 internal val ServerQr.needsClaim get() = hasPrefix(pendingPrefix)
-internal val ServerQr.deviceBound get() = hasPrefix(boundPrefix)
+internal fun isBoundClientId(id: String) = id.startsWith(Base64.getUrlEncoder().withoutPadding().encodeToString(boundPrefix))
+internal val ServerQr.deviceBound get() = invitation.startsWith("miga2:") && isBoundClientId(clientId)
 
 internal class BoundInvitation : IllegalArgumentException(
     "Доступ привязан к этому устройству. Создайте новое приглашение для передачи."
@@ -74,4 +75,11 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey,
         "Не удалось подтвердить права. Проверьте соединение и повторите импорт на этом устройстве. Приглашение может быть уже использовано."
     }
     return bound
+}
+
+internal fun administrationImportNotice(qr: ServerQr): String {
+    val type = if (qr.needsClaim) "Одноразовое приглашение администратора" else "Приглашение MIGA · роль проверяется при подключении"
+    return "Сервер " + qr.address + "\n" + type + "\n\n" +
+        "Сервер добавится в администрирование. VPN не включится. Маршруты и текущие подключения не изменятся." +
+        if (qr.needsClaim) "\n\nУправление будет доступно сразу после успешного импорта и только на этом устройстве. Для другого понадобится новое приглашение." else ""
 }

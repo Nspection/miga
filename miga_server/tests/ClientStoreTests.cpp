@@ -36,11 +36,12 @@ void CheckLegacyRoles(const std::string &path)
         assert(store.Get(revoked, loaded) && loaded.name == "Legacy revoked" && loaded.maxConnections == 2 &&
                loaded.secret == AccessSecret{} && loaded.role == ClientRole::User && loaded.revoked);
         assert(!store.IsActiveAdmin(existing) && !store.IsActiveAdmin(revoked) && !store.IsActiveAdmin(ClientId{}));
-        assert(store.Update(existing, std::nullopt, std::nullopt, ClientRole::Admin));
-        assert(store.IsActiveAdmin(existing));
+        assert(!store.Update(existing, std::nullopt, std::nullopt, ClientRole::Admin));
+        assert(!store.IsActiveAdmin(existing));
+        assert(store.Add(ClientRecord{ClientId{4}, AccessSecret{}, "First admin", 1, false, ClientRole::Admin}));
         const ClientId adminOperation{9};
-        assert(store.HasAdminMutation(existing, adminOperation) == false);
-        assert(store.ClaimAdminMutation(existing, adminOperation, AccessSecret{7}) == AdminMutationClaim::New);
+        assert(store.HasAdminMutation(ClientId{4}, adminOperation) == false);
+        assert(store.ClaimAdminMutation(ClientId{4}, adminOperation, AccessSecret{7}) == AdminMutationClaim::New);
         ClientRecord otherAdmin{ClientId{3}, AccessSecret{}, "Second admin", 1, false, ClientRole::Admin};
         assert(store.Add(otherAdmin));
         assert(store.Update(otherAdmin.id, {}, {}, {}, 0, 1));
@@ -57,30 +58,30 @@ void CheckLegacyRoles(const std::string &path)
         assert(store.ClaimLocalAdminMutation(adminOperation, AccessSecret{9}) == AdminMutationClaim::New);
         assert(store.Update(existing, std::nullopt, 9, std::nullopt, 0));
         assert(!store.Update(existing, std::nullopt, 11, std::nullopt, 0));
-        assert(!store.Update(existing, std::nullopt, std::nullopt, ClientRole::User, 0));
+        assert(!store.Update(existing, std::nullopt, std::nullopt, ClientRole::Admin, 0));
         assert(!store.Revoke(existing, 0));
         assert(!store.Update(existing, "", 9, ClientRole::User));
         assert(!store.Update(revoked, std::nullopt, std::nullopt, ClientRole::Admin));
     }
     assert(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
-    assert(sqlite3_exec(db, "UPDATE session_admin_mutations SET slot=65536 WHERE initiator=X'01000000000000000000000000000000'",
+    assert(sqlite3_exec(db, "UPDATE session_admin_mutations SET slot=65536 WHERE initiator=X'04000000000000000000000000000000'",
                         nullptr, nullptr, nullptr) == SQLITE_OK);
     assert(sqlite3_close(db) == SQLITE_OK);
     {
         ClientStore store;
         assert(store.Open(path));
-        assert(store.HasAdminMutation(existing, ClientId{9}) == true);
-        assert(store.HasAdminMutation(existing, ClientId{10}) == false);
-        assert(store.ClaimAdminMutation(existing, ClientId{9}, AccessSecret{7}) == AdminMutationClaim::Existing);
-        assert(store.ClaimAdminMutation(existing, ClientId{9}, AccessSecret{8}) == AdminMutationClaim::Conflict);
-        assert(store.ClaimAdminMutation(existing, ClientId{10}, AccessSecret{7}) == AdminMutationClaim::Full);
+        assert(store.HasAdminMutation(ClientId{4}, ClientId{9}) == true);
+        assert(store.HasAdminMutation(ClientId{4}, ClientId{10}) == false);
+        assert(store.ClaimAdminMutation(ClientId{4}, ClientId{9}, AccessSecret{7}) == AdminMutationClaim::Existing);
+        assert(store.ClaimAdminMutation(ClientId{4}, ClientId{9}, AccessSecret{8}) == AdminMutationClaim::Conflict);
+        assert(store.ClaimAdminMutation(ClientId{4}, ClientId{10}, AccessSecret{7}) == AdminMutationClaim::Full);
         assert(store.ClaimAdminMutation(ClientId{3}, ClientId{9}, AccessSecret{8}) == AdminMutationClaim::Existing);
         assert(store.HasLocalAdminMutation(ClientId{9}) == true);
         assert(store.ClaimLocalAdminMutation(ClientId{9}, AccessSecret{9}) == AdminMutationClaim::Existing);
         assert(store.ClaimLocalAdminMutation(ClientId{9}, AccessSecret{8}) == AdminMutationClaim::Conflict);
         ClientRecord original;
-        assert(store.Get(existing, original) && original.role == ClientRole::Admin &&
-               original.name == "Legacy renamed" && original.maxConnections == 9 && original.revision == 2);
+        assert(store.Get(existing, original) && original.role == ClientRole::User &&
+               original.name == "Legacy renamed" && original.maxConnections == 9 && original.revision == 1);
         ClientRecord replay;
         replay.name = "Legacy";
         replay.maxConnections = 3;
@@ -90,8 +91,9 @@ void CheckLegacyRoles(const std::string &path)
         assert(store.AddOnce(request, "server", replay, host, first, last) == "request_conflict");
         replay.role = ClientRole::User;
         assert(store.AddOnce(request, "server", replay, host, first, last).empty());
-        assert(replay.id == existing && replay.secret == original.secret && replay.role == ClientRole::Admin &&
+        assert(replay.id == existing && replay.secret == original.secret && replay.role == ClientRole::User &&
                host == "192.0.2.1" && first == 11000 && last == 11100);
+        assert(store.Revoke(ClientId{4}));
         assert(store.Revoke(existing));
         assert(!store.IsActiveAdmin(existing));
         replay.name = "Legacy";

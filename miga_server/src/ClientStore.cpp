@@ -557,7 +557,8 @@ bool ClientStore::Update(const ClientId &id, const std::optional<std::string> &n
                          "name_revision=CASE WHEN ?1 IS NULL THEN name_revision ELSE revision+1 END,"
                          "limit_revision=CASE WHEN ?2 IS NULL THEN limit_revision ELSE revision+1 END,"
                          "role_revision=CASE WHEN ?3 IS NULL THEN role_revision ELSE revision+1 END "
-                         "WHERE id=?4 AND revoked=0 AND (pending_claim=0 OR ?3 IS NULL) AND (?5 IS NULL OR (?5<=revision AND "
+                         "WHERE id=?4 AND revoked=0 AND (pending_claim=0 OR ?3 IS NULL) "
+                         "AND (?3 IS NULL OR ?3!='admin' OR role='admin') AND (?5 IS NULL OR (?5<=revision AND "
                          "(?1 IS NULL OR name_revision<=?5) AND (?2 IS NULL OR limit_revision<=?5) "
                          "AND (?3 IS NULL OR role_revision<=?5) AND (?6 IS NULL OR revision=?5)))");
     return query.value &&

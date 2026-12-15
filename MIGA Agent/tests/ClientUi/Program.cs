@@ -22,6 +22,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--direct-card-fixture"])
+        {
+            while (Console.ReadLine() is { } request)
+                Console.WriteLine(request.Contains("capabilities") ? """{"management":1,"control_ports":1,"site_transfer":true}"""
+                    : """{"running":true,"version":"1.4.2","sessions":1}""");
+            return 0;
+        }
         if (args is ["--rule-lists"])
         {
             RuleListTests.Run();

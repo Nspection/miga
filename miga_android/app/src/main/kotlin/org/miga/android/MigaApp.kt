@@ -441,6 +441,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         VpsDirectory(settings, model, selectedId = sshVpsId, onSelect = { sshVpsId = it },
                             createRequested = newSshServer, onCreateShown = { newSshServer = false },
                             onImportInvitation = { editorName = Editor.ADD_ADMIN.name },
+                            onReplaceInvitation = { editingId = it; editorName = Editor.SERVER.name },
                             onNavigate = { scope.launch { vpsScroll.scrollTo(0) } },
                             onOpen = { id -> openedProfile = id; sshVpsId = null; pageName = Page.TUNNEL.name },
                             canEditProfiles = !applying)

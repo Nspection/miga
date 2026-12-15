@@ -19,11 +19,14 @@ public sealed class ServerClientsWindow : Window
     private readonly Action<Guid>? invitationDisplayed;
     private bool running;
     private Action? showList;
+    private Action? showNew;
+    private readonly Label expiryLabel = new();
+    private Button? saveChanges;
     private bool editing;
     private bool HasDraft => editing && (clients.SelectedItem is ClientRow row
         ? row.HasDetails && (name.Text != row.Name || limit.Text != row.Limit.ToString(CultureInfo.InvariantCulture) ||
             days.Text.Length > 0 || (role.IsChecked == true) != (row.Role == "admin"))
-        : name.Text.Length > 0 || days.Text.Length > 0 || limit.Text != "1" || role.IsChecked == true);
+        : name.Text.Length > 0 || days.Text != (expiryField.Visibility == Visibility.Visible ? "7" : "") || limit.Text != "1" || role.IsChecked == true);
 
     private bool CanLeaveEditor() => !HasDraft || MessageBox.Show(DialogOwner,
         "Отказаться от несохранённых изменений приглашения?", "Параметры доступа",
@@ -65,13 +68,13 @@ public sealed class ServerClientsWindow : Window
     private readonly List<Button> selectedActions = [];
     private Button create = null!;
     private readonly TextBlock editorTitle = new() {Text = "Новое приглашение", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6)};
-    private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0)
+    private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0, bool Pending = false)
     {
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name);
         public string Access => !HasDetails ? "Сведения недоступны" :
-            (Role == "admin" ? "Администратор" : "VPN") +
-            (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "");
-        public string Count => HasDetails ? $"Сеансов {Sessions}  ›" : "›";
+            (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
+            (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "") + $" · ID {Id}";
+        public string Count => HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
         public string Display => !HasDetails ? $"ID {Id} — сведения недоступны" : $"{Name} — подключений: {Sessions}, лимит: {(Limit == 0 ? "общий лимит сервера" : Limit.ToString(CultureInfo.InvariantCulture))}" +
             (Role == "admin" ? " · Администратор сервера" : " · Пользователь") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "");
@@ -114,7 +117,7 @@ public sealed class ServerClientsWindow : Window
         var saveSettings = new Button { Content = "Сохранить лимит сервера", Padding = new Thickness(12, 5, 12, 5) };
         saveSettings.Click += async (_, _) => await RunAsync(SaveSettingsAsync);
         settings.Children.Add(saveSettings);
-        var settingsGroup = new Expander { Header = "Лимит подключений сервера", Content = settings };
+        var settingsGroup = settings;
         Grid.SetRow(settingsGroup, 2);
         root.Children.Add(settingsGroup);
 
@@ -189,6 +192,9 @@ public sealed class ServerClientsWindow : Window
         void ShowEditor()
         {
             editing = true;
+            expiryLabel.Content = clients.SelectedItem == null ? "Срок в днях (от 1)" : "Срок в днях (0 — бессрочно, пусто — без изменения)";
+            if (clients.SelectedItem == null && expiryField.Visibility == Visibility.Visible) days.Text = "7";
+            UpdateRoleEditor();
             list.Visibility = settingsGroup.Visibility = Visibility.Collapsed;
             scroll.Visibility = Visibility.Visible;
             scroll.ScrollToTop();
@@ -210,6 +216,7 @@ public sealed class ServerClientsWindow : Window
             begin.Focus();
         }
         showList = ShowList;
+        showNew = () => { ShowList(); ShowEditor(); name.Focus(); };
         cancel.Click += (_, _) => { if (CanLeaveEditor()) ShowList(); };
         begin.Click += (_, _) => { ShowEditor(); name.Focus(); };
         editorTitle.FontSize = 18;
@@ -231,7 +238,8 @@ public sealed class ServerClientsWindow : Window
         Grid.SetColumn(limitField, 1);
         identity.Children.Add(limitField);
         fields.Children.Add(identity);
-        expiryField.Children.Add(new Label { Content = "Срок в днях (0 — бессрочно, пусто — без изменения)", Target = days });
+        expiryLabel.Target = days;
+        expiryField.Children.Add(expiryLabel);
         expiryField.Children.Add(days);
         var access = new Grid { Margin = new Thickness(0, 12, 0, 12) };
         access.ColumnDefinitions.Add(new ColumnDefinition());
@@ -251,6 +259,7 @@ public sealed class ServerClientsWindow : Window
         Accent(create);
         fields.Children.Insert(fields.Children.Count - 1, create);
         var save = AddButton("Сохранить изменения", UpdateAsync);
+        saveChanges = save;
         Accent(save);
         selectedActions.Add(save);
         selectedActions.Add(AddButton("Отключить текущие сеансы…", () => SelectedAsync("disconnect")));
@@ -275,6 +284,7 @@ public sealed class ServerClientsWindow : Window
                 {
                     expiryField.Visibility = features.TryGetProperty("client_expiry", out var expiry) &&
                         expiry.ValueKind == JsonValueKind.True ? Visibility.Visible : Visibility.Collapsed;
+                    if (editing && clients.SelectedItem == null && expiryField.Visibility == Visibility.Visible) days.Text = "7";
                     supportsAdminClaim = features.TryGetProperty("admin_claim", out var claim) && claim.ValueKind == JsonValueKind.True;
                     supportsClientRoles = features.TryGetProperty("client_roles", out var roles) && roles.ValueKind == JsonValueKind.True;
                     if (supportsClientRoles && ssh != null)
@@ -352,6 +362,8 @@ public sealed class ServerClientsWindow : Window
     internal void ObserveChannel(ServerAdminChannel channel)
     {
         observedChannel = channel;
+        if (editing && clients.SelectedItem == null && expiryField.Visibility != Visibility.Visible && channel.Supports("client_expiry"))
+            days.Text = "7";
         expiryField.Visibility = channel.Supports("client_expiry") ? Visibility.Visible : Visibility.Collapsed;
         supportsAdminClaim = channel.Supports("admin_claim");
         supportsClientRoles = channel.Supports("client_roles");
@@ -363,11 +375,18 @@ public sealed class ServerClientsWindow : Window
     {
         bool canClearDraft = (role.IsChecked == true) != (clients.SelectedItem is ClientRow { Role: "admin" });
         roleField.Visibility = supportsClientRoles || canClearDraft ? Visibility.Visible : Visibility.Collapsed;
-        var restriction = roleRestriction ?? (clients.SelectedItem == null && !supportsAdminClaim
+        bool promote = clients.SelectedItem is ClientRow { Role: "user" } && role.IsChecked == true;
+        bool cancelClaim = clients.SelectedItem is ClientRow { Pending: true } && role.IsChecked != true;
+        if (saveChanges != null) saveChanges.Content = promote ? "Новое приглашение администратора…" :
+            cancelClaim ? "Отозвать приглашение…" : "Сохранить изменения";
+        var restriction = roleRestriction ?? (clients.SelectedItem is not ClientRow { Role: "admin" } && !supportsAdminClaim
             ? "Для одноразовых приглашений администратора обновите MIGA на сервере." : null);
         role.IsEnabled = clients.SelectedItem is not ClientRow { HasDetails: false } && (restriction == null || canClearDraft);
-        roleHint.Text = restriction ?? (role.IsChecked == true
-            ? "Управление установленной MIGA, включая полное удаление с подтверждением."
+        roleHint.Text = restriction ?? (promote
+            ? "Администратор получит отдельное одноразовое приглашение. У остальных сохранится обычный VPN."
+            : cancelClaim ? "Отзовите это приглашение до активации. Для обычного VPN выдайте новое."
+            : role.IsChecked == true
+            ? "Один администратор на одном устройстве. Может управлять и удалять MIGA с подтверждением."
             : "Только подключение к VPN.");
         roleHint.Visibility = Visibility.Visible;
     }
@@ -434,7 +453,8 @@ public sealed class ServerClientsWindow : Window
                     item.GetProperty("sessions").GetInt32(),
                     item.TryGetProperty("role", out var clientRole) ? clientRole.GetString() ?? "user" : "user",
                     item.TryGetProperty("revision", out var revision) ? revision.GetUInt64() : null,
-                    ExpiresAt: item.TryGetProperty("expires_at", out var expiry) ? expiry.GetInt64() : 0));
+                    ExpiresAt: item.TryGetProperty("expires_at", out var expiry) ? expiry.GetInt64() : 0,
+                    Pending: item.TryGetProperty("one_time", out var pending) && pending.ValueKind == JsonValueKind.True));
             }
             cursor = legacy ? null : response.GetProperty("next").GetString();
             if (cursor is not null && !cursors.Add(cursor)) throw new InvalidDataException();
@@ -466,11 +486,11 @@ public sealed class ServerClientsWindow : Window
         var fields = new Dictionary<string, object?>();
         if (row is null || row.Name != name.Text) fields["name"] = name.Text;
         if (row is null || row.Limit != count) fields["limit"] = count;
-        if (days.Text.Length > 0)
+        if (days.Text.Length > 0 || row == null && expiryField.Visibility == Visibility.Visible)
         {
             if (expiryField.Visibility != Visibility.Visible ||
-                !int.TryParse(days.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var duration))
-                throw new InvalidDataException("Проверьте срок действия приглашения.");
+                !int.TryParse(days.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var duration) || row == null && duration < 1)
+                throw new InvalidDataException("Укажите срок действия приглашения в днях. Для нового доступа нужен минимум один день.");
             fields["expires_at"] = duration == 0 ? 0L : DateTimeOffset.UtcNow.AddDays(duration).ToUnixTimeSeconds();
         }
         string selectedRole = role.IsChecked == true ? "admin" : "user";
@@ -512,6 +532,22 @@ public sealed class ServerClientsWindow : Window
     private async Task UpdateAsync()
     {
         if (clients.SelectedItem is not ClientRow { HasDetails: true } row) return;
+        if (row.Role != "admin" && role.IsChecked == true)
+        {
+            if (!supportsAdminClaim) throw new InvalidDataException("Обновите MIGA на сервере для одноразовой выдачи.");
+            if (!MessageDialog.Confirm(DialogOwner,
+                "Создать отдельное приглашение администратора для одного устройства? Исходный VPN и его параметры останутся без изменений.", Title)) return;
+            var label = name.Text;
+            showNew?.Invoke();
+            name.Text = label;
+            role.IsChecked = true;
+            return;
+        }
+        if (row.Pending && role.IsChecked != true)
+        {
+            await SelectedAsync("revoke");
+            return;
+        }
         var patch = Options(row);
         if (patch.Count == 0) return;
         patch["id"] = row.Id;
@@ -523,7 +559,8 @@ public sealed class ServerClientsWindow : Window
     {
         if (clients.SelectedItem is not ClientRow { HasDetails: true } row) return;
         if (!MessageDialog.Confirm(DialogOwner, operation == "revoke"
-            ? "Отозвать доступ и закрыть все его подключения? Повторный вход по этому приглашению станет невозможен."
+            ? row.Pending ? "Отозвать одноразовое приглашение? Активировать его больше не получится. При необходимости выдайте новое приглашение VPN."
+                : "Отозвать доступ и закрыть все его подключения? Повторный вход по этому приглашению станет невозможен."
             : "Отключить текущие сеансы? Устройство сможет подключиться снова.", Title)) return;
         var fields = new Dictionary<string, object?> { ["id"] = row.Id };
         if (operation == "revoke" && row.Revision.HasValue) fields["revision"] = row.Revision.Value;

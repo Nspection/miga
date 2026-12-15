@@ -92,6 +92,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                                      selectedId: String?, onSelect: (String?) -> Unit, onNavigate: () -> Unit,
                                      createRequested: Boolean, onCreateShown: () -> Unit,
                                      onImportInvitation: () -> Unit,
+                                     onReplaceInvitation: (String) -> Unit,
                                      onOpen: (String) -> Unit, canEditProfiles: Boolean) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("vps_directory", 0) }
@@ -369,16 +370,21 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             chooseShare = false
             sharingProfile = profile
         }
+        val shareable by produceState(emptyList<ServerProfile>(), expanded, card.profiles) {
+            value = if (expanded) card.profiles.filter { profile ->
+                !profile.requiresInvitation && model.canShareInvitation(profile.id)
+            } else emptyList()
+        }
         val shareInvitationAction: @Composable () -> Unit = {
-            if (canRestore) VariantPanel {
-                VariantRow("Поделиться приглашением", enabled = canEditProfiles && !removingBusy,
+            if (shareable.isNotEmpty()) VariantPanel {
+                VariantRow("Поделиться приглашением VPN", enabled = canEditProfiles && !removingBusy,
                     leadingIcon = R.drawable.ic_nav_share) {
-                    if (hiddenProfiles.size == 1) shareInvitation(hiddenProfiles.single()) else chooseShare = true
+                    if (shareable.size == 1) shareInvitation(shareable.single()) else chooseShare = true
                 }
             }
         }
         if (expanded && chooseShare) QuickDialog("Каким приглашением поделиться?", card.name, { chooseShare = false }) {
-            hiddenProfiles.forEach { profile ->
+            shareable.forEach { profile ->
                 QuickAction(profile.name + " · " + profile.address + " · " + profile.id.take(8)) { shareInvitation(profile) }
             }
         }
@@ -413,6 +419,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             VariantPanel {
                 visibleProfiles.firstOrNull()?.let { profile ->
                     VariantRow("Открыть в Туннеле", profile.name) { onOpen(profile.id) }
+                }
+                visibleProfiles.forEach { profile ->
+                    VariantRow("Заменить приглашение", profile.name + " · маршруты сохранятся", enabled = canEditProfiles) {
+                        onReplaceInvitation(profile.id)
+                    }
                 }
                 PortUpdateImport(model)
                 if (access.route != null && !sshHasConnection)

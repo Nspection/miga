@@ -350,12 +350,17 @@ namespace MIGA_Agent.ViewModels
 
         // ========== Конфигурация ==========
 
-        private Task StageInvitationForTabAsync(ServerTabViewModel tab, string value)
+        private async Task StageInvitationForTabAsync(ServerTabViewModel tab, string value)
         {
             var invitation = ProtocolInvitation.Parse(value);
             invitation.EnsureTransferable();
             if (invitation.RequiresClaim)
-                throw new InvalidDataException("Добавьте одноразовое приглашение через раздел администрирования.");
+            {
+                if (!_dialogService.ShowYesNo($"Привязать одноразовое приглашение администратора {invitation.Host} к этому устройству? Прежний доступ в профиле будет заменён, маршруты сохранятся.", "Приглашение администратора"))
+                    throw new OperationCanceledException("Импорт отменён.");
+                value = await AdminInvitationClaim.BindAsync(value, _configService.ConfigFilePath);
+                invitation = ProtocolInvitation.Parse(value);
+            }
             string id = tab.ProfileId is { } currentId && Servers.Count(server => server.ProfileId == currentId) == 1
                 ? currentId : Guid.NewGuid().ToString("N");
             _editingRoutingBatch = true;
@@ -369,7 +374,6 @@ namespace MIGA_Agent.ViewModels
             DropUnusedPendingInvitations();
             RefreshEditedRouting(offerSplit: false);
             UpdatePendingEdits();
-            return Task.CompletedTask;
         }
 
         private void EnsureProfilesCanBeSaved()

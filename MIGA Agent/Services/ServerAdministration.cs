@@ -193,7 +193,7 @@ internal static class ServerAdministration
     }
 
     internal static async Task<bool> CheckUdpAsync(string host, JsonElement ticket, bool confirmControlEntry = false,
-        string? profileId = null)
+        string? profileId = null, int localPort = 0, Action<int>? observePort = null)
     {
         var id = DecodeBase64Url(ticket.GetProperty("id").GetString() ?? "");
         var key = DecodeBase64Url(ticket.GetProperty("key").GetString() ?? "");
@@ -218,6 +218,12 @@ internal static class ServerAdministration
             foreach (var address in addresses.Take(4))
             {
                 using var udp = new UdpClient(AddressFamily.InterNetwork);
+                if (observePort != null)
+                {
+                    udp.ExclusiveAddressUse = true;
+                    udp.Client.Bind(new IPEndPoint(IPAddress.Any, localPort));
+                    observePort(((IPEndPoint)udp.Client.LocalEndPoint!).Port);
+                }
                 int connectedPort = 0;
                 IPEndPoint? source = null;
                 ControlEntryRoute? route = null;

@@ -32,6 +32,11 @@ internal sealed class ServerAdministrationCard : ObservableObject
         internal set { if (SetProperty(ref editingOwner, value)) NotifyFeatures(); }
     }
     public bool ShowDashboard => !EditingOwner && ShowOperations && ActiveFeatures?.Supports("management") == true;
+    public bool ShowHeader => ShowDashboard || !EditingOwner && CanStartDirectSession;
+    public bool ShowLegacyDirect => !ShowHeader && ShowDirectSession;
+    public bool ShowEditorTitle => !ShowHeader;
+    public bool CanShareHidden => profiles.Any(row => row.Profile.HiddenFromRoutes && !row.Profile.LocalAdminOnly);
+    public bool CanShareVpn => profiles.Any(row => !row.Profile.LocalAdminOnly);
     public bool ShowEditor => !ShowDashboard;
     public bool HasProfile => Profiles.Count != 0;
     public bool HasRouteProfile => Profiles.Any(row => !row.Profile.HiddenFromRoutes);
@@ -49,7 +54,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         ? $"{server.ServerSshUser}@{server.SshEndpointLabel} · {(server.IsSshConnected ? "подключён" : "нет сеанса")}"
         : $"{ServerIp}:22 · нет сеанса";
     public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
-    public string ChannelLabel => HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
+    public string ChannelLabel => !ShowDashboard ? "Сеанс управления MIGA не открыт" : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
     private string serviceStatus = "Состояние VPN не проверено";
     public string ServiceStatus
     {
@@ -60,6 +65,11 @@ internal sealed class ServerAdministrationCard : ObservableObject
     private void NotifyFeatures()
     {
         OnPropertyChanged(nameof(ShowDashboard));
+        OnPropertyChanged(nameof(ShowHeader));
+        OnPropertyChanged(nameof(ShowLegacyDirect));
+        OnPropertyChanged(nameof(CanShareVpn));
+        OnPropertyChanged(nameof(CanShareHidden));
+        OnPropertyChanged(nameof(ShowEditorTitle));
         OnPropertyChanged(nameof(ShowEditor));
         OnPropertyChanged(nameof(HasProfile));
         OnPropertyChanged(nameof(HasRouteProfile));

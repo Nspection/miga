@@ -26,6 +26,25 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 
+internal fun serverProbeCounts(counters: JSONObject): Pair<Int, Int> {
+    val received = counters.getInt("received")
+    val sent = counters.getInt("sent")
+    require(received in 0..1 && sent in 0..received)
+    return received to sent
+}
+
+internal fun applyInvitationRole(row: JSONObject?, admin: Boolean, canClaim: Boolean, fields: JSONObject) {
+    if (row == null) {
+        if (admin && !canClaim) throw AdministrationError("admin_claim_required")
+        fields.put("role", if (admin) "admin" else "user")
+        if (admin) fields.put("one_time", true)
+    } else if (admin != (row.optString("role") == "admin")) {
+        if (row.optBoolean("one_time")) throw AdministrationError("pending_claim_revoke_required")
+        if (admin) throw AdministrationError("admin_requires_new_invitation")
+        fields.put("role", "user")
+    }
+}
+
 internal class AdminOperationIds(
     private val namespace: String = "",
     private val read: (suspend (String) -> String?)? = null,
@@ -129,25 +148,37 @@ private class ProfileAdministration(private val pending: AdminOperationIds, priv
 
     suspend fun verifyUdp(context: Context, ports: IntRange?, server: Boolean): String {
         val route = activeRoute()
-        val measurement = UdpMeasurement(if (server) null else ports)
+        val sshProbe = server && route is AdministrationRoute.Ssh
+        val measurement = UdpMeasurement(if (sshProbe) null else ports)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val current = { job?.isActive == true && isCurrent(route) }
-        if (server) {
-            check(route is AdministrationRoute.Ssh)
+        if (sshProbe) {
             return route.connection.probeServer(route.identity, checkNotNull(ports), measurement, current) { ticket ->
                 route.checkUdp(context, ticket, measurement = measurement, isCurrent = current)
             }
         }
+        val report = route !is AdministrationRoute.Ssh && access().udpReport && (server || ports == null)
+        if (server && !report) throw AdministrationError("admin_route_changed")
         var remote = 0
+        var received = 0
+        var sent = 0
         repeat(3) {
             requireAdministrationRoute(current)
-            val ticket = request("udp_probe", "prepare", mutation = true, route = route)
+            val fields = JSONObject()
+            if (report) fields.put("report", true)
+            val ticket = request("udp_probe", "prepare", fields, mutation = true, route = route)
             val port = ticket.getInt("port")
             if (remote != 0 && remote != port) throw AdministrationError("admin_route_changed")
             remote = port
             route.checkUdp(context, ticket, measurement = measurement, isCurrent = current)
+            if (report) {
+                val counters = request("udp_probe", "status", JSONObject().put("id", ticket.getString("id")), route = route)
+                val (arrived, returned) = serverProbeCounts(counters)
+                received += arrived
+                sent += returned
+            }
         }
-        return measurement.report(remote)
+        return if (report) measurement.report(remote, received, sent) else measurement.report(remote)
     }
 
     suspend fun beginControlPorts(context: Context, fields: JSONObject, started: (String) -> Unit): String {
@@ -178,6 +209,8 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "physical_network_unavailable" -> "Нет доступной физической сети для проверки UDP."
     "admin_timeout", "operation_outcome_unknown" -> "Сервер не подтвердил результат команды."
     "invalid_dns_server" -> "Введите IPv4-адрес сервера DNS."
+    "pending_claim_revoke_required" -> "Отзовите приглашение до активации и выдайте новое для VPN."
+    "admin_requires_new_invitation" -> "Выдайте отдельное одноразовое приглашение администратора."
     "admin_claim_required" -> "Для одноразового приглашения администратора обновите сервер MIGA."
     "invalid_invitation_name" -> "Введите имя приглашения длиной до 256 байт."
     "invalid_expiry" -> "Проверьте срок приглашения. Укажите целое положительное число дней."
@@ -425,7 +458,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             else -> "роль недоступна"
                         }
                         val until = row.optLong("expires_at").takeIf { it > 0 }?.let { " · до ${Instant.ofEpochSecond(it)}" }.orEmpty()
-                        Text("${clientName(row)} · $role · сеансов ${row.metric("sessions")}$until")
+                        val limit = row.metric("limit").let { if (it == "0") "общий" else it }
+                        val pending = if (row.optBoolean("one_time")) " · ожидает активации" else ""
+                        Text("${clientName(row)} · $role$pending\nID ${row.optString("id")}\nСеансов ${row.metric("sessions")} / $limit$until")
                     }
                 }
                 HorizontalDivider()
@@ -438,7 +473,20 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     state.expiryBase = Instant.now().epochSecond
                 }, enabled = !busy, singleLine = true,
                     label = { Text(if (selected == null) "Срок в днях" else "Новый срок в днях (пусто — без изменений)") })
-                Row {
+                val pendingClaim = selected?.optBoolean("one_time") == true
+                val ordinary = selected?.optString("role") == "user"
+                if (ordinary) {
+                    Text("Права этого VPN-приглашения не изменятся. Для управления выдайте отдельное приглашение на одно устройство.")
+                    OutlinedButton({
+                        val originalName = name
+                        edit(null)
+                        name = originalName
+                        admin = true
+                    }, enabled = !busy && access.adminClaim) { Text("Новое приглашение администратора") }
+                    if (!access.adminClaim) Text("Обновите сервер MIGA для выдачи одноразовых приглашений.")
+                } else if (pendingClaim) {
+                    Text("Приглашение ещё не активировано. Чтобы отменить выдачу, отзовите его. Для VPN выдайте новое.")
+                } else Row {
                     Checkbox(admin, { admin = it }, enabled = !busy)
                     Text("Администратор", Modifier.padding(top = 12.dp))
                 }
@@ -455,17 +503,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         ?: throw AdministrationError("invalid_limit")
                     if (name.isBlank() || name.toByteArray().size > 256 || '\u0000' in name)
                         throw AdministrationError("invalid_invitation_name")
-                    val role = if (admin) "admin" else "user"
                     val fields = JSONObject()
-                    if (row == null && admin) {
-                        if (!access.adminClaim) throw AdministrationError("admin_claim_required")
-                        fields.put("one_time", true)
-                    }
+                    applyInvitationRole(row, admin, access.adminClaim, fields)
                     if (access.expiry && (row == null || days.isNotEmpty()))
                         fields.put("expires_at", invitationExpiry(days, state.expiryBase))
                     if (row == null || name != clientName(row)) fields.put("name", name)
                     if (row == null || count != row.getLong("limit")) fields.put("limit", count)
-                    if (row == null || role != row.optString("role")) fields.put("role", role)
                     if (fields.length() == 0) return@run
                     if (row != null) {
                         fields.put("id", row.getString("id"))
@@ -493,13 +536,15 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         }
                     }, enabled = !busy) { Text("Отключить сеансы") }
                     OutlinedButton({
-                        confirmation = "Отозвать выбранное приглашение?" to suspend {
+                        confirmation = (if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
+                        else "Отозвать выбранное приглашение?") to suspend {
                             val fields = JSONObject().put("id", row.getString("id"))
                             if (row.has("revision")) fields.put("revision", row.getLong("revision"))
                             controller.request("client", "revoke", fields, true)
+                            edit(null)
                             loadClients()
                         }
-                    }, enabled = !busy) { Text("Отозвать") }
+                    }, enabled = !busy) { Text(if (pendingClaim) "Отозвать до активации" else "Отозвать") }
                 }
             }
             1 -> {
@@ -513,7 +558,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (access.ownSession(row)) Text("Ваш сеанс", color = MaterialTheme.colorScheme.primary)
                     Text("${row.getString("protocol")} · " +
                         if (row.optString("state") == "active") "активен" else "ожидает подключения")
-                    OutlinedButton({
+                    if (access.canDisconnect(row)) OutlinedButton({
                         confirmation = "Отключить выбранный сеанс?" to suspend {
                             controller.request("session", "disconnect", JSONObject().put("id", row.getString("id")), true)
                             sessions = controller.rows("session", "sessions")
@@ -522,6 +567,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 }
             }
             2 -> {
+                Text("Состояние сервера", style = MaterialTheme.typography.titleMedium)
                 OutlinedButton({ run {
                     val state = controller.request("server", "status")
                     val version = state.getString("version")
@@ -531,6 +577,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     val network = controller.request("server", "network")
                     details = networkDiagnostics(network)
                 } }, enabled = !busy) { Text("Проверить сеть") }
+                Text("Время сервера", style = MaterialTheme.typography.titleMedium)
                 OutlinedButton({ run {
                     val time = controller.request("server", "time")
                     val ntp = if (time.isNull("ntp_synchronized")) "недоступна"
@@ -569,19 +616,21 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     label = { Text("Порт или начало диапазона") }, supportingText = { Text("UDP · от 1024 до 65535") })
                 OutlinedTextField(high, { high = it }, enabled = !busy, singleLine = true,
                     label = { Text("Конец диапазона") }, supportingText = { Text("Для одного порта оставьте пустым") })
-                Text("Проверка использует первый свободный порт на выбранной стороне.")
+                Text(if (access.route is AdministrationRoute.Ssh) "Проверка использует первый свободный порт на выбранной стороне."
+                    else "Диапазон задаёт порт телефона. Порт сервера выбирает MIGA." )
                 if (probe != null) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
                     OutlinedButton({
                         probe?.cancel()
                         details = "Проверка UDP отменена."
                     }) { Text("Отменить проверку UDP") }
                 } else {
                     OutlinedButton({ checkUdp(true) }, enabled = !busy) { Text("Проверить с телефона") }
-                    OutlinedButton({ checkUdp(true, server = true) }, enabled = !busy && access.route is AdministrationRoute.Ssh) {
+                    OutlinedButton({ checkUdp(true, server = true) }, enabled = !busy && (access.route is AdministrationRoute.Ssh || access.udpReport)) {
                         Text("Проверить с сервера")
                     }
-                    if (access.route !is AdministrationRoute.Ssh) Text("Для выбора порта на VPS подключитесь по SSH.")
+                    if (access.route !is AdministrationRoute.Ssh) Text(if (access.udpReport)
+                        "Сервер сообщит, сколько пакетов получил и отправил. Для выбора порта на VPS нужен SSH."
+                        else "Для отчёта сервера обновите MIGA или подключитесь по SSH.")
                 }
                 if (details.isNotEmpty()) Text(details)
             }
@@ -643,7 +692,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         }
                     }
                     OutlinedTextField(maxSessions, { maxSessions = it }, enabled = !busy, singleLine = true,
-                        label = { Text("Максимум сеансов") })
+                        label = { Text("Максимум сеансов") }, supportingText = { Text("От 1 до 512. У приглашения может быть отдельный лимит.") })
                     Button(onClick = { run {
                         if (dns.trim().split('.').let { parts -> parts.size != 4 ||
                             parts.any { part -> part.toIntOrNull()?.let { it !in 0..255 || it.toString() != part } != false } })

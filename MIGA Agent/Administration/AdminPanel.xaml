@@ -193,7 +193,7 @@
           <ContentControl.ContentTemplate><DataTemplate>
           <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
             <StackPanel TextElement.Foreground="{DynamicResource TextFillColorPrimaryBrush}">
-              <StackPanel Margin="0,0,0,6" Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}">
+              <StackPanel Margin="0,0,0,6" Visibility="{Binding ShowHeader, Converter={StaticResource ShowWhenAuthorized}}">
                 <Border Style="{StaticResource VpsCard}">
                   <StackPanel>
                     <DockPanel>
@@ -201,7 +201,7 @@
                       <TextBlock Text="{Binding DisplayName}" Style="{StaticResource VpsTitle}"/>
                     </DockPanel>
                     <TextBlock Text="{Binding ChannelLabel}" Style="{StaticResource VpsHint}"/>
-                    <TextBlock Text="{Binding ServiceStatus}" Style="{StaticResource VpsHint}"/>
+                    <TextBlock Text="{Binding ServiceStatus}" Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}" Style="{StaticResource VpsHint}"/>
                     <TextBlock Text="{Binding AccessNotice}" TextWrapping="Wrap" FontWeight="SemiBold" Height="Auto">
                       <TextBlock.Style>
                         <Style TargetType="TextBlock"><Style.Triggers>
@@ -211,7 +211,7 @@
                     </TextBlock>
                     <WrapPanel IsEnabled="{Binding IsAvailable}">
                       <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click" Style="{StaticResource VpsButton}"
-                              Visibility="{Binding IsDirectConnected, Converter={StaticResource ShowWhenAuthorized}}"/>
+                              Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"/>
                       <Button Content="Проверить состояние" Click="CheckStatus_Click" Style="{StaticResource VpsButton}"/>
                     </WrapPanel>
                     <StackPanel Visibility="{Binding HasPending, Converter={StaticResource ShowWhenAuthorized}}">
@@ -224,7 +224,7 @@
                     </StackPanel>
                   </StackPanel>
                 </Border>
-                <Grid SizeChanged="VpsCards_SizeChanged" IsEnabled="{Binding IsAvailable}">
+                <Grid Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}" SizeChanged="VpsCards_SizeChanged" IsEnabled="{Binding IsAvailable}">
                   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <Border Style="{StaticResource VpsCard}">
@@ -251,19 +251,22 @@
                   <Border Grid.Row="1" Style="{StaticResource VpsCard}">
                     <StackPanel>
                       <TextBlock Text="На этом устройстве" Style="{StaticResource VpsTitle}"/>
+                      <TextBlock Text="При замене приглашения маршруты сохранятся." Style="{StaticResource VpsHint}"/>
                       <WrapPanel>
                         <Button Content="Подключить это устройство" Click="ConnectCardDevice_Click" Style="{StaticResource VpsButton}"
                                 Visibility="{Binding CanConnectDevice, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Поделиться" Click="ShareCardInvitation_Click" Style="{StaticResource VpsButton}"
-                                Visibility="{Binding HasHiddenRouteProfiles, Converter={StaticResource ShowWhenAuthorized}}"/>
+                        <Button Content="Поделиться приглашением VPN" Click="LocalProfile_Click" Tag="share" Style="{StaticResource VpsButton}"
+                                Visibility="{Binding CanShareVpn, Converter={StaticResource ShowWhenAuthorized}}"/>
                         <Button Content="Открыть в Туннеле" Click="LocalProfile_Click" Tag="tunnel" Style="{StaticResource VpsButton}"
                                 Visibility="{Binding HasRouteProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
                         <Button Content="Импорт обновления портов" Click="LocalProfile_Click" Tag="ports" Style="{StaticResource VpsButton}"
                                 Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Импорт приглашения" Click="ImportAdminInvitation_Click" Style="{StaticResource VpsButton}"/>
+                        <Button Content="Заменить приглашение" Click="LocalProfile_Click" Tag="replace" Style="{StaticResource VpsButton}"
+                                Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
+                        <Button Content="Переименовать" Click="LocalProfile_Click" Tag="rename" Style="{StaticResource VpsButton}"/>
                         <Button Content="Забыть на устройстве…" Click="ForgetCard_Click" Style="{StaticResource VpsButton}"/>
                       </WrapPanel>
-                      <TextBlock Text="Пользовательские маршруты сохранятся." Style="{StaticResource VpsHint}"/>
+
                     </StackPanel>
                   </Border>
                   <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource VpsCard}">
@@ -305,10 +308,10 @@
                     </Button.Style>
                   </Button>
                   <Button Content="Поделиться" Click="ShareCardInvitation_Click" IsEnabled="{Binding IsAvailable}" ToolTip="Поделиться доступом"
-                          Visibility="{Binding HasHiddenRouteProfiles, Converter={StaticResource ShowWhenAuthorized}}"
+                          Visibility="{Binding CanShareHidden, Converter={StaticResource ShowWhenAuthorized}}"
                           Padding="12,6" MinHeight="34"/>
                 </WrapPanel>
-                <StackPanel VerticalAlignment="Center">
+                <StackPanel VerticalAlignment="Center" Visibility="{Binding ShowEditorTitle, Converter={StaticResource ShowWhenAuthorized}}">
                   <TextBlock Text="{Binding DisplayName}" AutomationProperties.Name="{Binding DisplayName}"
                              FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap"/>
                   <TextBlock Text="{Binding ServerIp}" FontSize="13" TextWrapping="Wrap" Margin="0,4,0,0"
@@ -441,7 +444,7 @@
                         Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" IsEnabled="{Binding IsNotBusy}"
                         ToolTip="Управление сайтом владельца по SSH" Padding="12,6" Margin="0,0,8,0"/>
                 <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click"
-                        Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"
+                        Visibility="{Binding ShowLegacyDirect, Converter={StaticResource ShowWhenAuthorized}}"
                         Padding="12,6"/>
               </WrapPanel>
               <StackPanel Visibility="{Binding HasSsh, Converter={StaticResource ShowWhenAuthorized}}">

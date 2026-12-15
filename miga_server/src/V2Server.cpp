@@ -152,7 +152,9 @@ bool ValidSessionAdminRequest(const Json &command)
                                       operation == "network" || operation == "time" || operation == "sync_time" ||
                                       operation == "pause" || operation == "start" || operation == "restart");
     if (scope == "udp_probe")
-        return command.size() == 2 && operation == "prepare";
+        return (operation == "prepare" && (command.size() == 2 ||
+                (command.size() == 3 && command.contains("report") && command.at("report") == true))) ||
+               (operation == "status" && command.size() == 3 && command.contains("id") && command.at("id").is_string());
     if (scope == "control_ports")
     {
         if (operation == "get")
@@ -2203,7 +2205,7 @@ void V2Server::Impl::ExpireProbes(Clock::time_point now)
             ++it;
 }
 
-Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_ptr<Socket> &socket)
+Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_ptr<Socket> &socket, bool report)
 {
     const auto now = Clock::now();
     ExpireProbes(now);
@@ -2213,13 +2215,17 @@ Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_p
         return Json{{"error", "session_changed"}};
     if (!controls.count(portStart))
         return Json{{"error", "probe_unavailable"}};
-    if (probeTickets.size() >= 16)
+    if (report && (!initiator || !socket))
+        return Json{{"error", "permission_denied"}};
+    if (probeTickets.size() >= 256 || (!report && std::count_if(probeTickets.begin(), probeTickets.end(),
+        [](const auto &item) { return !item.second.report; }) >= 16))
         return Json{{"error", "probe_busy"}};
     Id id;
     Random(id.data(), id.size());
     auto [entry, inserted] = probeTickets.try_emplace(id);
     if (!inserted)
         return Json{{"error", "probe_busy"}};
+    entry->second.report = report;
     Random(entry->second.key.data(), entry->second.key.size());
     entry->second.expires = now + std::chrono::seconds(15);
     if (initiator)
@@ -2245,9 +2251,13 @@ bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t 
         probeTickets.erase(found);
         return true;
     }
+    if (found->second.received)
+        return true;
     if (found->second.initiator)
     {
         const auto owner = found->second.socket.lock();
+        if (owner && found->second.report && owner->peer.sin_addr.s_addr != peer.sin_addr.s_addr)
+            return true;
         if (!owner || !ActiveAdminSocket(*owner))
         {
             probeTickets.erase(found);
@@ -2261,9 +2271,16 @@ bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t 
     Bytes reply(size);
     Random(reply.data(), bodySize);
     const auto response = ProbeTag(found->second.key, 1, reply.data(), bodySize, &request);
-    probeTickets.erase(found);
     std::copy(response.begin(), response.end(), reply.begin() + bodySize);
-    Send(fd, peer, reply);
+    const bool sent = Send(fd, peer, reply);
+    if (found->second.report)
+    {
+        found->second.received = true;
+        found->second.sent = sent;
+        sodium_memzero(found->second.key.data(), found->second.key.size());
+    }
+    else
+        probeTickets.erase(found);
     return true;
 }
 
@@ -2608,7 +2625,7 @@ Json V2Server::Impl::ExecuteAdminCommand(const Json &command, const ClientId *in
                 });
             }
             // The same invitation can be used by several devices. Never replay another socket's self marker.
-            if (issuing || operation == "capabilities" || (scope == "session" && operation == "list") ||
+            if (issuing || scope == "udp_probe" || operation == "capabilities" || (scope == "session" && operation == "list") ||
                 (!mutation && previous->second.maximumPayload != maximumPayload))
                 return std::nullopt;
             return previous->second.result;
@@ -3085,8 +3102,22 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
         return result;
     }
     if (scope == "udp_probe")
-        return operation == "prepare" ? OnControlOwner([&] { return PrepareProbe(initiator, socket); })
-                                      : Json{{"error", "unknown_operation"}};
+        return OnControlOwner([&]() -> Json {
+            if (!ValidSessionAdminRequest(command))
+                return Json{{"error", "invalid_request"}};
+            if (operation == "prepare")
+                return PrepareProbe(initiator, socket, command.contains("report"));
+            Id id{};
+            if (!initiator || !socket || !ActiveAdminSocket(*socket) ||
+                !ReadEncodedId(command.at("id").get<std::string>(), id))
+                return Json{{"error", "permission_denied"}};
+            ExpireProbes(Clock::now());
+            const auto ticket = probeTickets.find(id);
+            if (ticket == probeTickets.end() || !ticket->second.report ||
+                ticket->second.initiator != *initiator || ticket->second.socket.lock() != socket)
+                return Json{{"error", "probe_expired"}};
+            return Json{{"received", int(ticket->second.received)}, {"sent", int(ticket->second.sent)}};
+        });
     if (scope == "control_ports")
         return OnControlOwner([&] { return ControlPortCommand(command, initiator, nullptr, socket); });
     if (scope == "settings")
@@ -3170,7 +3201,7 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
                     {"removal_receipt", inspection && static_cast<bool>(receiptCapture)},
                     {"vpn_update", static_cast<bool>(updateCapture) && ::access("/usr/local/libexec/miga-vpn-update.py", R_OK) == 0},
                     {"add_request_id", true}, {"client_roles", true}, {"management", 1},
-                    {"admin_claim", true}, {"client_expiry", true}, {"vpn_control", true}, {"session_self", true}, {"server_restart", !instanceId.empty()},
+                    {"udp_probe_report", initiator != nullptr}, {"admin_claim", true}, {"client_expiry", true}, {"vpn_control", true}, {"session_self", true}, {"server_restart", !instanceId.empty()},
                     {"current_session_id", socket ? Json(Base64(socket->adminSession.data(), socket->adminSession.size())) : Json(nullptr)},
                     {"control_ports", 1}, {"scopes", {"client", "session", "settings", "server", "udp_probe", "control_ports"}}};
     std::optional<int64_t> expiresAt;
@@ -3205,6 +3236,8 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
         record.maxConnections = *limit;
         record.role = role.value_or(ClientRole::User);
         record.pendingClaim = command.value("one_time", false);
+        if (initiator && record.role == ClientRole::Admin && !record.pendingClaim)
+            return Json{{"error", "admin_claim_required"}};
         if (record.pendingClaim && (record.role != ClientRole::Admin || uint32_t(portStart) + 2 > portEnd))
             return Json{{"error", "invalid_request"}};
         record.expiresAt = expiresAt.value_or(0);
@@ -3287,6 +3320,15 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
     };
     if (operation == "update")
     {
+        if (existing.pendingClaim && role)
+        {
+            if (*role != ClientRole::Admin)
+                return Json{{"error", "pending_claim_revoke_required"}};
+            // The list presents the intended role. Never persist it before claim.
+            role.reset();
+        }
+        if (role == ClientRole::Admin && existing.role != ClientRole::Admin)
+            return Json{{"error", "admin_requires_new_invitation"}};
         if (initiator && id == *initiator && (role || expiresAt))
             return Json{{"error", "permission_denied"}};
         std::optional<std::string> name;

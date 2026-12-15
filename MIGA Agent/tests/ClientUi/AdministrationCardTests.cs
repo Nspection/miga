@@ -115,6 +115,11 @@ internal static class AdministrationCardTests
         await VerifyClientCommandRestrictionsAsync();
         await VerifyTimeSyncAsync();
         await VerifyServiceControlAsync();
+        Require(ServerManagementWindow.TryRange("0", "", out _, out _) &&
+            ServerManagementWindow.TryRange("1024", "65535", out _, out _) &&
+            !ServerManagementWindow.TryRange("1023", "", out _, out _) &&
+            !ServerManagementWindow.TryRange("0", "3000", out _, out _) &&
+            !ServerManagementWindow.TryRange("65535", "1024", out _, out _), "UDP range validation");
         await RemovalReceiptTests.RunAsync();
         await AdministrationTransportTests.RunAsync(directory);
         await VerifyUnknownOutcomeAsync();
@@ -541,6 +546,8 @@ internal static class AdministrationCardTests
         ServerAdminRequest request = (_, scope, operation, _) => Task.FromResult((scope, operation) switch
         {
             ("client", "capabilities") => capabilities,
+            ("server", "network") => Json("""{"interface":"tun0","udp_receive_errors":1,"udp_send_errors":0,"tun_read_errors":0,"tun_write_errors":2,"udp_sent":245,"tun_written":196}"""),
+            ("server", "time") => Json("""{"unix_time":1800000000,"ntp_synchronized":true,"sync_request":"requested"}"""),
             ("session", "list") => Json("""{"sessions":[{"client_id":"AAAAAAAAAAAAAAAAAAAAAA","id":"fixture","protocol":"2.1","state":"active","self":true}],"next":null}"""),
             ("server", "status") => Json("""{"running":true,"version":"1.4.2","sessions":1,"max_sessions":64}"""),
             ("control_ports", "get") => Json("""{"control_ports":[2048,4096],"revision":1}"""),
@@ -549,6 +556,7 @@ internal static class AdministrationCardTests
                 {"clients":[
                   {"id":"AAAAAAAAAAAAAAAAAAAAAA","name":"Домашний ноутбук","limit":2,"sessions":1,"role":"user","revision":1,"expires_at":0},
                   {"id":"AQEBAQEBAQEBAQEBAQEBAQ","name":"Елена","limit":3,"sessions":2,"role":"admin","revision":2,"expires_at":0},
+                  {"id":"TUlHQTE2MDEyMzQ1Njc4OQ","name":"Новый доступ","limit":1,"sessions":0,"role":"admin","revision":1,"one_time":true,"expires_at":1893456000},
                   {"id":"AgICAgICAgICAgICAgICAg","name":"Планшет","limit":1,"sessions":0,"role":"user","revision":3,"expires_at":1893456000}
                 ],"next":null}
                 """),
@@ -563,6 +571,11 @@ internal static class AdministrationCardTests
             ThemePreference.Apply(Application.Current, theme);
             await RenderAsync(window);
             UnifiedServersTests.Capture(window, $"miga16-card-{theme}.png");
+            var viewport = Walk(details).OfType<ScrollViewer>().First();
+            viewport.ScrollToEnd();
+            await RenderAsync(window);
+            UnifiedServersTests.Capture(window, $"miga16-device-{theme}.png");
+            viewport.ScrollToHome();
             window.Width = 610;
             await RenderAsync(window);
             UnifiedServersTests.Capture(window, $"miga16-card-narrow-{theme}.png");
@@ -573,8 +586,26 @@ internal static class AdministrationCardTests
             Require(editor.IsVisible && !details.IsVisible, "management is not embedded");
             Require(Walk(editor).OfType<RadioButton>().Count(b => b.Tag is string) == 5, "missing tabs");
             UnifiedServersTests.Capture(window, $"miga16-clients-{theme}.png");
+            var rows = Walk(editor).OfType<ListBox>().Single();
+            Require(Walk(editor).OfType<TextBlock>().Any(t => t.Text.Contains("Сеансов 2 / 3")), "missing occupied/limit");
+            foreach (var (index, page) in new[] { (0, "promote"), (2, "pending") })
+            {
+                rows.SelectedIndex = index;
+                await RenderAsync(window);
+                var role = Walk(editor).OfType<CheckBox>().Single();
+                bool old = role.IsChecked == true;
+                role.IsChecked = !old;
+                await RenderAsync(window);
+                Require(Buttons(editor).Any(b => b.IsVisible && Equals(b.Content,
+                    index == 0 ? "Новое приглашение администратора…" : "Отозвать приглашение…")), "unsafe role change " + page);
+                UnifiedServersTests.Capture(window, $"miga16-{page}-{theme}.png");
+                role.IsChecked = old;
+                Click(Buttons(editor).Single(b => Equals(b.Content, "‹ К приглашениям")));
+                await RenderAsync(window);
+            }
             Click(Walk(editor).OfType<Button>().Single(button => Equals(button.Content, "Новое приглашение")));
             await RenderAsync(window);
+            Require(Walk(editor).OfType<TextBox>().Any(t => t.IsVisible && t.Text == "7"), "new invitation must default to seven days");
             UnifiedServersTests.Capture(window, $"miga16-create-{theme}.png");
             foreach (string tab in new[] { "sessions", "diagnostics", "settings", "ports" })
             {
@@ -583,6 +614,20 @@ internal static class AdministrationCardTests
                 await RenderAsync(window);
                 await RenderAsync(window);
                 Require(Walk(editor).OfType<RadioButton>().Any(b => Equals(b.Tag, tab) && b.IsChecked == true), "missing " + tab);
+                if (tab == "diagnostics")
+                {
+                    foreach (var label in new[] { "Проверить сеть", "Проверить время" })
+                    {
+                        Click(Buttons(editor).Single(b => Equals(b.Content, label)));
+                        await RenderAsync(window);
+                    }
+                }
+                if (tab == "sessions")
+                {
+                    Walk(editor).OfType<ListBox>().Single().SelectedIndex = 0;
+                    await RenderAsync(window);
+                    Require(!Buttons(editor).Any(b => b.IsVisible && Equals(b.Content, "Отключить сеанс…")), "self disconnect visible");
+                }
                 UnifiedServersTests.Capture(window, $"miga16-{tab}-{theme}.png");
             }
             Require(panel.NavigateBack(), "embedded back");
@@ -615,6 +660,50 @@ internal static class AdministrationCardTests
                 await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
                 card.ServiceStatus = "VPN работает · версия 1.4.2 · сеансов 2";
                 await CaptureAdminViewsAsync(window, panel, access);
+                var local = card.Profiles.Single().Profile;
+                var enabled = local.Enabled;
+                local.Enabled = false;
+                local.HiddenFromRoutes = true;
+                card.Notify();
+                int launches = 0;
+                panel.OpenDirectSession = target =>
+                {
+                    Require(target.Profile == local, "direct session changed credential");
+                    launches++;
+                    var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                        Path.Combine(AppContext.BaseDirectory, "ClientUiTests.exe"), "--direct-card-fixture")
+                    {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+                    })!;
+                    return Task.FromResult(new DirectServerAdminSession(process));
+                };
+                try
+                {
+                    await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+                    foreach (var theme in new[] { "Light", "Dark" })
+                    {
+                        ThemePreference.Apply(Application.Current, theme);
+                        foreach (bool connect in new[] { true, false, true, false })
+                        {
+                            await RenderAsync(window);
+                            var label = connect ? "Подключиться по MIGA" : "Отключить MIGA";
+                            Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, label)));
+                            for (int i = 0; i < 300 && (card.Busy || card.IsDirectConnected != connect); i++)
+                                await Task.Delay(10);
+                            await RenderAsync(window);
+                            Require(card.IsDirectConnected == connect && card.ShowDashboard == connect, "direct connect or disconnect failed");
+                            UnifiedServersTests.Capture(window, $"miga16-direct-{(connect ? "online" : "offline")}-{theme}.png");
+                        }
+                    }
+                    Require(launches == 4, "unexpected direct session count");
+                }
+                finally
+                {
+                    panel.OpenDirectSession = null;
+                    local.HiddenFromRoutes = false;
+                    local.Enabled = enabled;
+                    card.Notify();
+                }
             }
             access.Session = new("recovering") { Protocol = "2.1" };
             await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
@@ -1136,7 +1225,7 @@ internal static class AdministrationCardTests
             var sessions = Walk(window).OfType<ListBox>().Single();
             var disconnect = all.Single(button => Equals(button.Content, "Отключить сеанс…"));
             sessions.SelectedIndex = 0;
-            Require(!disconnect.IsEnabled, "the initiating VPN invitation offered its own session disconnect");
+            Require(!disconnect.IsEnabled && disconnect.Visibility == Visibility.Collapsed, "the initiating VPN invitation offered its own session disconnect");
             Click(disconnect);
             Require(disconnects == 0, "the known rejection was dispatched");
             sessions.SelectedIndex = 1;

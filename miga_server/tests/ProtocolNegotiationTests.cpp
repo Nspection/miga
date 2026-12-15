@@ -215,7 +215,36 @@ struct V2ServerTests
         assert(resumed && resumed->wireGeneration > old->wireGeneration && resumed->admin && resumed->ipv6Supported);
         const auto capabilities = call(key(), Json{{"operation", "capabilities"}});
         assert(capabilities.at("client_roles") && capabilities.at("vpn_control") && capabilities.at("session_self"));
-        assert(capabilities.at("client_expiry") == true);
+        assert(capabilities.at("client_expiry") == true && capabilities.at("udp_probe_report") == true);
+        const auto ticket = call(key(), Json{{"scope", "udp_probe"}, {"operation", "prepare"}, {"report", true}});
+        const Json report{{"scope", "udp_probe"}, {"operation", "status"}, {"id", ticket.at("id")}};
+        const auto statusId = key();
+        assert(call(statusId, report).at("received") == 0);
+        Bytes ticketBytes, rawKey, echo(ProbeMinSize);
+        assert(Unbase64(ticket.at("id"), ticketBytes) && Unbase64(ticket.at("key"), rawKey));
+        Key auth{};
+        std::copy(rawKey.begin(), rawKey.end(), auth.begin());
+        std::copy(ticketBytes.begin(), ticketBytes.end(), echo.begin());
+        const auto tag = ProbeTag(auth, 0, echo.data(), echo.size() - ProbeTagSize);
+        std::copy(tag.begin(), tag.end(), echo.end() - ProbeTagSize);
+        const auto probeFd = BindPort(0, 256 * 1024, htonl(INADDR_LOOPBACK));
+        assert(probeFd >= 0);
+        endpoint.sin_port = htons(ticket.at("port").get<uint16_t>());
+        echo.back() ^= 1;
+        assert(Send(probeFd, endpoint, echo));
+        assert(call(key(), report).at("received") == 0);
+        echo.back() ^= 1;
+        assert(Send(probeFd, endpoint, echo));
+        pollfd ready{probeFd, POLLIN, 0};
+        assert(poll(&ready, 1, 1500) == 1);
+        Bytes response(echo.size());
+        assert(recv(probeFd, response.data(), response.size(), 0) == ssize_t(response.size()));
+        const auto check = ProbeTag(auth, 1, response.data(), response.size() - ProbeTagSize, &tag);
+        assert(std::equal(check.begin(), check.end(), response.end() - ProbeTagSize));
+        assert(Send(probeFd, endpoint, echo) && poll(&ready, 1, 100) == 0);
+        const auto stats = call(statusId, report);
+        assert(stats.at("received") == 1 && stats.at("sent") == 1);
+        close(probeFd);
         const auto current = capabilities.at("current_session_id");
         const auto rows = call(key(), Json{{"scope", "session"}, {"operation", "list"}}).at("sessions");
         assert(rows.size() == 1 && rows.at(0).at("self") && rows.at(0).at("id") == current);
@@ -599,7 +628,7 @@ struct V2ServerTests
             impl.updateCapture = [&](const std::vector<std::string> &argv, std::string &output) {
                 const bool submit = ++updates == 1;
                 std::vector<std::string> expected{"/usr/bin/python3", "-I", "-B", "/usr/local/libexec/miga-vpn-update.py",
-                    submit ? "update" : "update_status", "c4" + std::string(30, '0'), receiptId};
+                    submit ? "update" : "update_status", "c3" + std::string(30, '0'), receiptId};
                 if (submit) expected.insert(expected.end(), {"stable", token, "site"});
                 assert(argv == expected);
                 output = Json{{"state", submit ? "accepted" : "running"}}.dump();
@@ -609,7 +638,7 @@ struct V2ServerTests
             impl.receiptCapture = [&](const std::vector<std::string> &argv, std::string &output) {
                 const bool committing = ++invocations == 2;
                 std::vector<std::string> expected{"/usr/bin/python3", "-I", "-B", "/usr/local/libexec/miga-lifecycle.py",
-                    committing ? "commit-receipt" : "prepare-receipt", token, "c4" + std::string(30, '0')};
+                    committing ? "commit-receipt" : "prepare-receipt", token, "c3" + std::string(30, '0')};
                 if (committing) expected.push_back(receiptId);
                 assert(argv == expected);
                 if (invocations == 3)
@@ -622,10 +651,16 @@ struct V2ServerTests
             };
             assert(impl.AdminCommand(prepare, geteuid()).at("error") == "permission_denied");
             assert(impl.AdminCommand(commit, geteuid()).at("error") == "permission_denied");
-            ProtocolV2Session client(user, impl.listenAddress, data);
+            ProtocolV2Session deniedClient(user, impl.listenAddress, data);
+            auto administrator = user;
+            administrator.clientId = Id{195};
+            Random(administrator.clientSecret.data(), administrator.clientSecret.size());
+            assert(impl.store.Add(ClientRecord{administrator.clientId, administrator.clientSecret, "Owner", 1,
+                                              false, ClientRole::Admin}));
+            ProtocolV2Session client(administrator, impl.listenAddress, data);
             std::atomic<bool> running{true};
             std::thread worker([&] { impl.Run(running); });
-            const auto active = Connect(client);
+            const auto active = Connect(deniedClient);
             assert(active && active->admin && active->version == ControlVersion::V21);
             const Json capabilities{{"operation", "capabilities"}};
             const auto call = [&](uint8_t id, const Json &command) {
@@ -640,15 +675,20 @@ struct V2ServerTests
                 {{"operation", "add"}, {"name", "forbidden"}, {"limit", 1}, {"role", "admin"}, {"expires_at", 0}}};
             uint8_t request = 170;
             for (const auto &command : denied)
-                assert(call(request++, command).at("error") == "permission_denied");
+                assert(CallAdmin(deniedClient, data, Id{request++}, command, AdminTestRouteBudget()).at("error") ==
+                       "permission_denied");
+            deniedClient.Stop();
             running = false;
             worker.join();
-            assert(impl.sessions.size() == 1 && !impl.vpnPaused);
-            assert(invocations == 0);
-            assert(impl.store.Update(user.clientId, {}, {}, ClientRole::Admin));
+            assert(!impl.vpnPaused && invocations == 0);
+            assert(!impl.store.Update(user.clientId, {}, {}, ClientRole::Admin));
+            impl.maxSessions = 2;
             running = true;
             worker = std::thread([&] { impl.Run(running); });
+            assert(Connect(client));
             assert(call(request++, capabilities).contains("removal_receipt"));
+            assert(call(request++, Json{{"operation", "add"}, {"role", "admin"}, {"name", "No claim"}, {"limit", 1}})
+                   .at("error") == "admin_claim_required");
             auto invalid = prepare;
             invalid["token"] = std::string(64, 'A');
             assert(call(request++, invalid).at("error") == "invalid_request");
@@ -680,13 +720,15 @@ struct V2ServerTests
             assert(invocations == 3 && updates == 2);
             std::cout << "2.1 lifecycle mock: strict fields, actor binding, replay, conflict, filtered errors passed" << std::endl;
             const auto expires = std::time(nullptr) + 4;
-            assert(impl.store.Update(user.clientId, {}, {}, ClientRole::Admin, {}, expires));
+            assert(impl.store.Update(administrator.clientId, {}, {}, {}, {}, expires));
             running = true;
             worker = std::thread([&] { impl.Run(running); });
             assert(call(request, capabilities).at("vpn_control") == true);
             running = false;
             worker.join();
-            auto &session = *impl.sessions.begin()->second;
+            auto &session = *std::find_if(impl.sessions.begin(), impl.sessions.end(), [&](const auto &item) {
+                return item.second->client == administrator.clientId;
+            })->second;
             // Leave the authenticated socket intact until the real clock crosses the deadline.
             std::this_thread::sleep_until(std::chrono::system_clock::from_time_t(expires + 1));
             const Id previousRequest{request};
@@ -697,7 +739,7 @@ struct V2ServerTests
                                             &expiredPrepare).at("error") == "permission_denied");
             assert(invocations == 3 && updates == 2);
             impl.Maintain();
-            assert(impl.sessions.empty() && !impl.store.IsActiveAdmin(user.clientId));
+            assert(!impl.store.IsActiveAdmin(administrator.clientId) && std::none_of(impl.sessions.begin(), impl.sessions.end(), [&](const auto &item) { return item.second->client == administrator.clientId; }));
             client.Stop();
             close(data);
             close(tun);

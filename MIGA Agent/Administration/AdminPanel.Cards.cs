@@ -16,6 +16,7 @@ public partial class AdminPanel
     private long cardSelection;
     private bool directSessionsDisposed;
     internal MainViewModel? AdminModel { get; set; }
+    internal Func<AdminCardProfile, Task<DirectServerAdminSession>>? OpenDirectSession { get; set; }
     internal Func<string, int, string, bool>? CardPinCheck { get; set; }
 
     private ServerAdministrationCard GetSshCard(ManagedServerViewModel server)
@@ -279,7 +280,7 @@ public partial class AdminPanel
                 card.Profiles.Contains(target) && target.Profile.HiddenFromRoutes && target.Profile.ProfileId == target.Id &&
                 target.Profile.StoredCredentialId == credential;
             if (!Current()) return;
-            var session = await model.OpenDirectAdminSessionAsync(target);
+            var session = await (OpenDirectSession ?? model.OpenDirectAdminSessionAsync)(target);
             try
             {
                 var features = await ReadDirectChannelAsync(card, session, target, () => model.DirectAdminAllowed && Current());
@@ -403,7 +404,7 @@ public partial class AdminPanel
                     () => dialogs.ShowInfo("Приглашение сохранено.", "Экспорт .miga"),
                     () => model.ReadHiddenAdminInvitationAsync(target)).ShowDialog();
             return Task.CompletedTask;
-        });
+        }, share: true);
     }
 
     private async void ImportAdminInvitation_Click(object sender, RoutedEventArgs e)
@@ -414,7 +415,9 @@ public partial class AdminPanel
         try
         {
             var source = MigaIncomingData.DecodeInvitation(payload);
-            if (!dialogs.ShowYesNo($"Добавить «{source.Name}» в администрирование?", "Импорт приглашения")) return;
+            var invitation = ProtocolInvitation.Parse(source.Invitation!);
+            if (!dialogs.ShowYesNo($"Добавить «{source.Name}» ({invitation.Host}) в администрирование? VPN и маршруты не изменятся." +
+                (invitation.RequiresClaim ? " Одноразовый доступ администратора привяжется к этому устройству." : ""), "Импорт приглашения")) return;
             if (!await model.SaveHiddenAdminInvitationAsync(source.Invitation!, source.Name, replaceObsolete: false))
             {
                 dialogs.ShowWarning("Дождитесь завершения изменений конфигурации.", "Импорт приглашения");
@@ -445,9 +448,9 @@ public partial class AdminPanel
         });
     }
 
-    private async Task ChooseHiddenInvitationAsync(Button button, ServerAdministrationCard card, Func<AdminCardProfile, Task> action)
+    private async Task ChooseHiddenInvitationAsync(Button button, ServerAdministrationCard card, Func<AdminCardProfile, Task> action, bool share = false)
     {
-        var candidates = card.Profiles.Where(item => item.Profile.HiddenFromRoutes).ToArray();
+        var candidates = card.Profiles.Where(item => item.Profile.HiddenFromRoutes && (!share || !item.Profile.LocalAdminOnly)).ToArray();
         if (candidates.Length == 1)
         {
             await SelectAsync(candidates[0]);
@@ -474,7 +477,20 @@ public partial class AdminPanel
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card, Tag: string task } button ||
             AdminModel is not { } model || !ReferenceEquals(VpsDetails.Content, card)) return;
-        var choices = card.Profiles.Where(entry => task == "ports" || !entry.Profile.HiddenFromRoutes).ToArray();
+        if (task == "rename" && card.Ssh is { } server)
+        {
+            string? value = dialogs.ShowInputDialog("Название сервера", "Переименовать", server.DisplayName, "Сохранить")?.Trim();
+            if (string.IsNullOrEmpty(value) || value == server.DisplayName) return;
+            server.ConnectionName = value;
+            if (await SaveRecordAsync(server)) card.Notify();
+            return;
+        }
+        var choices = card.Profiles.Where(entry => task switch
+        {
+            "tunnel" => !entry.Profile.HiddenFromRoutes,
+            "share" => !entry.Profile.LocalAdminOnly,
+            _ => true
+        }).ToArray();
         if (choices.Length == 1) await SelectAsync(choices[0]);
         else if (choices.Length > 1)
         {
@@ -493,6 +509,40 @@ public partial class AdminPanel
         {
             if (Window.GetWindow(this) is not MainWindow main || !card.Profiles.Contains(target) ||
                 target.Id != target.Profile.ProfileId) return;
+            if (task == "rename")
+            {
+                var value = dialogs.ShowInputDialog("Название профиля", "Переименовать", target.Profile.DisplayName, "Применить")?.Trim();
+                if (string.IsNullOrEmpty(value)) return;
+                target.Profile.ConnectionName = value;
+                card.Notify();
+                dialogs.ShowInfo("Для сохранения названия нажмите «Применить изменения».");
+                return;
+            }
+            if (task == "share")
+            {
+                if (!target.Profile.LocalAdminOnly)
+                    PackageExchangeWindow.ShareAccess(main, model, target.Profile.ToServerEntry(),
+                        () => dialogs.ShowInfo("Приглашение сохранено.", "Экспорт .miga"),
+                        () => target.Profile.HiddenFromRoutes ? model.ReadHiddenAdminInvitationAsync(target) : model.ReadExchangeAccessAsync(target.Id)).ShowDialog();
+                return;
+            }
+            if (task == "replace")
+            {
+                if (new MigaAddServerWindow(main, PickAdministrativeInvitationFile, administration: true).Read()
+                    is not (MigaAddServerWindow.Method.Import, string value)) return;
+                var source = MigaIncomingData.DecodeInvitation(value);
+                var parsed = ProtocolInvitation.Parse(source.Invitation!);
+                if (parsed.ServerKeyFingerprint != card.Fingerprint)
+                    throw new InvalidDataException("Ключ сервера отличается. Добавьте это приглашение отдельно.");
+                if (!parsed.RequiresClaim && !dialogs.ShowYesNo($"Заменить доступ для «{target.Profile.DisplayName}» на {parsed.Host}? Маршруты сохранятся.",
+                    "Заменить приглашение")) return;
+                if (card.Profiles.Contains(target) && target.Profile.ProfileId == target.Id)
+                {
+                    await target.Profile.ApplyInvitationAsync(source.Invitation!);
+                    dialogs.ShowInfo("Нажмите «Применить изменения», чтобы сохранить новый доступ.");
+                }
+                return;
+            }
             if (task == "tunnel")
             {
                 if (!target.Profile.HiddenFromRoutes)
@@ -506,9 +556,9 @@ public partial class AdminPanel
             if (picker.ShowDialog(main) != true) return;
             if (new FileInfo(picker.FileName).Length > 16384)
                 throw new InvalidDataException("Файл обновления портов слишком большой.");
-            var value = await File.ReadAllTextAsync(picker.FileName);
+            var portPackage = await File.ReadAllTextAsync(picker.FileName);
             if (card.Profiles.Contains(target) && target.Id == target.Profile.ProfileId)
-                await target.Profile.StageControlPortUpdateAsync(value.Trim());
+                await target.Profile.StageControlPortUpdateAsync(portPackage.Trim());
         }, viaMiga: true);
     }
 
@@ -897,6 +947,7 @@ public partial class AdminPanel
             var activeChannel = channel;
             string? portOperationInitiator = card.Operations.PendingPortInitiator;
             ServerAdminRequest request = (id, scope, operation, fields) =>
+                scope == "udp_probe" ? channel.Request(id, scope, operation, fields) :
                 RequestAsync(card, id, scope, operation, fields, section == "ports"
                     ? card.Operations.PendingPortInitiator ?? (operation == "begin" ? null :
                         portOperationInitiator ?? (operation is "status" or "package" ? activeChannel.Initiator : null))

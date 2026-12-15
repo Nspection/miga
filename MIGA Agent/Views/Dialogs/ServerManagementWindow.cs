@@ -24,6 +24,9 @@ internal sealed class ServerManagementWindow : Window
     private readonly ListBox sessions = new() { DisplayMemberPath = nameof(SessionRow.Display), MinHeight = 96, MaxHeight = 160 };
     private JsonElement settings;
     private bool selfReported;
+    private bool udpReports;
+    private readonly TextBlock statusReport = Report(), networkReport = Report(), timeReport = Report(), udpReport = Report();
+    private static TextBlock Report() => new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
 
     private sealed record SessionRow(string Id, string Client, string ClientKey, string Protocol, bool Active, bool Self)
     {
@@ -53,7 +56,7 @@ internal sealed class ServerManagementWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-        var tools = new WrapPanel();
+        var tools = new StackPanel();
         body.Children.Add(tools);
         var invitations = Add(tools, "Приглашения", () =>
         {
@@ -61,29 +64,138 @@ internal sealed class ServerManagementWindow : Window
             return Task.CompletedTask;
         });
         invitations.Visibility = section == ServerManagementSection.All ? Visibility.Visible : Visibility.Collapsed;
-        Add(tools, "Состояние", () => ShowDetails("status"));
-        Add(tools, "Сеть", () => ShowDetails("network"));
-        Add(tools, "Время", () => ShowDetails("time"));
-        Add(tools, "Синхронизировать время…", async () =>
+        StackPanel Group(string title)
+        {
+            var content = new StackPanel();
+            var box = new Border { Padding = new Thickness(13), CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 10), Child = content };
+            box.SetResourceReference(Border.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
+            box.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+            content.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8) });
+            tools.Children.Add(box);
+            return content;
+        }
+        var state = Group("Состояние сервера");
+        var checks = new WrapPanel();
+        state.Children.Add(checks);
+        Add(checks, "Состояние и версия", () => ShowDetails("status"));
+        Add(checks, "Проверить сеть", () => ShowDetails("network"));
+        state.Children.Add(statusReport);
+        state.Children.Add(networkReport);
+        var clock = Group("Время сервера");
+        var clockButtons = new WrapPanel();
+        clock.Children.Add(clockButtons);
+        clock.Children.Add(timeReport);
+        Add(clockButtons, "Проверить время", () => ShowDetails("time"));
+        Add(clockButtons, "Синхронизировать время…", async () =>
         {
             if (!MessageDialog.Confirm(DialogOwner, "Запустить синхронизацию часов на сервере?", Title)) return;
             await this.request(Guid.NewGuid(), "server", "sync_time", null);
-            details.Text = "Запрос синхронизации принят. Результат доступен в разделе «Время».";
+            timeReport.Text = "Запрос принят. Нажмите «Проверить время», чтобы узнать результат.";
         });
-        Add(tools, "Проверить UDP", async () =>
+        var udp = Group("Диагностика UDP");
+        var explanation = Report();
+        explanation.Text = "Проверка в обоих направлениях не меняет порты службы.";
+        udp.Children.Add(explanation);
+        var range = new WrapPanel { Margin = new Thickness(0, 8, 0, 6) };
+        udp.Children.Add(range);
+        TextBox Port(string title, string value, string tip)
         {
-            var ticket = await this.request(Guid.NewGuid(), "udp_probe", "prepare", null);
-            bool received = await ServerAdministration.CheckUdpAsync(host, ticket);
-            details.Text = $"{host}:{ticket.GetProperty("port")}\n" + (received
-                ? "Клиент → сервер · запрос доставлен.\nСервер → клиент · проверенный ответ получен."
-                : "Проверенный ответ UDP не получен. Направление потери не определено.");
-        });
-        if (sshDiagnostics != null)
-            Add(tools, "Проверить заданный порт UDP через SSH…", async () =>
+            var group = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
+            var input = new TextBox { Text = value, MaxLength = 5, MinWidth = 208 };
+            group.Children.Add(new Label { Content = title, Target = input, Padding = new Thickness(0, 0, 0, 4) });
+            group.Children.Add(input);
+            group.Children.Add(new TextBlock { Text = tip, Margin = new Thickness(0, 3, 0, 6) });
+            range.Children.Add(group);
+            return input;
+        }
+        var low = Port("Порт или начало диапазона", "0", "0 — автоматически · 1024–65535");
+        var high = Port("Конец диапазона", "", "Для одного порта оставьте пустым");
+        var probeButtons = new WrapPanel();
+        udp.Children.Add(probeButtons);
+        udp.Children.Add(udpReport);
+        var cancel = new Button { Content = "Отменить", Visibility = Visibility.Collapsed };
+        CancellationTokenSource? scan = null;
+        cancel.Click += (_, _) => scan?.Cancel();
+        Closed += (_, _) => scan?.Cancel();
+        void Probe(string label, bool serverSide)
+        {
+            var start = new Button { Content = label, Margin = new Thickness(0, 0, 6, 4) };
+            probeButtons.Children.Add(start);
+            start.Click += async (_, _) =>
             {
-                var ssh = await sshDiagnostics();
-                new ServerDiagnosticsWindow(ssh, host) { Owner = DialogOwner }.ShowDialog();
-            });
+                if (scan != null) return;
+                if (!TryRange(low.Text, high.Text, out var first, out var last))
+                {
+                    udpReport.Text = "Укажите порт или диапазон от 1024 до 65535. Для автоматического выбора введите 0 без конца диапазона.";
+                    return;
+                }
+                using var cancellation = scan = new CancellationTokenSource();
+                foreach (Button b in probeButtons.Children) b.IsEnabled = b == cancel;
+                cancel.Visibility = Visibility.Visible;
+                range.IsEnabled = false;
+                int delivered = 0, returned = 0, sent = 0, known = 0, tested = 0;
+                try
+                {
+                    for (int port = first; port <= last; port++)
+                    {
+                        cancellation.Token.ThrowIfCancellationRequested();
+                        udpReport.Text = $"Проверяем UDP · {port} · выполнено {tested} из {last - first + 1}";
+                        string endpoint;
+                        if (serverSide && sshDiagnostics != null)
+                        {
+                            var result = await ServerUdpProbe.CheckAsync(await sshDiagnostics(), host, (ushort)port, cancellation.Token);
+                            delivered += result.ServerReceived;
+                            sent += result.ServerSent;
+                            returned += result.ClientReceived;
+                            known += result.ClientSent;
+                            endpoint = $"{result.Address}:{result.Port}";
+                        }
+                        else
+                        {
+                            var ticket = await this.request(Guid.NewGuid(), "udp_probe", "prepare",
+                                udpReports ? new Dictionary<string, object?> { ["report"] = true } : null);
+                            cancellation.Token.ThrowIfCancellationRequested();
+                            int selected = 0;
+                            bool reply = await ServerAdministration.CheckUdpAsync(host, ticket, localPort: port, observePort: p => selected = p);
+                            endpoint = $"Windows · {selected} → {host}:{ticket.GetProperty("port")}";
+                            if (reply) returned++;
+                            if (udpReports)
+                            {
+                                var report = await this.request(Guid.NewGuid(), "udp_probe", "status",
+                                    new Dictionary<string, object?> { ["id"] = ticket.GetProperty("id").GetString() });
+                                delivered += report.GetProperty("received").GetInt32();
+                                sent += report.GetProperty("sent").GetInt32();
+                                known++;
+                            }
+                            else if (reply) { known++; delivered++; sent++; }
+                        }
+                        tested++;
+                        udpReport.Text = $"{endpoint} · портов проверено {tested} из {last - first + 1}\n" +
+                            (known == 0 ? "Доставка на сервер не подтверждена. Проверенный ответ не получен." :
+                            $"Клиент → сервер · {delivered} из {known}\nСервер → клиент · {returned} из {sent}") +
+                            (!serverSide && tested > known ? $"\nБез отчёта сервера · {tested - known}" : "");
+                        await Task.Yield();
+                    }
+                }
+                catch (OperationCanceledException) { udpReport.Text = $"Проверка прервана. Проверено портов · {tested}."; }
+                catch (System.Net.Sockets.SocketException) { udpReport.Text = "Не удалось открыть UDP-порт. Проверьте, свободен ли он."; }
+                catch (ServerUdpProbe.ProbeException error) { udpReport.Text = error.Message; }
+                catch (Exception error) { udpReport.Text = SshCommandErrors.UserMessage(error, useSshFallback: serverSide); }
+                finally
+                {
+                    scan = null;
+                    range.IsEnabled = true;
+                    cancel.Visibility = Visibility.Collapsed;
+                    foreach (Button b in probeButtons.Children) b.IsEnabled = true;
+                }
+            };
+        }
+        Probe("Проверить из Windows", false);
+        if (sshDiagnostics != null) Probe("Проверить с сервера", true);
+        else explanation.Text += " Для выбора порта на самом сервере нужен SSH владельца.";
+        probeButtons.Children.Add(cancel);
         var ports = Add(tools, "Управляющие порты…", () =>
         {
             new OnlineControlPortsWindow(this.request, host, applyPorts, profileId) { Owner = DialogOwner }.ShowDialog();
@@ -108,13 +220,14 @@ internal sealed class ServerManagementWindow : Window
             await ReadSessions();
         });
         disconnect.IsEnabled = false;
+        disconnect.Visibility = Visibility.Collapsed;
         disconnect.ToolTip = "Свой сеанс можно завершить из карточки сервера или по SSH владельца.";
         ToolTipService.SetShowOnDisabled(disconnect, true);
         sessions.SelectionChanged += (_, _) =>
         {
             bool hasSelection = sessions.SelectedItem is SessionRow;
             disconnect.IsEnabled = sessions.SelectedItem is SessionRow row && CanDisconnect(row);
-            ToolTipService.SetIsEnabled(disconnect, hasSelection && !disconnect.IsEnabled);
+            disconnect.Visibility = hasSelection && disconnect.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         };
 
         bool CanDisconnect(SessionRow row) => !row.Self && (selfReported || canDisconnectClient?.Invoke(row.ClientKey) != false);
@@ -124,6 +237,8 @@ internal sealed class ServerManagementWindow : Window
         Field("Сервер DNS (IPv4)", dns);
         Field("Уровень журналирования", log);
         Field("Максимум сеансов", limit);
+        body.Children.Add(new TextBlock { Text = "От 1 до 512 · общий лимит сервера. Лимит отдельного приглашения задаётся в разделе «Приглашения».",
+            Margin = new Thickness(0, 6, 0, 6), TextWrapping = TextWrapping.Wrap });
         var settingActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         body.Children.Add(settingActions);
         Add(settingActions, "Обновить настройки", ReadSettings);
@@ -159,6 +274,7 @@ internal sealed class ServerManagementWindow : Window
                 }
                 if (section == ServerManagementSection.All && capabilities.TryGetProperty("control_ports", out var feature) && feature.GetInt32() == 1)
                     ports.Visibility = Visibility.Visible;
+                udpReports = sshDiagnostics == null && capabilities.TryGetProperty("udp_probe_report", out var report) && report.ValueKind == JsonValueKind.True;
                 selfReported = capabilities.TryGetProperty("session_self", out var self) && self.ValueKind == JsonValueKind.True;
                 if (section == ServerManagementSection.Sessions) await ReadSessions();
                 else if (section != ServerManagementSection.Settings) await ShowDetails("status");
@@ -166,6 +282,15 @@ internal sealed class ServerManagementWindow : Window
             });
         };
         content.Loaded += initialize;
+    }
+
+    internal static bool TryRange(string start, string end, out int first, out int last)
+    {
+        last = 0;
+        if (!int.TryParse(start, NumberStyles.None, CultureInfo.InvariantCulture, out first)) return false;
+        if (end.Length == 0) last = first;
+        else if (!int.TryParse(end, NumberStyles.None, CultureInfo.InvariantCulture, out last)) return false;
+        return first == 0 && end.Length == 0 || first >= 1024 && first <= last && last <= 65535;
     }
 
     private Button Add(Panel panel, string label, Func<Task> action)
@@ -200,7 +325,8 @@ internal sealed class ServerManagementWindow : Window
         var result = await request(Guid.Empty, "server", operation, null);
         var counters = result.TryGetProperty("udp_sent", out var udp) && result.TryGetProperty("tun_written", out var tun)
             ? $"\nОтправлено UDP · {udp}   Записано TUN · {tun}" : "";
-        details.Text = operation switch
+        var output = operation switch { "status" => statusReport, "network" => networkReport, _ => timeReport };
+        output.Text = operation switch
         {
             "status" => $"Служба {(result.GetProperty("running").GetBoolean() ? "запущена" : "остановлена")}. " +
                 $"Версия {result.GetProperty("version").GetString()}. Сеансов {result.GetProperty("sessions")} из {result.GetProperty("max_sessions")}.",

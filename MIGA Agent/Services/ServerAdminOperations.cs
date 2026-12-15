@@ -18,6 +18,8 @@ internal sealed record ServerAdminChannel(string Label, string Initiator, string
 
     internal void CheckClientCommand(string operation, IReadOnlyDictionary<string, object?>? fields)
     {
+        if (operation == "update" && fields?.GetValueOrDefault("role") as string == "admin")
+            throw new ServerAdminAccessException("Создайте отдельное одноразовое приглашение администратора.");
         bool editsRole = fields?.ContainsKey("role") == true;
         bool editsExpiry = fields?.ContainsKey("expires_at") == true;
         if (editsExpiry && !Supports("client_expiry"))

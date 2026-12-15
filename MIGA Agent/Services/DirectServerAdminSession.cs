@@ -11,7 +11,7 @@ internal sealed class DirectServerAdminSession : IDisposable
     private readonly SemaphoreSlim commands = new(1);
     private int disposed;
 
-    private DirectServerAdminSession(Process process) => this.process = process;
+    internal DirectServerAdminSession(Process process) => this.process = process;
 
     internal bool IsAlive => Volatile.Read(ref disposed) == 0 && !process.HasExited;
 

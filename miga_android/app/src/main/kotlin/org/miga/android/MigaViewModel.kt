@@ -423,6 +423,13 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                            success: () -> Unit, failure: (String) -> Unit, approved: Map<String, String> = emptyMap()) =
         change(success, failure) { repository.editRules(profile, type, values, add, approved) }
 
+    internal suspend fun canShareInvitation(id: String): Boolean {
+        val target = try { repository.administrationTarget(id) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        return target != null && !isBoundClientId(target.clientId)
+    }
+
     internal suspend fun exportInvitation(id: String, expectedHiddenSecretRef: String? = null) =
         repository.exportInvitation(id, expectedHiddenSecretRef)
     internal suspend fun includeAccess(pack: UserPackage, selected: ServerProfile): UserPackage = editLock.withLock {

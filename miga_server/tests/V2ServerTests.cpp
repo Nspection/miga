@@ -178,7 +178,7 @@ struct V2ServerTests
         const Json elevate{{"scope", "client"}, {"operation", "update"}, {"id", id}, {"role", "admin"}};
         const Json demote{{"scope", "client"}, {"operation", "update"}, {"id", id}, {"role", "user"}};
         const Json revoke{{"scope", "client"}, {"operation", "revoke"}, {"id", id}};
-        assert(invoke(firstSession, list)["error"] == "permission_denied");
+        assert(invoke(firstSession, list).contains("clients"));
         assert(invoke(secondSession, elevate)["error"] == "permission_denied");
         assert(impl.AdminCommand(elevate, geteuid() ^ 1u)["error"] == "permission_denied");
         assert(invoke(controlSession, elevate)["ok"] == true);
@@ -300,6 +300,8 @@ struct V2ServerTests
             assert(decoded == inner);
         }
         assert(invoke(controlSession, demote)["ok"] == true);
+        assert(invoke(controlSession, elevate)["error"] == "admin_requires_new_invitation");
+        assert(impl.AdminCommand(elevate, geteuid())["error"] == "admin_requires_new_invitation");
         assert(impl.SessionAdminCommand(firstSession, *firstSession.active, list, lookup)["error"] == "permission_denied");
         assert(impl.SessionAdminCommand(secondSession, *secondSession.active, list, lookup)["error"] == "permission_denied");
         assert(invoke(firstSession, settings)["error"] == "permission_denied");
@@ -410,6 +412,16 @@ struct V2ServerTests
             assert(ReadEncodedId(ticket["id"].get<std::string>(), ticketId));
             Bytes probe(ProbeMinSize);
             std::copy(ticketId.begin(), ticketId.end(), probe.begin());
+            auto withReport = prepare;
+            withReport["report"] = true;
+            const auto tracked = impl.ExecuteAdminCommand(withReport, &admin.id, Id{210}, MaxAdminPayload, first);
+            const Json status{{"scope", "udp_probe"}, {"operation", "status"}, {"id", tracked.at("id")}};
+            assert(impl.ExecuteAdminCommand(status, &admin.id, Id{11}, MaxAdminPayload, first)["received"] == 0);
+            assert(impl.ExecuteAdminCommand(status, &admin.id, Id{11}, MaxAdminPayload, second)["error"] == "probe_expired");
+            Id trackedId{};
+            assert(ReadEncodedId(tracked.at("id"), trackedId));
+            impl.probeTickets.at(trackedId).expires = Clock::now();
+            assert(impl.ExecuteAdminCommand(status, &admin.id, Id{11}, MaxAdminPayload, first)["error"] == "probe_expired");
             first->enabled = false;
             assert(impl.HandleProbe(-1, {}, probe.data(), probe.size()) && impl.probeTickets.empty());
             assert(impl.ExecuteAdminCommand(prepare, &admin.id, Id{5}, MaxAdminPayload, second).contains("key"));
@@ -961,11 +973,13 @@ exit 0
         Random(record.id.data(), record.id.size());
         Random(record.secret.data(), record.secret.size());
         record.name = "isolated";
+        record.role = ClientRole::Admin;
         record.maxConnections = 1;
         ClientRecord secondRecord;
         Random(secondRecord.id.data(), secondRecord.id.size());
         Random(secondRecord.secret.data(), secondRecord.secret.size());
         secondRecord.name = "second";
+        secondRecord.role = ClientRole::Admin;
         secondRecord.maxConnections = 0;
         Invitation invitation;
         invitation.host = "127.0.0.1";
@@ -1521,7 +1535,8 @@ exit 0
             Client denied(invitation, controlPort);
             Bytes deniedReply;
             assert(denied.Start() && !denied.Receive(deniedReply, 150));
-            assert(cli({"miga-server", "client", "update", "--id", controlId, "--role", "admin"})["ok"] == true);
+            assert(cli({"miga-server", "client", "update", "--id", controlId, "--role", "admin"}, 1)["error"] ==
+                   "admin_requires_new_invitation");
             const auto liveRow = [&](const std::string &id) {
                 const auto rows = cli({"miga-server", "client", "list", "--json"});
                 const auto found = std::find_if(rows.begin(), rows.end(), [&](const auto &client) {
@@ -1530,12 +1545,20 @@ exit 0
                 assert(found != rows.end());
                 return *found;
             };
-            assert(liveRow(controlId)["role"] == "admin");
+            assert(liveRow(controlId)["role"] == "user");
             const auto oneTime = cli({"miga-server", "client", "add", "--role", "admin", "--one-time",
                                       "--name", "One-time", "--limit", "1", "--request-id", std::string(32, 'e')});
             Invitation pending;
             assert(ParseInvitation(oneTime.at("invitation"), pending) && pending.controlVersion == ControlVersion::V21);
             assert(liveRow(oneTime.at("id"))["one_time"] == true);
+            const auto pendingId = oneTime.at("id").get<std::string>();
+            assert(cli({"miga-server", "client", "update", "--id", pendingId, "--role", "admin",
+                        "--name", "Still pending", "--expires-at", "4102444800"})["ok"] == true);
+            assert(liveRow(pendingId)["expires_at"] == 4102444800LL);
+            assert(cli({"miga-server", "client", "update", "--id", pendingId, "--role", "user"}, 1)["error"] ==
+                   "pending_claim_revoke_required");
+            assert(cli({"miga-server", "client", "revoke", "--id", pendingId})["ok"] == true);
+            assert(!impl.store.ClaimInvitation(pending.clientId, Id{199}, AccessSecret{1}));
             assert(liveRow(controlId)["expires_at"] == 0);
             assert(cli({"miga-server", "client", "update", "--id", controlId, "--expires-at", "4102444800"})["ok"] == true);
             assert(liveRow(controlId)["expires_at"] == 4102444800LL);
@@ -1565,7 +1588,7 @@ exit 0
             assert(edited["role"] == "user" && edited["name"] == "Final" && edited["limit"] == 3);
             assert(cli(addAdmin) == issued && cli(add, 1)["error"] == "request_conflict");
             assert(cli({"miga-server", "client", "update", "--id", issuedId, "--name", "", "--limit", "4", "--role",
-                        "admin"}, 1)["error"] == "client_update_failed");
+                        "admin"}, 1)["error"] == "admin_requires_new_invitation");
             assert(liveRow(issuedId) == edited);
             assert(cli({"miga-server", "client", "revoke", "--id", issuedId})["ok"] == true);
             assert(cli(addAdmin, 1)["error"] == "client_revoked");

@@ -226,9 +226,13 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             Text(if (replacing == null && !importingAdmin) "Приглашение" else "Открыть файл…")
         }
         if (replacing != null || importingAdmin) OutlinedButton(onClick = { pastedInput = ""; pasteError = "" }, enabled = !busy,
-            modifier = action) { Text("Вставить текст…") }
-        OutlinedButton(onClick = { qrError = ""; qrSource = true }, enabled = !busy,
-            modifier = action) { Text(if (replacing == null) "Добавить по QR" else "QR-код…") }
+            modifier = action) { Text("Вставить или ввести текст") }
+        if (importingAdmin || replacing != null) {
+            OutlinedButton(onClick = ::scanFromCamera, enabled = !busy, modifier = action) { Text("Сканировать QR камерой") }
+            OutlinedButton(onClick = { qrImage.launch(arrayOf("image/*")) }, enabled = !busy,
+                modifier = action) { Text("Выбрать изображение QR") }
+        } else OutlinedButton(onClick = { qrError = ""; qrSource = true }, enabled = !busy,
+            modifier = action) { Text("Добавить по QR") }
     } else {
         PrimaryTabRow(selectedTabIndex = tab, indicator = {
             TabRowDefaults.PrimaryIndicator(Modifier.tabIndicatorOffset(tab, matchContentSize = true),
@@ -359,7 +363,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             val source = incoming.servers.single()
             AlertDialog(onDismissRequest = { if (!busy) pack = null },
                 title = { Text("Импорт приглашения") },
-                text = { Text(if (oneTime) "Привязать приглашение к этому устройству и добавить сервер в администрирование? На других устройствах оно перестанет работать." else "Добавить «${source.name}» в администрирование?") },
+                text = { Text(administrationImportNotice(parseServerQr(checkNotNull(source.invitation)))) },
                 confirmButton = { TextButton(enabled = !busy && !locked, onClick = {
                     busy = true
                     scope.launch {

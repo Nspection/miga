@@ -9,6 +9,14 @@ import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 
 class AdminClaimTest {
+    @Test fun previewIdentifiesServerAndConsequencesWithoutCredentials() {
+        val qr = source()
+        val text = administrationImportNotice(qr)
+        assertTrue(text.contains(qr.address) && text.contains("Одноразовое") && text.contains("устройстве") && text.contains("сразу после"))
+        assertTrue(text.contains("VPN не включится") && text.contains("Маршруты"))
+        assertFalse(text.contains(qr.clientId) || text.contains(qr.invitation))
+    }
+
     private fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     private fun source(): ServerQr {
         val fields = invitationFields(testInvitation()).put("protocol", "2.0")

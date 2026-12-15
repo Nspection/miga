@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Administration16Test {
+    @Test fun serverReportCannotConfirmTheReturnPathByItself() {
+        val fields = JSONObject().put("received", 1)
+        assertTrue(runCatching { serverProbeCounts(fields) }.isFailure)
+        val (received, sent) = serverProbeCounts(fields.put("sent", 1))
+        val measurement = UdpMeasurement().apply { this.sent = 1 }
+        assertTrue(measurement.report(12000, received, sent).contains("обратно · 0 из 1"))
+        assertTrue(runCatching { serverProbeCounts(fields.put("received", 0)) }.isFailure)
+    }
+
+    @Test fun sharedVpnNeverGainsAdminAndPendingMustBeRevoked() {
+        val shared = JSONObject().put("role", "user")
+        val pending = JSONObject().put("role", "admin").put("one_time", true)
+        val fields = JSONObject()
+        assertTrue(runCatching { applyInvitationRole(shared, true, true, fields) }.isFailure)
+        assertTrue(runCatching { applyInvitationRole(pending, false, true, fields) }.isFailure)
+        assertTrue(runCatching { applyInvitationRole(null, true, false, fields) }.isFailure)
+        applyInvitationRole(shared, false, true, fields)
+        assertTrue(fields.length() == 0)
+        applyInvitationRole(null, true, true, fields)
+        assertTrue(fields.getString("role") == "admin" && fields.getBoolean("one_time"))
+        assertTrue(shared.getString("role") == "user")
+    }
+
     @Test fun updatePollCarriesOnlyTheOriginalId() {
         val id = "a".repeat(32)
         val checksum = "b".repeat(64)
