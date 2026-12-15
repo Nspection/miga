@@ -360,6 +360,8 @@ internal static class UserPackageExchange
     {
         if (withAccess.Count > 1 || withAccess.Count == 1 && (selected.Count != 1 || !withAccess.Contains(selected[0])))
             throw new InvalidDataException("Для передачи VPN-доступа выберите один сервер.");
+        if (withAccess.Any(server => server.LocalAdminOnly))
+            throw new InvalidDataException("Доступ привязан к устройству. Для другого устройства создайте новое приглашение.");
         var primary = ExportPrimary(config);
         var routing = includeRouting && primary != null && selected.Contains(primary) ? ExportRouting(config, primary) : null;
 

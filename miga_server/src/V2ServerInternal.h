@@ -153,7 +153,7 @@ class V2Server::Impl
         Bucket adminRate;
         Clock::time_point created = Clock::now();
         sockaddr_in peer{};
-        bool bound = false;
+        bool bound = false, pendingClaim = false;
         std::atomic<int64_t> received{0};
         std::atomic<uint64_t> accepted{0};
         std::atomic<bool> enabled{false};
@@ -222,6 +222,16 @@ class V2Server::Impl
     server::TunDevice tun;
     int admin = -1, stateLock = -1;
     bool adminBound = false;
+    std::atomic<bool> vpnPaused{false};
+    std::atomic<uint64_t> udpSent{0};
+    std::string instanceId;
+    Bucket receiptRate, updateRate;
+    Bucket siteTransferRate;
+    std::function<bool(const std::vector<std::string> &, std::string &)> updateCapture;
+    std::function<bool(const std::vector<std::string> &, std::string &)> receiptCapture;
+    Json RemovalReceipt(const Json &command, const ClientId &initiator);
+    bool LoadVpnState();
+    Json SetVpnPaused(bool paused, const std::shared_ptr<Socket> &owner);
     struct LocalAdminRequest
     {
         Clock::time_point deadline;
@@ -813,7 +823,7 @@ class V2Server::Impl
     Json SettingsCommand(const Json &command, const std::string &operation);
     Json ServerCommand(const std::string &operation);
     Json SessionsCommand(const Json &command, const std::string &operation, const ClientId *initiator,
-                         size_t maximumPayload);
+                         size_t maximumPayload, const std::shared_ptr<Socket> &owner);
     bool ApplyDns(const std::string &dns);
     void ReconcileDns();
     void ExpireAdminResults(Clock::time_point now);
@@ -850,7 +860,10 @@ class V2Server::Impl
     bool SendDataToClient(Socket &socket, const Bytes &bytes)
     {
         if (Send(socket.fd, socket.peer, bytes))
+        {
+            udpSent.fetch_add(1, std::memory_order_relaxed);
             return true;
+        }
         lastUdpSendError.store(errno, std::memory_order_relaxed);
         udpSendErrors.fetch_add(1, std::memory_order_relaxed);
         return false;

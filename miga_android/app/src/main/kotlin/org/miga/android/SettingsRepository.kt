@@ -381,6 +381,7 @@ class SettingsRepository(
         require(replacement != null || (existing!!.address == endpoint.first && existing.firstPort == endpoint.second && existing.lastPort == endpoint.third)) { "Import a new invitation to change the endpoint" }
         replacement?.let {
             val invitation = parseServerQr(it.invitation)
+            require(!invitation.needsClaim) { "Откройте приглашение в разделе администрирования" }
             require(invitation.address == endpoint.first && invitation.firstPort == endpoint.second && invitation.lastPort == endpoint.third) { "Invitation endpoint mismatch" }
         }
         val newRef = if (replacement != null) UUID.randomUUID().toString() else existing!!.secretRef
@@ -740,7 +741,9 @@ class SettingsRepository(
 
     private suspend fun invitationForShare(profile: ServerProfile): String {
         require(!profile.requiresInvitation) { "У профиля нет действующего приглашения" }
-        return SessionValidator.server(profile, secretStore.get(profile.secretRef)).invitation
+        return SessionValidator.server(profile, secretStore.get(profile.secretRef)).invitation.also {
+            parseServerQr(it).requireShareable()
+        }
     }
 
     internal suspend fun exportPackage(ids: Set<String>, withAccess: Set<String>): ByteArray = mutex.withLock {

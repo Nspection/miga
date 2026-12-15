@@ -254,9 +254,9 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         if (handle != 0L) ProtocolV2Native.setControlPorts(handle, updated.firstPort, updated.lastPort)
     }
 
-    override fun checkAdministrationUdp(ticket: JSONObject, confirmEntry: Boolean, isCurrent: () -> Boolean): Boolean {
+    override fun checkAdministrationUdp(ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean): Boolean {
         val network = synchronized(lock) { if (closed) return false else boundNetwork }
-        return checkAdministrationUdp(server, ticket, confirmEntry, routeProbePort, isCurrent) { socket ->
+        return checkAdministrationUdp(server, ticket, confirmEntry, routeProbePort, isCurrent, measurement) { socket ->
             requireAdministrationRoute(isCurrent)
             check((service ?: MigaVpnService.current)?.protect(socket) != false)
             network.bindSocket(socket)

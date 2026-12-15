@@ -87,10 +87,11 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         return next
     }
 
-    suspend fun removeCommittedProfiles(committed: SavedSettings, profileIds: Set<String>): SavedSettings {
+    suspend fun removeCommittedProfiles(committed: SavedSettings, profileIds: Set<String>, cascade: Boolean = false): SavedSettings {
         val draft = edited.decode()
         val deleted = draft.profiles.filter { it.id in profileIds }
-        val next = draft.copy(profiles = draft.profiles - deleted.toSet())
+        val next = if (cascade) deleted.fold(draft) { state, profile -> state.withoutProfile(profile.id) }
+            else draft.copy(profiles = draft.profiles - deleted.toSet())
         deleted.forEach { delete(it.secretRef) }
         saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
         edited = edited.copy(document = SettingsCodec.encode(next), full = next.full)

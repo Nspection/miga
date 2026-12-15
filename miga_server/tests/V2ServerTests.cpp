@@ -1531,6 +1531,19 @@ exit 0
                 return *found;
             };
             assert(liveRow(controlId)["role"] == "admin");
+            const auto oneTime = cli({"miga-server", "client", "add", "--role", "admin", "--one-time",
+                                      "--name", "One-time", "--limit", "1", "--request-id", std::string(32, 'e')});
+            Invitation pending;
+            assert(ParseInvitation(oneTime.at("invitation"), pending) && pending.controlVersion == ControlVersion::V21);
+            assert(liveRow(oneTime.at("id"))["one_time"] == true);
+            assert(liveRow(controlId)["expires_at"] == 0);
+            assert(cli({"miga-server", "client", "update", "--id", controlId, "--expires-at", "4102444800"})["ok"] == true);
+            assert(liveRow(controlId)["expires_at"] == 4102444800LL);
+            assert(cli({"miga-server", "client", "update", "--id", controlId, "--expires-at", "0"})["ok"] == true);
+            assert(cli({"miga-server", "server", "pause", "--json"})["vpn_paused"] == true);
+            assert(cli({"miga-server", "server", "status", "--json"})["vpn_paused"] == true);
+            assert(cli({"miga-server", "server", "start", "--json"})["vpn_paused"] == false);
+            assert(cli({"miga-server", "server", "status", "--json"})["vpn_paused"] == false);
 
             const std::vector<std::string> add{"miga-server", "client", "add", "--request-id", std::string(32, 'c'),
                                                "--name", "New admin", "--limit", "2"};
@@ -1573,7 +1586,7 @@ exit 0
         assert(RunCommand({"conntrack", "-L"}));
         assert(setenv("PATH", original.c_str(), 1) == 0);
         assert(unsetenv("MIGA_TEST_IPTABLES_FAIL") == 0 && unsetenv("MIGA_TEST_IPTABLES_PORT_FILE") == 0);
-        for (const auto *name : {"iptables", "conntrack", "iptables-restore", "iptables-port", "clients.sqlite3"})
+        for (const auto *name : {"iptables", "conntrack", "iptables-restore", "iptables-port", "clients.sqlite3", "vpn-paused.json"})
             assert(unlink((path + "/" + name).c_str()) == 0);
         assert(rmdir(path.c_str()) == 0);
         std::cout << "v2_server_isolated_tests_passed" << std::endl;

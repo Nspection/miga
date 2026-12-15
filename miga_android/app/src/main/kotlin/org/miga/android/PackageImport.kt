@@ -64,6 +64,9 @@ internal suspend fun suggestImportTargets(old: SavedSettings, pack: UserPackage,
 internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: Boolean, applyRouting: Boolean,
     firstImport: Boolean, manualTargets: Map<String, ImportTarget>? = null,
     getSecret: suspend (String) -> InvitationSecret): PackagePreview {
+    require(pack.servers.none { it.invitation?.let(::parseServerQr)?.needsClaim == true }) {
+        "Откройте приглашение в разделе администрирования"
+    }
     val profiles = old.profiles.toMutableList()
     val secrets = mutableMapOf<String, InvitationSecret>()
     val replacedRefs = mutableSetOf<String>()

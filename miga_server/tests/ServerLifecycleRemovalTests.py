@@ -29,11 +29,11 @@ class ServerLifecycleRemovalTests(unittest.TestCase):
                      self.backup / "server"):
             name.write_text("fixture")
         stack.enter_context(patch.multiple(lifecycle,
-            BINARY=str(self.base / "miga_server"), CLI=str(self.base / "cli"),
+            UPDATE_LOCK=str(self.base / "update.lock"), BINARY=str(self.base / "miga_server"), CLI=str(self.base / "cli"),
             CONFIG=str(self.config / "config.json"), STATE=str(self.state), SYSTEMD=str(self.systemd),
             SYSCTL=str(self.base / "sysctl"), JOURNAL=str(self.config / "journal"), RECEIPT=str(self.config / "receipt"),
             RX_HELPER=str(self.base / "rx"), present=lambda name: Path(name).is_relative_to(self.base) and Path(name).exists(),
-            regular=lambda name, **_: Path(name), firewall_plan=lambda _: [], checked_directories=lambda names: names,
+            regular=lambda name, **_: Path(name), firewall_plan=lambda _: [], checked_directories=lambda names: ([str(self.backup / "server")], names),
             full_removal_directories=lambda: [str(name) for name in
                 (self.config, self.state, self.backup) if name.exists()],
             unit_details=lambda unit: {"ActiveState": "inactive",
@@ -41,6 +41,72 @@ class ServerLifecycleRemovalTests(unittest.TestCase):
             command=lambda *args: self.commands.append(args)))
         self.commands = []
         self.reply = {"status": "installed"}
+
+    def test_foreign_entries_block_removal(self):
+        for name in ("notes", "unrelated.key"):
+            (self.state / name).write_text("preserve")
+            with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+                lifecycle.checked_entries(self.state, lifecycle.STATE_NAMES)
+            self.assertEqual((self.state / name).read_text(), "preserve")
+            (self.state / name).unlink()
+
+    def test_empty_install_rollback_is_safe_but_foreign_data_is_not(self):
+        folder = self.state / "install-rollback.Aa13fD"
+        folder.mkdir()
+        children = []
+        lifecycle.checked_entries(self.state, lifecycle.STATE_NAMES, children)
+        self.assertEqual(children, [str(folder)])
+        (folder / "keep").touch()
+        with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+            lifecycle.checked_entries(self.state, lifecycle.STATE_NAMES, [])
+
+    def test_only_update_receipts_are_allowed(self):
+        folder = self.state / "vpn-updates"
+        folder.mkdir()
+        receipt = folder / ("a" * 32 + ".json")
+        receipt.touch()
+        nested = []
+        self.assertIn(str(receipt), lifecycle.checked_entries(self.state, lifecycle.STATE_NAMES, nested))
+        self.assertEqual(nested, [str(folder)])
+        (folder / "private").touch()
+        with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+            lifecycle.checked_entries(self.state, lifecycle.STATE_NAMES, [])
+
+    def test_snapshot_needs_exact_manifest_and_matching_identity(self):
+        import json
+        (self.backup / "server").unlink()
+        for name in ("network.json", "service.json"):
+            (self.backup / name).write_text("{}")
+        rows = [[src, str(self.backup / str(i)), i == len(lifecycle.BACKUP_LAYOUT) - 1]
+                for i, src in enumerate(lifecycle.BACKUP_LAYOUT)]
+        (self.backup / "manifest.json").write_text(json.dumps(rows))
+        state = Path(rows[-1][1])
+        state.mkdir()
+        (state / "identity").write_text("another installation")
+        with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+            lifecycle.backup_entries(self.backup)
+        (state / "identity").write_text("fixture")
+        self.assertEqual(lifecycle.backup_entries(self.backup)[1], [str(state)])
+        (self.backup / "personal").touch()
+        with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+            lifecycle.backup_entries(self.backup)
+
+    def test_site_changes_invalidate_confirmation_before_stopping_vpn(self):
+        with patch.object(lifecycle, "site_summary", return_value={"origin": "https://first.example"}):
+            token = lifecycle.removal_plan(self.reply, {}, True)[-1]
+        with patch.object(lifecycle, "site_summary", return_value={"origin": "https://second.example"}):
+            with self.assertRaisesRegex(lifecycle.Rejected, "changed"):
+                lifecycle.remove(self.reply, {}, token, True)
+        self.assertEqual(self.commands, [])
+
+    def test_failed_archive_does_not_start_vpn_removal(self):
+        with patch.object(lifecycle, "site_summary", return_value={"origin": "https://site.example"}), \
+                patch.object(lifecycle, "archive_site", side_effect=lifecycle.Rejected("site_archive_failed")):
+            token = lifecycle.removal_plan(self.reply, {}, True)[-1]
+            with self.assertRaisesRegex(lifecycle.Rejected, "site_archive_failed"):
+                lifecycle.remove(self.reply, {}, token, True)
+        self.assertEqual(self.commands, [])
+        self.assertTrue(Path(lifecycle.BINARY).is_file())
 
     def test_standard_removal_keeps_backup(self):
         *_, directories, token = lifecycle.removal_plan(self.reply, {})

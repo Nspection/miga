@@ -144,7 +144,8 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         identity.client = it->second.client;
     }
     ClientRecord client;
-    if (!store.Get(identity.client, client) || client.revoked) return {};
+    if (!store.Get(identity.client, client) || client.revoked || client.pendingClaim || (vpnPaused && client.role != ClientRole::Admin))
+        return {};
     struct SigningKey
     {
         Key value;

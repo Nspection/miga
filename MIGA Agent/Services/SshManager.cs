@@ -34,6 +34,41 @@ namespace MIGA_Agent.Services
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
         }
 
+        internal Func<string, string?, string, bool>? ConfirmHostKey { get; set; }
+
+        internal static bool RequiresVerification(string host, int port) =>
+            File.Exists(PinPath(host, port) + ".changed");
+
+        internal void VerifyHostKey(string path, string host, byte[] hostKey, string? expectedHostFingerprint)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var marker = path + ".changed";
+            var previous = File.Exists(path) ? File.ReadAllBytes(path) : null;
+            var current = Fingerprint(hostKey);
+            bool changed = previous != null && !previous.AsSpan().SequenceEqual(hostKey);
+            if (changed || expectedHostFingerprint != null &&
+                (previous == null || !string.Equals(current, expectedHostFingerprint, StringComparison.OrdinalIgnoreCase)))
+                File.WriteAllText(marker, current);
+            if (previous == null || File.Exists(marker))
+            {
+                // Never hand a stored password to a replacement host.
+                if (expectedHostFingerprint != null || ConfirmHostKey?.Invoke(host,
+                        previous == null ? null : Fingerprint(previous), current) != true)
+                    throw new SshHostIdentityChangedException();
+                var temporary = path + "." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    File.WriteAllBytes(temporary, hostKey);
+                    if (previous != null && !File.ReadAllBytes(path).AsSpan().SequenceEqual(previous))
+                        throw new SshHostIdentityChangedException();
+                    File.Move(temporary, path, overwrite: previous != null);
+                    File.Delete(marker);
+                }
+                finally { File.Delete(temporary); }
+            }
+            if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(hostKey)) throw new SshHostIdentityChangedException();
+        }
+
         public async Task ConnectAsync(string host, int port, string username, string password, string? expectedHostFingerprint = null)
         {
             await Task.Run(() =>
@@ -45,27 +80,9 @@ namespace MIGA_Agent.Services
                 _client.HostKeyReceived += (_, e) =>
                 {
                     string path = PinPath(host, port);
-                    if (expectedHostFingerprint != null &&
-                        (!string.Equals(Fingerprint(e.HostKey), expectedHostFingerprint, StringComparison.OrdinalIgnoreCase) ||
-                            !MatchesPinnedIdentity(host, port, expectedHostFingerprint)))
-                    {
-                        e.CanTrust = false;
-                        throw new SshHostIdentityChangedException();
-                    }
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    if (!File.Exists(path))
-                    {
-                        var temporary = path + "." + Guid.NewGuid().ToString("N");
-                        try
-                        {
-                            File.WriteAllBytes(temporary, e.HostKey);
-                            try { File.Move(temporary, path); }
-                            catch (IOException) when (File.Exists(path)) { }
-                        }
-                        finally { File.Delete(temporary); }
-                    }
-                    e.CanTrust = File.ReadAllBytes(path).AsSpan().SequenceEqual(e.HostKey);
-                    if (!e.CanTrust) throw new SshHostIdentityChangedException();
+                    e.CanTrust = false;
+                    VerifyHostKey(path, host, e.HostKey, expectedHostFingerprint);
+                    e.CanTrust = true;
                     _hostKey = e.HostKey.ToArray();
                 };
                 _client.Connect();

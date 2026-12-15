@@ -188,6 +188,7 @@ public static class ClientConfigCodec
             Protocol = transport,
             Enabled = ReadBoolean(element, "enabled", true),
             HiddenFromRoutes = !legacy && ReadBoolean(element, "hidden_from_routes", false),
+            LocalAdminOnly = !legacy && ReadBoolean(element, "local_admin_only", false),
             ServerIp = ReadString(element, "server_ip", ""),
             ConnectionName = ReadString(element, "connection_name", ""),
             ProfileId = legacy || !element.TryGetProperty("profile_id", out _) ? null : ReadString(element, "profile_id", ""),

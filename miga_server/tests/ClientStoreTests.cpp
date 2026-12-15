@@ -32,7 +32,7 @@ void CheckLegacyRoles(const std::string &path)
         assert(store.Open(path));
         ClientRecord loaded;
         assert(store.Get(existing, loaded) && loaded.name == "Legacy renamed" && loaded.maxConnections == 6 &&
-               loaded.secret == AccessSecret{} && loaded.role == ClientRole::User && !loaded.revoked && loaded.revision == 0);
+               loaded.secret == AccessSecret{} && loaded.role == ClientRole::User && !loaded.revoked && loaded.revision == 0 && loaded.expiresAt == 0);
         assert(store.Get(revoked, loaded) && loaded.name == "Legacy revoked" && loaded.maxConnections == 2 &&
                loaded.secret == AccessSecret{} && loaded.role == ClientRole::User && loaded.revoked);
         assert(!store.IsActiveAdmin(existing) && !store.IsActiveAdmin(revoked) && !store.IsActiveAdmin(ClientId{}));
@@ -43,6 +43,14 @@ void CheckLegacyRoles(const std::string &path)
         assert(store.ClaimAdminMutation(existing, adminOperation, AccessSecret{7}) == AdminMutationClaim::New);
         ClientRecord otherAdmin{ClientId{3}, AccessSecret{}, "Second admin", 1, false, ClientRole::Admin};
         assert(store.Add(otherAdmin));
+        assert(store.Update(otherAdmin.id, {}, {}, {}, 0, 1));
+        bool expired = false;
+        assert(store.IsRevoked(otherAdmin.id, expired) && expired);
+        assert(store.Get(otherAdmin.id, loaded) && loaded.revoked && loaded.expiresAt == 1);
+        assert(store.ReadActiveAdmin(otherAdmin.id) == false);
+        assert(!store.Update(otherAdmin.id, {}, {}, {}, 0, 0));
+        assert(store.Update(otherAdmin.id, {}, {}, {}, 1, 0));
+        assert(store.IsActiveAdmin(otherAdmin.id));
         assert(store.HasAdminMutation(otherAdmin.id, adminOperation) == false);
         assert(store.ClaimAdminMutation(otherAdmin.id, adminOperation, AccessSecret{8}) == AdminMutationClaim::New);
         assert(store.HasLocalAdminMutation(adminOperation) == false);

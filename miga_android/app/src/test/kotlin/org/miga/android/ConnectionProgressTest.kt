@@ -1,0 +1,43 @@
+package org.miga.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.miga.core.ConnectionState
+
+class ConnectionProgressTest {
+    private val running = ServerStatus(ConnectionState.RUNNING)
+    private val progress = ConnectionProgress()
+    private fun measure(second: ServerStatus, ready: Set<String>, direct: ConnectionState = ConnectionState.RUNNING) =
+        progress.measure(mapOf("a" to running, "b" to second), direct, { it in ready }, { false })
+
+    @Test fun eitherProtocolMayFinishFirst() {
+        for (first in listOf("a", "b")) {
+            progress.reset()
+            val start = measure(running, setOf(first))
+            assertEquals(Phase.RUNNING, start.phase)
+            assertEquals(1, start.ready)
+            assertEquals(Phase.REPLIED, measure(running, setOf("a", "b")).phase)
+            assertEquals(Phase.PARTIAL, measure(running, setOf(first)).phase)
+        }
+    }
+
+    @Test fun errorsPersistUntilRecoveryAndResetOnRestart() {
+        for (failure in listOf(running.copy(noResponse = true), running.copy(refusalReason = 1),
+            running.copy(state = ConnectionState.RETRYING), running.copy(revision = -1))) {
+            progress.reset()
+            assertEquals(Phase.PARTIAL, measure(failure, setOf("a", "b")).phase)
+            assertEquals(Phase.PARTIAL, measure(running, setOf("a")).phase)
+            assertEquals(Phase.REPLIED, measure(running, setOf("a", "b")).phase)
+        }
+        progress.reset()
+        assertEquals(Phase.RUNNING, measure(running, setOf("a")).phase)
+        assertEquals(Phase.PARTIAL, measure(running, setOf("a"), ConnectionState.RETRYING).phase)
+    }
+
+    @Test fun pathsCountOnceAndLegacyRepliesStillWork() {
+        val summary = progress.measure(mapOf("a" to running, "b" to running), ConnectionState.RUNNING,
+            { it == "a" }, { true })
+        assertEquals(Phase.LEGACY_REPLY, summary.phase)
+        assertEquals(2, summary.ready)
+    }
+}

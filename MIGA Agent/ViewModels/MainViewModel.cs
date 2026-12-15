@@ -353,6 +353,9 @@ namespace MIGA_Agent.ViewModels
         private Task StageInvitationForTabAsync(ServerTabViewModel tab, string value)
         {
             var invitation = ProtocolInvitation.Parse(value);
+            invitation.EnsureTransferable();
+            if (invitation.RequiresClaim)
+                throw new InvalidDataException("Добавьте одноразовое приглашение через раздел администрирования.");
             string id = tab.ProfileId is { } currentId && Servers.Count(server => server.ProfileId == currentId) == 1
                 ? currentId : Guid.NewGuid().ToString("N");
             _editingRoutingBatch = true;

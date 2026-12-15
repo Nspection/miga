@@ -20,6 +20,10 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool HiddenFromRoutes { get; set; }
 
+        [JsonPropertyName("local_admin_only")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool LocalAdminOnly { get; set; }
+
         [JsonPropertyName("profile_id")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ProfileId { get; set; }

@@ -15,7 +15,7 @@ namespace miga::server {
 class TunDevice {
     int fd_ = -1;
 public:
-    std::atomic<uint64_t> writeErrors{0}, readErrors{0};
+    std::atomic<uint64_t> writeErrors{0}, readErrors{0}, writtenPackets{0};
     std::atomic<int> lastWriteError{0}, lastReadError{0};
 
     TunDevice() = default;
@@ -58,7 +58,10 @@ public:
 
     bool Write(const uint8_t* packet, size_t length) {
         const auto written = write(fd_, packet, length);
-        if (written == static_cast<ssize_t>(length)) return true;
+        if (written == static_cast<ssize_t>(length)) {
+            writtenPackets.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
         lastWriteError.store(written < 0 ? errno : EIO, std::memory_order_relaxed);
         writeErrors.fetch_add(1, std::memory_order_relaxed);
         return false;

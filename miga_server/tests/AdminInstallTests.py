@@ -32,6 +32,13 @@ esac
 exec "$REAL_MKTEMP" "$@" """)
         self.mock("python3", 'cat >/dev/null; if [ "$2" = "$MOCK/etc/miga/config.json" ]; then echo test-identity; fi')
         self.mock("systemctl", """case "$1" in
+show)
+    case "$3" in
+        FragmentPath) echo "$MOCK/etc/systemd/system/miga-admin.service" ;;
+        DropInPaths) exit 0 ;;
+        LoadState) if [ -f "$MOCK/etc/systemd/system/miga-admin.service" ]; then echo loaded; else echo not-found; fi ;;
+        ActiveState) cat "$MOCK/active" 2>/dev/null || echo inactive ;;
+    esac ;;
 is-active) cat "$MOCK/active" 2>/dev/null || echo inactive ;;
 is-enabled) cat "$MOCK/enabled" 2>/dev/null || echo disabled ;;
 restart|start) echo active > "$MOCK/active" ;;
@@ -70,7 +77,7 @@ esac""")
         for name in (
                 "admin_grants.py", "admin_proof.py", "admin_rpc.py", "admin_https.py",
                 "admin_vpn_ops.py", "admin_host_ops.py", "server-lifecycle.py", "control-ports.py",
-                "install.sh", "install-v2.sh", "update-v2.py", "prepare-dependencies.sh",
+                "install.sh", "install-v2.sh", "update-v2.py", "prepare-dependencies.sh", "vpn-update.py", "site-transfer.py",
                 "ServerVersion.inc", "miga_server", "ADMIN_GRANT_PROTOCOL.md",
                 "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service", "miga_manifest_verify.py",
                 "miga_portal.py", "miga_runtime.py", "miga_acme.py", "miga_nginx.py", "miga_fastcgi.py", "miga_rules.zip",
@@ -128,6 +135,25 @@ esac""")
         result = self.run_install("--mirror-only")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("restart_failed", result.stderr)
+
+    def test_retire_existing_is_idempotent_and_keeps_history(self):
+        self.assertEqual(self.run_install(42000).returncode, 0)
+        (self.state / "admin-grants.sqlite3").write_bytes(b"historical")
+        history = {p: p.read_bytes() for p in self.state.iterdir()}
+        for _ in range(2):
+            result = self.run_install("--retire-existing")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(self.unit.exists())
+            self.assertEqual((self.base / "active").read_text().strip(), "inactive")
+            self.assertEqual((self.base / "enabled").read_text().strip(), "disabled")
+            self.assertEqual({p: p.read_bytes() for p in self.state.iterdir()}, history)
+
+    def test_retire_does_not_touch_foreign_unit(self):
+        self.assertEqual(self.run_install(42000).returncode, 0)
+        self.unit.write_text("foreign")
+        self.assertNotEqual(self.run_install("--retire-existing").returncode, 0)
+        self.assertEqual(self.unit.read_text(), "foreign")
+        self.assertEqual((self.base / "active").read_text().strip(), "active")
 
     def test_update_existing_preserves_identity_and_grants(self):
         self.assertEqual(self.run_install("--update-existing").returncode, 0)

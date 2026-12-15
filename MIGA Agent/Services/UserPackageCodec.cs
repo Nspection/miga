@@ -119,7 +119,11 @@ internal static class UserPackageCodec
                 WriteRules(writer, "apps", server.Apps);
                 WriteRules(writer, "ipv4", server.Ipv4);
                 WriteRules(writer, "domains", server.Domains);
-                if (server.Invitation != null) writer.WriteString("invitation", server.Invitation);
+                if (server.Invitation != null)
+                {
+                    ProtocolInvitation.Parse(server.Invitation).EnsureTransferable();
+                    writer.WriteString("invitation", server.Invitation);
+                }
                 if (server.RoutesOnly) writer.WriteBoolean("routes_only", true);
                 writer.WriteEndObject();
             }

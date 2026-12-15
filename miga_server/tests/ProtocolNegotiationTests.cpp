@@ -213,7 +213,31 @@ struct V2ServerTests
         }
         const auto resumed = client.Snapshot();
         assert(resumed && resumed->wireGeneration > old->wireGeneration && resumed->admin && resumed->ipv6Supported);
-        assert(call(key(), Json{{"operation", "capabilities"}})["client_roles"] == true);
+        const auto capabilities = call(key(), Json{{"operation", "capabilities"}});
+        assert(capabilities.at("client_roles") && capabilities.at("vpn_control") && capabilities.at("session_self"));
+        assert(capabilities.at("client_expiry") == true);
+        const auto current = capabilities.at("current_session_id");
+        const auto rows = call(key(), Json{{"scope", "session"}, {"operation", "list"}}).at("sessions");
+        assert(rows.size() == 1 && rows.at(0).at("self") && rows.at(0).at("id") == current);
+        assert(call(key(), Json{{"scope", "session"}, {"operation", "disconnect"}, {"id", current}})
+                   .at("error") == "permission_denied");
+        const Json pause{{"scope", "server"}, {"operation", "pause"}};
+        const Json start{{"scope", "server"}, {"operation", "start"}};
+        const Json status{{"scope", "server"}, {"operation", "status"}};
+        const auto pauseId = key();
+        assert(call(pauseId, pause, true).at("vpn_paused") == true);
+        assert(call(key(), status).at("vpn_paused") == true);
+        assert(call(pauseId, start).at("error") == "request_conflict");
+        assert(call(key(), start).at("vpn_paused") == false);
+        assert(call(pauseId, pause).at("vpn_paused") == true);
+        assert(call(key(), status).at("vpn_paused") == false);
+        assert(call(key(), Json{{"scope", "server"}, {"operation", "restart"}}).at("error") == "restart_unavailable");
+        const auto network = call(key(), Json{{"scope", "server"}, {"operation", "network"}});
+        assert(network.at("udp_sent") > 0 && network.contains("tun_written"));
+        const auto time = call(key(), Json{{"scope", "server"}, {"operation", "time"}});
+        assert(time.at("unix_time") > 0 && time.contains("ntp_synchronized"));
+        assert(call(key(), Json{{"operation", "add"}, {"name", "expired"}, {"limit", 1}, {"expires_at", 1}})
+                   .at("error") == "invalid_expiry");
         return updateId;
     }
 
@@ -239,6 +263,7 @@ struct V2ServerTests
         impl.host = invitation.host;
         impl.subnet = 0x0a400000;
         impl.maxSessions = 1;
+        impl.adminBound = true;
         impl.portStart = invitation.portStart;
         impl.portEnd = invitation.portEnd;
         int tun[2];
@@ -281,9 +306,15 @@ struct V2ServerTests
         assert(data >= 0);
         std::atomic<bool> running{true};
         std::thread worker([&] { impl.Run(running); });
-        const auto readPacket = [](int fd) {
+        unsigned packets = 0;
+        const auto readPacket = [&](int fd) {
             pollfd ready{fd, POLLIN, 0};
-            assert(poll(&ready, 1, 2000) == 1);
+            const auto readyCount = poll(&ready, 1, 2000);
+            if (readyCount != 1)
+                std::cerr << "close priority timeout after " << packets << " packets, UDP sends="
+                          << impl.udpSent.load() << " pending=" << int(pending) << std::endl;
+            assert(readyCount == 1);
+            ++packets;
             Bytes packet(4096);
             const auto size = recv(fd, packet.data(), packet.size(), 0);
             assert(size > 0);
@@ -487,6 +518,190 @@ struct V2ServerTests
                 close(data);
             }
             close(tun);
+        }
+        {
+            V2Server server;
+            auto &impl = *server.impl_;
+            // Keep the claim fixture's quarantined addresses out of the single-slot negotiation fixture.
+            const auto claimDirectory = fixture / "claim";
+            std::filesystem::create_directory(claimDirectory);
+            const auto tun = PrepareServer(impl, claimDirectory.c_str(), privateKey, issued);
+            impl.maxSessions = 2;
+            const Json once{{"scope", "client"}, {"operation", "add"}, {"role", "admin"}, {"limit", 2},
+                            {"name", "Claim"}, {"one_time", true}, {"request_id", std::string(32, 'd')}};
+            const auto response = impl.AdminCommand(once, geteuid());
+            Invitation pending;
+            assert(ParseInvitation(response.at("versioned_invitation"), pending) &&
+                   pending.controlVersion == ControlVersion::V21 &&
+                   std::equal(pending.clientId.begin(), pending.clientId.begin() + 6, "MIGA16"));
+            assert(!impl.store.IsActiveAdmin(pending.clientId) && impl.AdminCommand(once, geteuid()) == response);
+            const int data = BindPort(0, 256 * 1024, impl.listenAddress);
+            const int other = BindPort(0, 256 * 1024, impl.listenAddress);
+            assert(data >= 0 && other >= 0);
+            ProtocolV2Session client(pending, impl.listenAddress, data);
+            ProtocolV2Session competitor(pending, impl.listenAddress, other);
+            std::atomic<bool> running{true};
+            std::thread worker([&] { impl.Run(running); });
+            const auto active = Connect(client);
+            assert(active && active->admin && Connect(competitor));
+            const Json caps{{"operation", "capabilities"}};
+            assert(CallAdmin(client, data, Id{1}, caps, AdminTestRouteBudget()).at("error") == "permission_denied");
+            const Json claim{{"scope", "client"}, {"operation", "claim"}, {"id", std::string(32, 'a')},
+                             {"secret", std::string(64, 'b')}};
+            assert(CallAdmin(client, data, Id{2}, claim, AdminTestRouteBudget()).at("claimed") == true);
+            running = false;
+            worker.join();
+            assert(impl.sessions.empty());
+            client.Stop();
+            competitor.Stop();
+            close(data);
+            close(other);
+            assert(impl.AdminCommand(once, geteuid()).at("error") == "client_revoked");
+            auto device = pending;
+            device.clientId.fill(0xaa);
+            device.clientSecret.fill(0xbb);
+            assert(!impl.store.ClaimInvitation(pending.clientId, Id{197}, AccessSecret{123}));
+            assert(!impl.store.IsActiveAdmin(pending.clientId) && impl.store.IsActiveAdmin(device.clientId));
+            const int bound = BindPort(0, 256 * 1024, impl.listenAddress);
+            ProtocolV2Session authorized(device, impl.listenAddress, bound);
+            running = true;
+            worker = std::thread([&] { impl.Run(running); });
+            assert(Connect(authorized));
+            assert(CallAdmin(authorized, bound, Id{3}, caps, AdminTestRouteBudget()).at("admin_claim") == true);
+            running = false;
+            worker.join();
+            authorized.Stop();
+            close(bound);
+            close(tun);
+            std::cout << "2.1 one-time admin claim, competing session shutdown and bound login passed" << std::endl;
+        }
+        {
+            V2Server server;
+            auto &impl = *server.impl_;
+            auto user = issued;
+            user.controlVersion = ControlVersion::V21;
+            user.clientId = Id{196};
+            Random(user.clientSecret.data(), user.clientSecret.size());
+            const auto expiryDirectory = fixture / "expiry";
+            std::filesystem::create_directory(expiryDirectory);
+            const auto tun = PrepareServer(impl, expiryDirectory.c_str(), privateKey, user);
+            assert(impl.store.Add(ClientRecord{user.clientId, user.clientSecret, "VPN user", 1, false, ClientRole::User}));
+            const auto data = BindPort(0, 256 * 1024, impl.listenAddress);
+            assert(data >= 0);
+            const std::string token(64, 'a'), receiptId(32, 'b');
+            const Json prepare{{"scope", "lifecycle"}, {"operation", "prepare"}, {"token", token}};
+            const Json commit{{"scope", "lifecycle"}, {"operation", "commit"}, {"token", token}, {"id", receiptId}};
+            const Json receipt{{"id", receiptId}, {"key", std::string(64, 'c')}, {"port", 19000}};
+            const Json update{{"scope", "vpn"}, {"operation", "update"}, {"id", receiptId},
+                              {"channel", "stable"}, {"sha256", token}, {"site_only", true}};
+            const Json poll{{"scope", "vpn"}, {"operation", "update_status"}, {"id", receiptId}};
+            unsigned updates = 0;
+            impl.updateCapture = [&](const std::vector<std::string> &argv, std::string &output) {
+                const bool submit = ++updates == 1;
+                std::vector<std::string> expected{"/usr/bin/python3", "-I", "-B", "/usr/local/libexec/miga-vpn-update.py",
+                    submit ? "update" : "update_status", "c4" + std::string(30, '0'), receiptId};
+                if (submit) expected.insert(expected.end(), {"stable", token, "site"});
+                assert(argv == expected);
+                output = Json{{"state", submit ? "accepted" : "running"}}.dump();
+                return true;
+            };
+            unsigned invocations = 0;
+            impl.receiptCapture = [&](const std::vector<std::string> &argv, std::string &output) {
+                const bool committing = ++invocations == 2;
+                std::vector<std::string> expected{"/usr/bin/python3", "-I", "-B", "/usr/local/libexec/miga-lifecycle.py",
+                    committing ? "commit-receipt" : "prepare-receipt", token, "c4" + std::string(30, '0')};
+                if (committing) expected.push_back(receiptId);
+                assert(argv == expected);
+                if (invocations == 3)
+                {
+                    output = Json{{"error", "sensitive_message"}, {"key", token}}.dump();
+                    return false;
+                }
+                output = committing ? Json{{"accepted", true}}.dump() : receipt.dump();
+                return true;
+            };
+            assert(impl.AdminCommand(prepare, geteuid()).at("error") == "permission_denied");
+            assert(impl.AdminCommand(commit, geteuid()).at("error") == "permission_denied");
+            ProtocolV2Session client(user, impl.listenAddress, data);
+            std::atomic<bool> running{true};
+            std::thread worker([&] { impl.Run(running); });
+            const auto active = Connect(client);
+            assert(active && active->admin && active->version == ControlVersion::V21);
+            const Json capabilities{{"operation", "capabilities"}};
+            const auto call = [&](uint8_t id, const Json &command) {
+                return CallAdmin(client, data, Id{id}, command, AdminTestRouteBudget());
+            };
+            const std::vector<Json> denied{
+                update, poll, prepare, commit, capabilities, {{"scope", "server"}, {"operation", "pause"}},
+                {{"scope", "server"}, {"operation", "start"}}, {{"scope", "server"}, {"operation", "restart"}},
+                {{"scope", "site"}, {"operation", "status"}}, {{"scope", "site"}, {"operation", "open"}},
+                {{"scope", "lifecycle"}, {"operation", "preview"}},
+                {{"scope", "session"}, {"operation", "list"}},
+                {{"operation", "add"}, {"name", "forbidden"}, {"limit", 1}, {"role", "admin"}, {"expires_at", 0}}};
+            uint8_t request = 170;
+            for (const auto &command : denied)
+                assert(call(request++, command).at("error") == "permission_denied");
+            running = false;
+            worker.join();
+            assert(impl.sessions.size() == 1 && !impl.vpnPaused);
+            assert(invocations == 0);
+            assert(impl.store.Update(user.clientId, {}, {}, ClientRole::Admin));
+            running = true;
+            worker = std::thread([&] { impl.Run(running); });
+            assert(call(request++, capabilities).contains("removal_receipt"));
+            auto invalid = prepare;
+            invalid["token"] = std::string(64, 'A');
+            assert(call(request++, invalid).at("error") == "invalid_request");
+            invalid = commit;
+            invalid["id"] = "bad";
+            assert(call(request++, invalid).at("error") == "invalid_request");
+            invalid = prepare;
+            invalid["actor"] = receiptId;
+            assert(call(request++, invalid).at("error") == "invalid_request");
+            invalid = update;
+            invalid["channel"] = "other";
+            assert(call(request++, invalid).at("error") == "invalid_request");
+            invalid = update;
+            invalid["url"] = "forbidden";
+            assert(call(request++, invalid).at("error") == "invalid_request");
+            const auto updateId = request++;
+            assert(call(updateId, update).at("state") == "accepted");
+            assert(call(updateId, update).at("state") == "accepted");
+            assert(call(request++, poll).at("state") == "running");
+            const auto prepareId = request++;
+            assert(call(prepareId, prepare) == receipt && call(prepareId, prepare) == receipt);
+            assert(call(prepareId, commit).at("error") == "request_conflict");
+            const auto commitId = request++;
+            assert(call(commitId, commit).at("accepted") == true && call(commitId, commit).at("accepted") == true);
+            const auto error = call(request++, prepare);
+            assert(error.size() == 1 && error.at("error") == "receipt_unavailable");
+            running = false;
+            worker.join();
+            assert(invocations == 3 && updates == 2);
+            std::cout << "2.1 lifecycle mock: strict fields, actor binding, replay, conflict, filtered errors passed" << std::endl;
+            const auto expires = std::time(nullptr) + 4;
+            assert(impl.store.Update(user.clientId, {}, {}, ClientRole::Admin, {}, expires));
+            running = true;
+            worker = std::thread([&] { impl.Run(running); });
+            assert(call(request, capabilities).at("vpn_control") == true);
+            running = false;
+            worker.join();
+            auto &session = *impl.sessions.begin()->second;
+            // Leave the authenticated socket intact until the real clock crosses the deadline.
+            std::this_thread::sleep_until(std::chrono::system_clock::from_time_t(expires + 1));
+            const Id previousRequest{request};
+            assert(impl.SessionAdminCommand(session, *session.active, capabilities, {}, MaxAdminPayload,
+                                            &previousRequest).at("error") == "permission_denied");
+            const Id expiredPrepare{prepareId};
+            assert(impl.SessionAdminCommand(session, *session.active, prepare, {}, MaxAdminPayload,
+                                            &expiredPrepare).at("error") == "permission_denied");
+            assert(invocations == 3 && updates == 2);
+            impl.Maintain();
+            assert(impl.sessions.empty() && !impl.store.IsActiveAdmin(user.clientId));
+            client.Stop();
+            close(data);
+            close(tun);
+            std::cout << "2.1 VPN-only denial, expiry on active socket and session removal passed" << std::endl;
         }
         {
             for (auto pending : {Pending::Probe, Pending::Renewal, Pending::Admin})

@@ -65,8 +65,11 @@ internal class SshSessionService : Service() {
                         target.failures = 0
                     } else session.close()
                 }
-            } catch (_: VpsAccess.HostKeyChanged) {
-                if (requested[id] === target) disconnect(id)
+            } catch (error: VpsAccess.HostKeyChanged) {
+                if (requested[id] === target) {
+                    markChangedHost(this@SshSessionService, id, error.fingerprint)
+                    disconnect(id)
+                }
             } catch (_: VpsAccess.UnknownHostKey) {
                 if (requested[id] === target) disconnect(id)
             } catch (_: VpsAccess.AuthenticationRejected) {
@@ -141,6 +144,16 @@ internal class SshSessionService : Service() {
                 if (connections[id]?.connected != true) target.nextTry = 0L
             }
         }
+
+        private val changedHosts = mutableStateMapOf<String, String>()
+
+        internal fun markChangedHost(context: Context, id: String, fingerprint: String?) {
+            context.getSharedPreferences("vps_directory", 0).edit().putString("changed:$id", fingerprint).apply()
+            if (fingerprint == null) changedHosts.remove(id) else changedHosts[id] = fingerprint
+        }
+
+        internal fun changedHost(context: Context, id: String) = changedHosts[id]
+            ?: context.getSharedPreferences("vps_directory", 0).getString("changed:$id", null)
 
         internal fun disconnect(id: String) {
             requested.remove(id)

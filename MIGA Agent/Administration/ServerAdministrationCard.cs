@@ -16,6 +16,65 @@ internal sealed class ServerAdministrationCard : ObservableObject
     private ServerAdministrationCard? vpnAtSameHost;
     private AdminCardProfile? confirmedVpn;
     private ServerAdminChannel? confirmedSsh;
+    private ServerAdminChannel? vpnFeatures;
+    private ServerAdminChannel? directFeatures;
+    private ServerAdminChannel? ActiveFeatures => HasConfirmedSsh ? confirmedSsh :
+        IsDirectConnected ? directFeatures : HasConfirmedVpn ? vpnFeatures : null;
+    public bool ShowSiteStatus => !HasConfirmedSsh && ActiveFeatures?.Supports("site_status") == true;
+    public bool CanRemoveByInvitation => !HasConfirmedSsh && ActiveFeatures?.Supports("removal_preview") == true &&
+        ActiveFeatures.Supports("removal_receipt");
+    public bool ShowRemovalPlan => !HasConfirmedSsh && !CanRemoveByInvitation && ActiveFeatures?.Supports("removal_preview") == true;
+    public bool ShowRestart => ActiveFeatures?.Supports("server_restart") == true;
+    private bool editingOwner;
+    public bool EditingOwner
+    {
+        get => editingOwner;
+        internal set { if (SetProperty(ref editingOwner, value)) NotifyFeatures(); }
+    }
+    public bool ShowDashboard => !EditingOwner && ShowOperations && ActiveFeatures?.Supports("management") == true;
+    public bool ShowEditor => !ShowDashboard;
+    public bool HasProfile => Profiles.Count != 0;
+    public bool HasRouteProfile => Profiles.Any(row => !row.Profile.HiddenFromRoutes);
+    public bool CanConnectDevice => HasHiddenRouteProfiles || Ssh?.ShowConnectThisDevice == true;
+    public bool CanRemoveViaSsh => HasConfirmedSsh && SshActionServer is { ShowVpsActions: true };
+    internal ServerUpdateJob VpnUpdate { get; } = new();
+    internal ServerUpdateJob SiteUpdate { get; } = new();
+    public bool CanUpdateViaInvitation => !HasConfirmedSsh && ActiveFeatures?.Supports("vpn_update") == true;
+    public bool CanTransferSite => !HasConfirmedSsh && ActiveFeatures?.Supports("site_transfer") == true;
+    public bool SiteAvailable => ShowSiteStatus || CanRemoveViaSsh || CanTransferSite;
+    public string RemovalHint => CanRemoveViaSsh || CanRemoveByInvitation ? "Требуется подтверждение плана удаления" :
+        ShowRemovalPlan ? "Можно проверить план. Для удаления требуется SSH владельца." :
+        "Для удаления требуется SSH владельца.";
+    public string OwnerSummary => SshActionServer is { } server
+        ? $"{server.ServerSshUser}@{server.SshEndpointLabel} · {(server.IsSshConnected ? "подключён" : "нет сеанса")}"
+        : $"{ServerIp}:22 · нет сеанса";
+    public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
+    public string ChannelLabel => HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
+    private string serviceStatus = "Состояние VPN не проверено";
+    public string ServiceStatus
+    {
+        get => serviceStatus;
+        internal set => SetProperty(ref serviceStatus, value);
+    }
+
+    private void NotifyFeatures()
+    {
+        OnPropertyChanged(nameof(ShowDashboard));
+        OnPropertyChanged(nameof(ShowEditor));
+        OnPropertyChanged(nameof(HasProfile));
+        OnPropertyChanged(nameof(HasRouteProfile));
+        OnPropertyChanged(nameof(CanConnectDevice));
+        OnPropertyChanged(nameof(CanRemoveViaSsh));
+        OnPropertyChanged(nameof(SiteAvailable));
+        OnPropertyChanged(nameof(RemovalHint));
+        OnPropertyChanged(nameof(OwnerSummary));
+        OnPropertyChanged(nameof(OwnerAction));
+        OnPropertyChanged(nameof(ChannelLabel));
+        OnPropertyChanged(nameof(ShowSiteStatus));
+        OnPropertyChanged(nameof(CanRemoveByInvitation));
+        OnPropertyChanged(nameof(ShowRemovalPlan));
+        OnPropertyChanged(nameof(ShowRestart));
+    }
     private long vpnCheck;
     private bool busy;
     internal DirectServerAdminSession? DirectSession { get; private set; }
@@ -61,22 +120,31 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public bool HasSeveralSshRecords => sshRecords.Count > 1;
     public bool HasIdentity => Fingerprint != null;
     public bool LegacyActions => !HasIdentity;
-    public bool ShowOperations => HasIdentity && (HasConfirmedSsh || IsDirectConnected || HasConfirmedVpn);
+    internal bool RelatedKeyChanged { get; set; }
+    public bool BlockedByKeyChange => RelatedKeyChanged || SshRecords.Any(record => record.NeedsSshVerification);
+    private string accessNotice = "";
+    public string AccessNotice
+    {
+        get => BlockedByKeyChange ? "Ключ SSH изменился. Автовход заблокирован. Введите пароль заново и сверьте отпечаток через консоль VPS." : accessNotice;
+        internal set => SetProperty(ref accessNotice, value);
+    }
+    public bool ShowOperations => !BlockedByKeyChange && HasIdentity && (HasConfirmedSsh || IsDirectConnected || HasConfirmedVpn);
     private bool HasConfirmedVpn => confirmedVpn is { } profile && profiles.Contains(profile) &&
         profile.Profile.Enabled && profile.Profile.ProfileId == profile.Id;
     public ManagedServerViewModel? SshActionServer => OrderedSshRecords.FirstOrDefault(record => record.IsSshConnected) ?? Ssh;
     public bool ShowSshSession => SshActionServer is { } server &&
-        (server.IsSshConnected || !IsDirectConnected && !HasConfirmedVpn);
+        (EditingOwner || BlockedByKeyChange || server.IsSshConnected || !IsDirectConnected && !HasConfirmedVpn);
     public bool IsDirectConnected => DirectSession?.IsAlive == true && DirectProfile is { } profile &&
         profiles.Contains(profile) && profile.Profile.HiddenFromRoutes && profile.Profile.ProfileId == profile.Id &&
         profile.Profile.StoredCredentialId == directCredential;
-    internal bool CanStartDirectSession => HasIdentity && HasHiddenRouteProfiles &&
+    internal bool CanStartDirectSession => !BlockedByKeyChange && HasIdentity && HasHiddenRouteProfiles &&
         SshActionServer?.IsSshConnected != true && !HasConfirmedVpn && !IsDirectConnected;
     public bool ShowDirectSession => IsDirectConnected || CanStartDirectSession;
     public string DirectSessionAction => IsDirectConnected ? "Отключить MIGA" : "Подключиться по MIGA";
 
-    internal void SetDirectSession(DirectServerAdminSession? session, AdminCardProfile? profile = null)
+    internal void SetDirectSession(DirectServerAdminSession? session, AdminCardProfile? profile = null, ServerAdminChannel? features = null)
     {
+        directFeatures = features;
         DirectSession?.Dispose();
         DirectSession = session;
         DirectProfile = profile;
@@ -90,6 +158,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
     private bool HasConfirmedSsh => Fingerprint is { } fingerprint && confirmedSsh?.Ssh is { } server &&
         sshRecords.Contains(server) && server.HasLiveCardBinding(fingerprint);
     public bool HasHiddenRouteProfiles => profiles.Any(row => row.Profile.HiddenFromRoutes);
+    public bool SavedCard => Ssh?.IsDraft != true;
     public bool HasSsh => Ssh is not null;
     public bool HasNoSsh => Ssh is null;
     public string SshStatus => SshActionServer?.SshRowStatus ?? "SSH не настроен";
@@ -126,10 +195,12 @@ internal sealed class ServerAdministrationCard : ObservableObject
 
     internal long BeginVpnCheck() => ++vpnCheck;
 
-    internal void ObserveVpnAccess(long check, AdminCardProfile? profile, string status)
+    internal void ObserveVpnAccess(long check, AdminCardProfile? profile, string status, ServerAdminChannel? features = null)
     {
         if (check != vpnCheck) return;
         confirmedVpn = profile != null && profiles.Contains(profile) ? profile : null;
+        vpnFeatures = features;
+        NotifyFeatures();
         VpnStatus = status;
         OnPropertyChanged(nameof(ShowOperations));
         OnPropertyChanged(nameof(ShowSshSession));
@@ -166,6 +237,8 @@ internal sealed class ServerAdministrationCard : ObservableObject
 
     internal void Notify()
     {
+        NotifyFeatures();
+        OnPropertyChanged(nameof(AccessNotice));
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(HasHiddenRouteProfiles));
         OnPropertyChanged(nameof(IsDirectConnected));
@@ -178,6 +251,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         OnPropertyChanged(nameof(ShowOperations));
         OnPropertyChanged(nameof(ShowLegacySshSettings));
         OnPropertyChanged(nameof(ShowModernSettings));
+        OnPropertyChanged(nameof(SavedCard));
         OnPropertyChanged(nameof(HasSsh));
         OnPropertyChanged(nameof(HasNoSsh));
         OnPropertyChanged(nameof(SshStatus));

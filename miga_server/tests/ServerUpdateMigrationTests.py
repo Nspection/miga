@@ -443,6 +443,26 @@ class MigrationTests(unittest.TestCase):
         self.assertFalse(module.owned('nat', SHARED_NAT))
         self.assertFalse(module.owned('filter', ['-A', 'OUTPUT', '-d', '192.0.2.1/32'] + ICMP[2:]))
 
+    def test_minimal_image_and_foreign_backup_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = Environment(Path(directory), active=True)
+            backups = env.path('/var/backups')
+            backups.rmdir()
+            with patch.object(module, 'remove_legacy_nat', side_effect=lambda: env.rules['nat'].remove(NAT)):
+                env.execute()
+            self.assertEqual(len(list(backups.glob('miga-update-*'))), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            env = Environment(Path(directory), active=True)
+            backups = env.path('/var/backups')
+            backups.rmdir()
+            target = env.path('/var/unrelated')
+            target.mkdir()
+            backups.symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'unsafe_backup_directory'):
+                env.execute()
+            self.assertEqual(list(target.iterdir()), [])
+            self.assertTrue(env.active)
+
     def test_success_and_stopped_service(self):
         for active in (True, False):
             with self.subTest(active=active), tempfile.TemporaryDirectory() as directory:

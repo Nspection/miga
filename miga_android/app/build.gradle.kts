@@ -188,8 +188,10 @@ if (!serverAssets.isPresent) {
     val serverBinary = repositoryDir.resolve("Build/miga_server/bin/x64/Release/miga_server")
     val bundleBuilder = repositoryDir.resolve("miga_server/build-vpn-install-bundle.py")
     val bundleInputs = rootProject.fileTree("..") {
+        include("MIGA Agent/Administration/control-ports.py", "MIGA Agent/Administration/server-lifecycle.py")
         include("miga_server/ServerVersion.inc", "miga_server/install-v2.sh", "miga_server/install.sh")
         include("miga_server/prepare-dependencies.sh", "miga_server/update-v2.py")
+        include("miga_server/vpn-update.py", "miga_server/site-transfer.py")
         include("miga_server/ADMIN_GRANT_PROTOCOL.md", "miga_server/admin_*.py", "miga_server/install-admin.sh")
         include("miga_server/miga-mirror.py", "miga_server/miga-site.*", "miga_server/miga_site_page.py")
         include("miga_server/miga_*.py", "miga_rules/src/**", "miga_rules/public/**")

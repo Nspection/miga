@@ -19,14 +19,14 @@ import java.util.UUID
 private val adminCommands = mapOf(
     "client" to setOf("capabilities", "list", "add", "update", "disconnect", "revoke"),
     "session" to setOf("list", "disconnect"),
-    "server" to setOf("status", "version", "network", "time", "sync_time"),
+    "server" to setOf("status", "version", "network", "time", "sync_time", "pause", "start"),
     "settings" to setOf("get", "set"),
     "udp_probe" to setOf("prepare"),
     "control_ports" to setOf("get", "check", "begin", "status", "package"),
 )
 private val adminOptions = mapOf(
     "id" to "--id", "after" to "--after", "name" to "--name", "limit" to "--limit", "role" to "--role",
-    "revision" to "--revision", "dns_server" to "--dns-server", "log_level" to "--log-level",
+    "expires_at" to "--expires-at", "revision" to "--revision", "dns_server" to "--dns-server", "log_level" to "--log-level",
     "max_sessions" to "--max-sessions", "first_port" to "--first-port", "last_port" to "--last-port",
 )
 
@@ -42,7 +42,10 @@ internal fun adminCliArguments(id: UUID, command: JSONObject): List<String> {
         add("--request-id")
         add(id.toString().replace("-", ""))
         command.keys().asSequence().sorted().forEach { key ->
-            if (key != "scope" && key != "operation") {
+            if (key == "one_time") {
+                require(scope == "client" && operation == "add" && command.getString("role") == "admin" && command.get(key) == true)
+                add("--one-time")
+            } else if (key != "scope" && key != "operation") {
                 add(adminOptions.getValue(key))
                 val value = command.get(key)
                 require(value is String || value is Int || value is Long)
@@ -52,9 +55,18 @@ internal fun adminCliArguments(id: UUID, command: JSONObject): List<String> {
     }
 }
 
+internal fun outgoingInterfaces(names: List<String>) = names.filter {
+    it != "lo" && !it.startsWith("tun") && it.matches(Regex("[A-Za-z0-9_.:-]{1,15}"))
+}.distinct().sorted()
+
+internal fun installInterface(value: String, choices: List<String>): String {
+    require(value.isEmpty() || value in outgoingInterfaces(choices)) { "Обновите список интерфейсов VPS" }
+    return value
+}
+
 internal object VpsAccess {
     class UnknownHostKey(val fingerprint: String) : IllegalStateException()
-    class HostKeyChanged : IllegalStateException("Отпечаток SSH-хоста не совпал")
+    class HostKeyChanged(val fingerprint: String) : IllegalStateException("Отпечаток SSH-хоста не совпал")
     class AuthenticationRejected : IllegalStateException("Сервер отклонил вход по паролю")
 
     fun confirmed(context: Context): Set<VpnIdentity> {
@@ -81,7 +93,9 @@ internal object VpsAccess {
     """.trimIndent()
 
     class Connection internal constructor(private val session: Session, val identity: VpnIdentity?, val ready: Boolean, val status: String,
-                                          val serviceActive: Boolean? = null) {
+                                          val serviceActive: Boolean? = null,
+                                          val interfaces: List<String> = emptyList(),
+                                          val outgoing: String? = null) : SiteConnection {
         val connected get() = session.isConnected
         fun close() = session.disconnect()
 
@@ -158,8 +172,8 @@ internal object VpsAccess {
             """.trimIndent()
         }
 
-        suspend fun site(expected: VpnIdentity, operation: String): JSONObject = withContext(Dispatchers.IO) {
-            require(operation in setOf("status", "journal", "enable", "disable", "check-https"))
+        override suspend fun site(expected: VpnIdentity, operation: String): JSONObject = withContext(Dispatchers.IO) {
+            require(operation in setOf("status", "journal", "enable", "disable", "check-https", "gc"))
             val result = execute(session, siteCommand(expected, listOf(operation)), probeRights = true,
                 timeoutMillis = 35000, maxReplyBytes = 128 * 1024)
             if (result.has("error")) throw AdminCommandFailure(result.optString("error"))
@@ -167,8 +181,8 @@ internal object VpsAccess {
             result
         }
 
-        suspend fun manageSite(expected: VpnIdentity, origin: String, mode: String? = null,
-                               owner: JSONObject? = null, lightCheck: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
+        override suspend fun manageSite(expected: VpnIdentity, origin: String, mode: String?,
+                               owner: JSONObject?, lightCheck: Boolean): JSONObject = withContext(Dispatchers.IO) {
             require(owner == null || mode == "full")
             val args = siteArguments(origin, mode, lightCheck)
             val secret = owner?.toString()?.toByteArray()
@@ -196,13 +210,13 @@ internal object VpsAccess {
          * Read-only first-owner login availability check. No password is read or sent;
          * only `site-owner-check --origin ... --login ... --json` runs.
          */
-        suspend fun siteOwnerCheck(expected: VpnIdentity, origin: String, login: String): String =
+        override suspend fun siteOwnerCheck(expected: VpnIdentity, origin: String, login: String): String =
             withContext(Dispatchers.IO) {
                 val result = siteRaw(expected, siteOwnerCheckArguments(origin, login), 60_000)
                 ownerCheckState(result)
             }
 
-        suspend fun releaseOperation(context: Context, expected: VpnIdentity, args: List<String>,
+        override suspend fun releaseOperation(context: Context, expected: VpnIdentity, args: List<String>,
                                      pair: SiteFolder?) = withContext(Dispatchers.IO) {
             withSiteFolder(context, expected, pair) { stage ->
                 val command = if (stage == null) args else args + listOf("--folder", stage)
@@ -210,7 +224,7 @@ internal object VpsAccess {
             }
         }
 
-        suspend fun saveSource(expected: VpnIdentity, origin: String, channel: String, source: String) =
+        override suspend fun saveSource(expected: VpnIdentity, origin: String, channel: String, source: String) =
             withContext(Dispatchers.IO) {
                 siteAction(expected, listOf("site-source", "--origin", origin, "--channel", channel,
                     "--source", source, "--json"))
@@ -225,25 +239,6 @@ internal object VpsAccess {
             return result
         }
 
-        /** State of miga-admin.service, or null when systemd cannot answer. */
-        suspend fun adminServiceActive(expected: VpnIdentity): Boolean? = withContext(Dispatchers.IO) {
-            val script = requireIdentity(expected) + """
-                import subprocess
-                if not os.path.isdir("/run/systemd/system"):
-                    print(json.dumps(dict(active=None)))
-                else:
-                    code = subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet",
-                                           "miga-admin.service"]).returncode
-                    print(json.dumps(dict(active=code == 0)))
-            """.trimIndent()
-            val answer = execute(session, script, probeRights = true, timeoutMillis = 15_000)
-            when (answer.opt("active")) {
-                true -> true
-                false -> false
-                else -> null
-            }
-        }
-
         private suspend fun siteAction(expected: VpnIdentity, args: List<String>, access: SiteAccess? = null): JSONObject {
             val secret = access?.stdin()?.toString()?.encodeToByteArray()
             try {
@@ -254,7 +249,7 @@ internal object VpsAccess {
             } finally { secret?.fill(0) }
         }
 
-        suspend fun siteOwner(expected: VpnIdentity, reset: SiteAccess? = null) = withContext(Dispatchers.IO) {
+        override suspend fun siteOwner(expected: VpnIdentity, reset: SiteAccess?) = withContext(Dispatchers.IO) {
             val result = siteAction(expected, listOf("site-owner", "--json") +
                 if (reset == null) emptyList() else listOf("--reset"), reset)
             val login = result.getString("login")
@@ -262,11 +257,11 @@ internal object VpsAccess {
             login
         }
 
-        suspend fun removeSite(expected: VpnIdentity, origin: String) = withContext(Dispatchers.IO) {
+        override suspend fun removeSite(expected: VpnIdentity, origin: String) = withContext(Dispatchers.IO) {
             siteAction(expected, listOf("site-remove", "--origin", origin, "--json")).getString("archive")
         }
 
-        suspend fun setupSite(expected: VpnIdentity, origin: String, mode: String, channel: String,
+        override suspend fun setupSite(expected: VpnIdentity, origin: String, mode: String, channel: String,
                               replace: Boolean, owner: SiteAccess?, source: String) = withContext(Dispatchers.IO) {
             require(owner == null || mode == "full")
             val args = siteArguments(origin, mode, channel = channel, replaceLegacy = replace) +
@@ -314,13 +309,13 @@ internal object VpsAccess {
             }
         }
 
-        suspend fun syncMirror(context: Context, expected: VpnIdentity, command: SiteSyncRequest): VpsLifecycleReceipt =
+        override suspend fun syncMirror(context: Context, expected: VpnIdentity, command: SiteSyncRequest): VpsLifecycleReceipt =
             withContext(Dispatchers.IO) {
                 val script = siteCommand(expected, mirrorArguments(JSONObject(command.body)))
                 VpsLifecycleReceipt.read(lifecycleRequest(context, command.operationId, script, timeoutMillis = 300_000))
             }
 
-        suspend fun recoverMirror(context: Context, expected: VpnIdentity, id: UUID): VpsLifecycleReceipt =
+        override suspend fun recoverMirror(context: Context, expected: VpnIdentity, id: UUID): VpsLifecycleReceipt =
             withContext(Dispatchers.IO) {
                 check(identity == expected && verifiedIdentity() == expected)
                 recoverLifecycle(context, id).receipt
@@ -359,8 +354,8 @@ internal object VpsAccess {
 
         suspend fun lifecycle(context: Context, expected: VpnIdentity, operation: String,
                               token: String? = null, id: UUID? = null): JSONObject = withContext(Dispatchers.IO) {
-            require(operation in setOf("inspect", "preview", "remove"))
-            require(if (operation == "remove") token?.matches(Regex("[0-9a-f]{64}")) == true else token == null)
+            require(operation in setOf("inspect", "preview-full", "remove-full"))
+            require(if (operation == "remove-full") token?.matches(Regex("[0-9a-f]{64}")) == true else token == null)
             val arguments = encodedArguments(listOfNotNull(operation, token))
             val script = context.assets.open("server-lifecycle.py").use {
                 Base64.getEncoder().encodeToString(it.readBytes())
@@ -369,15 +364,75 @@ internal object VpsAccess {
                 subprocess.run(["/usr/bin/python3", "-"] + json.loads(base64.b64decode("$arguments")),
                                input=base64.b64decode("$script"), check=True)
             """.trimIndent()
-            if (operation == "remove") lifecycleRequest(context, checkNotNull(id), command, timeoutMillis = 300000)
+            if (operation == "remove-full") lifecycleRequest(context, checkNotNull(id), command, timeoutMillis = 300000)
             else execute(session, command, timeoutMillis = 30000, maxReplyBytes = 16384)
         }
 
-        suspend fun installVpn(context: Context, host: String, update: VpnIdentity? = null,
-                               id: UUID = UUID.randomUUID()): JSONObject =
-            installServerBundle(context, host, update, id, mirrorOnly = false)
+        suspend fun probeServer(expected: VpnIdentity, ports: IntRange, measurement: UdpMeasurement,
+                                current: () -> Boolean, exchange: suspend (JSONObject) -> Unit): String =
+            withContext(Dispatchers.IO) {
+                require(ports.first in 1024..65535 && ports.last in ports.first..65535)
+                // The test socket exists only for this SSH request. Accept each random ticket once.
+                val script = requireIdentity(expected) + """
+                    import hashlib, hmac, socket, time
+                    def encode(data):
+                        return base64.urlsafe_b64encode(data).decode().rstrip("=")
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                        for port in range(@FIRST@, @LAST@ + 1):
+                            try:
+                                sock.bind(("0.0.0.0", port))
+                                break
+                            except OSError:
+                                continue
+                        else:
+                            print(json.dumps(dict(error="probe_no_port")), flush=True)
+                            sys.exit(0)
+                        keys = {os.urandom(16): os.urandom(32) for _ in range(3)}
+                        tickets = [dict(id=encode(i),key=encode(k),port=port) for i,k in keys.items()]
+                        print(json.dumps(dict(tickets=tickets)), flush=True)
+                        deadline = time.monotonic() + 10
+                        received = sent = 0
+                        while keys and time.monotonic() < deadline:
+                            sock.settimeout(max(0.01, deadline - time.monotonic()))
+                            try:
+                                data, source = sock.recvfrom(385)
+                            except socket.timeout:
+                                break
+                            key = keys.get(data[:16])
+                            if len(data) != 384 or not key: continue
+                            tag = hmac.digest(key, bytes([0]) + data[:352], "sha256")
+                            if not hmac.compare_digest(data[352:], tag): continue
+                            del keys[data[:16]]
+                            received += 1
+                            body = os.urandom(352)
+                            reply = body + hmac.digest(key, bytes([1]) + tag + body, "sha256")
+                            try:
+                                sent += int(sock.sendto(reply, source) == len(reply))
+                            except OSError:
+                                pass
+                        print(json.dumps(dict(port=port, received=received, sent=sent)))
+                """.trimIndent().replace("@FIRST@", ports.first.toString()).replace("@LAST@", ports.last.toString())
+                val reply = execute(session, script, timeoutMillis = 15_000, onReady = { ready ->
+                    if (ready.has("error")) throw AdministrationError(ready.getString("error"))
+                    val tickets = ready.getJSONArray("tickets")
+                    require(tickets.length() == 3)
+                    repeat(3) { index ->
+                        requireAdministrationRoute(current)
+                        val ticket = tickets.getJSONObject(index)
+                        require(ticket.getInt("port") in ports)
+                        exchange(ticket)
+                    }
+                }) { requireAdministrationRoute(current) }
+                if (reply.has("error")) throw AdministrationError(reply.getString("error"))
+                measurement.report(reply.getInt("port"), reply.getInt("received"), reply.getInt("sent"))
+            }
 
-        suspend fun updateSiteTool(context: Context, expected: VpnIdentity, revision: String?) {
+        suspend fun installVpn(context: Context, host: String, update: VpnIdentity? = null,
+                               id: UUID = UUID.randomUUID(), outgoingName: String = ""): JSONObject =
+            installServerBundle(context, host, update, id, mirrorOnly = false,
+                outgoingName = installInterface(outgoingName, interfaces))
+
+        override suspend fun updateSiteTool(context: Context, expected: VpnIdentity, revision: String?) {
             require(revision == null || validRevision(revision))
             check(identity == expected)
             val result = installServerBundle(context, expected.host, expected, UUID.randomUUID(), mirrorOnly = true, revision = revision)
@@ -388,7 +443,7 @@ internal object VpsAccess {
         }
 
         private suspend fun installServerBundle(context: Context, host: String, update: VpnIdentity?,
-                                                id: UUID, mirrorOnly: Boolean, revision: String? = null): JSONObject = withContext(Dispatchers.IO) {
+                                                id: UUID, mirrorOnly: Boolean, revision: String? = null, outgoingName: String = ""): JSONObject = withContext(Dispatchers.IO) {
             require(!mirrorOnly || update != null)
             val prefix = "vpn-server/"
             val filename = "server-bundle.dat"
@@ -432,7 +487,7 @@ internal object VpsAccess {
                                    stdout=subprocess.DEVNULL)
                     result = dict(state="installed")
                 """.trimIndent() else """
-                    installed = subprocess.check_output(["bash", private + "/install.sh", "--install", clean, "",
+                    installed = subprocess.check_output(["bash", private + "/install.sh", "--install", clean, "$outgoingName",
                                                          "--install-receipt"])
                     marker = b"miga_install_receipt="
                     proof, = [line[len(marker):] for line in installed.splitlines() if line.startswith(marker)]
@@ -535,7 +590,7 @@ internal object VpsAccess {
             session.disconnect()
             val fingerprint = observedFingerprint
             if (digest.isEmpty() && fingerprint != null) throw UnknownHostKey("SHA256:" + fingerprint)
-            if (fingerprint != null && fingerprint != digest) throw HostKeyChanged()
+            if (fingerprint != null && fingerprint != digest) throw HostKeyChanged("SHA256:" + fingerprint)
             val message = e.message.orEmpty()
             if (message.contains("Auth fail", ignoreCase = true)) throw AuthenticationRejected()
             error(when {
@@ -552,7 +607,10 @@ internal object VpsAccess {
             val script = """
                 import os, json, sys
                 if not any(os.path.lexists(p) for p in ("/etc/miga/config.json", "/usr/local/miga_server", "/etc/systemd/system/miga_server.service", "/var/lib/miga/identity")):
-                    print(json.dumps(dict(state="clean")))
+                    import socket
+                    try: interfaces = [name for _, name in socket.if_nameindex()]
+                    except OSError: interfaces = []
+                    print(json.dumps(dict(state="clean", interfaces=interfaces)))
                     sys.exit(0)
             """.trimIndent() + "\n" + readIdentity.substringBefore("print(json.dumps") + """
                 import subprocess
@@ -563,18 +621,23 @@ internal object VpsAccess {
                 if state == 0:
                     probe = subprocess.run([cli, "client", "capabilities", "--json"], stdout=subprocess.PIPE)
                     ready = probe.returncode == 0 and json.loads(probe.stdout).get("add_request_id") is True
-                print(json.dumps(dict(state="managed", host=config["host"], public=public, ready=ready, active=state == 0)))
+                print(json.dumps(dict(state="managed", host=config["host"], public=public, ready=ready, active=state == 0, outgoing=config.get("interface"))))
             """.trimIndent()
             val obj = execute(session, script, probeRights = true)
             when (obj.getString("state")) {
                 "denied" -> Connection(session, null, false, "SSH подключён · Недостаточно прав")
-                "clean" -> Connection(session, null, false, "SSH подключён · MIGA не установлена · Есть права на установку")
+                "clean" -> {
+                    val names = obj.getJSONArray("interfaces")
+                    Connection(session, null, false, "SSH подключён · MIGA не установлена · Есть права на установку",
+                        interfaces = outgoingInterfaces(List(names.length()) { names.getString(it) }))
+                }
                 "managed" -> {
                     val address = SessionValidator.endpoint(obj.getString("host"), "1024", "1024").first
                     val key = obj.getString("public")
                     require(key.matches(Regex("[A-Za-z0-9_-]{43}")))
                     Connection(session, VpnIdentity(address, key), obj.getBoolean("ready"),
-                        "SSH подключён · Управление доступно", obj.getBoolean("active"))
+                        "SSH подключён · Управление доступно", obj.getBoolean("active"),
+                        outgoing = (obj.opt("outgoing") as? String)?.takeIf { it.isNotBlank() })
                 }
                 else -> error("Неизвестный ответ VPS")
             }
@@ -587,6 +650,7 @@ internal object VpsAccess {
 
     private suspend fun execute(session: Session, script: String, probeRights: Boolean = false,
                                 timeoutMillis: Long = 10_000, maxReplyBytes: Int = 8192, stdin: ByteArray? = null,
+                                onReady: (suspend (JSONObject) -> Unit)? = null,
                                 beforeDispatch: () -> Unit = {}) : JSONObject {
         val channel = session.openChannel("exec") as ChannelExec
         try {
@@ -600,6 +664,7 @@ internal object VpsAccess {
             beforeDispatch()
             channel.connect(8000)
             val stop = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+            var ready = onReady
             val buf = java.io.ByteArrayOutputStream()
             while (true) {
                 val available = input.available()
@@ -607,6 +672,15 @@ internal object VpsAccess {
                     require(available <= maxReplyBytes - buf.size()) { "Недопустимый ответ VPS" }
                     val bytes = ByteArray(available); val n = input.read(bytes)
                     if (n > 0) buf.write(bytes, 0, n)
+                    val callback = ready
+                    if (callback != null && bytes.take(n.coerceAtLeast(0)).contains(10.toByte())) {
+                        val content = buf.toByteArray()
+                        val end = content.indexOf(10.toByte())
+                        buf.reset()
+                        buf.write(content, end + 1, content.size - end - 1)
+                        ready = null
+                        callback(JSONObject(content.decodeToString(endIndex = end)))
+                    }
                 } else if (channel.isClosed) break
                 check(android.os.SystemClock.elapsedRealtime() < stop) { "Истекло время проверки VPS" }
                 kotlinx.coroutines.delay(25)

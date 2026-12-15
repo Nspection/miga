@@ -55,6 +55,13 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
             const std::string option = argv[index];
             if (option == "--json")
                 continue;
+            if (option == "--one-time" && command.at("scope") == "client" &&
+                (command.at("operation") == "add" || command.at("operation") == "add_once"))
+            {
+                if (command.contains("one_time")) return 1;
+                command["one_time"] = true;
+                continue;
+            }
             if (option == "--page" && clientList)
             {
                 singlePage = true;
@@ -100,6 +107,15 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
                 command["log_level"] = value;
             else if (option == "--after" && command.at("scope") == "session" && command.at("operation") == "list")
                 command["after"] = value;
+            else if (option == "--expires-at" && acceptsRole)
+            {
+                size_t end = 0;
+                const auto number = std::stoull(value, &end);
+                if (value.empty() || value[0] == '-' || end != value.size() || number > 253402300799ULL ||
+                    command.contains("expires_at"))
+                    return 1;
+                command["expires_at"] = number;
+            }
             else if (option == "--limit" || option == "--max-sessions" || option == "--revision" ||
                      (command.at("scope") == "control_ports" && (option == "--first-port" || option == "--last-port")))
             {
@@ -116,7 +132,12 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
                 return 1;
         }
         const bool explicitRole = command.contains("role");
-        if (explicitRole)
+        const bool explicitExpiry = command.contains("expires_at");
+        if (command.contains("one_time"))
+            command["scope"] = "client_claim";
+        else if (explicitExpiry)
+            command["scope"] = "client_expiry";
+        else if (explicitRole)
             command["scope"] = "client_roles";
         Json config;
         {
@@ -166,7 +187,7 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
                 close(connection);
                 if (online)
                     return Json{{"error", "admin_connection_lost"}};
-                if (explicitRole || (connectionError != ENOENT && connectionError != ECONNREFUSED))
+                if (explicitRole || explicitExpiry || (connectionError != ENOENT && connectionError != ECONNREFUSED))
                     return Json{{"error", "admin_connection_unavailable"}};
                 offline = std::make_unique<Impl>();
                 if (!SecureDirectory(directory))
@@ -190,6 +211,8 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
             return offline->AdminCommand(command, geteuid());
         };
         auto response = request();
+        if (explicitExpiry && response.is_object() && response.value("error", std::string()) == "unknown_scope")
+            response = Json{{"error", "client_expiry_unavailable"}};
         if (explicitRole && response.is_object() && response.value("error", std::string()) == "unknown_scope")
             response = Json{{"error", "client_roles_unavailable"}};
         if (clientList && !(response.is_object() && response.contains("error")))

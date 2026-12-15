@@ -51,6 +51,13 @@ public partial class MainViewModel
             if (HasClientEdits != context.HasPendingEdits ||
                 context.HasPendingEdits && !SameConfig(context.Current, CaptureClientConfig()))
                 throw new IOException("Настройки были изменены. Откройте файл и подтвердите новый предпросмотр.");
+            foreach (var access in preview.Access)
+            {
+                var invitation = ProtocolInvitation.Parse(access.Invitation);
+                invitation.EnsureTransferable();
+                if (invitation.RequiresClaim)
+                    throw new InvalidDataException("Добавьте одноразовое приглашение через раздел администрирования.");
+            }
             bool configChanged = preview.Access.Count != 0 || !SameConfig(context.Current, preview.Config);
             bool themeChanged = preview.Theme is { } theme && theme != (_pendingThemePreference ?? _savedThemePreference);
             if (themeChanged) StageThemePreference(preview.Theme!);
@@ -109,7 +116,7 @@ public partial class MainViewModel
         await _profileAccess.CheckOnlineControlPortsTargetAsync(profileId, credential, host);
     }
 
-    internal async Task ApplyOnlineControlPortsAsync(string profileId, string host, JsonElement update)
+    internal async Task ApplyOnlineControlPortsAsync(string profileId, string host, JsonElement update, string? directInitiator = null)
     {
         if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || _serviceTransitionInProgress ||
             Servers.Any(tab => tab.IsBusy)) throw new InvalidOperationException("Дождитесь завершения текущей операции.");
@@ -120,8 +127,18 @@ public partial class MainViewModel
         {
             var previous = await _configService.ReadSnapshotAsync();
             RebaseExternalOptions(previous.Config);
-            var credential = ControlPortsCredential(previous.Config, profileId, host, requireEnabled: true);
-            await _profileAccess.UpdateOnlineControlPortsAsync(profileId, credential, host, update);
+            var credential = ControlPortsCredential(previous.Config, profileId, host, requireEnabled: directInitiator == null);
+            if (directInitiator != null)
+            {
+                // A direct 2.1 session can own a hidden profile even when the local VPN is stopped.
+                // The native offline importer verifies the signed port package for this credential.
+                var invitation = ProtocolInvitation.Parse(await _profileAccess.ExportAccessAsync(credential));
+                if ("vpn:" + invitation.ClientId != directInitiator || invitation.Host != host)
+                    throw new ControlPortsProfileException("Приглашение на этом устройстве изменилось.");
+                if ((invitation.FirstPort, invitation.LastPort) != ports)
+                    await _profileAccess.UpdateControlPortsAsync(credential, update);
+            }
+            else await _profileAccess.UpdateOnlineControlPortsAsync(profileId, credential, host, update);
             await SaveControlPortsMetadataAsync(previous, credential, host, ports, update);
         }
         finally

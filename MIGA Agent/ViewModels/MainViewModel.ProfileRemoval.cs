@@ -48,6 +48,22 @@ public partial class MainViewModel
             .Select(match => match.Profile.ProfileId!).ToHashSet(StringComparer.Ordinal);
         if (revoked is not { Count: > 0 }) return;
 
+        await StageRevokedProfilesAsync(context, revoked);
+    }
+
+    internal async Task<bool> StageRemovedInstallationAsync(string fingerprint)
+    {
+        var context = await ReadExchangeAsync();
+        var revoked = (await ReadAdminCardProfilesAsync())
+            .Where(profile => string.Equals(profile.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
+            .Select(profile => profile.Id).ToHashSet(StringComparer.Ordinal);
+        if (revoked.Count == 0) return false;
+        await StageRevokedProfilesAsync(context, revoked);
+        return true;
+    }
+
+    private async Task StageRevokedProfilesAsync(ExchangeContext context, HashSet<string> revoked)
+    {
         var config = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(context.Current))!;
         bool restoreFullRouting = config.RoutingMode == "full" && revoked.Contains(config.FullRoutingProfileId);
         string restorePrimary = restoreFullRouting ? config.FullRoutingProfileId : config.PrimaryProfileId;
@@ -59,6 +75,7 @@ public partial class MainViewModel
                 config.PendingPackageRouting ??= new() { Primary = server.SharedId, Split = !restoreFullRouting };
             server.ProfileId = null;
             server.CredentialId = null;
+            server.LocalAdminOnly = false;
             server.RequiresInvitation = true;
             server.HiddenFromRoutes = false;
             server.Enabled = false;

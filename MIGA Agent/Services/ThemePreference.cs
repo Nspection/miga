@@ -85,6 +85,10 @@ internal static class ThemePreference
         void SiteColor(string key, string day, string night, Brush contrast) =>
             resources["Site" + key] = highContrast ? contrast :
                 new SolidColorBrush((Color)ColorConverter.ConvertFromString("#" + (light ? day : night)));
+        resources["VpsOutlineBrush"] = highContrast ? SystemColors.WindowTextBrush :
+            new SolidColorBrush(light ? Color.FromRgb(211, 225, 241) : Color.FromRgb(70, 78, 91));
+        resources["VpsSecondaryBrush"] = highContrast ? SystemColors.WindowTextBrush :
+            new SolidColorBrush(light ? Color.FromRgb(74, 97, 129) : Color.FromRgb(187, 203, 219));
         SiteColor("Surface","f6f7f8","202020",SystemColors.WindowBrush);
         SiteColor("Card","ffffff","2c2c2c",SystemColors.WindowBrush);
         SiteColor("Outline","d9dfe4","454545",SystemColors.WindowTextBrush);

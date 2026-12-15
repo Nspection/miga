@@ -13,6 +13,30 @@ import java.io.DataOutputStream
 import java.util.concurrent.Executors
 
 class SettingsRepositoryTest {
+    @Test fun confirmedServerRemovalClearsOnlyMatchingProfileAndPreservesOtherDrafts() = runBlocking {
+        val store = MemorySettings()
+        val secrets = MemorySecrets()
+        val persistent = SettingsRepository(store, secrets) { false }
+        suspend fun add(name: String, host: String) = persistent.saveProfile(null, name, host, "12000", "12000",
+            InvitationSecret(testInvitation(host))).profiles.last()
+        val north = add("North", "8.8.8.8")
+        val east = add("East", "9.9.9.9")
+        persistent.editRules(north.id, RouteTab.DOMAINS, setOf("north.example"), true)
+        persistent.editRules(east.id, RouteTab.DOMAINS, setOf("east.example"), true)
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val draft = SettingsRepository(editor, editor) { false }
+        val edited = draft.renameProfile(east.id, "Pending", east.address)
+        val committed = persistent.deleteConnection(north.id) { true }
+        assertEquals(edited.withoutProfile(north.id),
+            editor.removeCommittedProfiles(committed, setOf(north.id), cascade = true))
+        assertEquals("Pending", editor.read().decode().profiles.single().name)
+        assertEquals(east.id, editor.read().decode().domainRules.single().profileId)
+        editor.discard()
+        assertEquals(committed, editor.read().decode())
+        assertEquals("East", committed.profiles.single().name)
+    }
+
     @Test fun routeMoveFromLegacyDraftAcceptsDisplayedDefaultButRejectsStalePreview() = runBlocking {
         val store = MemorySettings()
         val secrets = MemorySecrets()
@@ -169,6 +193,22 @@ class SettingsRepositoryTest {
         assertThrows(SecretUnavailable::class.java) { runBlocking { secrets.get(admin.secretRef) } }
         assertEquals(testInvitation(route.address), secrets.get(route.secretRef).invitation)
         assertEquals(testInvitation(ruled.address), secrets.get(ruled.secretRef).invitation)
+    }
+
+    @Test fun boundAdminReimportKeepsOneProfileAndCannotExportSecret() = runBlocking {
+        val repository = SettingsRepository(MemorySettings(), MemorySecrets()) { false }
+        fun encode(bytes: ByteArray) = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val fields = invitationFields(testInvitation())
+            .put("client_id", encode("MIGA17".encodeToByteArray() + ByteArray(10)))
+        val bound = InvitationSecret("miga2:" + encode(fields.toString().encodeToByteArray()))
+        suspend fun save() = repository.saveProfile(null, "Admin", "8.8.8.8", "12000", "12000",
+            bound, deviceRequest = java.util.UUID.randomUUID().toString(), hiddenAdmin = true)
+        val profile = save().profiles.single()
+        assertEquals(profile, save().profiles.single())
+        assertTrue(runCatching { repository.exportInvitation(profile.id, profile.secretRef) }.exceptionOrNull() is BoundInvitation)
+        repository.setRouteVisibility(profile.id, false)
+        assertTrue(runCatching { repository.exportInvitation(profile.id) }.exceptionOrNull() is BoundInvitation)
+        assertTrue(runCatching { repository.exportPackage(setOf(profile.id), setOf(profile.id)) }.exceptionOrNull() is BoundInvitation)
     }
 
     @Test fun hiddenAdminCommitPreservesDraftAndRestoresSameRulesAndSecret() = runBlocking {

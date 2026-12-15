@@ -200,6 +200,16 @@ struct V2ServerTests
         assert(EncryptData(legacySocket->keys.dataC2S, legacySocket->keys.prefixC2S, legacyData.data(), legacyData.size(), encoded));
         assert(Send(legacyClient, Bound(legacySocket->fd), encoded));
         assert(Read(pair[1]) == legacyData);
+        s.vpnPaused = true;
+        assert(Send(legacyClient, Bound(legacySocket->fd), encoded));
+        exchange(seal(datagram(false, address)), false);
+        assert(Read(pair[1], 100).empty());
+        auto pausedReply = datagram(false, address);
+        std::swap_ranges(pausedReply.begin() + 12, pausedReply.begin() + 16, pausedReply.begin() + 16);
+        assert(write(pair[1], pausedReply.data(), pausedReply.size()) == ssize_t(pausedReply.size()));
+        assert(Read(remote, 100).empty());
+        assert(open(exchange(seal(status))).at(41) == 2);
+        s.vpnPaused = false;
         std::swap_ranges(legacyData.begin() + 12, legacyData.begin() + 16, legacyData.begin() + 16);
         assert(write(pair[1], legacyData.data(), legacyData.size()) == ssize_t(legacyData.size()));
         const auto back = Read(legacyClient);

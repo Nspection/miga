@@ -45,6 +45,7 @@ private fun copyInvitationToClipboard(context: Context, invitation: String) {
 internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaViewModel,
     adding: Boolean = false, replacing: ServerProfile? = null, sharing: ServerProfile? = null,
     importingAdmin: Boolean = false,
+    issuedInvitation: String? = null, issuedForAdmin: Boolean = false,
     externalFile: android.net.Uri? = null, onNewServer: (() -> Unit)? = null,
     onFinish: () -> Unit = {}, onFileConsumed: () -> Unit = {}) {
     val context = LocalContext.current
@@ -74,8 +75,19 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 }
                 message = ""
             } catch (ex: CancellationException) { throw ex }
+            catch (ex: BoundInvitation) { message = ex.message.orEmpty() }
             catch (_: Exception) { message = "Не удалось показать QR текущего доступа" }
             finally { busy = false }
+        }
+    }
+    LaunchedEffect(issuedInvitation) {
+        if (issuedInvitation != null) {
+            try {
+                accessQr = withContext(Dispatchers.Default) {
+                    SharedAccess(issuedInvitation, invitationQrBitmap(issuedInvitation))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message = "Не удалось показать QR. Скопируйте приглашение текстом." }
         }
     }
     LaunchedEffect(sharing?.id) { sharing?.let(::showAccess) }
@@ -184,9 +196,9 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 }
                 save.launch("miga-user.miga")
             } catch (ex: CancellationException) { throw ex }
-            catch (_: Exception) {
+            catch (ex: Exception) {
                 model.pendingPackageExport = null
-                message = "Не удалось подготовить выбранные данные"
+                message = (ex as? BoundInvitation)?.message ?: "Не удалось подготовить выбранные данные"
             }
             finally { busy = false }
         }
@@ -200,9 +212,10 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             onFileConsumed()
         }
     }
-    if (sharing != null) {
+    if (sharing != null || issuedInvitation != null) {
         if (!busy && accessQr == null && message.isNotEmpty()) AlertDialog(onDismissRequest = ::closeAccess,
             title = { Text("Поделиться доступом") }, text = { Text(message) },
+            dismissButton = { if (issuedInvitation != null) TextButton({ copyInvitationToClipboard(context, issuedInvitation) }) { Text("Скопировать") } },
             confirmButton = { TextButton(::closeAccess) { Text("Закрыть") } })
     } else if (adding) {
         val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -210,7 +223,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             Text("Новый сервер")
         }
         Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy, modifier = action) {
-            Text(if (replacing == null) "Приглашение" else "Открыть файл…")
+            Text(if (replacing == null && !importingAdmin) "Приглашение" else "Открыть файл…")
         }
         if (replacing != null || importingAdmin) OutlinedButton(onClick = { pastedInput = ""; pasteError = "" }, enabled = !busy,
             modifier = action) { Text("Вставить текст…") }
@@ -313,7 +326,9 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Image(shared.qr.asImageBitmap(), "QR-код приглашения",
                     modifier = Modifier.fillMaxWidth().aspectRatio(1f), filterQuality = FilterQuality.None)
-                Text("Копия использует тот же лимит подключений и действует до отзыва общего доступа.")
+                if (issuedInvitation == null) Text("Копия использует тот же лимит подключений и действует до отзыва общего доступа.")
+                else Text(if (issuedForAdmin) "Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует." else "Выдано приглашение для VPN.")
+                if (message.isNotEmpty()) Text(message)
                 TextButton(enabled = !busy, onClick = {
                     copyInvitationToClipboard(context, shared.invitation)
                     message = "Приглашение скопировано"
@@ -325,17 +340,26 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 TextButton(enabled = !busy, onClick = { saveQr.launch("miga-vpn-qr.png") }) {
                     Text("Сохранить изображение")
                 }
+                TextButton(enabled = !busy, onClick = {
+                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, shared.invitation)
+                    }
+                    try { context.startActivity(android.content.Intent.createChooser(intent, "Отправить приглашение")) }
+                    catch (_: android.content.ActivityNotFoundException) { message = "Нет приложения для отправки" }
+                }) { Text("Отправить") }
                 TextButton(enabled = !busy, onClick = ::closeAccess) { Text("Закрыть") }
             } },
             confirmButton = {})
     }
     if (sharing == null && message.isNotEmpty()) Text(message)
     if (adding || tab == 0) pack?.let { incoming ->
-        if (importingAdmin) {
+        val oneTime = incoming.servers.singleOrNull()?.invitation?.let(::parseServerQr)?.needsClaim == true
+        if (importingAdmin || oneTime) {
             val source = incoming.servers.single()
             AlertDialog(onDismissRequest = { if (!busy) pack = null },
                 title = { Text("Импорт приглашения") },
-                text = { Text("Добавить «${source.name}» в администрирование?") },
+                text = { Text(if (oneTime) "Привязать приглашение к этому устройству и добавить сервер в администрирование? На других устройствах оно перестанет работать." else "Добавить «${source.name}» в администрирование?") },
                 confirmButton = { TextButton(enabled = !busy && !locked, onClick = {
                     busy = true
                     scope.launch {

@@ -81,6 +81,7 @@ namespace MIGA_Agent.ViewModels
         internal void SetInvitationForEditing(string id, ProtocolInvitation invitation)
         {
             ProfileId = id;
+            LocalAdminOnly = invitation.DeviceBound;
             _protocol = invitation.Protocol;
             RequiresInvitation = false;
             ConnectionStatus = "Приглашение будет добавлено после применения изменений.";
@@ -262,6 +263,7 @@ namespace MIGA_Agent.ViewModels
         internal void ObserveNegotiatedProtocol(ServerProtocol negotiated) => _protocol = negotiated;
         public string? SharedId { get; private set; }
         internal string? CredentialId { get; set; }
+        internal bool LocalAdminOnly { get; private set; }
         internal string? StoredCredentialId => CredentialId ?? ProfileId;
         private List<string>? _packageImportSources;
 
@@ -355,6 +357,7 @@ namespace MIGA_Agent.ViewModels
             {
                 RuleBinding = entry.Binding.Snapshot();
                 _protocol = entry.Protocol;
+                LocalAdminOnly = entry.LocalAdminOnly;
                 HiddenFromRoutes = entry.HiddenFromRoutes;
                 Enabled = entry.Enabled && !HiddenFromRoutes;
                 ProfileId = entry.ProfileId;
@@ -393,6 +396,7 @@ namespace MIGA_Agent.ViewModels
             Protocol = _protocol,
             Enabled = Enabled && !HiddenFromRoutes,
             HiddenFromRoutes = HiddenFromRoutes,
+            LocalAdminOnly = LocalAdminOnly,
             ProfileId = ProfileId,
             CredentialId = CredentialId,
             SharedId = SharedId,

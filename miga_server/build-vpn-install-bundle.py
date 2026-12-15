@@ -20,7 +20,7 @@ SERVER_FILES = (
     "ADMIN_GRANT_PROTOCOL.md", "ServerVersion.inc", "admin_grants.py",
     "admin_host_ops.py", "admin_https.py", "admin_proof.py", "admin_rpc.py",
     "admin_vpn_ops.py", "install-admin.sh", "install-v2.sh", "install.sh",
-    "prepare-dependencies.sh", "update-v2.py",
+    "prepare-dependencies.sh", "update-v2.py", "vpn-update.py", "site-transfer.py",
     # MIGA-1 (D6/D7): the download-site mirror, its page generator and the static HTTPS
     # service unit. miga_manifest_verify.py is the shared stdlib-only verifier.
     "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service",

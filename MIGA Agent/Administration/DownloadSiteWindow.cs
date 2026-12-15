@@ -25,7 +25,10 @@ internal sealed partial class DownloadSiteWindow : Window
     private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(40);
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan MergeTimeout = TimeSpan.FromHours(2);
-    private readonly ISshManager _ssh;
+    private readonly ISshManager? _ssh;
+    private ISshManager Ssh => _ssh ?? throw new InvalidOperationException("Нет подключения по SSH.");
+    private readonly SiteTransfer? _transfer;
+    private IReadOnlyList<(string Path, string Name)>? _transferFiles;
     private readonly string _host;
     private string _origin;
     private readonly TextBox _state = new()
@@ -56,8 +59,6 @@ internal sealed partial class DownloadSiteWindow : Window
     private CancellationTokenSource? _waiting;
     private readonly TextBox _siteOrigin = new() { MaxLength = 256, MinWidth = 240 };
     private readonly ComboBox _channel = new() { ItemsSource = new[] { "qa", "stable" }, SelectedIndex = 1, MinWidth = 100 };
-    private readonly TextBox _adminPort = new() { Width = 90, MaxLength = 5 };
-    private readonly Button _installAdmin = new() { Content = "Установить службу…", Margin = new Thickness(8, 0, 0, 0) };
     private readonly ComboBox _siteType = new() { ItemsSource = new[] { "Лёгкий сайт", "Полный портал с каталогом" }, SelectedIndex = 0 };
 
     // MIGA-11 §2.1/§2.8: resolved addresses and site update capability from status.
@@ -74,11 +75,12 @@ internal sealed partial class DownloadSiteWindow : Window
 
     private readonly Func<ISshManager, string, Task> _uploadBundle;
 
-    public DownloadSiteWindow(ISshManager sshManager, string displayName, string host, string? origin, Func<Version?>? bundleRevision = null,
-        Func<ISshManager, string, Task>? uploadBundle = null)
+    public DownloadSiteWindow(ISshManager? sshManager, string displayName, string host, string? origin, Func<Version?>? bundleRevision = null,
+        Func<ISshManager, string, Task>? uploadBundle = null, SiteTransfer? transfer = null)
     {
         _uploadBundle = uploadBundle ?? ServerBundle.UploadPackageAsync;
         _ssh = sshManager;
+        _transfer = transfer;
         _host = host;
         _origin = SuggestedOrigin(origin, host);
         _siteOrigin.Text = _origin;
@@ -174,7 +176,6 @@ internal sealed partial class DownloadSiteWindow : Window
         _disable.Click += async (_, _) => await RunAsync("Отключаем сайт…", DisableAsync);
         _enable.Click += async (_, _) => await RunAsync("Включаем сайт…", EnableAsync);
         _journal.Click += async (_, _) => await RunAsync("Читаем журнал…", JournalAsync);
-        _installAdmin.Click += async (_, _) => await RunAsync("Устанавливаем службу…", InstallAdminAsync);
         _remove.Click += async (_, _) => await RunAsync("Проверяем адрес сайта…", RemoveSiteAsync);
         _cancel.Click += (_, _) =>
         {
@@ -238,28 +239,22 @@ internal sealed partial class DownloadSiteWindow : Window
         if (_bundle == null)
             throw new InvalidOperationException("В установке MIGA нет комплекта Linux. Установите полный MSI.");
         _operation.Text = "Обновляем модуль сайта без перезапуска VPN…";
-        var staging = ServerBundle.NewStaging();
-        await _ssh.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
-        try
+        if (_transfer != null)
+            await _transfer.UpdateModuleAsync(_waiting!.Token);
+        else
         {
-            await _uploadBundle(_ssh, staging);
-            _waiting!.Token.ThrowIfCancellationRequested();
-            await _ssh.ExecuteCheckedAsync($"cd {staging} && bash install-admin.sh --mirror-only{(expected == null ? "" : " " + Quote(expected))}", TimeSpan.FromMinutes(3));
+            var staging = ServerBundle.NewStaging();
+            await Ssh.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
+            try
+            {
+                await _uploadBundle(Ssh, staging);
+                _waiting!.Token.ThrowIfCancellationRequested();
+                await Ssh.ExecuteCheckedAsync($"cd {staging} && bash install-admin.sh --mirror-only{(expected == null ? "" : " " + Quote(expected))}", TimeSpan.FromMinutes(3));
+            }
+            finally { await Ssh.ExecuteCheckedAsync(ServerBundle.CleanupPackage(staging)); }
         }
-        finally { await _ssh.ExecuteCheckedAsync(ServerBundle.CleanupPackage(staging)); }
         await RefreshAsync();
         if (!_setupV2) throw new InvalidDataException("Комплект Linux не поддерживает новую настройку сайта. Обновите MIGA.");
-    }
-
-    private async Task InstallAdminAsync()
-    {
-        if (!int.TryParse(_adminPort.Text, out var port) || port is < 1024 or > 65535)
-            throw new InvalidOperationException("Укажите свободный порт от 1024 до 65535 вне диапазона VPN.");
-        if (!Confirm("Установить службу администрирования?",
-            $"На {_host} будет установлена или обновлена отдельная служба miga-admin с HTTPS-портом {port}. Для работы с зеркалом через SSH она не требуется.",
-            "Установить")) return;
-        await ServerBundle.InstallAdminAsync(_ssh, port);
-        _operation.Text = $"Служба администрирования установлена, порт {port}.";
     }
 
     private void ReadPublicationSource()
@@ -343,8 +338,7 @@ internal sealed partial class DownloadSiteWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        _siteType.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _installAdmin.IsEnabled =
-            _adminPort.IsEnabled = _automatic.IsEnabled = _local.IsEnabled = !busy;
+        _siteType.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _automatic.IsEnabled = _local.IsEnabled = !busy;
         _refresh.IsEnabled = _checkHttps.IsEnabled = _journal.IsEnabled =
             _toggle.IsEnabled = !busy;
         _cancel.IsEnabled = busy && _waiting != null;
@@ -356,7 +350,7 @@ internal sealed partial class DownloadSiteWindow : Window
     {
         if (_busy) return;
         _cancelRequested = false;
-        if (action != InstallAdminAsync) _waiting = new CancellationTokenSource();
+        _waiting = new CancellationTokenSource();
         SetBusy(true);
         _operation.Text = caption;
         try
@@ -374,6 +368,7 @@ internal sealed partial class DownloadSiteWindow : Window
             _operation.Text = _cancelRequested ? "Ожидание отменено. Сервер может продолжить работу. Проверьте состояние перед повтором." :
                 error is SshCommandFailure { ServerErrorCode: { } code } && MirrorErrors.TryGetValue(code, out var text)
                     ? text : error is InvalidOperationException or InvalidDataException ? error.Message :
+                    _transfer != null ? "Операция не подтверждена. Проверьте подключение к MIGA и состояние сайта." :
                     "Операция не подтверждена. Проверьте SSH, комплект Linux и журнал сайта.";
         }
         finally
@@ -461,9 +456,9 @@ internal sealed partial class DownloadSiteWindow : Window
     {
         if (!_setupV2) throw new InvalidOperationException("Сначала обновите модуль сайта.");
         _operation.Text = "Проверяем адрес, порты и сертификат…";
-        var origin = Quote(_origin!);
+        var origin = _origin!;
         var mode = full ? "full" : "light";
-        using var check = await ExecuteMirrorAsync($"site-preflight --mode {mode} --origin {origin} --json", StatusTimeout);
+        using var check = await ExecuteMirrorAsync(["site-preflight", "--mode", mode, "--origin", origin, "--json"], StatusTimeout);
         var status = check.RootElement;
         var checks = status.GetProperty("checks");
         if (!status.GetProperty("ready").GetBoolean())
@@ -498,8 +493,9 @@ internal sealed partial class DownloadSiteWindow : Window
             owner = new SiteOwner(dialog.ResultLogin, dialog.ResultPassword, Guid.NewGuid().ToString("N"));
         }
         _operation.Text = "Настраиваем HTTPS и сайт…";
-        var options = $" --no-publish --source {source} --channel {channel}" + (replaceLegacy ? " --replace-legacy" : "");
-        using var response = await WithOwnerAsync($"site-mode --origin {origin} --mode {mode}{options} --json", owner, MergeTimeout);
+        string[] options = replaceLegacy ? ["--replace-legacy"] : [];
+        using var response = await WithOwnerAsync(["site-mode", "--origin", origin, "--mode", mode, "--no-publish",
+            "--source", source, "--channel", channel, .. options, "--json"], owner, MergeTimeout);
         if (Text(response.RootElement, "mode") != mode)
             throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
         if (owner != null && Flag(response.RootElement, "owner_created")) ShowOwner(owner);
@@ -510,26 +506,22 @@ internal sealed partial class DownloadSiteWindow : Window
     {
         // Read-only and secret-free: only the login is checked, the password is never sent here.
         using var document = await ExecuteMirrorAsync(
-            $"site-owner-check --origin {Quote(_origin)} --login {Quote(login)} --json", StatusTimeout, token);
+            ["site-owner-check", "--origin", _origin, "--login", login, "--json"], StatusTimeout, token);
         return SiteOwnerRules.ParseAvailability(document.RootElement);
     }
 
-    private async Task<JsonDocument> ExecuteMirrorAsync(string arguments, TimeSpan timeout,
+    private static string SshArguments(string[] args) => string.Join(" ", args.Select((value, index) =>
+        index > 0 && (args[index - 1] is "--origin" or "--login" or "--expected-release" or "--expected-manifest-sha256"
+            or "--target-manifest-sha256" or "--folder" || args[index - 1] == "--channel" && args[0].StartsWith("site-update"))
+            ? Quote(value) : value));
+
+    private async Task<JsonDocument> ExecuteMirrorAsync(string[] args, TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
-        string? first = null;
-        // A clean server may not have either copy of the site module yet.
-        var command = arguments == "status"
-            ? "if [ ! -e /usr/local/lib/miga-mirror/current/miga-mirror.py ] && [ ! -e /usr/local/lib/miga-admin/current/miga-mirror.py ]; then " +
-              "printf '%s\\n' '{\"configured\":false,\"enabled\":false}'; exit 0; fi; " + Module + " status"
-            : $"{Module} {arguments}";
         var token = cancellationToken != default ? cancellationToken : _waiting?.Token ?? CancellationToken.None;
-        var rest = await _ssh.ExecuteCheckedAsync(command, timeout,
-            (value, _) => { first = value; return Task.CompletedTask; }, token);
-        var output = first + "\n" + rest;
-        var line = output.Split('\n').LastOrDefault(part => part.TrimStart().StartsWith('{'));
-        if (line == null) throw new InvalidOperationException("Сайт загрузок не ответил. Проверьте установку админ-комплекта MIGA на VPS.");
-        var document = JsonDocument.Parse(line);
+        var document = _transfer != null
+            ? await _transfer.ExecuteAsync(args, null, args[0] is "site-update" or "site-update-check" ? _transferFiles ?? [] : [], timeout, token)
+            : await ExecuteMirrorSshAsync(SshArguments(args), timeout, token);
         if (document.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False)
         {
             var code = document.RootElement.TryGetProperty("error", out var error) ? error.GetString() : null;
@@ -542,13 +534,29 @@ internal sealed partial class DownloadSiteWindow : Window
         return document;
     }
 
+    private async Task<JsonDocument> ExecuteMirrorSshAsync(string arguments, TimeSpan timeout, CancellationToken token)
+    {
+        string? first = null;
+        // A clean server may not have either copy of the site module yet.
+        var command = arguments == "status"
+            ? "if [ ! -e /usr/local/lib/miga-mirror/current/miga-mirror.py ] && [ ! -e /usr/local/lib/miga-admin/current/miga-mirror.py ]; then " +
+              "printf '%s\\n' '{\"configured\":false,\"enabled\":false}'; exit 0; fi; " + Module + " status"
+            : $"{Module} {arguments}";
+        var rest = await Ssh.ExecuteCheckedAsync(command, timeout,
+            (value, _) => { first = value; return Task.CompletedTask; }, token);
+        var output = first + "\n" + rest;
+        var line = output.Split('\n').LastOrDefault(part => part.TrimStart().StartsWith('{'));
+        if (line == null) throw new InvalidOperationException("Сайт загрузок не ответил. Проверьте установку админ-комплекта MIGA на VPS.");
+        return JsonDocument.Parse(line);
+    }
+
     private async Task RefreshAsync()
     {
         var beforeRefresh = (_configured, _publishedOrigin, _publishedChannel, _sourceChannel, _githubActive, _folderActive, _release);
         var draft = Dirty ? CurrentDraft : null;
         _comparisonValid = false;
         RenderUpdates();
-        using var document = await ExecuteMirrorAsync("status", StatusTimeout);
+        using var document = await ExecuteMirrorAsync(["status"], StatusTimeout);
         var root = document.RootElement;
         if (!root.TryGetProperty("configured", out _) || !root.TryGetProperty("enabled", out _))
             throw new InvalidDataException("Не удалось подтвердить состояние сайта. Обновите комплект Linux.");
@@ -650,7 +658,7 @@ internal sealed partial class DownloadSiteWindow : Window
 
     private async Task CheckHttpsAsync()
     {
-        using var document = await ExecuteMirrorAsync("check-https", ActionTimeout);
+        using var document = await ExecuteMirrorAsync(["check-https"], ActionTimeout);
         var root = document.RootElement;
         if (root.TryGetProperty("https", out _)) ShowHttpsFromStatus(root);
         _operation.Text = _https.Text;
@@ -663,7 +671,7 @@ internal sealed partial class DownloadSiteWindow : Window
         if (!Confirm("Отключить сайт загрузок?",
                 "Загрузки временно станут недоступны. Сайт, публикации, настройки и VPN останутся без изменений. Включить сайт можно здесь же.",
                 "Отключить", defaultAccept: false)) return;
-        using var document = await ExecuteMirrorAsync("disable", ActionTimeout);
+        using var document = await ExecuteMirrorAsync(["disable"], ActionTimeout);
         await RefreshAsync();
         if (!_configured || _enabled) throw new InvalidDataException("Отключение сайта не подтверждено.");
         _operation.Text = "Сайт отключён. Клиенты не получают обновления с этого адреса.";
@@ -678,7 +686,7 @@ internal sealed partial class DownloadSiteWindow : Window
         if (!Confirm("Включить сайт загрузок?",
                 "Сайт опубликует текущий выпуск и станет доступен по HTTPS. Понадобится root-доступ по SSH.",
                 "Включить", defaultAccept: true)) return;
-        using var document = await ExecuteMirrorAsync("enable", ActionTimeout);
+        using var document = await ExecuteMirrorAsync(["enable"], ActionTimeout);
         await RefreshAsync();
         if (!_configured || !_enabled) throw new InvalidDataException("Включение сайта не подтверждено.");
         _operation.Text = "Сайт включён.";
@@ -686,7 +694,7 @@ internal sealed partial class DownloadSiteWindow : Window
 
     private async Task JournalAsync()
     {
-        using var document = await ExecuteMirrorAsync("journal --lines 40", ActionTimeout);
+        using var document = await ExecuteMirrorAsync(["journal", "--lines", "40"], ActionTimeout);
         var lines = document.RootElement.TryGetProperty("lines", out var array) && array.ValueKind == JsonValueKind.Array
             ? array.EnumerateArray().Select(item => item.GetString() ?? "").ToList()
             : new List<string>();

@@ -83,7 +83,7 @@ internal sealed partial class DownloadSiteWindow
         });
     }
 
-    private async Task<JsonDocument> WithOwnerAsync(string command, SiteOwner? owner, TimeSpan timeout)
+    private async Task<JsonDocument> WithOwnerAsync(string[] command, SiteOwner? owner, TimeSpan timeout)
     {
         _waiting!.Token.ThrowIfCancellationRequested();
         var data = owner == null ? JsonSerializer.SerializeToUtf8Bytes(new { }) :
@@ -91,8 +91,9 @@ internal sealed partial class DownloadSiteWindow
         if (owner != null) _pending = owner;
         try
         {
-            var result = await _ssh.ExecuteWithInputAsync($"{Module} {command}", data, timeout, _waiting.Token);
-            var response = JsonDocument.Parse(result);
+            var response = _transfer != null
+                ? await _transfer.ExecuteAsync(command, owner == null ? null : data, [], timeout, _waiting.Token)
+                : JsonDocument.Parse(await Ssh.ExecuteWithInputAsync($"{Module} {SshArguments(command)}", data, timeout, _waiting.Token));
             if (Flag(response.RootElement, "ok")) return response;
             var code = Text(response.RootElement, "error");
             response.Dispose();
@@ -108,7 +109,7 @@ internal sealed partial class DownloadSiteWindow
     private async Task RecoverOwnerAsync()
     {
         if (!_setupV2) throw new InvalidOperationException("Сначала обновите сайт.");
-        using var info = await ExecuteMirrorAsync("site-owner --json", StatusTimeout);
+        using var info = await ExecuteMirrorAsync(["site-owner", "--json"], StatusTimeout);
         var login = Text(info.RootElement, "login");
         if (string.IsNullOrWhiteSpace(login)) throw new InvalidDataException("Владелец не найден.");
         _ownerLoginCurrent.Text = login;
@@ -121,7 +122,7 @@ internal sealed partial class DownloadSiteWindow
             return;
         }
         var owner = NewOwner(login);
-        using var response = await WithOwnerAsync("site-owner --reset --json", owner, ActionTimeout);
+        using var response = await WithOwnerAsync(["site-owner", "--reset", "--json"], owner, ActionTimeout);
         if (!Flag(response.RootElement, "owner_reset") || Text(response.RootElement, "login") != login)
             throw new InvalidDataException("Сброс пароля не подтверждён. Проверьте состояние сайта.");
         ShowOwner(owner);
@@ -133,7 +134,7 @@ internal sealed partial class DownloadSiteWindow
         if (_busy || !_portal || !_configured || !_setupV2) return;
         try
         {
-            using var info = await ExecuteMirrorAsync("site-owner --json", StatusTimeout);
+            using var info = await ExecuteMirrorAsync(["site-owner", "--json"], StatusTimeout);
             if (Text(info.RootElement, "login") is { Length: > 0 } login) _ownerLoginCurrent.Text = login;
         }
         catch (Exception)
@@ -190,7 +191,7 @@ internal sealed partial class DownloadSiteWindow
             remove.IsEnabled = Normalize(input.Text) == Normalize(siteAddress) && Normalize(input.Text).Length > 0;
         remove.Click += (_, _) => dialog.DialogResult = true;
         if (dialog.ShowDialog() != true) { _operation.Text = "Удаление отменено."; return; }
-        using var result = await ExecuteMirrorAsync($"site-remove --origin {Quote(origin)} --json", ActionTimeout);
+        using var result = await ExecuteMirrorAsync(["site-remove", "--origin", origin, "--json"], ActionTimeout);
         if (Text(result.RootElement, "archive") is not { Length: > 0 } archive)
             throw new InvalidDataException("Создание архива не подтверждено. Проверьте состояние сайта.");
         _pending = null;
@@ -215,7 +216,7 @@ internal sealed partial class DownloadSiteWindow
             return;
         }
         using var response = await ExecuteMirrorAsync(
-            $"site-source --source {source} --channel {channel} --origin {Quote(_publishedOrigin)} --json", ActionTimeout);
+            ["site-source", "--source", source, "--channel", channel, "--origin", _publishedOrigin, "--json"], ActionTimeout);
         await RefreshAsync();
         if (_sourceChannel != channel || _folderActive != draft.Folder || _githubActive == draft.Folder)
             throw new InvalidDataException("Источник и канал не подтверждены. Проверьте состояние сайта.");
@@ -256,7 +257,7 @@ internal sealed partial class DownloadSiteWindow
         else if (channel != _sourceChannel || draft.Folder != _folderActive)
         {
             using var response = await ExecuteMirrorAsync(
-                $"site-source --source {source} --channel {channel} --origin {Quote(address)} --json", ActionTimeout);
+                ["site-source", "--source", source, "--channel", channel, "--origin", address, "--json"], ActionTimeout);
         }
         var before = _baseline;
         _baseline = null;
@@ -279,7 +280,7 @@ internal sealed partial class DownloadSiteWindow
         _operation.Text = "Настройки применены.";
     }
 
-    private async Task<bool> WithStagedPairAsync((string Windows, string Android) files, Func<string, Task<bool>> publish)
+    private async Task<bool> WithStagedPairAsync((string Windows, string Android) files, Func<string?, Task<bool>> publish)
     {
         var directory = Path.GetDirectoryName(files.Windows)!;
         var manifest = Path.Combine(directory, $"manifest-{_sourceChannel}.json");
@@ -293,17 +294,23 @@ internal sealed partial class DownloadSiteWindow
                 throw new InvalidDataException("Недопустимое имя MSP.");
             uploads.Add((patch, name));
         }
+        if (_transfer != null)
+        {
+            _transferFiles = uploads;
+            try { return await publish(null); }
+            finally { _transferFiles = null; }
+        }
         var staging = "/var/lib/miga-mirror/staging/" + Guid.NewGuid().ToString("N");
         var token = _waiting!.Token;
         token.ThrowIfCancellationRequested();
-        await _ssh.ExecuteCheckedAsync($"mkdir -m 700 -p -- {staging}", ActionTimeout);
+        await Ssh.ExecuteCheckedAsync($"mkdir -m 700 -p -- {staging}", ActionTimeout);
         try
         {
             foreach (var (path, name) in uploads)
             {
                 token.ThrowIfCancellationRequested();
                 _operation.Text = "Загружаем " + Path.GetFileName(path) + "…";
-                await _ssh.UploadFileAsync(path, staging + "/" + name);
+                await Ssh.UploadFileAsync(path, staging + "/" + name);
             }
             token.ThrowIfCancellationRequested();
             _operation.Text = "Проверяем подписи и целостность комплекта…";
@@ -312,7 +319,7 @@ internal sealed partial class DownloadSiteWindow
         finally
         {
             var paths = string.Join(" ", uploads.Select(file => Quote(staging + "/" + file.Item2)));
-            try { await _ssh.ExecuteCheckedAsync($"rm -f -- {paths} && rmdir -- {staging}", StatusTimeout); }
+            try { await Ssh.ExecuteCheckedAsync($"rm -f -- {paths} && rmdir -- {staging}", StatusTimeout); }
             catch { /* A disconnected SSH session must not hide the publication result. */ }
         }
     }

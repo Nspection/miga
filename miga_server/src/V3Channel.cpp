@@ -30,7 +30,8 @@ bool V2Server::Impl::Resume3(Allocation3 &slot, Session &s, int fd, const sockad
     const auto now = Clock::now();
     if (slot.recovering != bool(s.recovery3) || (s.recovery3 && now >= s.recoveryUntil3)) return false;
     ClientRecord client;
-    if (!store.Get(slot.client, client) || client.revoked) return false;
+    if (!store.Get(slot.client, client) || client.revoked || client.pendingClaim || (vpnPaused && client.role != ClientRole::Admin))
+        return false;
     Invitation inv;
     inv.serverKey = publicKey;
     inv.clientId = slot.client;
@@ -167,7 +168,8 @@ bool V2Server::Impl::Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, 
 {
     Invitation inv;
     ClientRecord client;
-    if (!store.Get(slot.client, client) || client.revoked) return false;
+    if (!store.Get(slot.client, client) || client.revoked || client.pendingClaim || (vpnPaused && client.role != ClientRole::Admin))
+        return false;
     inv.serverKey = publicKey;
     inv.clientId = client.id;
     inv.clientSecret = client.secret;
@@ -248,7 +250,7 @@ bool V2Server::Impl::Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, 
 
 void V2Server::Impl::FromClient3(Socket &socket, Bytes &plain)
 {
-    if (!socket.enabled.load()) return;
+    if (vpnPaused || !socket.enabled.load()) return;
     const bool v6 = (plain.front() >> 4) == 6;
     const auto id = Get32(plain.data() + (v6 ? 20 : 12));
     const auto owner = destinations.find(id);
@@ -326,7 +328,7 @@ void V2Server::Impl::Control3(const Endpoint3 &ep, Allocation3 &slot, Session &s
         channel.commit = input;
         reply(v3::Type::Committed, 24);
         Put16(out, channel.capabilities);
-        if (Output3(socket, out.data(), out.size(), channel.committed) && previous && previous->channel3)
+        if (Output3(socket, out.data(), out.size(), channel.committed) && !vpnPaused && previous && previous->channel3)
         {
             auto &old = *previous->channel3;
             old.tcp.Recover(old.keys.toClient, old.path, Clock::now(), [&](const Bytes &packet) {

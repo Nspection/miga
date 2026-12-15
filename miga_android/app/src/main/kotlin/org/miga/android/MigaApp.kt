@@ -265,7 +265,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     val target = saved!!.profiles.firstOrNull { it.id == editingId }.takeIf { editor == Editor.SERVER }
                     val administration = editor == Editor.ADD_ADMIN
                     Header(when {
-                        administration -> "Импорт административного приглашения"
+                        administration -> "Импорт приглашения"
                         target != null -> "Изменить приглашение"
                         else -> "Добавить сервер"
                     }, onBack = ::leave)
@@ -339,6 +339,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         Phase.RUNNING -> when {
                             changedProtocol -> "Настройка сохранена. Отключитесь и подключитесь снова."
                             incompatible -> "Версия протокола не поддерживается"
+                            status.servers.size > 1 -> stringResource(R.string.connection_progress, status.readyCount, status.servers.size)
                             else -> "Ожидаем ответа сервера"
                         }
                         else -> phaseLabel(status.phase)
@@ -778,7 +779,11 @@ private fun pageIcon(page: Page) = when (page) {
             color = MaterialTheme.colorScheme.primary)
     }) {
         Tab(selected = !administration, onClick = { select(false) }, text = { Text("Мои серверы") })
-        Tab(selected = administration, onClick = { select(true) }, text = { Text("Администрирование", maxLines = 2) })
+        Tab(selected = administration, onClick = { select(true) }, modifier = Modifier.heightIn(min = 48.dp)) {
+            BasicText("Администрирование", style = MaterialTheme.typography.titleSmall.copy(
+                color = LocalContentColor.current, textAlign = TextAlign.Center),
+                maxLines = 1, autoSize = TextAutoSize.StepBased(11.sp, 14.sp))
+        }
     }
 }
 

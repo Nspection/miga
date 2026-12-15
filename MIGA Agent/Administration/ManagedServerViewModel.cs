@@ -93,7 +93,8 @@ namespace MIGA_Agent.ViewModels
                 var request = ServerAdministration.ViaSsh(_sshManager);
                 if (await SupportsUnifiedManagementAsync(request))
                 {
-                    new ServerManagementWindow(request, ConnectedHost(), DisplayName, ImportClientInvitationAsync)
+                    new ServerManagementWindow(request, ConnectedHost(), DisplayName, ImportClientInvitationAsync,
+                        sshDiagnostics: () => Task.FromResult(_sshManager))
                     {
                         Owner = Application.Current.MainWindow
                     }.ShowDialog();
@@ -326,6 +327,13 @@ namespace MIGA_Agent.ViewModels
         [RelayCommand]
         private async Task DynamicDemo() => await DynamicDemoAsync();
 
+        internal bool NeedsSshVerification => _sshManager is SshManager &&
+            SshManager.RequiresVerification(ServerIp, DefaultSshPort);
+
+        internal bool CanAutoConnect => !IsDraft && !IsDirty && !IsSshConnected && IsNotBusy &&
+            !IsEditingSshPassword && PendingSshPassword == null && !NeedsSshVerification &&
+            ReadSavedSshPassword() != null;
+
         private async Task ToggleSshAsync()
         {
             if (!IsNotBusy) return;
@@ -339,6 +347,12 @@ namespace MIGA_Agent.ViewModels
                 if (string.IsNullOrWhiteSpace(ServerSshUser))
                 {
                     SshRowStatus = "Введите пользователя SSH";
+                    return;
+                }
+                if (NeedsSshVerification && ShowSavedSshPassword)
+                {
+                    EditSshPassword();
+                    SshRowStatus = "Ключ SSH изменился. Введите пароль заново и сверьте отпечаток.";
                     return;
                 }
                 var stored = IsEditingSshPassword ? null : ReadSavedSshPassword();
@@ -358,6 +372,15 @@ namespace MIGA_Agent.ViewModels
                 {
                     string host = ServerIp;
                     string user = ServerSshUser;
+                    if (_sshManager is SshManager manager)
+                    {
+                        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                        manager.ConfirmHostKey = (address, previous, current) => ui.Invoke(() =>
+                            ServerIp == address && ServerSshUser == user &&
+                            _dialogService.ShowYesNo($"Сверьте SHA-256 для {address} с данными консоли VPS.\n" +
+                                (previous == null ? "" : $"Прежний ключ\n{previous}\n") +
+                                $"Ключ сервера\n{current}\n\nОтпечаток совпадает?", "Проверка ключа SSH"));
+                    }
                     await _sshManager.ConnectAsync(host, DefaultSshPort, user, password, stored?.Fingerprint);
                     if (host != ServerIp || user != ServerSshUser)
                         throw new InvalidOperationException("Реквизиты SSH изменились во время входа.");
@@ -381,7 +404,9 @@ namespace MIGA_Agent.ViewModels
                         else if (cause is Renci.SshNet.Common.SshAuthenticationException && legacyManagement == null)
                             VerifiedManagement = null;
                     DisconnectSsh();
-                    SshRowStatus = "Не удалось подключиться по SSH";
+                    SshRowStatus = NeedsSshVerification
+                        ? "Ключ SSH изменился. Автовход заблокирован. Введите пароль заново и сверьте отпечаток."
+                        : "Не удалось подключиться по SSH";
                 }
                 try
                 {
@@ -649,8 +674,6 @@ namespace MIGA_Agent.ViewModels
                     else
                     {
                         // Older Agent layouts contain the standalone VPN files only.
-                        if ((await _sshManager.ExecuteCheckedAsync("if [ -e /var/lib/miga-admin ] || [ -e /etc/systemd/system/miga-admin.service ]; then echo installed; else echo absent; fi")).Trim() != "absent")
-                            throw new InvalidOperationException("Для обновления административной службы требуется полный MSI с комплектом Linux.");
                         await UploadServerBinaryAsync(BundledServerBinary, staging + "/miga_server", notification, title);
                         foreach (string script in updateFiles)
                         {

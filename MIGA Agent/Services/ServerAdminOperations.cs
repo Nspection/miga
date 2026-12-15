@@ -7,7 +7,7 @@ internal sealed record ServerAdminChannel(string Label, string Initiator, string
     ServerAdminRequest Request, ViewModels.ManagedServerViewModel? Ssh = null, string? ProfileId = null,
     Func<Task>? CheckPortTarget = null, bool? SshServiceActive = null, bool Direct = false)
 {
-    internal bool Supports(string feature) => (!Direct || feature != "control_ports") && Capabilities.TryGetProperty(feature, out var value) &&
+    internal bool Supports(string feature) => Capabilities.TryGetProperty(feature, out var value) &&
         (value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.Number && value.GetInt32() == 1);
 
     internal bool IsOwnVpnClient(string clientId) => Initiator == "vpn:" + clientId;
@@ -19,11 +19,16 @@ internal sealed record ServerAdminChannel(string Label, string Initiator, string
     internal void CheckClientCommand(string operation, IReadOnlyDictionary<string, object?>? fields)
     {
         bool editsRole = fields?.ContainsKey("role") == true;
+        bool editsExpiry = fields?.ContainsKey("expires_at") == true;
+        if (editsExpiry && !Supports("client_expiry"))
+            throw new ServerAdminAccessException("Этот канал не поддерживает срок действия приглашения.");
         if (editsRole && ClientRoleRestriction is { } restriction)
             throw new ServerAdminAccessException(restriction);
+        if (operation == "add" && fields?.GetValueOrDefault("role") as string == "admin" && !Supports("admin_claim"))
+            throw new ServerAdminAccessException("Для одноразовых приглашений администратора обновите MIGA на сервере.");
         if (!Initiator.StartsWith("vpn:", StringComparison.Ordinal) ||
             fields?.GetValueOrDefault("id") is not string encodedId ||
-            (operation is not ("disconnect" or "revoke") && !(operation == "update" && editsRole))) return;
+            (operation is not ("disconnect" or "revoke") && !(operation == "update" && (editsRole || editsExpiry)))) return;
         if (IsOwnVpnClient(Models.ProtocolInvitation.ParseClientId(encodedId)))
             throw new ServerAdminAccessException(
                 "Сеансы, отзыв и роль собственного приглашения доступны по SSH или из другого административного VPN-профиля.");
@@ -43,6 +48,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         string Initiator, bool IdempotentIssuance)
     {
         internal ServerAdminIssuedInvitation? IssuedInvitation { get; set; }
+        internal string? InitialInstance { get; init; }
         internal bool TimeSyncReviewed { get; set; }
     }
 
@@ -63,8 +69,11 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
     }
 
     internal async Task<JsonElement> ExecuteAsync(ServerAdminChannel channel, Guid id, string scope, string operation,
-        IReadOnlyDictionary<string, object?>? fields)
+        IReadOnlyDictionary<string, object?>? fields, string? initialInstance = null)
     {
+        if (scope == "client" && operation == "add" && fields?.GetValueOrDefault("role") as string == "admin" &&
+            channel.Supports("admin_claim"))
+            fields = new Dictionary<string, object?>(fields) { ["one_time"] = true };
         if (scope == "client") channel.CheckClientCommand(operation, fields);
         if (!IsMutation(scope, operation))
         {
@@ -84,12 +93,18 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         bool deduplicatesAdd = channel.Supports("add_request_id") && scope == "client" && operation == "add";
         bool usesRequestId = channel.Ssh is null || channel.Supports("management") || deduplicatesAdd;
         var item = new Pending(issuedId, scope, operation, fields is null ? null : new(fields),
-            channel.Initiator, deduplicatesAdd);
+            channel.Initiator, deduplicatesAdd) { InitialInstance = initialInstance };
         pending.Add(item);
         Changed?.Invoke();
         try
         {
             var result = await channel.Request(usesRequestId ? issuedId : Guid.Empty, scope, operation, fields);
+            if (scope == "server" && operation == "restart")
+            {
+                if (!result.GetProperty("accepted").GetBoolean() || result.GetProperty("instance_id").GetString() != initialInstance)
+                    throw new ServerAdminOutcomeUnknownException();
+                return result;
+            }
             if (scope == "client" && operation == "add")
             {
                 StoreInvitation(item, result);
@@ -148,6 +163,23 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
                     : "Смена управляющих портов отменена сервером.");
             }
 
+            if (item is { Scope: "server", Operation: "restart" })
+            {
+                var status = await channel.Request(Guid.Empty, "server", "status", null);
+                if (item.InitialInstance == null || !status.GetProperty("running").GetBoolean() ||
+                    status.GetProperty("instance_id").GetString() is not { Length: > 0 } instance || instance == item.InitialInstance)
+                    throw new ServerAdminOutcomeUnknownException();
+                Complete(item);
+                return new("Перезапуск подтверждён. Служба работает.");
+            }
+            if (item is { Scope: "server", Operation: "pause" or "start" })
+            {
+                var status = await channel.Request(Guid.Empty, "server", "status", null);
+                if (!status.TryGetProperty("vpn_paused", out var paused)) throw new ServerAdminOutcomeUnknownException();
+                var message = paused.GetBoolean() ? "VPN остановлен." : "VPN работает.";
+                Complete(item);
+                return new(message);
+            }
             if (item is { Scope: "server", Operation: "sync_time" })
             {
                 item.TimeSyncReviewed = false;
@@ -241,6 +273,8 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         var invitation = Models.ProtocolInvitation.Parse(Models.ProtocolInvitation.ReadIssuedInvitation(response));
         if (fingerprint != null && invitation.ServerKeyFingerprint != fingerprint)
             throw new InvalidDataException("Ключ службы в приглашении изменился.");
+        if (item.Fields?.GetValueOrDefault("one_time") is true && !invitation.RequiresClaim)
+            throw new InvalidDataException("Сервер не подтвердил одноразовое приглашение.");
         var receipt = new ServerAdminIssuedInvitation(item.Id, response, item.Fields?.GetValueOrDefault("role") as string == "admin");
         item.IssuedInvitation = receipt;
         Changed?.Invoke();
@@ -251,7 +285,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         scope != "settings" || !result.TryGetProperty("dns_reconcile_pending", out var dns) || dns.ValueKind == JsonValueKind.False;
 
     private static bool IsMutation(string scope, string operation) =>
-        operation is "add" or "update" or "revoke" or "disconnect" or "set" or "sync_time" ||
+        operation is "restart" or "pause" or "start" or "add" or "update" or "revoke" or "disconnect" or "set" or "sync_time" ||
         scope == "control_ports" && operation == "begin";
 
     private static bool IsRejected(SshCommandFailure error) =>

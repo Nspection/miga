@@ -160,9 +160,10 @@ internal sealed partial class DownloadSiteWindow
         void Record(string result) => _checked = $"Последняя проверка · {DateTime.Now:HH:mm:ss} · {result}";
         async Task<bool> CheckAsync(string? staging)
         {
-            var options = $"--origin {Quote(_publishedOrigin)} --channel {Quote(_sourceChannel)} --release-only" +
-                (staging == null ? "" : $" --folder {Quote(staging)}");
-            using var check = await ExecuteMirrorAsync($"site-update-check {options} --json", staging == null ? StatusTimeout : MergeTimeout);
+            string[] folder = staging == null ? [] : ["--folder", staging];
+            string[] options = ["--origin", _publishedOrigin, "--channel", _sourceChannel, "--release-only", .. folder];
+            bool fromFolder = staging != null || _transferFiles != null;
+            using var check = await ExecuteMirrorAsync(["site-update-check", .. options, "--json"], fromFolder ? MergeTimeout : StatusTimeout);
             var response = SiteUpdateCheck.Parse(check.RootElement);
             if (response.State == "error") throw new InvalidDataException(SiteUpdateTexts.Reason(response.ErrorCode));
             if (response.Channel != _sourceChannel || response.Origin != _publishedOrigin)
@@ -191,7 +192,7 @@ internal sealed partial class DownloadSiteWindow
                 return false;
             }
             var version = latest.Release;
-            var source = staging == null ? "с GitHub" : "из папки";
+            var source = !fromFolder ? "с GitHub" : "из папки";
             if (!Confirm($"Опубликовать релиз {version} {source}?",
                 $"{_siteUrl} · {_sourceChannel.ToUpperInvariant()}\n\nWindows MSI и Android APK · {(_release == null ? "" : PublishedLabel + " → ")}{version}\n\n" +
                 "MIGA проверит подпись и целостность файлов. При ошибке текущая публикация сохранится.\n\n" +
@@ -200,14 +201,14 @@ internal sealed partial class DownloadSiteWindow
                 _operation.Text = "Публикация отменена. Релизы не изменились.";
                 return false;
             }
-            var expected = "";
+            string[] expected = [];
             if (previous != null)
             {
                 if (string.IsNullOrWhiteSpace(previous.Release) || string.IsNullOrWhiteSpace(previous.ManifestSha256)) throw new InvalidDataException("Не подтверждён текущий манифест.");
-                expected = $" --expected-release {Quote(previous.Release)} --expected-manifest-sha256 {Quote(previous.ManifestSha256)}";
+                expected = ["--expected-release", previous.Release, "--expected-manifest-sha256", previous.ManifestSha256];
             }
             _operation.Text = "Загружаем MSI и APK, проверяем подпись и публикуем релиз…";
-            using var result = await ExecuteMirrorAsync($"site-update {options}{expected} --target-manifest-sha256 {Quote(latest.ManifestSha256!)} --json", MergeTimeout);
+            using var result = await ExecuteMirrorAsync(["site-update", .. options, .. expected, "--target-manifest-sha256", latest.ManifestSha256!, "--json"], MergeTimeout);
             await RefreshAsync();
             if (_release != version || _publishedChannel != response.Channel || _sourceChannel != response.Channel)
                 throw new InvalidDataException("Проверьте состояние сайта. Версия публикации не подтверждена.");

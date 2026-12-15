@@ -248,22 +248,25 @@ internal sealed class PackageExchangeWindow : Window
         dialog._buttons.Children.Insert(2, copy);
         dialog._options.Children.Add(new TextBlock
         {
-            Text = "QR, текст и файл .miga передают доступ к этому серверу. Лимит подключений и отзыв общие с исходным приглашением.",
+            Text = server.LocalAdminOnly ? "Доступ привязан к устройству. Для другого устройства создайте новое приглашение."
+                : "QR, текст и файл .miga передают доступ к этому серверу. Лимит подключений и отзыв общие с исходным приглашением.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0)
         });
-        bool canShare = (server.Enabled || readAccess != null) && !server.RequiresInvitation &&
+        bool canShare = !server.LocalAdminOnly && (server.Enabled || readAccess != null) && !server.RequiresInvitation &&
             !string.IsNullOrWhiteSpace(server.ProfileId);
         qr.IsEnabled = copy.IsEnabled = dialog._confirm.IsEnabled = canShare;
 
         async Task SendAsync(Func<string, Task> send)
         {
+            if (!canShare) return;
             dialog.SetWorking(true);
             try
             {
                 string invitation = await (readAccess?.Invoke() ?? model.ReadExchangeAccessAsync(server.ProfileId!));
-                ProtocolInvitation.Parse(invitation);
+                ProtocolInvitation.Parse(invitation).EnsureTransferable();
                 await send(invitation);
             }
+            catch (InvalidDataException error) { dialog.notifications.Show("Приглашение", error.Message, NotificationKind.Warning); }
             catch (DataTooLongException) { dialog.notifications.Show("Приглашение", "Приглашение слишком велико для QR-кода. Используйте текст или файл .miga.", NotificationKind.Warning); }
             catch (Exception) { dialog.notifications.Show("Приглашение", "Не удалось открыть или передать сохранённый VPN-доступ.", NotificationKind.Error); }
             finally

@@ -20,8 +20,57 @@ internal fun sessionAdminReply(dispatch: Int, response: JSONObject?): JSONObject
     throw AdministrationError("operation_outcome_unknown")
 }
 
+internal fun probeRange(low: String, high: String): IntRange {
+    val first = low.toIntOrNull()
+    val last = high.ifEmpty { low }.toIntOrNull()
+    if (first == null || last == null || first !in 1024..65535 || last !in first..65535 ||
+        (low + high).any { it !in '0'..'9' }) throw AdministrationError("invalid_probe_range")
+    return first..last
+}
+
+internal class UdpMeasurement(val localPorts: IntRange? = null) {
+    var port: Int? = null
+    var sent = 0
+    var confirmed = 0
+    private var elapsed = 0L
+    fun bind(socket: DatagramSocket) {
+        if (port != null) socket.bind(InetSocketAddress(checkNotNull(port)))
+        else if (localPorts == null) socket.bind(InetSocketAddress(0))
+        else {
+            for (candidate in localPorts) {
+                try {
+                    socket.bind(InetSocketAddress(candidate))
+                    break
+                } catch (_: java.net.BindException) { }
+            }
+            if (!socket.isBound) throw AdministrationError("probe_no_port")
+        }
+        port = socket.localPort
+    }
+    fun received(nanos: Long) {
+        confirmed++
+        elapsed += nanos
+    }
+    fun report(remotePort: Int, serverReceived: Int? = null, serverSent: Int? = null): String {
+        val forward = serverReceived ?: sent.takeIf { confirmed == sent }
+        val backward = serverSent ?: confirmed.takeIf { confirmed == sent }
+        val total = backward?.plus(sent)
+        val delivered = forward?.plus(confirmed)
+        val lost = if (total != null && delivered != null) total - delivered else null
+        val unknown = "нет данных"
+        return "Телефон UDP " + (port ?: unknown) + " · сервер UDP " + remotePort +
+            "\nОтправлено пакетов · " + (total ?: unknown) + " · доставлено · " + (delivered ?: unknown) +
+            " · потеряно · " + (lost ?: unknown) +
+            "\nКлиент → сервер · " + (forward ?: unknown) + " из " + sent +
+            " · обратно · " + confirmed + " из " + (backward ?: unknown) +
+            if (confirmed > 0) " · " + (elapsed / confirmed / 1_000_000) + " мс"
+            else "\nОтвет не получен. Проверьте сеть и повторите."
+    }
+}
+
 internal fun checkAdministrationUdp(server: InetAddress, ticket: JSONObject, confirmControlEntry: Boolean,
                                     expectedPort: Int? = null, isCurrent: () -> Boolean,
+                                    measurement: UdpMeasurement? = null,
                                     socketFactory: () -> DatagramSocket = { DatagramSocket(null) },
                                     bind: (DatagramSocket) -> Unit): Boolean {
     val entryPort = ticket.getInt(if (confirmControlEntry) "bootstrap_port" else "port")
@@ -53,7 +102,7 @@ internal fun checkAdministrationUdp(server: InetAddress, ticket: JSONObject, con
             return message
         }
         socketFactory().use { probe ->
-            probe.bind(InetSocketAddress(0))
+            if (measurement == null) probe.bind(InetSocketAddress(0)) else measurement.bind(probe)
             bind(probe)
             probe.soTimeout = 2500
             fun send(bytes: ByteArray) {
@@ -64,12 +113,16 @@ internal fun checkAdministrationUdp(server: InetAddress, ticket: JSONObject, con
             fun exchange(port: Int, direction: Byte, replyDirection: Byte, previous: ByteArray?): ByteArray? {
                 probe.connect(server, port)
                 val request = newMessage(direction, previous)
+                val started = System.nanoTime()
                 send(request)
+                if (measurement != null) measurement.sent++
                 val response = DatagramPacket(ByteArray(request.size + 1), request.size + 1)
                 probe.receive(response)
                 if (response.length != request.size) return null
                 val expected = tag(replyDirection, response.data, request.copyOfRange(352, 384))
-                return expected.takeIf { MessageDigest.isEqual(it, response.data.copyOfRange(352, 384)) }
+                if (!MessageDigest.isEqual(expected, response.data.copyOfRange(352, 384))) return null
+                measurement?.received(System.nanoTime() - started)
+                return expected
             }
             val ready = exchange(entryPort, if (confirmControlEntry) 2 else 0,
                 if (confirmControlEntry) 3 else 1, null) ?: return false

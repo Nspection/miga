@@ -8,10 +8,12 @@ using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Views.Dialogs;
 
-internal enum ServerManagementSection { All, Diagnostics, Settings }
+internal enum ServerManagementSection { All, Diagnostics, Sessions, Settings }
 
 internal sealed class ServerManagementWindow : Window
 {
+    private Window DialogOwner => Window.GetWindow(body) ?? this;
+
     private readonly ServerAdminRequest request;
     private readonly StackPanel body = new() { Margin = new Thickness(16) };
     private readonly NotificationCenter notifications;
@@ -21,22 +23,25 @@ internal sealed class ServerManagementWindow : Window
     private readonly ComboBox log = new() { ItemsSource = new[] { "none", "error", "warning", "info", "debug" } };
     private readonly ListBox sessions = new() { DisplayMemberPath = nameof(SessionRow.Display), MinHeight = 96, MaxHeight = 160 };
     private JsonElement settings;
+    private bool selfReported;
 
-    private sealed record SessionRow(string Id, string Client, string ClientKey, string Protocol, bool Active)
+    private sealed record SessionRow(string Id, string Client, string ClientKey, string Protocol, bool Active, bool Self)
     {
-        public string Display => $"{Client} · {Protocol} · {(Active ? "активен" : "ожидает подключения")}";
+        public string Display => $"{(Self ? "Ваш сеанс · " : "")}{Client} · {Protocol} · {(Active ? "активен" : "ожидает подключения")}";
     }
 
     internal ServerManagementWindow(ServerAdminRequest request, string host, string server, Func<string, Task>? import = null,
                                     Func<JsonElement, Task>? applyPorts = null, string? profileId = null,
                                     ServerManagementSection section = ServerManagementSection.All,
                                     Func<string, bool>? canDisconnectClient = null,
-                                    Func<Guid, string, string, Task<JsonElement>>? disconnectSession = null)
+                                    Func<Guid, string, string, Task<JsonElement>>? disconnectSession = null,
+                                    Func<Task<ISshManager>>? sshDiagnostics = null)
     {
         this.request = section == ServerManagementSection.All ? ServerAdministration.WithMutationRetries(request) : request;
         Title = (section switch
         {
-            ServerManagementSection.Diagnostics => "Диагностика сервера — ",
+            ServerManagementSection.Diagnostics => "Проверка — ",
+            ServerManagementSection.Sessions => "Сеансы — ",
             ServerManagementSection.Settings => "Настройки службы — ",
             _ => "Управление службой MIGA — "
         }) + server;
@@ -52,7 +57,7 @@ internal sealed class ServerManagementWindow : Window
         body.Children.Add(tools);
         var invitations = Add(tools, "Приглашения", () =>
         {
-            new ServerClientsWindow(this.request, import ?? (_ => Task.CompletedTask), server: server) { Owner = this }.ShowDialog();
+            new ServerClientsWindow(this.request, import ?? (_ => Task.CompletedTask), server: server) { Owner = DialogOwner }.ShowDialog();
             return Task.CompletedTask;
         });
         invitations.Visibility = section == ServerManagementSection.All ? Visibility.Visible : Visibility.Collapsed;
@@ -61,20 +66,27 @@ internal sealed class ServerManagementWindow : Window
         Add(tools, "Время", () => ShowDetails("time"));
         Add(tools, "Синхронизировать время…", async () =>
         {
-            if (!MessageDialog.Confirm(this, "Запустить синхронизацию часов на сервере?", Title)) return;
+            if (!MessageDialog.Confirm(DialogOwner, "Запустить синхронизацию часов на сервере?", Title)) return;
             await this.request(Guid.NewGuid(), "server", "sync_time", null);
             details.Text = "Запрос синхронизации принят. Результат доступен в разделе «Время».";
         });
         Add(tools, "Проверить UDP", async () =>
         {
             var ticket = await this.request(Guid.NewGuid(), "udp_probe", "prepare", null);
-            details.Text = await ServerAdministration.CheckUdpAsync(host, ticket)
-                ? "Сервер подтвердил получение UDP-пакета, клиент получил проверенный ответ."
-                : "Ответ UDP не получен.";
+            bool received = await ServerAdministration.CheckUdpAsync(host, ticket);
+            details.Text = $"{host}:{ticket.GetProperty("port")}\n" + (received
+                ? "Клиент → сервер · запрос доставлен.\nСервер → клиент · проверенный ответ получен."
+                : "Проверенный ответ UDP не получен. Направление потери не определено.");
         });
+        if (sshDiagnostics != null)
+            Add(tools, "Проверить заданный порт UDP через SSH…", async () =>
+            {
+                var ssh = await sshDiagnostics();
+                new ServerDiagnosticsWindow(ssh, host) { Owner = DialogOwner }.ShowDialog();
+            });
         var ports = Add(tools, "Управляющие порты…", () =>
         {
-            new OnlineControlPortsWindow(this.request, host, applyPorts, profileId) { Owner = this }.ShowDialog();
+            new OnlineControlPortsWindow(this.request, host, applyPorts, profileId) { Owner = DialogOwner }.ShowDialog();
             return Task.CompletedTask;
         });
         ports.Visibility = Visibility.Collapsed;
@@ -89,14 +101,14 @@ internal sealed class ServerManagementWindow : Window
         var disconnect = Add(sessionActions, "Отключить сеанс…", async () =>
         {
             if (sessions.SelectedItem is not SessionRow row || !CanDisconnect(row) ||
-                !MessageDialog.Confirm(this, "Отключить выбранный сеанс?", Title)) return;
+                !MessageDialog.Confirm(DialogOwner, "Отключить выбранный сеанс?", Title)) return;
             Guid id = Guid.NewGuid();
             if (disconnectSession != null) await disconnectSession(id, row.Id, row.ClientKey);
             else await this.request(id, "session", "disconnect", new Dictionary<string, object?> { ["id"] = row.Id });
             await ReadSessions();
         });
         disconnect.IsEnabled = false;
-        disconnect.ToolTip = "Сеансы этого приглашения можно отключить по SSH или из другого административного VPN-профиля.";
+        disconnect.ToolTip = "Свой сеанс можно завершить из карточки сервера или по SSH владельца.";
         ToolTipService.SetShowOnDisabled(disconnect, true);
         sessions.SelectionChanged += (_, _) =>
         {
@@ -105,7 +117,7 @@ internal sealed class ServerManagementWindow : Window
             ToolTipService.SetIsEnabled(disconnect, hasSelection && !disconnect.IsEnabled);
         };
 
-        bool CanDisconnect(SessionRow row) => canDisconnectClient?.Invoke(row.ClientKey) != false;
+        bool CanDisconnect(SessionRow row) => !row.Self && (selfReported || canDisconnectClient?.Invoke(row.ClientKey) != false);
 
         int settingsStart = body.Children.Count;
         body.Children.Add(new TextBlock { Text = "Настройки службы", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0) });
@@ -116,27 +128,44 @@ internal sealed class ServerManagementWindow : Window
         body.Children.Add(settingActions);
         Add(settingActions, "Обновить настройки", ReadSettings);
         Add(settingActions, "Применить настройки", SaveSettings);
-        if (section == ServerManagementSection.Diagnostics)
+        Closing += (_, args) =>
+        {
+            if (HasDraft() && !MessageDialog.Confirm(DialogOwner, "Закрыть без сохранения настроек?", Title))
+                args.Cancel = true;
+        };
+        if (section is ServerManagementSection.Diagnostics or ServerManagementSection.Sessions)
             foreach (UIElement field in body.Children.Cast<UIElement>().Skip(settingsStart)) field.Visibility = Visibility.Collapsed;
         if (section == ServerManagementSection.Settings)
             foreach (var field in new UIElement[] { tools, sessionHeading, sessions, sessionActions }) field.Visibility = Visibility.Collapsed;
+        if (section == ServerManagementSection.Sessions) tools.Visibility = Visibility.Collapsed;
+        if (section == ServerManagementSection.Diagnostics)
+            foreach (var field in new UIElement[] { sessionHeading, sessions, sessionActions }) field.Visibility = Visibility.Collapsed;
         notifications = NotificationHost.Attach(this);
-        Loaded += async (_, _) => await Run(async () =>
+        var content = (FrameworkElement)Content;
+        RoutedEventHandler? initialize = null;
+        initialize = async (_, _) =>
         {
-            var capabilities = await this.request(Guid.Empty, "client", "capabilities", null);
-            if (!capabilities.TryGetProperty("management", out _))
+            content.Loaded -= initialize;
+            await Run(async () =>
             {
-                foreach (UIElement item in body.Children)
-                    if (item != tools && item != details) item.Visibility = Visibility.Collapsed;
-                foreach (UIElement item in tools.Children.Cast<UIElement>().Skip(1)) item.Visibility = Visibility.Collapsed;
-                details.Text = "Эта версия сервера поддерживает управление приглашениями.";
-                return;
-            }
-            if (section == ServerManagementSection.All && capabilities.TryGetProperty("control_ports", out var feature) && feature.GetInt32() == 1)
-                ports.Visibility = Visibility.Visible;
-            if (section != ServerManagementSection.Settings) await ShowDetails("status");
-            if (section != ServerManagementSection.Diagnostics) await ReadSettings();
-        });
+                var capabilities = await this.request(Guid.Empty, "client", "capabilities", null);
+                if (!capabilities.TryGetProperty("management", out _))
+                {
+                    foreach (UIElement item in body.Children)
+                        if (item != tools && item != details) item.Visibility = Visibility.Collapsed;
+                    foreach (UIElement item in tools.Children.Cast<UIElement>().Skip(1)) item.Visibility = Visibility.Collapsed;
+                    details.Text = "Эта версия сервера поддерживает управление приглашениями.";
+                    return;
+                }
+                if (section == ServerManagementSection.All && capabilities.TryGetProperty("control_ports", out var feature) && feature.GetInt32() == 1)
+                    ports.Visibility = Visibility.Visible;
+                selfReported = capabilities.TryGetProperty("session_self", out var self) && self.ValueKind == JsonValueKind.True;
+                if (section == ServerManagementSection.Sessions) await ReadSessions();
+                else if (section != ServerManagementSection.Settings) await ShowDetails("status");
+                if (section is ServerManagementSection.All or ServerManagementSection.Settings) await ReadSettings();
+            });
+        };
+        content.Loaded += initialize;
     }
 
     private Button Add(Panel panel, string label, Func<Task> action)
@@ -169,13 +198,15 @@ internal sealed class ServerManagementWindow : Window
     private async Task ShowDetails(string operation)
     {
         var result = await request(Guid.Empty, "server", operation, null);
+        var counters = result.TryGetProperty("udp_sent", out var udp) && result.TryGetProperty("tun_written", out var tun)
+            ? $"\nОтправлено UDP · {udp}   Записано TUN · {tun}" : "";
         details.Text = operation switch
         {
             "status" => $"Служба {(result.GetProperty("running").GetBoolean() ? "запущена" : "остановлена")}. " +
                 $"Версия {result.GetProperty("version").GetString()}. Сеансов {result.GetProperty("sessions")} из {result.GetProperty("max_sessions")}.",
             "network" => $"Интерфейс {result.GetProperty("interface").GetString()}\n" +
                 $"Ошибки UDP (приём / отправка): {result.GetProperty("udp_receive_errors")} / {result.GetProperty("udp_send_errors")}\n" +
-                $"Ошибки TUN (чтение / запись): {result.GetProperty("tun_read_errors")} / {result.GetProperty("tun_write_errors")}",
+                $"Ошибки TUN (чтение / запись): {result.GetProperty("tun_read_errors")} / {result.GetProperty("tun_write_errors")}" + counters,
             "time" => $"Время сервера: {DateTimeOffset.FromUnixTimeSeconds(result.GetProperty("unix_time").GetInt64()):u}\n" +
                 $"Синхронизация NTP: {result.GetProperty("ntp_synchronized").ValueKind switch
                 {
@@ -206,7 +237,8 @@ internal sealed class ServerManagementWindow : Window
             {
                 string client = row.GetProperty("client_id").GetString() ?? "";
                 rows.Add(new(row.GetProperty("id").GetString() ?? "", client, ProtocolInvitation.ParseClientId(client),
-                    row.GetProperty("protocol").GetString() ?? "", row.GetProperty("state").GetString() == "active"));
+                    row.GetProperty("protocol").GetString() ?? "", row.GetProperty("state").GetString() == "active",
+                    row.TryGetProperty("self", out var self) && self.ValueKind == JsonValueKind.True));
             }
             cursor = result.GetProperty("next").GetString();
             if (cursor is not null && (!cursors.Add(cursor) || cursors.Count > 512)) throw new InvalidDataException();
@@ -223,8 +255,14 @@ internal sealed class ServerManagementWindow : Window
         limit.Text = settings.GetProperty("max_sessions").GetInt32().ToString(CultureInfo.InvariantCulture);
     }
 
+    private bool HasDraft() => settings.ValueKind == JsonValueKind.Object &&
+        (dns.Text.Trim() != settings.GetProperty("dns_server").GetString() ||
+         log.SelectedItem as string != settings.GetProperty("log_level").GetString() ||
+         limit.Text != settings.GetProperty("max_sessions").GetInt32().ToString(CultureInfo.InvariantCulture));
+
     private async Task ReadSettings()
     {
+        if (HasDraft() && !MessageDialog.Confirm(DialogOwner, "Заменить несохранённые настройки данными сервера?", Title)) return;
         DisplaySettings(await request(Guid.Empty, "settings", "get", null));
         details.Text = settings.TryGetProperty("dns_reconcile_pending", out var pending) && pending.ValueKind == JsonValueKind.True
             ? "Сервер ещё не подтвердил применение DNS." : "";
@@ -235,6 +273,10 @@ internal sealed class ServerManagementWindow : Window
         if (settings.ValueKind != JsonValueKind.Object || log.SelectedItem is not string level ||
             !int.TryParse(limit.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count is < 1 or > 512)
             throw new InvalidDataException("Укажите лимит сеансов от 1 до 512 и уровень журналирования.");
+        var address = dns.Text.Trim();
+        if (address.Split('.').Length != 4 || !System.Net.IPAddress.TryParse(address, out var parsed) ||
+            parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || parsed.ToString() != address)
+            throw new InvalidDataException("Укажите IPv4-адрес DNS-сервера.");
         var changes = new Dictionary<string, object?> { ["revision"] = settings.GetProperty("revision").GetUInt64() };
         if (settings.GetProperty("dns_server").GetString() != dns.Text.Trim()) changes["dns_server"] = dns.Text.Trim();
         if (settings.GetProperty("log_level").GetString() != level) changes["log_level"] = level;

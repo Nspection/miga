@@ -96,6 +96,20 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         check(target.identity == identity) { "VPN-профиль изменился" }
         val profile = persistent.hiddenAdministrationSession(id)
         check(profile.transport != "2.0") { "Для управления сервером через MIGA нужна версия протокола не ниже 2.1." }
+        openAdministration(target, profile) { route, reader ->
+            val reply = route.request(java.util.UUID.randomUUID(), JSONObject().put("operation", "capabilities")) { reader.isActive }
+            check(reply.optInt("management") == 1) { "Сервер не подтвердил права администратора по этому приглашению" }
+            check(persistent.administrationTarget(id) == target && profile.transport == editor.original.protocolLimit.transport &&
+                mutableSettings.value?.profiles?.any {
+                it.id == id && it.hiddenFromRoutes
+            } == true && reader.isActive) { "Скрытый профиль изменился" }
+            directAdministration.put(identity.cardId, route)?.transport?.close()
+        }
+    }
+
+    private suspend fun openAdministration(target: VpnAdminTarget, profile: ServerSession,
+                                          connected: suspend (AdministrationRoute.Direct, kotlinx.coroutines.Job) -> Unit) {
+        val identity = target.identity
         val context = getApplication<Application>()
         val manager = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
         fun physical(network: android.net.Network) = manager.getNetworkCapabilities(network)?.let {
@@ -140,13 +154,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 true
             } == true) { "Сервер не ответил на подключение MIGA" }
-            val reply = route.request(java.util.UUID.randomUUID(), JSONObject().put("operation", "capabilities")) { reader.isActive }
-            check(reply.optInt("management") == 1) { "Сервер не подтвердил права администратора по этому приглашению" }
-            check(persistent.administrationTarget(id) == target && profile.transport == editor.original.protocolLimit.transport &&
-                mutableSettings.value?.profiles?.any {
-                it.id == id && it.hiddenFromRoutes
-            } == true && reader.isActive) { "Скрытый профиль изменился" }
-            directAdministration.put(identity.cardId, route)?.transport?.close()
+            connected(route, reader)
         } catch (error: Throwable) {
             reader.cancel()
             transport.close()
@@ -254,8 +262,32 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         saveHiddenAdminProfile(name, qr, request)
     }
 
-    internal suspend fun importAdministrativeInvitation(name: String, invitation: String) =
-        saveHiddenAdminProfile(name, parseServerQr(invitation), java.util.UUID.randomUUID().toString(), checkDraft = true)
+    private suspend fun claimRequest(qr: ServerQr, command: JSONObject): JSONObject {
+        val id = java.util.UUID.randomUUID().toString()
+        val target = VpnAdminTarget(id, VpnIdentity(qr.address, qr.publicKey), qr.clientId)
+        val profile = ServerProfile(id, "MIGA", qr.address, qr.firstPort, qr.lastPort, id)
+        val session = SessionValidator.server(profile, InvitationSecret(qr.invitation), ProtocolLimit.V21.transport)
+        var reply: JSONObject? = null
+        openAdministration(target, session) { route, reader ->
+            try {
+                reply = route.request(java.util.UUID.randomUUID(), command) { reader.isActive }
+            } finally {
+                reader.cancel()
+                route.transport.close()
+            }
+        }
+        return checkNotNull(reply)
+    }
+
+    internal suspend fun importAdministrativeInvitation(name: String, invitation: String) {
+        require(name.isNotBlank() && name.length <= 80) { "Проверьте имя сервера" }
+        val source = parseServerQr(invitation)
+        val verified = if (source.needsClaim) {
+            val key = withContext(Dispatchers.IO) { deviceClaimKey() }
+            claimAdminInvitation(source, key, ::claimRequest)
+        } else source
+        saveHiddenAdminProfile(name, verified, java.util.UUID.randomUUID().toString(), checkDraft = true)
+    }
 
     private suspend fun saveHiddenAdminProfile(name: String, qr: ServerQr, request: String, checkDraft: Boolean = false) {
         editLock.withLock {
@@ -295,6 +327,50 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         val deleted = candidates.keys - retained
         publish(editor.removeCommittedProfiles(committed, deleted))
         deleted
+    }
+
+    internal val removalMessage = androidx.compose.runtime.mutableStateOf<String?>(null)
+    internal val removalBusy = androidx.compose.runtime.mutableStateOf(false)
+    internal val removedServer = androidx.compose.runtime.mutableStateOf<VpnIdentity?>(null)
+
+    internal suspend fun forgetRemovedInstallation(card: AdministrationCard) = editLock.withLock {
+        val identity = checkNotNull(card.identity)
+        disconnectHiddenAdministration(card.id)
+        closeAdministration(card.id)
+        val draft = editor.read().decode()
+        val committed = persistent.load()
+        val matched = card.profiles.filter { profile ->
+            draft.profiles.any { it.id == profile.id && it.secretRef == profile.secretRef } &&
+                committed.profiles.any { it.id == profile.id && it.secretRef == profile.secretRef } &&
+                persistent.administrationTarget(profile.id)?.identity == identity
+        }
+        for (profile in matched) {
+            val updated = persistent.deleteConnection(profile.id) { true }
+            publish(editor.removeCommittedProfiles(updated, setOf(profile.id), cascade = true))
+        }
+        removedServer.value = identity
+    }
+
+    internal fun removeServer(card: AdministrationCard, plan: FullRemovalPlan, route: AdministrationRoute,
+                              current: () -> Boolean) {
+        if (removalBusy.value) return
+        removalBusy.value = true
+        removalMessage.value = "Проверяем план и ожидаем подтверждение сервера. Не закрывайте приложение."
+        viewModelScope.launch {
+            try {
+                val result = removeWithReceipt(getApplication(), plan, route, current)
+                removalMessage.value = result.message
+                if (result == RemovalOutcome.REMOVED) {
+                    try { forgetRemovedInstallation(card) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        removalMessage.value = "MIGA удалена с VPS. Локальные профили не удалось очистить полностью."
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { removalMessage.value = RemovalOutcome.UNKNOWN.message }
+            finally { removalBusy.value = false }
+        }
     }
 
     internal suspend fun finishDevice(identity: VpnIdentity) {

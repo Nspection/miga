@@ -10,6 +10,8 @@ namespace MIGA_Agent.Views.Dialogs;
 
 internal sealed class OnlineControlPortsWindow : Window
 {
+    private Window DialogOwner => Window.GetWindow(body) ?? this;
+
     private const string Scope = "control_ports";
     private readonly StackPanel body = new() { Margin = new Thickness(16) };
     private readonly TextBox firstPort = new() { Width = 74 };
@@ -30,7 +32,7 @@ internal sealed class OnlineControlPortsWindow : Window
 
     internal OnlineControlPortsWindow(ServerAdminRequest request, string host, Func<JsonElement, Task>? applyProfile,
         string? profileId = null, Func<Guid?>? readPendingOperation = null,
-        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null)
+        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null)
     {
         this.request = request;
         this.readPendingOperation = readPendingOperation;
@@ -45,9 +47,9 @@ internal sealed class OnlineControlPortsWindow : Window
         notifications = NotificationHost.Attach(this);
         body.Children.Add(current);
         var range = new WrapPanel { Margin = new Thickness(0, 10, 0, 10) };
-        range.Children.Add(new Label { Content = "Первый порт", Target = firstPort });
+        range.Children.Add(new Label { Content = "Первый порт", Target = firstPort, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         range.Children.Add(firstPort);
-        range.Children.Add(new Label { Content = "Последний порт", Target = lastPort });
+        range.Children.Add(new Label { Content = "Последний порт", Target = lastPort, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 8, 0) });
         range.Children.Add(lastPort);
         body.Children.Add(range);
         var actions = new WrapPanel();
@@ -62,7 +64,7 @@ internal sealed class OnlineControlPortsWindow : Window
         {
             var fields = ReadRange();
             fields["revision"] = revision;
-            if (!MessageDialog.Confirm(this, "Сменить управляющие порты после проверки входа через новый диапазон?", Title))
+            if (!MessageDialog.Confirm(DialogOwner, "Сменить управляющие порты после проверки входа через новый диапазон?", Title))
                 return;
             if (pendingCommand == null || !pendingCommand.SequenceEqual(fields))
             {
@@ -75,7 +77,7 @@ internal sealed class OnlineControlPortsWindow : Window
                 if (progress is { } active)
                     notifications.UpdateProgress(active, "Управляющие порты", "Проверяется вход через новый диапазон…");
                 var target = controlEntryTarget();
-                await ServerAdministration.CheckUdpAsync(target.Host, ticket, confirmControlEntry: true, profileId: target.ProfileId);
+                await ServerAdministration.CheckUdpAsync(target.Host, ticket, confirmControlEntry: true, profileId: directSession?.Invoke() == true ? null : target.ProfileId);
             }
             await WaitForResult(response.GetProperty("id").GetString()!, response);
         });
@@ -97,7 +99,7 @@ internal sealed class OnlineControlPortsWindow : Window
                 FileName = "miga-control-ports.miga-ports", DefaultExt = ".miga-ports",
                 Filter = "Обновление портов MIGA (*.miga-ports)|*.miga-ports"
             };
-            if (picker.ShowDialog(this) == true)
+            if (picker.ShowDialog(DialogOwner) == true)
                 await File.WriteAllTextAsync(picker.FileName, (await ReadPackage()).GetRawText());
         });
         save.IsEnabled = false;
@@ -106,7 +108,14 @@ internal sealed class OnlineControlPortsWindow : Window
             apply = Add(actions, "Обновить профиль", ApplyProfile);
             apply.IsEnabled = false;
         }
-        Loaded += async (_, _) => await Run(Refresh);
+        var content = (FrameworkElement)Content;
+        RoutedEventHandler? initialize = null;
+        initialize = async (_, _) =>
+        {
+            content.Loaded -= initialize;
+            await Run(Refresh);
+        };
+        content.Loaded += initialize;
     }
 
     private async Task<JsonElement> ReadPackage() => await request(Guid.Empty, Scope, "package",

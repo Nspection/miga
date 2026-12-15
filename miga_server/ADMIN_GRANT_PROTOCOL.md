@@ -1,4 +1,16 @@
-# MIGA administrative grants, implementation snapshot
+# Retired HTTPS administration protocol
+
+MIGA-16 retires the separate HTTPS administration service. Installation and update
+remove the verified legacy service registration and retain its data and journal.
+Old grants confer no control over the embedded administration channel. Ask the
+owner for a new administrator invitation and import it in Servers → Administration.
+Installation on a new host, reinstallation after removal and emergency recovery
+require owner SSH. The download site's HTTPS endpoint and certificates are independent.
+
+The following snapshot documents older clients for migration and troubleshooting.
+Do not use these instructions to provision a current server.
+
+## Historical implementation snapshot
 
 The Linux 1.4.0 bundle combines the exzod-ik/miga VPN installer and the Nspection/miga grant service and download mirror. Verify the archive hash against the trusted client asset and run `sha256sum -c SHA256SUMS` in the extracted private directory.
 

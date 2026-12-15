@@ -370,16 +370,6 @@ internal sealed partial class DownloadSiteWindow
         var tools = new StackPanel();
         advanced.Children.Add(new Expander { Header = "Управление сайтом и службой", Content = tools });
         tools.Children.Add(Card(_state, _mode));
-        var admin = new StackPanel();
-        admin.Children.Add(Paragraph("Служба администрирования", 16));
-        var adminRow = new WrapPanel();
-        adminRow.Children.Add(new Label { Content = "_HTTPS-порт управления", Target = _adminPort, VerticalAlignment = VerticalAlignment.Center });
-        adminRow.Children.Add(_adminPort);
-        adminRow.Children.Add(_installAdmin);
-        admin.Children.Add(adminRow);
-        admin.Children.Add(Hint("Отдельная служба miga-admin с HTTPS-портом. Для работы зеркала через SSH она не требуется."));
-        tools.Children.Add(Card(admin));
-
         var availability = new StackPanel();
         availability.Children.Add(Paragraph("Доступность сайта", 16));
         availability.Children.Add(_availabilityText);

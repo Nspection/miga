@@ -58,6 +58,15 @@ public partial class ManagedServerViewModel
         string.Equals(expected.SshFingerprint, observed.SshFingerprint, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(expected.VpnFingerprint, observed.VpnFingerprint, StringComparison.OrdinalIgnoreCase);
 
+    internal Func<string, Task>? InstallationRemoved { get; set; }
+
+    internal void ClearRemovedBinding(string fingerprint)
+    {
+        if (!string.Equals(CardFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase)) return;
+        InvalidateManagementBinding();
+        ResetLifecycle();
+    }
+
     private void InvalidateManagementBinding()
     {
         managementRestored = false;
@@ -141,16 +150,26 @@ public partial class ManagedServerViewModel
         {
             string host = ConnectedHost();
             _dialogService.UpdatePersistent(notification, title, "Проверка состава установки…");
-            var preview = await ServerLifecycle.ExecuteAsync(_sshManager, "preview");
+            var preview = await ServerLifecycle.ExecuteAsync(_sshManager, "preview-full");
             if (!ServerLifecycle.CanConfirmRemoval(preview))
             {
                 _dialogService.ClosePersistent(notification, title, ServerLifecycle.Failure(preview.Reason), isError: true);
                 return;
             }
-            var confirmation = new RemoveMigaWindow(host, preview,
-                () => ServerLifecycle.ExecuteAsync(_sshManager, "preview-full"))
+            var confirmation = new RemoveMigaWindow(host, preview)
                 { Owner = Application.Current.MainWindow };
             if (confirmation.ShowDialog() != true || !CheckConnectedIdentity())
+            {
+                _dialogService.ClosePersistent(notification, title, "Удаление отменено.");
+                return;
+            }
+            var current = await ServerLifecycle.ExecuteAsync(_sshManager, "preview-full");
+            if (!ServerLifecycle.CanConfirmRemoval(current) || current.Token != confirmation.Token || !CheckConnectedIdentity())
+            {
+                _dialogService.ClosePersistent(notification, title, "План изменился. Откройте удаление снова и проверьте состав.", isError: true);
+                return;
+            }
+            if (!_dialogService.ShowYesNo($"Полностью удалить MIGA на {host}? Восстановление потребует SSH.", title))
             {
                 _dialogService.ClosePersistent(notification, title, "Удаление отменено.");
                 return;
@@ -158,15 +177,15 @@ public partial class ManagedServerViewModel
             sent = true;
             _dialogService.UpdatePersistent(notification, title, "Удаление компонентов на VPS…");
             var reply = await ServerLifecycle.ExecuteAsync(_sshManager,
-                confirmation.FullRemoval ? "remove-full" : "remove", confirmation.Token);
+                "remove-full", confirmation.Token);
             if (reply.Status == "removed")
             {
+                var fingerprint = CardFingerprint;
                 InvalidateManagementBinding();
                 ResetLifecycle();
                 await UpdateServerDemoStatusAsync();
-                _dialogService.ClosePersistent(notification, title, confirmation.FullRemoval
-                    ? "Компоненты и резервные копии MIGA удалены с сервера."
-                    : "Служба удалена с сервера. Запись осталась в списке.");
+                _dialogService.ClosePersistent(notification, title, "Компоненты и резервные копии MIGA удалены с сервера.");
+                if (fingerprint != null && InstallationRemoved != null) await InstallationRemoved(fingerprint);
                 return;
             }
             if (reply.Status != "partial")

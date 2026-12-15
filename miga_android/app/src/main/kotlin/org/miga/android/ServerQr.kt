@@ -42,7 +42,7 @@ internal fun parseV2Invitation(text: String): ServerQr {
         root.getString("server_key"), root.getString("client_id"), root.opt("protocol") as? String)
 }
 
-private fun invitationFields(text: String): JSONObject {
+internal fun invitationFields(text: String): JSONObject {
     require(text.length <= 4096 && text.startsWith("miga2:")) { "Требуется приглашение miga2:" }
     val encoded = text.substring(6)
     require(encoded.matches(Regex("[A-Za-z0-9_-]+"))) { "Неверное приглашение" }

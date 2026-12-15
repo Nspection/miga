@@ -399,6 +399,12 @@ def update(source, host):
     if forwarding not in ('0', '1'):
         raise ValueError('invalid_forwarding_state')
     network = firewall_snapshot()
+    # Minimal images may lack the shared backup directory.
+    backups = Path('/var/backups')
+    backups.mkdir(mode=0o755, exist_ok=True)
+    info = backups.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError('unsafe_backup_directory')
     directory = Path(tempfile.mkdtemp(prefix='miga-update-', dir='/var/backups'))
     os.chmod(directory, 0o700)
     backup = Backup(directory)

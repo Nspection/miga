@@ -91,7 +91,7 @@ internal data class OwnerDialog(
  */
 internal class MirrorController(private val savedState: SavedStateHandle) : ViewModel() {
     private var boundContext: Context? = null
-    private var boundConnection: VpsAccess.Connection? = null
+    private var boundConnection: SiteConnection? = null
     private var boundIdentity by mutableStateOf<VpnIdentity?>(null)
     private var boundJournal: SiteSyncJournal? = null
     private var boundSync: MirrorSync? = null
@@ -247,10 +247,9 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     var updateConfirm by mutableStateOf<SiteUpdateCheck?>(null)
     var siteUpdateProgress by mutableStateOf(false)
     var progressTitle by mutableStateOf("Обновляем сайт…")
-    var adminService by mutableStateOf<Boolean?>(null)
     var runtimeError by saved<String?>("mirror.runtimeError", null)
 
-    fun bind(context: Context, connection: VpsAccess.Connection, identity: VpnIdentity,
+    fun bind(context: Context, connection: SiteConnection, identity: VpnIdentity,
              journal: SiteSyncJournal, sync: MirrorSync) {
         val fresh = boundIdentity == null
         boundContext = context
@@ -893,6 +892,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         if (blocked && github) search()
     }
 
+    private fun canManageCache() = configured && ready && !dirty && pending == null
+
     fun run(operation: String) {
         if (task != null) return
         if (operation == "components" && (!canChange || comparison != -1)) return
@@ -902,6 +903,12 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         startTask(operation) {
             when (operation) {
                 "status" -> refresh()
+                "gc" -> {
+                    check(canManageCache())
+                    val result = connection.site(identity, "gc")
+                    check(result.optBoolean("ok"))
+                    notice = "Старых выпусков удалено: ${result.getJSONArray("removed").length()}."
+                }
                 "setup" -> performSetupFlow()
                 "applyPreflight" -> performApplyPreflight()
                 "apply" -> performApplyConfirmed()
@@ -959,7 +966,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                     folder = null
                     lightSite = false
                     updateConfirm = null
-                    adminService = null
                     runtimeError = null
                     notice = "Сайт снят с публикации. Архив на VPS · $archive"
                     refresh()
@@ -1009,15 +1015,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                     refresh()
                 }
                 "components" -> performComponentsUpdate()
-                "checkAdminService" -> {
-                    val state = connection.adminServiceActive(identity)
-                    adminService = state
-                    notice = when (state) {
-                        true -> "Служба администрирования работает."
-                        false -> "Служба администрирования не запущена."
-                        null -> "Состояние службы администрирования недоступно."
-                    }
-                }
                 else -> refresh()
             }
         }
@@ -1074,7 +1071,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                     waitingAccess = null
                     siteUpdateProgress = false
                     if (operation in setOf("apply", "applyPreflight", "setup", "ownerSubmit", "reset", "remove",
-                            "source", "folder", "components", "site-update", "ownerLogin", "checkAdminService")) {
+                            "source", "folder", "components", "site-update", "ownerLogin", "gc")) {
                         notice = "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором."
                     } else if (operation.startsWith("preflight")) {
                         notice = "Проверка недоступна. Проверьте адрес и версию службы сайта."
@@ -1082,7 +1079,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                         notice = "Результат не подтверждён. Обновите состояние и проверьте журнал."
                     }
                     if (notice.isEmpty()) notice = "Не удалось получить состояние сайта. Повторите проверку."
-                    panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
+                    panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права управления.")
                 }
             } finally {
                 if (token == generation) {
@@ -1283,20 +1280,9 @@ internal fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
 
 @Composable
 internal fun MirrorAdvancedTab(c: MirrorController) {
-    val reply = c.reply
-    if (reply != null) {
-        SiteCard {
-            Text("Служба администрирования", style = MaterialTheme.typography.titleSmall)
-            Text(when (c.adminService) {
-                true -> "Работает · miga-admin.service"
-                false -> "Не запущена"
-                null -> "Состояние не проверялось"
-            }, style = MaterialTheme.typography.bodySmall)
-            SiteAction("Проверить службу", { c.run("checkAdminService") }, enabled = c.canChange)
-        }
-    }
     SiteCard {
         Text("Журнал операций", style = MaterialTheme.typography.titleSmall)
+        if (c.configured) SiteAction("Очистить кэш", { c.action = "gc" }, enabled = c.canChange && !c.dirty)
         SiteAction("Обновить журнал", { c.run("journal") },
             enabled = c.ready && c.task == null && (c.configured || c.legacy || c.origin.isNotBlank()))
         if (c.log.isEmpty()) Text("Записей нет.", style = MaterialTheme.typography.bodySmall)
@@ -1326,7 +1312,7 @@ internal fun MirrorAdvancedTab(c: MirrorController) {
     if (c.origin.isNotBlank() || c.pending != null) {
         SiteCard {
             if (c.pending?.legacy == true) {
-                Text("Осталась незавершённая синхронизация прежней версии. Её результат недоступен через SSH. Проверьте журнал сайта.",
+                Text("Осталась незавершённая синхронизация прежней версии. Её результат недоступен. Проверьте журнал сайта.",
                     style = MaterialTheme.typography.bodySmall)
             } else if (c.pending != null) {
                 SiteAction("Проверить результат синхронизации", { c.run("recover") }, enabled = c.ready && c.task == null)
@@ -1524,6 +1510,7 @@ internal fun MirrorActionDialog(c: MirrorController) {
                         "Публичный доступ к порталу будет отключён. Сервер повторно проверит условия. VPN не перезапустится."
                     "reset" -> "Сбросить пароль владельца ${c.existingLogin.ifBlank { "" }} на ${c.origin}? " +
                         "Прежний пароль перестанет действовать. Двухфакторная проверка сохранится, остальные сеансы завершатся."
+                    "gc" -> "Очистить старые выпуски из кэша? Действующая публикация сохранится."
                     "remove" -> "Удалить сайт ${c.origin}? Сайт будет снят с публикации, данные архивированы на VPS. VPN не изменится."
                     "source" -> "Сохранить источник ${if (c.sourceFolder) "из папки" else "GitHub"} и канал ${c.selectedChannel}? Релизы не изменятся."
                     "sync" -> "Обновить зеркало ${c.origin} с официального источника? Канал ${c.channel}."
@@ -1595,7 +1582,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity) {
+internal fun MirrorPanel(connection: SiteConnection, identity: VpnIdentity) {
     val hostContext = LocalContext.current
     val activity = hostContext.findActivity()
     val context = hostContext.applicationContext
@@ -1626,7 +1613,7 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
         if (controller.canChange) picker.launch(null)
     }
     VariantPanel {
-        VariantRow("Сайт загрузок", "Управление через SSH") { controller.togglePanel() }
+        VariantRow("Сайт загрузок", if (connection is VpsAccess.Connection) "Управление через SSH" else "HTTPS и публикации") { controller.togglePanel() }
     }
     if (controller.opened) MirrorWindow(controller, pickFolder, ::open)
 }

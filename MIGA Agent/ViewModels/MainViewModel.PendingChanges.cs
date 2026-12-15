@@ -131,7 +131,7 @@ public partial class MainViewModel
             Protocol = entry.Protocol, ProfileId = entry.ProfileId, CredentialId = entry.CredentialId,
             SharedId = entry.SharedId, RequiresInvitation = entry.RequiresInvitation,
             PackageImportSources = entry.PackageImportSources?.ToList(),
-            Enabled = entry.Enabled, HiddenFromRoutes = entry.HiddenFromRoutes, ConnectionName = entry.ConnectionName, ServerIp = entry.ServerIp,
+            Enabled = entry.Enabled, HiddenFromRoutes = entry.HiddenFromRoutes, LocalAdminOnly = entry.LocalAdminOnly, ConnectionName = entry.ConnectionName, ServerIp = entry.ServerIp,
             ControlPorts = entry.ControlPorts
         }).ToList()
     };

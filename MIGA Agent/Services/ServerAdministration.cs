@@ -18,7 +18,7 @@ internal static class ServerAdministration
     private static readonly Dictionary<string, string> Options = new(StringComparer.Ordinal)
     {
         ["id"] = "--id", ["after"] = "--after", ["name"] = "--name", ["role"] = "--role",
-        ["limit"] = "--limit", ["revision"] = "--revision", ["max_sessions"] = "--max-sessions",
+        ["expires_at"] = "--expires-at", ["limit"] = "--limit", ["revision"] = "--revision", ["max_sessions"] = "--max-sessions",
         ["dns_server"] = "--dns-server", ["log_level"] = "--log-level",
         ["first_port"] = "--first-port", ["last_port"] = "--last-port"
     };
@@ -28,7 +28,7 @@ internal static class ServerAdministration
         ("client", "capabilities"), ("client", "list"), ("client", "add"), ("client", "update"),
         ("client", "disconnect"), ("client", "revoke"), ("session", "list"), ("session", "disconnect"),
         ("settings", "get"), ("settings", "set"), ("server", "status"), ("server", "version"),
-        ("server", "network"), ("server", "time"), ("server", "sync_time"), ("udp_probe", "prepare"),
+        ("server", "restart"), ("server", "pause"), ("server", "start"), ("server", "network"), ("server", "time"), ("server", "sync_time"), ("udp_probe", "prepare"),
         ("control_ports", "get"), ("control_ports", "check"), ("control_ports", "begin"),
         ("control_ports", "status"), ("control_ports", "package")
     ];
@@ -55,7 +55,8 @@ internal static class ServerAdministration
             command += " --request-id " + requestId.ToString("N");
         if (fields is not null)
             foreach (var (key, value) in fields)
-                command += " " + Options[key] + " " + Quote(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "");
+                command += key == "one_time" && value is true && scope == "client" && operation == "add"
+                    ? " --one-time" : " " + Options[key] + " " + Quote(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "");
         bool firstPage = paged && requestId == Guid.Empty && fields is null or { Count: 0 };
         try
         {
@@ -144,7 +145,7 @@ internal static class ServerAdministration
     }
 
     internal static bool IsDefiniteMutationRejection(SshCommandFailure error) =>
-        error.ServerErrorCode is "invalid_role" or "invalid_limit" or "invalid_id" or
+        error.ServerErrorCode is "invalid_expiry" or "invalid_role" or "invalid_limit" or "invalid_id" or
             "revision_required" or "revision_conflict" or "invalid_dns_server" or "invalid_log_level" or
             "settings_update_busy" or "dns_reconcile_pending" or "control_port_recovery_required" or
             "config_read_failed" or "config_write_failed" or "dns_apply_failed" or "server_not_running" or

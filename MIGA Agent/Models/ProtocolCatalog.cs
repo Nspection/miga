@@ -88,6 +88,13 @@ public sealed record ProtocolInvitation(string Host, int FirstPort, int LastPort
 {
     public string? ServerKeyFingerprint { get; init; }
     internal string? ClientId { get; init; }
+    internal bool RequiresClaim => ClientId?.StartsWith("4D4947413136", StringComparison.Ordinal) == true;
+    internal bool DeviceBound => ClientId?.StartsWith("4D4947413137", StringComparison.Ordinal) == true;
+
+    internal void EnsureTransferable()
+    {
+        if (DeviceBound) throw new InvalidDataException("Этот доступ привязан к устройству. Создайте новое приглашение.");
+    }
     public ServerProtocol Protocol { get; init; }
 
     public static string ReadIssuedInvitation(JsonElement reply) =>

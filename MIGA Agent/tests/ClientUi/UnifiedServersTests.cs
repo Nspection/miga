@@ -472,12 +472,10 @@ internal static class UnifiedServersTests
             var list = Descendants(dialog).OfType<ListBox>().Single();
             var empty = Descendants(dialog).OfType<TextBlock>().Single(block => block.Text == "Приглашений пока нет");
             var buttons = Descendants(dialog).OfType<Button>().ToArray();
-            var issue = buttons.Single(button => Equals(button.Content, "Выдать доступ"));
+            bool CanIssue() => Descendants(dialog).OfType<Button>().Any(b => Equals(b.Content, "Выдать доступ") && b.IsVisible);
             var refresh = buttons.Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "Обновить список");
-            var title = Descendants(dialog).OfType<TextBlock>().Single(block => block.Text == "Список приглашений");
-            var icon = Descendants(refresh).OfType<Viewbox>().Single(frame => frame.Name == "RefreshIconFrame");
-            Check(ReferenceEquals(refresh.Parent, title.Parent) && icon.ActualWidth == 12 && icon.ActualHeight == 12,
-                "the invitations list should use the compact refresh icon next to its title");
+            var begin = buttons.Single(button => Equals(button.Content, "Новое приглашение"));
+            Check(begin.IsVisible && refresh.IsVisible && !CanIssue(), "show only the list before editing");
             Check(dialog.Title == "Приглашения — Test" && list.Items.Count == 0 && empty.IsVisible &&
                 Descendants(dialog).OfType<TextBlock>().All(block => block.Text != "Готово"),
                 "empty invitations should show a specific message without an idle status");
@@ -492,9 +490,12 @@ internal static class UnifiedServersTests
             await LayoutAsync(dialog);
             Check(list.Items.Count == 1 && !empty.IsVisible, "refresh should replace the empty message with the fetched invitation");
             list.SelectedIndex = 0;
-            Check(Equals(issue.Content, "Новое приглашение"), "the new invitation action should describe switching to creation");
-            issue.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(list.SelectedIndex == -1 && Equals(issue.Content, "Выдать доступ"),
+            await LayoutAsync(dialog);
+            Check(!list.IsVisible && !CanIssue(), "editing should hide the list and issue action");
+            Descendants(dialog).OfType<Button>().Single(b => Equals(b.Content, "‹ К приглашениям")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            begin.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await LayoutAsync(dialog);
+            Check(list.SelectedIndex == -1 && CanIssue() && !list.IsVisible,
                 "starting a new invitation should clear the selection and restore the issue action");
         }
         finally { dialog.Close(); }
@@ -549,6 +550,8 @@ internal static class UnifiedServersTests
             {
                 await LayoutAsync(dialog);
                 var list = Descendants(dialog).OfType<ListBox>().Single();
+                list.SelectedIndex = 0;
+                await LayoutAsync(dialog);
                 var limit = (TextBox)Descendants(dialog).OfType<Label>()
                     .Single(label => Equals(label.Content, "Лимит подключений (0 — общий)")).Target;
                 var update = Descendants(dialog).OfType<Button>().Single(button => Equals(button.Content, "Сохранить изменения"));
@@ -575,22 +578,17 @@ internal static class UnifiedServersTests
         const string host = "server.example.org";
         var standard = new ServerLifecycle.Result("preview", Host: host, Files: ["/etc/miga/config.json"], Token: new string('a', 64));
         var full = standard with { Directories = ["/var/lib/miga", "/var/backups/miga-update-fixture"], Token = new string('b', 64) };
-        int previews = 0;
-        var dialog = new RemoveMigaWindow(host, standard, () =>
-        {
-            previews++;
-            return Task.FromResult(full);
-        }) { Owner = owner };
+        var dialog = new RemoveMigaWindow(host, full) { Owner = owner };
         var exercise = owner.Dispatcher.InvokeAsync(() =>
         {
             try
             {
                 var checkbox = Descendants(dialog).OfType<CheckBox>().Single();
                 var confirmation = Descendants(dialog).OfType<TextBox>().Single();
-                var remove = Descendants(dialog).OfType<Button>().Single(button => Equals(button.Content, "Удалить службу с сервера"));
-                Check(checkbox.IsChecked == false && !remove.IsEnabled && previews == 0, "standard removal must be the default");
+                var remove = Descendants(dialog).OfType<Button>().Single(button => Equals(button.Content, "Полностью удалить MIGA"));
+                Check(checkbox.IsChecked == false && !remove.IsEnabled , "full removal must require explicit consent");
                 checkbox.IsChecked = true;
-                Check(previews == 1 && !remove.IsEnabled &&
+                Check(!remove.IsEnabled &&
                     Descendants(dialog).OfType<TextBlock>().Any(block => block.Text.Contains("/var/lib/miga")),
                     "full removal must load its own preview and still need address confirmation");
                 confirmation.Text = host;
@@ -601,7 +599,7 @@ internal static class UnifiedServersTests
         }, DispatcherPriority.ApplicationIdle);
         bool? confirmed = dialog.ShowDialog();
         await exercise;
-        Check(confirmed == true && dialog.FullRemoval && dialog.Token == full.Token,
+        Check(confirmed == true && dialog.Token == full.Token,
             "full removal must use the token from its own preview");
 
     }
@@ -805,8 +803,37 @@ internal static class UnifiedServersTests
         Console.WriteLine("VPS SSH: row and card statuses, one login, read-only automatic check, and no extra privileges passed");
     }
 
+    private static void CheckHostKeyVerification(string directory)
+    {
+        var path = Path.Combine(directory, "test-host-key");
+        byte[] first = [1, 2, 3], replacement = [4, 5, 6];
+        string Hash(byte[] value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(value));
+        var manager = new SshManager();
+        void Denied(byte[] key, string? expected)
+        {
+            try { manager.VerifyHostKey(path, "fixture", key, expected); }
+            catch (SshHostIdentityChangedException) { return; }
+            throw new InvalidOperationException("unconfirmed key accepted");
+        }
+        Denied(first, null);
+        Check(!File.Exists(path), "first use auto-pinned an unknown key");
+        manager.ConfirmHostKey = (_, old, current) => old == null && current == Hash(first);
+        manager.VerifyHostKey(path, "fixture", first, null);
+        manager.VerifyHostKey(path, "fixture", first, Hash(first));
+        Denied(replacement, Hash(first));
+        manager = new SshManager { ConfirmHostKey = (_, _, _) => false };
+        Denied(replacement, null);
+        Denied(first, Hash(first));
+        Check(File.Exists(path + ".changed") && File.ReadAllBytes(path).SequenceEqual(first), "cancellation reset changed-key block");
+        manager.ConfirmHostKey = (_, old, current) => old == Hash(first) && current == Hash(replacement);
+        manager.VerifyHostKey(path, "fixture", replacement, null);
+        manager.VerifyHostKey(path, "fixture", replacement, Hash(replacement));
+        Check(!File.Exists(path + ".changed"), "explicit confirmation did not restore access");
+    }
+
     private static async Task CheckSavedSshPasswordAsync(IDialogService dialogs, string directory)
     {
+        CheckHostKeyVerification(directory);
         var fingerprint = new string('A', 64);
         bool pinValid = true;
         const string original = "synthetic-first-password";
@@ -958,10 +985,18 @@ internal static class UnifiedServersTests
     {
         string? target = Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY");
         if (string.IsNullOrWhiteSpace(target)) return;
-        var frame = (FrameworkElement)window.FindName("ShellFrame");
+        var frame = window.FindName("ShellFrame") as FrameworkElement ?? (FrameworkElement)window.Content;
         var scale = VisualTreeHelper.GetDpi(frame);
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(frame.ActualWidth * scale.DpiScaleX),
             (int)Math.Ceiling(frame.ActualHeight * scale.DpiScaleY), scale.PixelsPerInchX, scale.PixelsPerInchY, PixelFormats.Pbgra32);
+        if (window.FindName("ShellFrame") == null)
+        {
+            var surface = new DrawingVisual();
+            using (var context = surface.RenderOpen())
+                context.DrawRectangle(ThemePreference.DarkFrame ? new SolidColorBrush(Color.FromRgb(32, 32, 32)) : Brushes.White,
+                    null, new Rect(frame.RenderSize));
+            bitmap.Render(surface);
+        }
         bitmap.Render(frame);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));

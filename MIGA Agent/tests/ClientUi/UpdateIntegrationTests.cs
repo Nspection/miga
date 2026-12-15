@@ -697,7 +697,8 @@ internal static class UpdateIntegrationTests
     private static async Task CheckCanceledCloseAsync()
     {
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
-        var dialog = new DownloadSiteWindow(ssh, "Test", "example.org", null)
+        ((SiteSsh)ssh).CustomStatus = InitialStatus;
+        var dialog = new DownloadSiteWindow(ssh, "Test", "example.org", Origin)
             { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
         var attempts = 0;
         bool testing = true;
@@ -705,10 +706,11 @@ internal static class UpdateIntegrationTests
         {
             if (testing) { attempts++; e.Cancel = true; }
         };
-        dialog.ContentRendered += (_, _) =>
+        dialog.ContentRendered += async (_, _) =>
         {
             try
             {
+                for (int i = 0; i < 200 && Field<bool>(dialog, "_busy"); i++) await Task.Delay(10);
                 var cancel = (Button)typeof(DownloadSiteWindow).GetField("_cancel", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
                 var close = ((Panel)cancel.Parent).Children.OfType<Button>().Single(b => Equals(b.Content, "Закрыть"));
                 typeof(Button).GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(close, null);

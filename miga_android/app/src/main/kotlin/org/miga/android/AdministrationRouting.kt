@@ -115,7 +115,7 @@ internal sealed interface AdministrationRoute {
     val initiator: String
     val label: String
     suspend fun request(id: UUID, command: JSONObject, isCurrent: () -> Boolean = { true }): JSONObject
-    suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean = false,
+    suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean = false, measurement: UdpMeasurement? = null,
                          isCurrent: () -> Boolean = { true }): Boolean
 
     data class Ssh(val endpoint: Vps, val connection: VpsAccess.Connection,
@@ -124,7 +124,7 @@ internal sealed interface AdministrationRoute {
         override val label = "SSH"
         override suspend fun request(id: UUID, command: JSONObject, isCurrent: () -> Boolean) =
             connection.admin(identity, id, command, isCurrent)
-        override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean,
+        override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?,
                                       isCurrent: () -> Boolean): Boolean {
             requireAdministrationRoute(isCurrent)
             if (connection.verifiedIdentity() != identity) throw AdministrationError("identity_changed")
@@ -141,7 +141,7 @@ internal sealed interface AdministrationRoute {
                 } ?: throw AdministrationError("physical_network_unavailable")
             val server = InetAddress.getByAddress(identity.host.split('.').map { it.toInt().toByte() }.toByteArray())
             return withContext(Dispatchers.IO) {
-                checkAdministrationUdp(server, ticket, confirmEntry, isCurrent = isCurrent) { socket: DatagramSocket ->
+                checkAdministrationUdp(server, ticket, confirmEntry, isCurrent = isCurrent, measurement = measurement) { socket: DatagramSocket ->
                     requireAdministrationRoute(isCurrent)
                     val service = MigaVpnService.current
                     check(service == null || service.protect(socket))
@@ -156,8 +156,8 @@ internal sealed interface AdministrationRoute {
         override val label = "MIGA"
         override suspend fun request(id: UUID, command: JSONObject, isCurrent: () -> Boolean) =
             service.requestSessionAdmin(target, id, command, isCurrent)
-        override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, isCurrent: () -> Boolean) =
-            service.checkAdministrationUdp(target, ticket, confirmEntry, isCurrent)
+        override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean) =
+            service.checkAdministrationUdp(target, ticket, confirmEntry, measurement, isCurrent)
     }
 
     class Direct(val target: VpnAdminTarget, internal val transport: ProtocolTransport) : AdministrationRoute {
@@ -169,8 +169,8 @@ internal sealed interface AdministrationRoute {
                 transport.requestSessionAdmin(id, command.toString().toByteArray(Charsets.UTF_8), isCurrent)
             }
 
-        override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, isCurrent: () -> Boolean) =
-            withContext(Dispatchers.IO) { transport.checkAdministrationUdp(ticket, confirmEntry, isCurrent) }
+        override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean) =
+            withContext(Dispatchers.IO) { transport.checkAdministrationUdp(ticket, confirmEntry, measurement, isCurrent) }
     }
 }
 
@@ -180,8 +180,23 @@ internal data class AdministrationAccess(
     val role: String = "Не подтверждена",
     val reason: String = "",
     val ports: Boolean = false,
+    val adminClaim: Boolean = false,
+    val expiry: Boolean = false,
+    val vpnControl: Boolean = false,
+    val vpnUpdate: Boolean = false,
+    val restart: Boolean = false,
+    val siteStatus: Boolean = false,
+    val siteTransfer: Boolean = false,
+    val removalPreview: Boolean = false,
+    val removalReceipt: Boolean = false,
+    val sessionId: String? = null,
+    val sessionSelf: Boolean = false,
 ) {
-    val description get() = listOf(channel, role, reason).filter { it.isNotEmpty() }.joinToString(" · ")
+    val description get() = when {
+        channel == "Недоступен" -> "Управление не подключено"
+        role == "Не подтверждена" -> listOf(channel, reason).filter { it.isNotEmpty() }.joinToString(" · ")
+        else -> listOf(channel, role, reason).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
 }
 
 internal data class AdministrationProbe<K, T>(private val source: K, private val result: T) {
@@ -231,7 +246,18 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         if (reply.optInt("management") == 1)
             return AdministrationAccess(route, route.label,
                 if (route is AdministrationRoute.Ssh) "Администратор по SSH" else "Администратор",
-                ports = reply.optInt("control_ports") == 1)
+                ports = reply.optInt("control_ports") == 1,
+                adminClaim = reply.optBoolean("admin_claim"),
+                expiry = reply.optBoolean("client_expiry"),
+                vpnControl = reply.optBoolean("vpn_control"),
+                vpnUpdate = reply.optBoolean("vpn_update"),
+                restart = reply.optBoolean("server_restart"),
+                siteStatus = reply.optBoolean("site_status"),
+                siteTransfer = reply.optBoolean("site_transfer"),
+                removalPreview = reply.optBoolean("removal_preview"),
+                removalReceipt = reply.optBoolean("removal_receipt"),
+                sessionId = reply.optString("current_session_id").takeIf { !reply.isNull("current_session_id") && it.isNotBlank() },
+                sessionSelf = reply.optBoolean("session_self"))
         val code = reply.optString("error")
         val reason = when (code) {
             "permission_denied" -> if (route is AdministrationRoute.Ssh) "Для управления нужны права root через SSH"
@@ -254,7 +280,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
     return rejected ?: AdministrationAccess(reason = when {
         connection?.connected == true && connection.serviceActive == false -> "Служба MIGA остановлена"
         connection?.connected == true -> connection.status
-        card.profiles.isEmpty() -> "Подключитесь по SSH"
+        card.profiles.isEmpty() -> "Для управления войдите по SSH или импортируйте приглашение администратора."
         card.profiles.all { it.requiresInvitation } -> "Добавьте приглашение к VPN-профилю"
         identity == null -> "Ключ сервера в VPN-профиле недоступен"
         card.profiles.none { it.enabled } -> "VPN-профиль отключён"
@@ -263,3 +289,17 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         else -> "VPN-сеанс этого сервера ещё не готов"
     })
 }
+
+internal val AdministrationAccess.clientId: String?
+    get() = when (route) {
+        is AdministrationRoute.Vpn -> route.target.clientId
+        is AdministrationRoute.Direct -> route.target.clientId
+        else -> null
+    }
+
+internal fun AdministrationAccess.ownSession(row: JSONObject) =
+    row.optBoolean("self") || sessionId != null && row.optString("id") == sessionId
+
+internal fun AdministrationAccess.canDisconnect(row: JSONObject, currentClient: String? = clientId) =
+    !ownSession(row) && (sessionId != null || sessionSelf && row.has("self") ||
+        currentClient == null || currentClient != row.optString("client_id"))

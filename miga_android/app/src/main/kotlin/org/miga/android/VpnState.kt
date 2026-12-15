@@ -15,7 +15,7 @@ data class ServerStatus(val state: ConnectionState, val stats: TunnelStats = Tun
 data class VpnStatus(val phase: Phase, val message: String, val stats: TunnelStats = TunnelStats(),
                      val servers: Map<String, ServerStatus> = emptyMap(), val unknownOwnerDrops: Long = 0,
                      val directState: ConnectionState? = null, val direct: DirectCounters = DirectCounters(),
-                     val dns: DnsCounters = DnsCounters(), val inputDrops: InputDrops = InputDrops())
+                     val dns: DnsCounters = DnsCounters(), val inputDrops: InputDrops = InputDrops(), val readyCount: Int = 0)
 
 object VpnState {
     private val mutableApplied = MutableStateFlow<SavedSettings?>(null)
@@ -27,12 +27,12 @@ object VpnState {
     fun begin() {
         mutable.value = VpnStatus(Phase.STARTING, "Starting local tunnel")
     }
-    fun update(phase: Phase, message: String) {
+    fun update(phase: Phase, message: String, readyCount: Int = 0) {
         val current = mutable.value
         val stats = if (phase in setOf(Phase.WAITING, Phase.NETWORK_LOST, Phase.RETRYING, Phase.STARTING))
             current.stats.copy(lastReplyMillis = 0, unansweredSinceMillis = 0)
         else current.stats
-        mutable.value = current.copy(phase = phase, message = message, stats = stats)
+        mutable.value = current.copy(phase = phase, message = message, stats = stats, readyCount = readyCount)
     }
     fun updateServerState(id: String, state: ConnectionState) {
         val current = mutable.value

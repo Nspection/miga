@@ -50,6 +50,7 @@ class MigaVpnService : VpnService() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var probeScope: CoroutineScope? = null
     private val physicalPaths = mutableMapOf<Network, Map<String, PhysicalPath?>>()
+    private val progress = ConnectionProgress()
     private val controllers = linkedMapOf<String, ConnectionController<Network>>()
     private val transports = mutableMapOf<String, ProtocolTransport>()
     private var directController: ConnectionController<Network>? = null
@@ -107,12 +108,12 @@ class MigaVpnService : VpnService() {
         }
     }
 
-    internal suspend fun checkAdministrationUdp(target: VpnAdminTarget, ticket: JSONObject, confirmEntry: Boolean,
+    internal suspend fun checkAdministrationUdp(target: VpnAdminTarget, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?,
                                                 isCurrent: () -> Boolean): Boolean =
         withContext(Dispatchers.Main.immediate) {
             requireAdministrationRoute(isCurrent)
             val transport = administrationTransport(target) ?: throw AdministrationError("session_changed")
-            val confirmed = withContext(Dispatchers.IO) { transport.checkAdministrationUdp(ticket, confirmEntry, isCurrent) }
+            val confirmed = withContext(Dispatchers.IO) { transport.checkAdministrationUdp(ticket, confirmEntry, measurement, isCurrent) }
             if (administrationTransport(target) !== transport) throw AdministrationError("session_changed")
             confirmed
         }
@@ -263,6 +264,7 @@ class MigaVpnService : VpnService() {
         check(cleanup == null) { cleanup.orEmpty() }
         val session = ++generation
         captureMode = settings.captureMode
+        progress.reset()
         VpnState.begin()
         val manager = getSystemService(ConnectivityManager::class.java)
         val delivery = ServerEventDispatcher(settings.profiles.keys, object : StatsTaskScheduler {
@@ -498,35 +500,17 @@ class MigaVpnService : VpnService() {
         val states = servers.values.map { it.state }
         val noReply = servers.values.count { it.noResponse }
         val busy = servers.values.count { it.refusalReason != 0 }
-        val authenticated = servers.count { (id, server) ->
-            server.state == ConnectionState.RUNNING && transports[id]?.dataPathReady() == true
-        }
-        val legacy = servers.count { (id, server) ->
-            server.state == ConnectionState.RUNNING && transports[id]?.legacyDataPathActive() == true
-        }
         val directState = VpnState.status.value.directState
-        val directReady = captureMode != CaptureMode.PUBLIC_IPV4_RULES || directState == ConnectionState.RUNNING
-        val phase = when {
-            !directReady && authenticated + legacy > 0 -> Phase.PARTIAL
-            !directReady && directState == ConnectionState.RETRYING -> Phase.RETRYING
-            !directReady -> Phase.WAITING
-            states.isEmpty() -> Phase.RUNNING
-            states.all { it == ConnectionState.WAITING_NETWORK } -> Phase.WAITING
-            servers.isNotEmpty() && busy == servers.size && authenticated + legacy == 0 -> Phase.BUSY
-            states.all { it == ConnectionState.RUNNING } && noReply == states.size -> Phase.NO_RESPONSE
-            states.all { it == ConnectionState.RUNNING } && noReply > 0 -> Phase.PARTIAL
-            authenticated == servers.size -> Phase.REPLIED
-            authenticated + legacy == servers.size -> Phase.LEGACY_REPLY
-            authenticated + legacy > 0 -> Phase.PARTIAL
-            states.all { it == ConnectionState.RUNNING } -> Phase.RUNNING
-            states.any { it == ConnectionState.RUNNING } -> Phase.RUNNING
-            states.any { it == ConnectionState.RETRYING } -> Phase.RETRYING
-            else -> Phase.STARTING
-        }
+        val summary = progress.measure(servers, if (captureMode == CaptureMode.PUBLIC_IPV4_RULES) directState
+            else ConnectionState.RUNNING, { transports[it]?.dataPathReady() == true },
+            { transports[it]?.legacyDataPathActive() == true })
+        val phase = summary.phase
+        val authenticated = summary.authenticated
         val running = states.count { it == ConnectionState.RUNNING }
         val message = "$running/${states.size} local transports running; $authenticated authenticated; $noReply without valid replies; $busy busy" +
             if (captureMode == CaptureMode.PUBLIC_IPV4_RULES) "; DIRECT ${directState ?: "waiting"}" else ""
-        if (VpnState.status.value.phase != phase || VpnState.status.value.message != message) show(phase, message)
+        if (VpnState.status.value.phase != phase || VpnState.status.value.message != message ||
+            VpnState.status.value.readyCount != summary.ready) show(phase, message, summary.ready)
     }
 
     private fun safeConnectionEvent(action: () -> Unit) {
@@ -550,9 +534,9 @@ class MigaVpnService : VpnService() {
         }
     }
 
-    private fun show(phase: Phase, message: String) {
+    private fun show(phase: Phase, message: String, ready: Int = 0) {
         if (VpnState.status.value.phase != phase) Log.i("MigaVpnState", "phase=$phase $message")
-        VpnState.update(phase, message)
+        VpnState.update(phase, message, ready)
         startForeground(NOTIFICATION_ID, notification())
     }
 
@@ -629,8 +613,10 @@ class MigaVpnService : VpnService() {
         val status = VpnState.status.value
         val active = status.phase in setOf(Phase.RUNNING, Phase.PARTIAL, Phase.NO_RESPONSE, Phase.REPLIED, Phase.LEGACY_REPLY,
             Phase.NETWORK_LOST, Phase.WAITING, Phase.RETRYING, Phase.BUSY)
-        val running = status.servers.values.count { it.state == org.miga.core.ConnectionState.RUNNING }
-        val summary = if (status.phase == Phase.PARTIAL || status.phase == Phase.NO_RESPONSE)
+        val running = status.readyCount
+        val summary = if (status.phase == Phase.RUNNING && status.servers.size > 1)
+            getString(R.string.connection_progress, running, status.servers.size)
+            else if (status.phase == Phase.PARTIAL || status.phase == Phase.NO_RESPONSE)
             getString(R.string.notification_problem, running, status.servers.size)
             else if (status.phase == Phase.BUSY) getString(R.string.server_busy)
             else if (active) getString(R.string.notification_servers, running, status.servers.size)

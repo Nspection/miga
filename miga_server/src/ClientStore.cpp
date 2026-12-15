@@ -1,4 +1,5 @@
 #include "ClientStore.h"
+#include <ctime>
 #include <cstring>
 #include <limits>
 #include <sqlite3.h>
@@ -120,6 +121,8 @@ bool ReadClient(sqlite3_stmt *statement, ClientRecord &record)
     record.nameRevision = static_cast<uint64_t>(sqlite3_column_int64(statement, 7));
     record.limitRevision = static_cast<uint64_t>(sqlite3_column_int64(statement, 8));
     record.roleRevision = static_cast<uint64_t>(sqlite3_column_int64(statement, 9));
+    record.expiresAt = sqlite3_column_int64(statement, 10);
+    record.pendingClaim = sqlite3_column_int(statement, 11) != 0;
     return true;
 }
 }
@@ -194,6 +197,12 @@ bool ClientStore::Open(const std::string &path)
                  "boot TEXT NOT NULL,base INTEGER NOT NULL,tick INTEGER NOT NULL);"
                  "CREATE TABLE IF NOT EXISTS addresses(value INTEGER PRIMARY KEY);"
                  "CREATE TABLE IF NOT EXISTS ports(value INTEGER PRIMARY KEY);") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='pending_claim'",
+                      "ALTER TABLE clients ADD COLUMN pending_claim INTEGER NOT NULL DEFAULT 0 CHECK(pending_claim IN (0,1))") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='expires_at'",
+                      "ALTER TABLE clients ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0 CHECK(expires_at>=0)") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('client_issuances') WHERE name='expires_at'",
+                      "ALTER TABLE client_issuances ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0 CHECK(expires_at>=0)") ||
         !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='role'",
                       "ALTER TABLE clients ADD COLUMN role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin'))") ||
         !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='revision'",
@@ -285,12 +294,30 @@ bool ClientStore::Add(const ClientRecord &record)
 {
     if (!ValidName(record.name))
         return false;
-    Statement query(db_, "INSERT INTO clients(id,secret,name,max_connections,revoked,role) VALUES(?,?,?,?,0,?)");
+    Statement query(db_, "INSERT INTO clients(id,secret,name,max_connections,revoked,role,expires_at,pending_claim) VALUES(?,?,?,?,0,?,?,?)");
     return query.value && Bind(query.value, 1, record.id) &&
            sqlite3_bind_blob(query.value, 2, record.secret.data(), 32, SQLITE_TRANSIENT) == SQLITE_OK &&
            BindText(query.value, 3, record.name) && sqlite3_bind_int64(query.value, 4, record.maxConnections) == SQLITE_OK &&
-           BindText(query.value, 5, ClientRoleName(record.role)) &&
+           BindText(query.value, 5, ClientRoleName(record.pendingClaim ? ClientRole::User : record.role)) &&
+           sqlite3_bind_int(query.value, 7, record.pendingClaim) == SQLITE_OK &&
+           sqlite3_bind_int64(query.value, 6, record.expiresAt) == SQLITE_OK &&
            sqlite3_step(query.value) == SQLITE_DONE;
+}
+
+bool ClientStore::ClaimInvitation(const ClientId &pending, const ClientId &device, const AccessSecret &secret)
+{
+    if (pending == device || device == ClientId{} || secret == AccessSecret{} || !Execute("BEGIN IMMEDIATE"))
+        return false;
+    Transaction transaction(db_);
+    // Keep the original issuance tied to the revoked row. Its request ID can never recover device credentials.
+    Statement create(db_, "INSERT INTO clients(id,secret,name,max_connections,role,expires_at) "
+                          "SELECT ?1,?2,name,max_connections,'admin',expires_at FROM clients "
+                          "WHERE id=?3 AND pending_claim=1 AND revoked=0 AND secret<>?2 "
+                          "AND (expires_at=0 OR expires_at>CAST(strftime('%s','now') AS INTEGER))");
+    return create.value && Bind(create.value, 1, device) &&
+           sqlite3_bind_blob(create.value, 2, secret.data(), 32, SQLITE_TRANSIENT) == SQLITE_OK &&
+           Bind(create.value, 3, pending) && sqlite3_step(create.value) == SQLITE_DONE && sqlite3_changes(db_) == 1 &&
+           Revoke(pending) && Execute("COMMIT");
 }
 
 std::string ClientStore::AddOnce(const std::string &request, const std::string &serverKey, ClientRecord &record,
@@ -302,7 +329,7 @@ std::string ClientStore::AddOnce(const std::string &request, const std::string &
         return "database_unavailable";
     Transaction transaction(db_);
     Statement get(db_, "SELECT c.id,c.secret,c.name,c.max_connections,c.revoked,c.role,"
-                       "i.name,i.lim,i.host,i.first_port,i.last_port,i.role FROM client_issuances i "
+                       "i.name,i.lim,i.host,i.first_port,i.last_port,i.role,i.expires_at,c.expires_at,c.pending_claim FROM client_issuances i "
                        "JOIN clients c ON c.id=i.client WHERE i.server_key=? AND i.request=?");
     if (!get.value || !BindText(get.value, 1, serverKey) || !BindText(get.value, 2, request))
         return "database_unavailable";
@@ -313,10 +340,13 @@ std::string ClientStore::AddOnce(const std::string &request, const std::string &
         const auto *address = reinterpret_cast<const char *>(sqlite3_column_text(get.value, 8));
         const auto role = ReadRole(get.value, 11);
         if (!name || !address || !role) return "database_unavailable";
-        if (record.name != name || record.maxConnections != sqlite3_column_int64(get.value, 7) || record.role != *role)
+        if (record.pendingClaim != (sqlite3_column_int(get.value, 14) != 0) ||
+            record.expiresAt != sqlite3_column_int64(get.value, 12) ||
+            record.name != name || record.maxConnections != sqlite3_column_int64(get.value, 7) || record.role != *role)
             return "request_conflict";
         if (!Read(get.value, record)) return "database_unavailable";
-        if (record.revoked) return "client_revoked";
+        record.expiresAt = sqlite3_column_int64(get.value, 13);
+        if (record.revoked || (record.expiresAt && record.expiresAt <= std::time(nullptr))) return "client_revoked";
         host = address;
         firstPort = static_cast<uint16_t>(sqlite3_column_int(get.value, 9));
         lastPort = static_cast<uint16_t>(sqlite3_column_int(get.value, 10));
@@ -327,13 +357,14 @@ std::string ClientStore::AddOnce(const std::string &request, const std::string &
     {
         if (fits && !fits(record, host, firstPort, lastPort)) return "response_too_large";
         if (!Add(record)) return "client_add_failed";
-        Statement put(db_, "INSERT INTO client_issuances(server_key,request,client,name,lim,host,first_port,last_port,role)"
-                           " VALUES(?,?,?,?,?,?,?,?,?)");
+        Statement put(db_, "INSERT INTO client_issuances(server_key,request,client,name,lim,host,first_port,last_port,role,expires_at)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?)");
         if (!put.value || !BindText(put.value, 1, serverKey) || !BindText(put.value, 2, request) ||
             !Bind(put.value, 3, record.id) || !BindText(put.value, 4, record.name) ||
             sqlite3_bind_int64(put.value, 5, record.maxConnections) != SQLITE_OK || !BindText(put.value, 6, host) ||
             sqlite3_bind_int(put.value, 7, firstPort) != SQLITE_OK || sqlite3_bind_int(put.value, 8, lastPort) != SQLITE_OK ||
             !BindText(put.value, 9, ClientRoleName(record.role)) ||
+            sqlite3_bind_int64(put.value, 10, record.expiresAt) != SQLITE_OK ||
             sqlite3_step(put.value) != SQLITE_DONE) return "database_unavailable";
     }
     else return "database_unavailable";
@@ -435,15 +466,17 @@ AdminMutationClaim ClientStore::ClaimAdminMutation(const ClientId *initiator, co
 bool ClientStore::Get(const ClientId &id, ClientRecord &record)
 {
     std::lock_guard lock(lookupMutex_);
-    Lookup query(db_, getClient_, "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,"
-                                  "role_revision FROM clients WHERE id=?");
+    Lookup query(db_, getClient_, "SELECT id,secret,name,max_connections,"
+                                  "revoked OR (expires_at>0 AND expires_at<=CAST(strftime('%s','now') AS INTEGER)),"
+                                  "role,revision,name_revision,limit_revision,"
+                                  "role_revision,expires_at,pending_claim FROM clients WHERE id=?");
     return query.value && Bind(query.value, 1, id) && sqlite3_step(query.value) == SQLITE_ROW &&
            ReadClient(query.value, record);
 }
 bool ClientStore::IsRevoked(const ClientId &id, bool &revoked)
 {
     std::lock_guard lock(lookupMutex_);
-    Lookup query(db_, revoked_, "SELECT revoked FROM clients WHERE id=?");
+    Lookup query(db_, revoked_, "SELECT revoked OR (expires_at>0 AND expires_at<=CAST(strftime('%s','now') AS INTEGER)) FROM clients WHERE id=?");
     if (!query.value || !Bind(query.value, 1, id))
         return false;
     const int status = sqlite3_step(query.value);
@@ -465,7 +498,7 @@ bool ClientStore::IsActiveAdmin(const ClientId &id)
 
 std::optional<bool> ClientStore::ReadActiveAdmin(const ClientId &id)
 {
-    Statement query(db_, "SELECT 1 FROM clients WHERE id=? AND revoked=0 AND role='admin'");
+    Statement query(db_, "SELECT 1 FROM clients WHERE id=? AND revoked=0 AND role='admin' AND pending_claim=0 AND (expires_at=0 OR expires_at>CAST(strftime('%s','now') AS INTEGER))");
     if (!query.value || !Bind(query.value, 1, id))
         return std::nullopt;
     const int result = sqlite3_step(query.value);
@@ -478,7 +511,7 @@ bool ClientStore::List(std::vector<ClientRecord> &records)
 {
     records.clear();
     Statement query(db_, "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,"
-                         "role_revision FROM clients ORDER BY name,id");
+                         "role_revision,expires_at,pending_claim FROM clients ORDER BY name,id");
     if (!query.value)
         return false;
     int status;
@@ -496,9 +529,9 @@ bool ClientStore::ListActive(const ClientId *after, int limit, std::vector<Clien
 {
     records.clear();
     Statement query(db_, after
-        ? "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision "
+        ? "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision,expires_at,pending_claim "
           "FROM clients WHERE revoked=0 AND id>?2 ORDER BY id LIMIT ?1"
-        : "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision "
+        : "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision,expires_at,pending_claim "
           "FROM clients WHERE revoked=0 ORDER BY id LIMIT ?1");
     if (!query.value || sqlite3_bind_int(query.value, 1, limit) != SQLITE_OK || (after && !Bind(query.value, 2, *after)))
         return false;
@@ -515,21 +548,22 @@ bool ClientStore::ListActive(const ClientId *after, int limit, std::vector<Clien
 
 bool ClientStore::Update(const ClientId &id, const std::optional<std::string> &name,
                          std::optional<uint32_t> maxConnections, std::optional<ClientRole> role,
-                         std::optional<uint64_t> revision)
+                         std::optional<uint64_t> revision, std::optional<int64_t> expiresAt)
 {
-    if ((!name && !maxConnections && !role) || (name && !ValidName(*name)))
+    if ((!name && !maxConnections && !role && !expiresAt) || (name && !ValidName(*name)))
         return false;
     Statement query(db_, "UPDATE clients SET name=COALESCE(?1,name),max_connections=COALESCE(?2,max_connections),"
-                         "role=COALESCE(?3,role),revision=revision+1,"
+                         "role=COALESCE(?3,role),expires_at=COALESCE(?6,expires_at),revision=revision+1,"
                          "name_revision=CASE WHEN ?1 IS NULL THEN name_revision ELSE revision+1 END,"
                          "limit_revision=CASE WHEN ?2 IS NULL THEN limit_revision ELSE revision+1 END,"
                          "role_revision=CASE WHEN ?3 IS NULL THEN role_revision ELSE revision+1 END "
-                         "WHERE id=?4 AND revoked=0 AND (?5 IS NULL OR (?5<=revision AND "
+                         "WHERE id=?4 AND revoked=0 AND (pending_claim=0 OR ?3 IS NULL) AND (?5 IS NULL OR (?5<=revision AND "
                          "(?1 IS NULL OR name_revision<=?5) AND (?2 IS NULL OR limit_revision<=?5) "
-                         "AND (?3 IS NULL OR role_revision<=?5)))");
+                         "AND (?3 IS NULL OR role_revision<=?5) AND (?6 IS NULL OR revision=?5)))");
     return query.value &&
            (!name || BindText(query.value, 1, *name)) &&
            (!maxConnections || sqlite3_bind_int64(query.value, 2, *maxConnections) == SQLITE_OK) &&
+           (!expiresAt || sqlite3_bind_int64(query.value, 6, *expiresAt) == SQLITE_OK) &&
            (!role || BindText(query.value, 3, ClientRoleName(*role))) && Bind(query.value, 4, id) &&
            (!revision || sqlite3_bind_int64(query.value, 5, static_cast<sqlite3_int64>(*revision)) == SQLITE_OK) &&
            sqlite3_step(query.value) == SQLITE_DONE && sqlite3_changes(db_) == 1;

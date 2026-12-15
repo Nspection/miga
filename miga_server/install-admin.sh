@@ -5,8 +5,8 @@ umask 077
 [[ $(id -u) = 0 ]] || { echo root_required >&2; exit 1; }
 [[ $(uname -s) = Linux && $(uname -m) = x86_64 ]] || { echo linux_x86_64_required >&2; exit 1; }
 [[ ( $# = 2 && $1 = --mirror-only && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ) ||
-   $# = 1 && ( $1 = --update-existing || $1 = --mirror-only || $1 =~ ^[0-9]{1,5}$ ) ]] ||
-    { echo 'usage: install-admin.sh HTTPS_PORT | --update-existing | --mirror-only [EXPECTED_REVISION]' >&2; exit 1; }
+   $# = 1 && ( $1 = --retire-existing || $1 = --update-existing || $1 = --mirror-only || $1 =~ ^[0-9]{1,5}$ ) ]] ||
+    { echo 'usage: install-admin.sh HTTPS_PORT | --retire-existing | --update-existing | --mirror-only [EXPECTED_REVISION]' >&2; exit 1; }
 if [[ $1 = --update-existing && ! -e /var/lib/miga-admin && ! -L /var/lib/miga-admin &&
       ! -e /etc/systemd/system/miga-admin.service && ! -L /etc/systemd/system/miga-admin.service ]]; then
     exit 0
@@ -99,10 +99,72 @@ PY
     fi
     exit 0
 fi
-for tool in openssl systemctl; do command -v "$tool" >/dev/null; done
 unit=/etc/systemd/system/miga-admin.service
 valid_directory_path "$state" && valid_directory_path "$root/versions" &&
     valid_directory_path "$(dirname -- "$unit")" || { echo unsafe_admin_install_paths >&2; exit 1; }
+admin_unit() {
+cat <<UNIT
+[Unit]
+Description=MIGA administration
+After=network.target
+[Service]
+Type=simple
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/python3 $target/admin_https.py --state $state --identity-config $config serve --listen 0.0.0.0 --port $port --certificate $state/tls.pem --private-key $state/tls-key.pem --server-cli /usr/local/miga_server --server-config $config --server-package $target
+UMask=0077
+KillMode=control-group
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# SSH maintenance only. Keep the historical database, TLS material and journal
+# for recovery. Never import a legacy grant into the UDP access model.
+if [[ $1 = --retire-existing ]]; then
+    service=miga-admin.service
+    valid_directory_path /usr/local/libexec && valid_regular_path /usr/local/libexec/miga-lifecycle.py ||
+        { echo unsafe_lifecycle_path >&2; exit 1; }
+    [[ -d /usr/local/libexec ]] || install -d -m 0755 /usr/local/libexec
+    helper=$(mktemp /usr/local/libexec/.miga-lifecycle.XXXXXX)
+    trap 'rm -f -- "$helper"' EXIT
+    install -m 0600 server-lifecycle.py "$helper"
+    mv -T -- "$helper" /usr/local/libexec/miga-lifecycle.py
+    for module in vpn-update site-transfer; do
+        destination="/usr/local/libexec/miga-$module.py"
+        valid_regular_path "$destination" || { echo unsafe_module_path >&2; exit 1; }
+        helper=$(mktemp /usr/local/libexec/.miga-module.XXXXXX)
+        install -m 0600 "$module.py" "$helper"
+        mv -T -- "$helper" "$destination"
+    done
+    trap - EXIT
+    if [[ -e "$unit" || -L "$unit" ]]; then
+        valid_regular_path "$unit" && valid_regular_path "$state/port" &&
+            [[ -f "$state/port" && -L "$root/current" ]] ||
+            { echo unsafe_admin_unit >&2; exit 1; }
+        port=$(cat "$state/port")
+        target=$(readlink -f -- "$root/current")
+        version=$(basename -- "$target")
+        [[ $port =~ ^[0-9]{1,5}$ && $version =~ ^[0-9a-f]{64}$ &&
+           "$target" = "$root/versions/$version" ]] &&
+            cmp -s -- "$unit" <(admin_unit) &&
+            [[ $(systemctl show -p FragmentPath --value "$service") = "$unit" ]] &&
+            dropins=$(systemctl show -p DropInPaths --value "$service") && [[ -z "$dropins" ]] ||
+            { echo foreign_admin_unit >&2; exit 1; }
+        systemctl stop "$service"
+        systemctl disable "$service"
+        rm -- "$unit"
+    fi
+    systemctl daemon-reload
+    load=$(systemctl show -p LoadState --value "$service" || true)
+    active=$(systemctl show -p ActiveState --value "$service" || true)
+    [[ "$load" = not-found && "$active" = inactive && ! -e "$unit" && ! -L "$unit" ]] ||
+        { echo admin_retirement_incomplete >&2; exit 1; }
+    exit 0
+fi
+for tool in openssl systemctl; do command -v "$tool" >/dev/null; done
 install -d -m 0700 "$state" "$root" "$root/versions"
 transaction="$state/.admin-install-transaction"
 new_unit=
@@ -306,7 +368,7 @@ target="$root/versions/$version"
 if [[ ! -d "$target" ]]; then
     staged=$(mktemp -d "$root/versions/.new.XXXXXX")
     for file in admin_grants.py admin_proof.py admin_rpc.py admin_https.py admin_vpn_ops.py admin_host_ops.py \
-        server-lifecycle.py control-ports.py install.sh install-v2.sh update-v2.py prepare-dependencies.sh \
+        server-lifecycle.py control-ports.py site-transfer.py vpn-update.py install.sh install-v2.sh update-v2.py prepare-dependencies.sh \
         ServerVersion.inc miga_server SHA256SUMS ADMIN_GRANT_PROTOCOL.md install-admin.sh OpenSSL-LICENSE.txt Noise-C-LICENSE.txt libsodium-LICENSE.txt LICENSE.txt \
         miga-mirror.py miga-site.py miga_site_page.py miga-site.service miga_manifest_verify.py miga_portal.py miga_runtime.py miga_acme.py miga_nginx.py miga_fastcgi.py miga_rules.zip; do
         install -m 0600 "$file" "$staged/$file"
@@ -319,22 +381,7 @@ mark activated
 ln -sfnT -- "$target" "$root/.next"
 mv -Tf "$root/.next" "$root/current"
 new_unit=$(mktemp /etc/systemd/system/.miga-admin.XXXXXX)
-cat > "$new_unit" <<UNIT
-[Unit]
-Description=MIGA administration
-After=network.target
-[Service]
-Type=simple
-Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=/usr/bin/python3 $target/admin_https.py --state $state --identity-config $config serve --listen 0.0.0.0 --port $port --certificate $state/tls.pem --private-key $state/tls-key.pem --server-cli /usr/local/miga_server --server-config $config --server-package $target
-UMask=0077
-KillMode=control-group
-Restart=on-failure
-RestartSec=5
-[Install]
-WantedBy=multi-user.target
-UNIT
+admin_unit > "$new_unit"
 chmod 0644 "$new_unit"
 mv -Tf "$new_unit" "$unit"
 systemctl daemon-reload

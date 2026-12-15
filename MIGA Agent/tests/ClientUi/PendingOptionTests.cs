@@ -160,6 +160,15 @@ internal static class PendingOptionTests
             next.ControlPorts.End == 44009 && stored.FirstPort == 44000 && stored.LastPort == 44009 &&
             access.ActivePorts == (44000, 44009) && next.RedirectDomains.Contains("reopened-draft.example") && !reopened.HasUnsavedChanges,
             "ordinary import did not reload the new ports with the same logical ID and saved draft");
+        var direct = PortPackage(44000, 44009, 45000, 45009);
+        await Rejected(() => reopened.ApplyOnlineControlPortsAsync(id, host, direct, "vpn:replacement-client"));
+        var initiator = "vpn:" + stored.ClientId;
+        await reopened.ApplyOnlineControlPortsAsync(id, host, direct, initiator);
+        await reopened.ApplyOnlineControlPortsAsync(id, host, direct, initiator);
+        Check((await store.LoadAsync()).Servers.Single().ControlPorts.Start == 45000 &&
+            ProtocolInvitation.Parse(await reopened.ReadExchangeAccessAsync(id)).FirstPort == 45000 &&
+            access.ActivePorts == (44000, 44009), "direct port update changed an unrelated active tunnel");
+        Console.WriteLine("Direct admin port update: identity, offline package and replay passed");
         Console.WriteLine("Online port update: credential binding, write failures, replay, reopen before config commit, conflict and next import passed");
 
         async Task RejectWithLockedConfig(JsonElement update)

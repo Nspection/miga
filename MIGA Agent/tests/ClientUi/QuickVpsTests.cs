@@ -208,7 +208,7 @@ internal static class QuickVpsTests
             var vm = new ManagedServerViewModel(dialogs, ssh, _ => Task.FromResult(false))
             {
                 ServerIp = Host, ServerSshUser = "root", ServerSshPassword = "synthetic",
-                VerifyCardPin = (_, _, _) => true, SaveHiddenAdminInvitation = model.SaveHiddenAdminInvitationAsync
+                VerifyCardPin = (_, _, _) => true, SaveHiddenAdminInvitation = (value, name, replace) => model.SaveHiddenAdminInvitationAsync(value, name, replace, bootstrap: true)
             };
             vm.ConfigureQuickDevice(Path.Combine(directory, "admin.json"), null);
             return vm;
@@ -222,7 +222,13 @@ internal static class QuickVpsTests
         }
         var saved = (await config.ReadSnapshotAsync()).Config;
         var admin = (await model.ReadAdminCardProfilesAsync()).Single(row => row.Id == adminId);
-        Check(saved.Servers.Single(row => row.ProfileId == adminId) is { HiddenFromRoutes: true, Enabled: false } &&
+        try
+        {
+            await model.ReadHiddenAdminInvitationAsync(admin);
+            throw new Exception("Local SSH bootstrap secret was available for export");
+        }
+        catch (InvalidDataException) { }
+        Check(saved.Servers.Single(row => row.ProfileId == adminId) is { HiddenFromRoutes: true, Enabled: false, LocalAdminOnly: true } &&
             saved.Servers.Single(row => row.ProfileId == normalId).ConnectionName == "Regular" &&
             normal.ConnectionName == "Pending" && model.RouteClientProfiles.SequenceEqual([normal]) &&
             model.HomePrimary == normal && runtime.Changes == 0, "admin import changed the draft or active tunnel");

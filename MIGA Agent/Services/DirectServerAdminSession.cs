@@ -16,7 +16,7 @@ internal sealed class DirectServerAdminSession : IDisposable
     internal bool IsAlive => Volatile.Read(ref disposed) == 0 && !process.HasExited;
 
     internal static async Task<DirectServerAdminSession> OpenAsync(string configPath, string credentialId,
-        string fingerprint, string clientId)
+        string fingerprint, string clientId, string? suppliedInvitation = null)
     {
         string folder = Path.GetDirectoryName(Path.GetFullPath(configPath))!;
         var start = new ProcessStartInfo(Path.Combine(folder, "miga_client.exe"))
@@ -40,7 +40,7 @@ internal sealed class DirectServerAdminSession : IDisposable
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var invitation = await new ProfileService().ExportAsync(credentialId, timeout.Token);
+            var invitation = suppliedInvitation ?? await new ProfileService().ExportAsync(credentialId, timeout.Token);
             await session.process.StandardInput.WriteLineAsync(invitation.AsMemory(), timeout.Token);
             await session.process.StandardInput.FlushAsync(timeout.Token);
             await WaitForReadyAsync(session.process.StandardOutput, timeout.Token);

@@ -45,12 +45,14 @@ public partial class MainViewModel
     internal async Task<string> ReadHiddenAdminInvitationAsync(AdminCardProfile target)
     {
         var profile = target.Profile;
+        if (profile.LocalAdminOnly) throw new InvalidDataException("Для другого устройства создайте новое приглашение.");
         var credential = profile.StoredCredentialId;
         bool IsCurrent() => SavedClientProfiles.Contains(profile) && profile.ProfileId == target.Id &&
             profile.StoredCredentialId == credential && profile.HiddenFromRoutes && !profile.RequiresInvitation;
         if (!IsCurrent()) throw new IOException("Скрытый профиль изменился.");
         var value = await ReadExchangeAccessAsync(target.Id);
         var invitation = ProtocolInvitation.Parse(value);
+        invitation.EnsureTransferable();
         if (!IsCurrent() || !string.Equals(invitation.ServerKeyFingerprint, target.Fingerprint, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(invitation.ClientId, target.ClientId, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Скрытое приглашение изменилось.");
@@ -132,7 +134,7 @@ public partial class MainViewModel
         return true;
     }
 
-    internal async Task<bool> SaveHiddenAdminInvitationAsync(string value, string name, bool replaceObsolete)
+    internal async Task<bool> SaveHiddenAdminInvitationAsync(string value, string name, bool replaceObsolete, bool bootstrap = false)
     {
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress) return false;
         var invitation = ProtocolInvitation.Parse(value);
@@ -141,6 +143,12 @@ public partial class MainViewModel
         NotifyHomeStatus();
         try
         {
+            invitation.EnsureTransferable();
+            if (invitation.RequiresClaim)
+            {
+                value = await AdminInvitationClaim.BindAsync(value, _configService.ConfigFilePath);
+                invitation = ProtocolInvitation.Parse(value);
+            }
             var previous = await _configService.ReadSnapshotAsync();
             RebaseExternalOptions(previous.Config);
             var draft = CaptureClientConfig(validateMss: false);
@@ -190,6 +198,7 @@ public partial class MainViewModel
                 ServerIp = invitation.Host,
                 Enabled = false,
                 HiddenFromRoutes = true,
+                LocalAdminOnly = bootstrap || invitation.DeviceBound,
                 ControlPorts = new() { Start = invitation.FirstPort, End = invitation.LastPort }
             };
             if (imported != null) desired.Servers.Add(imported);

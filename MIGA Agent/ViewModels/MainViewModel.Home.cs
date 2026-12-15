@@ -321,6 +321,13 @@ public partial class MainViewModel
         var invitation = ProtocolInvitation.Parse(value);
         if (!_dialogService.ShowYesNo($"Добавить сервер «{invitation.Host}» ({invitation.FirstPort}–{invitation.LastPort})?",
             "Импорт приглашения MIGA")) return;
+        invitation.EnsureTransferable();
+        if (invitation.RequiresClaim)
+        {
+            if (!await SaveHiddenAdminInvitationAsync(value, invitation.Host, false))
+                throw new InvalidDataException("Дождитесь завершения текущей операции.");
+            return;
+        }
         var context = await ReadExchangeAsync();
         var plan = await UserPackageExchange.PlanDeviceInvitationAsync(context.Current, value, invitation.Host, ReadExchangeAccessAsync);
         if (plan != null)

@@ -54,6 +54,43 @@ class AdministrationUdpTest {
         assertEquals(expected, socket.sentPorts)
     }
 
+    @Test fun validRangeAndUnknownCountersAreDistinctFromZero() {
+        assertEquals(1024..1024, probeRange("1024", ""))
+        assertEquals(1024..65535, probeRange("1024", "65535"))
+        for (pair in listOf("0" to "", "65536" to "", "1201" to "1200", "+1234" to "", "" to "")) {
+            assertThrows(AdministrationError::class.java) { probeRange(pair.first, pair.second) }
+        }
+        val reply = JSONObject().put("udp_receive_errors", 0).put("tun_read_errors", -1)
+            .put("udp_send_errors", JSONObject.NULL).put("tun_write_errors", "0")
+        assertEquals("0", reply.metric("udp_receive_errors"))
+        assertEquals("нет данных", reply.metric("udp_sent"))
+        assertEquals(true, networkDiagnostics(reply).contains("0 / нет данных"))
+        assertEquals(true, networkDiagnostics(reply).contains("нет данных / нет данных"))
+    }
+
+    @Test fun sshInterfaceMustBelongToServerAndBeSafeForInstaller() {
+        val names = listOf("lo", "tun_miga", "eth0", "ens3", "eth0", "invalid/name", "x".repeat(16))
+        assertEquals(listOf("ens3", "eth0"), outgoingInterfaces(names))
+        assertEquals("", installInterface("", names))
+        assertEquals("ens3", installInterface("ens3", names))
+        for (invalid in listOf("eth1", "lo", "tun_miga", "invalid/name", "x".repeat(16))) {
+            assertThrows(IllegalArgumentException::class.java) { installInterface(invalid, names) }
+        }
+    }
+
+    @Test fun countsVerifiedPacketsAndDoesNotInventReturnPathOnTimeout() {
+        val measurement = UdpMeasurement()
+        val ticket = JSONObject(baseTicket.toString()).put("port", entry)
+        repeat(3) {
+            assertEquals(true, checkAdministrationUdp(InetAddress.getLoopbackAddress(), ticket, false,
+                isCurrent = { true }, measurement = measurement, socketFactory = { RecordingSocket(false) }) {})
+        }
+        assertEquals(true, measurement.report(entry).contains("пакетов · 6 · доставлено · 6 · потеряно · 0"))
+        measurement.sent++
+        assertEquals(true, measurement.report(entry).contains("потеряно · нет данных"))
+        assertEquals(true, measurement.report(entry, 4, 4).contains("потеряно · 1"))
+    }
+
     private inner class RecordingSocket(private val confirm: Boolean) : DatagramSocket(null as SocketAddress?) {
         val sentPorts = mutableListOf<Int>()
         private var destination = 0

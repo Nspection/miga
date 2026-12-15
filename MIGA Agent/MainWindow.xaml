@@ -399,8 +399,8 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Text="Серверы" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
-                        <WrapPanel Grid.Row="1">
+                        <TextBlock x:Name="ServersHeading" Text="Серверы" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
+                        <WrapPanel x:Name="ServersTabs" Grid.Row="1">
                             <RadioButton x:Name="VpnServersTab" Style="{StaticResource MigaPageChoice}" Content="Мои серверы" IsChecked="True" GroupName="ServerViews" Click="ShowVpnServers_Click" Margin="0,0,18,0"/>
                             <RadioButton x:Name="ManagedServersTab" Style="{StaticResource MigaPageChoice}" Content="Администрирование" GroupName="ServerViews" Click="ShowManagedServers_Click"/>
                         </WrapPanel>

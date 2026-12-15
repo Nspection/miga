@@ -31,7 +31,7 @@ internal static class ServerLifecycle
         [property: JsonPropertyName("pending_ports")] bool PendingPorts = false,
         string? Dns = null, string? Log = null,
         string[]? Files = null, string[]? Units = null, string[]? Chains = null, string[]? Hooks = null,
-        string? Token = null, string[]? Directories = null);
+        string? Token = null, string[]? Directories = null, string? Site = null);
 
     internal sealed record InstallIdentity(string Host, string Key);
     internal sealed record InstallResult(string Receipt, [property: JsonPropertyName("vpn_identity")] InstallIdentity? Identity = null);
@@ -121,6 +121,8 @@ internal static class ServerLifecycle
 
     internal static string Failure(string? reason) => reason switch
     {
+        "site_archive_failed" => "Не удалось подтвердить архивацию сайта. Удаление VPN не начато. Проверьте состояние сайта.",
+        "invalid_site_state" => "Не удалось проверить параметры сайта. Удаление не начато.",
         "root_required" => "Для этой операции войдите по SSH с правами root.",
         "python_required" => "Не удалось проверить установленную службу. Проверьте наличие Python 3 и состояние службы на сервере.",
         "service_query" => "Не удалось прочитать состояние службы через systemd.",

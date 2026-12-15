@@ -25,7 +25,7 @@ internal interface ProtocolTransport : DatagramTransport, SessionCodec {
     fun setControlPorts(updated: ServerSession): Unit = throw UnsupportedOperationException()
     suspend fun requestSessionAdmin(operation: UUID, command: ByteArray, isCurrent: () -> Boolean): JSONObject =
         throw AdministrationPreflightError("session_admin_unsupported")
-    fun checkAdministrationUdp(ticket: JSONObject, confirmEntry: Boolean, isCurrent: () -> Boolean): Boolean = false
+    fun checkAdministrationUdp(ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean): Boolean = false
 }
 
 internal data class ProtocolProvider(

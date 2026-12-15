@@ -12,6 +12,12 @@ internal static class ServerBundle
     private static string ArchivePath => Path.Combine(AppContext.BaseDirectory, Archive);
     internal static bool HasArchive => File.Exists(ArchivePath);
 
+    internal static async Task<string> HashAsync()
+    {
+        await using var archive = File.OpenRead(ArchivePath);
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(archive));
+    }
+
     internal static Version? SiteRevision()
     {
         try
@@ -58,21 +64,6 @@ internal static class ServerBundle
             "version=$(timeout 15 ./miga_server --version 2>/dev/null) || { echo server_binary_execution_failed >&2; exit 1; }; " +
             "[ \"\\\"$version\\\"\" = \"$(cat ServerVersion.inc)\" ] || { echo unexpected_candidate_version >&2; exit 1; }",
             TimeSpan.FromMinutes(3));
-    }
-
-    internal static async Task InstallAdminAsync(ISshManager ssh, int port)
-    {
-        if (port is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
-        var staging = NewStaging();
-        await ssh.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
-        try
-        {
-            await UploadPackageAsync(ssh, staging);
-            var result = await ssh.ExecuteCheckedAsync($"cd {staging} && bash install-admin.sh {port}", TimeSpan.FromMinutes(3));
-            if (!result.TrimEnd().Split('\n').Last().Contains($" port={port} tls_sha256=", StringComparison.Ordinal))
-                throw new InvalidDataException("Установка административной службы не подтверждена. Проверьте состояние сервера.");
-        }
-        finally { await ssh.ExecuteCheckedAsync(CleanupPackage(staging)); }
     }
 
     internal static string Cleanup(string staging, IReadOnlyList<string> files) =>

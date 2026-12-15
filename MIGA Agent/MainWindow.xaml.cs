@@ -49,6 +49,18 @@ namespace MIGA_Agent.Views
             AdminConfigService? adminConfig = null, UpdateCoordinator? updateCoordinator = null)
         {
             InitializeComponent();
+            KeyDown += (_, args) =>
+            {
+                if (args.Key != System.Windows.Input.Key.Escape || !ServersPanel.IsVisible) return;
+                args.Handled = true;
+                if (ManagedServersPane.IsVisible)
+                {
+                    if (_adminPanel?.NavigateBack() == true) return;
+                    VpnServersTab.IsChecked = true;
+                    ShowVpnServers_Click(VpnServersTab, args);
+                }
+                else SetSection("Tunnel");
+            };
             var assembly = typeof(MainWindow).Assembly;
             var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+', 2)[0]
                 ?? assembly.GetName().Version?.ToString(3);
@@ -90,6 +102,10 @@ namespace MIGA_Agent.Views
                     await _adminPanel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             };
             Loaded += (_, _) => _homeRefreshTimer.Start();
+            Closing += (_, args) =>
+            {
+                if (_adminPanel?.CloseSection() == false) args.Cancel = true;
+            };
             Closed += (_, _) =>
             {
                 StopUpdateScheduler();
@@ -336,6 +352,8 @@ namespace MIGA_Agent.Views
                     ? model.SyncVpsInvitationsAsync(entry, active, SshManager.MatchesPinnedIdentity)
                     : Task.CompletedTask)
             { AdminModel = DataContext as MainViewModel };
+            _adminPanel.DetailsVisibleChanged += visible =>
+                ServersHeading.Visibility = ServersTabs.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
             ManagedServersPane.Content = _adminPanel;
             return _adminPanel;
         }
@@ -362,6 +380,8 @@ namespace MIGA_Agent.Views
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return false;
             try
             {
+                if (MIGA_Agent.Models.ProtocolInvitation.Parse(payload).RequiresClaim)
+                    return await model.SaveHiddenAdminInvitationAsync(payload, serverName, false);
                 var context = await model.ReadExchangeAsync();
                 var plan = await UserPackageExchange.PlanDeviceInvitationAsync(context.Current, payload, serverName,
                     model.ReadExchangeAccessAsync);

@@ -95,25 +95,24 @@ case "${1:-}" in
     --install|--protocol-v2)
         shift
         bash "$directory/install-v2.sh" "$@" || exit $?
-        if [ -f "$directory/install-admin.sh" ]; then
-            bash "$directory/install-admin.sh" --mirror-only
-        fi
         ;;
     --update)
         shift
         python3 "$directory/update-v2.py" "$@" || exit $?
-        # Only SSH dispatch refreshes an existing HTTPS service. A grant RPC
-        # runs update-v2.py directly and must never restart its own cgroup.
-        if [ -f "$directory/install-admin.sh" ]; then
-            bash "$directory/install-admin.sh" --mirror-only
-            bash "$directory/install-admin.sh" --update-existing || {
-                echo 'vpn_updated_admin_update_failed' >&2
-                exit 1
-            }
-        fi
         ;;
     *)
         printf '%s\n' 'Usage: install.sh --install HOST OUTGOING_INTERFACE | --update HOST' >&2
         exit 1
         ;;
 esac
+
+if [ -f "$directory/install-admin.sh" ]; then
+    bash "$directory/install-admin.sh" --retire-existing || {
+        echo vpn_installed_admin_retirement_failed >&2
+        exit 1
+    }
+    bash "$directory/install-admin.sh" --mirror-only
+elif [[ -e /etc/systemd/system/miga-admin.service || -L /etc/systemd/system/miga-admin.service ]]; then
+    echo missing_admin_migration_package >&2
+    exit 1
+fi
