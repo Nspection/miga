@@ -136,6 +136,13 @@ namespace MIGA_Agent.Views
                 _ = model.RefreshHomeAsync();
         }
 
+        private void OpenProtocolSettings_Click(object sender, RoutedEventArgs e)
+        {
+            SetSection("Preferences");
+            ProtocolLimitBox.BringIntoView();
+            ProtocolLimitBox.Focus();
+        }
+
         private void NavigateSection_Click(object sender, RoutedEventArgs e)
         {
             var section = sender switch

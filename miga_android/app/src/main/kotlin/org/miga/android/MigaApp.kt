@@ -289,6 +289,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 Page.TUNNEL -> CenteredTunnelPage(base, onSettings = {
                     settingsReturnPage = Page.TUNNEL.name; pageName = Page.SETTINGS.name
                 }) {
+                    if (status.servers.values.any { it.revision == -1 }) {
+                        Text("Сервер не поддерживает 3.0. В настройках выберите «Автоматически» и подключитесь снова.")
+                        TextButton(onClick = {
+                            settingsReturnPage = Page.TUNNEL.name
+                            pageName = Page.SETTINGS.name
+                        }) { Text("Открыть настройки") }
+                    }
                     TunnelScreen(status.phase, saved, applying,
                         onStart = {
                             val settings = saved
@@ -522,25 +529,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         }
                     }
                     saved?.let { settings ->
-                        var limitMenu by remember { mutableStateOf(false) }
-                        fun label(limit: ProtocolLimit) = if (limit == ProtocolLimit.Automatic)
-                            "Максимальная поддерживаемая" else "Не выше ${limit.value}"
                         VariantPanel {
-                            Box {
-                                VariantRow("Максимальная версия протокола", label(settings.protocolLimit),
-                                    enabled = !applying, onClick = { limitMenu = true })
-                                DropdownMenu(limitMenu, { limitMenu = false }) {
-                                    ProtocolLimit.entries.forEach { limit ->
-                                        DropdownMenuItem(text = { Text(label(limit)) }, onClick = {
-                                            limitMenu = false
-                                            model.setProtocolLimit(limit)
-                                        }, trailingIcon = {
-                                            if (settings.protocolLimit == limit) RadioButton(true, onClick = null)
-                                        })
-                                    }
-                                }
-                            }
-                            HorizontalDivider()
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -557,6 +546,25 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         VariantRow("Параметры соединения", onClick = { connectionDetails = !connectionDetails })
                         if (connectionDetails) Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            saved?.let { settings ->
+                        var limitMenu by remember { mutableStateOf(false) }
+                        fun label(limit: ProtocolLimit) = if (limit == ProtocolLimit.Automatic)
+                            "Автоматически (рекомендуется)" else if (limit == ProtocolLimit.V30) "Только 3.0" else "Только 2.x"
+                            Box {
+                                VariantRow("Протокол", label(settings.protocolLimit),
+                                    enabled = !applying, onClick = { limitMenu = true })
+                                DropdownMenu(limitMenu, { limitMenu = false }) {
+                                    listOf(ProtocolLimit.Automatic, ProtocolLimit.V21, ProtocolLimit.V30).forEach { limit ->
+                                        DropdownMenuItem(text = { Text(label(limit)) }, onClick = {
+                                            limitMenu = false
+                                            model.setProtocolLimit(limit)
+                                        }, trailingIcon = {
+                                            if (settings.protocolLimit == limit) RadioButton(true, onClick = null)
+                                        })
+                                    }
+                                }
+                            }
+                            }
                             Text("Системный DNS VPN · 1.1.1.1")
                             Text("MSS · до ${org.miga.core.TunnelPacketLimits.TUNNEL_MAX_MSS} байт. " +
                                 "Максимальный объём данных в одном TCP-сегменте.")

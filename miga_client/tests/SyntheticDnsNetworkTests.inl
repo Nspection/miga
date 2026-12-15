@@ -234,6 +234,7 @@
         receive(unknown);
         assert(submissions.size() == before);
 
+        constexpr uint32_t local = 0xc0000201;
         const auto queryName = [&](const char* name, uint16_t id) {
             receive(dns(BuildSyntheticDnsQuery(name, 1, id), {17, local, 53000, resolver, 53}, true));
         };

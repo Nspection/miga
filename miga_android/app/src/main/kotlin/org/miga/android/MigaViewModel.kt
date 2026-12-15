@@ -316,7 +316,12 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setFullMode(enabled: Boolean) = change { repository.setFullMode(enabled) }
     fun setFullProfile(id: String) = change { repository.setFullProfile(id) }
-    fun setProtocolLimit(limit: ProtocolLimit) = change { repository.setProtocolLimit(limit) }
+    fun setProtocolLimit(limit: ProtocolLimit) = change(offerSplit = false) {
+        persistent.setProtocolLimit(limit)
+        editor.commitProtocol(limit)
+        directAdministration.keys.toList().forEach(::disconnectHiddenAdministration)
+        repository.load()
+    }
     fun setStrictFullMode(strict: Boolean) = change { repository.setStrictFullMode(strict) }
     fun selectProfile(id: String) = change { repository.selectProfile(id) }
     fun togglePackage(name: String) = change { repository.togglePackage(name) }

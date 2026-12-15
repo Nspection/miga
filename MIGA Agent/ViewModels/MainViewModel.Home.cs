@@ -25,6 +25,8 @@ public partial class MainViewModel
     private bool _homeCanTryLegacy;
     private string? _homeBusyText;
 
+    public bool HomeProtocolMismatch => _homeBusyText == ProtocolMismatchText;
+    private const string ProtocolMismatchText = "Сервер не поддерживает 3.0. В настройках выберите «Автоматически» и подключитесь снова.";
     public bool HomeShowCompatibility => _homeCanTryLegacy && _localState == ServiceControllerStatus.Running &&
         !_exchangeNeedsReload && !HomeSelectionPending && !ReconnectRequired;
     private int _unpublishedSessionPolls;
@@ -157,6 +159,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(HomeDisplaySessionText));
         OnPropertyChanged(nameof(HomeSessionConfirmed));
         OnPropertyChanged(nameof(HomeShowCompatibility));
+        OnPropertyChanged(nameof(HomeProtocolMismatch));
         HomeCompatibilityCommand.NotifyCanExecuteChanged();
         HomeToggleCommand.NotifyCanExecuteChanged();
         ApplyConfigurationCommand.NotifyCanExecuteChanged();
@@ -325,6 +328,7 @@ public partial class MainViewModel
 
     private static string BusyStatusText(ProfileSessionStatus status)
     {
+        if (status.Reason == "protocol_mismatch") return ProtocolMismatchText;
         string cause = status.Reason == "invitation_busy"
             ? "Приглашение уже используется: достигнут лимит одновременных подключений."
             : "Сервер занят: достигнут общий лимит сеансов.";

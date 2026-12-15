@@ -54,6 +54,11 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         removed.clear()
     }
 
+    fun commitProtocol(limit: ProtocolLimit) {
+        saved = saved.copy(document = SettingsCodec.encode(original.copy(protocolLimit = limit)))
+        edited = edited.copy(document = SettingsCodec.encode(edited.decode().copy(protocolLimit = limit)))
+    }
+
     fun selectTheme(theme: ThemeChoice) {
         edited = edited.copy(theme = theme)
     }

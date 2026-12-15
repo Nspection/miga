@@ -103,7 +103,7 @@ public sealed partial class ProfileService
             throw new IOException("Неизвестное состояние подключения.");
         string? action = reply.RootElement.TryGetProperty("login_action", out var value) ? value.GetString() : null;
         string? reason = reply.RootElement.TryGetProperty("reason", out var reasonValue) ? reasonValue.GetString() : null;
-        if (reason is not ("server_busy" or "invitation_busy" or "allocate_denied" or "binding_denied" or
+        if (reason is not ("protocol_mismatch" or "server_busy" or "invitation_busy" or "allocate_denied" or "binding_denied" or
             "invitation_limit" or "server_limit" or "probe_timeout" or "login_timeout" or "commit_unknown" or
             "commit_expired" or "channel_expired" or "allocation_expired" or "renewal_timeout")) reason = null;
         uint retryAfterMs = 0;
