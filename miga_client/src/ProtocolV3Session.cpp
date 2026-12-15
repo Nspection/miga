@@ -430,7 +430,11 @@ bool Client::Encode(const uint8_t* ip, size_t length, Time now, Bytes& wire) {
 }
 
 bool Client::Request(Type type, const Id& id, const Bytes& argument, Time now) {
-    if (!Ready(now) || renewing_ || operation_) return false;
+    if (!Ready(now)) return false;
+    // Close replaces the pending datagram immediately. Its acknowledgement cannot
+    // confirm a displaced admin command, and a late STUN reply must not requeue it.
+    if (type == Type::Close) renewing_ = false;
+    else if (renewing_ || operation_) return false;
     Bytes data{uint8_t(type)};
     Add(data, id);
     switch (type) {

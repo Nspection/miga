@@ -58,6 +58,6 @@ private:
     void Run();
     void Transmit(const Bytes& bytes);
     bool Suspended() const;
-    Bytes Exchange(Type type, Client::Event event, const Id& id, const Bytes& argument);
+    std::optional<Bytes> Exchange(Type type, Client::Event event, const Id& id, const Bytes& argument);
 };
 }

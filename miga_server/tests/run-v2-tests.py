@@ -29,7 +29,7 @@ tests = {
     "v3-admission": ([server_tests + "V3AdmissionTests.cpp", *runtime], ("crypto", "sqlite", "tls"), []),
     "clock-admission": ([server_tests + "ClockAdmissionTests.cpp", session, *runtime],
                         ("crypto", "sqlite", "tls"), ["-Wl,--wrap=time"]),
-    "protocol-negotiation": ([server_tests + "ProtocolNegotiationTests.cpp", session, *runtime],
+    "protocol-negotiation": ([server_tests + "ProtocolNegotiationTests.cpp", session, "miga_client/src/ProtocolV3Session.cpp", *runtime],
                              ("crypto", "sqlite", "tls"), []),
     "diagnostic-control": ([server_tests + "DiagnosticControlTests.cpp", *diagnostics, *shared], ("crypto", "tls"), []),
     "diagnostic-load": ([server_tests + "DiagnosticLoadTests.cpp", diagnostic_load, "Shared/DiagnosticLoad.cpp"], (), []),

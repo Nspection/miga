@@ -289,7 +289,7 @@ bool Transport::MatchesAdminIdentity(const Key& key, const Id& id) const {
     Key digest{};
     return invitation_.clientId == id && crypto_hash_sha256(digest.data(), invitation_.serverKey.data(), 32) == 0 && digest == key;
 }
-Bytes Transport::Exchange(Type type, Client::Event expected, const Id& operation, const Bytes& argument) {
+std::optional<Bytes> Transport::Exchange(Type type, Client::Event expected, const Id& operation, const Bytes& argument) {
     std::unique_lock guard(lock_);
     if (!client_ || candidate_ || awaiting_ || stop_ || (type == Type::AdminRequest && !admin_) ||
         !client_->Request(type, operation, argument, Clock::now())) return {};
@@ -300,21 +300,23 @@ Bytes Transport::Exchange(Type type, Client::Event expected, const Id& operation
         return stop_ || !response_.empty() || (type == Type::AdminRequest && !admin_);
     });
     awaiting_.reset();
-    if (stop_ || (type == Type::AdminRequest && !admin_)) return {};
+    // Once queued, cancellation cannot tell us whether the server executed the command.
+    if (stop_ || (type == Type::AdminRequest && !admin_)) return Bytes{};
     return std::move(response_);
 }
 runtime::DiagnosticAccess Transport::OpenDiagnostics() {
     if (Legacy()) return legacy_->OpenDiagnostics();
     Id id;
     v2::Random(id.data(), id.size());
-    auto result = Exchange(Type::DiagnosticOpen, Client::Event::Diagnostics, id, {});
+    auto result = Exchange(Type::DiagnosticOpen, Client::Event::Diagnostics, id, {}).value_or(Bytes{});
     if (result.size() != 83) return {};
     return {v2::Get16(result.data() + 17), v2::Base64(result.data() + 19, 32), v2::Base64(result.data() + 51, 32)};
 }
 std::string Transport::RequestSessionAdmin(const Id& operation, const Bytes& command) {
     if (Legacy()) return legacy_->RequestSessionAdmin(operation, command);
     auto result = Exchange(Type::AdminRequest, Client::Event::Admin, operation, command);
-    if (result.size() < 20) return R"({"error":"session_admin_unavailable"})";
-    return std::string(result.begin() + 19, result.end());
+    if (!result) return R"({"error":"session_admin_unavailable"})";
+    if (result->size() < 20) return R"({"error":"operation_outcome_unknown"})";
+    return std::string(result->begin() + 19, result->end());
 }
 }

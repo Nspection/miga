@@ -1505,6 +1505,8 @@ std::string NetworkRuntime::Impl::RequestProfileAdmin(const std::string& profile
     if (fingerprint && (!initiator || !transport->session->MatchesAdminIdentity(*fingerprint, *initiator)))
         return R"({"error":"admin_identity_changed"})";
     const auto result = transport->session->RequestSessionAdmin(operation, command);
+    // A path change cannot turn a possibly applied mutation into a safe failure.
+    if (result == R"({"error":"operation_outcome_unknown"})") return result;
     if (!running.load() || FindAdminTransport(profile) != transport) return R"({"error":"session_changed"})";
     return result;
 }

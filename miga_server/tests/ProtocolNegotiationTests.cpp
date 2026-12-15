@@ -1,5 +1,7 @@
 #include "../src/V2ServerInternal.h"
 #include "../../miga_client/include/ProtocolV2Session.h"
+#include "../../miga_client/include/ProtocolV3Session.h"
+#include <ctime>
 
 #include <cassert>
 #include <filesystem>
@@ -264,6 +266,97 @@ struct V2ServerTests
         return tun[1];
     }
 
+    enum class Pending { Probe, Renewal, Admin };
+    static void CheckClosePriority(const char *directory, const Key &privateKey, const Invitation &issued,
+                                   Pending pending)
+    {
+        using namespace std::chrono;
+        using Event = v3::Client::Event;
+        V2Server server;
+        auto &impl = *server.impl_;
+        const int tun = PrepareServer(impl, directory, privateKey, issued);
+        impl.Start3();
+        assert(impl.maxSessions == 1);
+        const int data = BindPort(0, 256 * 1024, impl.listenAddress);
+        assert(data >= 0);
+        std::atomic<bool> running{true};
+        std::thread worker([&] { impl.Run(running); });
+        const auto readPacket = [](int fd) {
+            pollfd ready{fd, POLLIN, 0};
+            assert(poll(&ready, 1, 2000) == 1);
+            Bytes packet(4096);
+            const auto size = recv(fd, packet.data(), packet.size(), 0);
+            assert(size > 0);
+            packet.resize(size_t(size));
+            return packet;
+        };
+        v3::Client client(issued);
+        auto now = Clock::now();
+        sockaddr_in peer{};
+        peer.sin_family = AF_INET;
+        peer.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        peer.sin_port = htons(client.EntryPort(uint64_t(std::time(nullptr)) / 86400));
+        const auto exchange = [&] {
+            const auto request = client.Poll(now);
+            assert(!request.empty() && Send(data, peer, request));
+            return readPacket(data);
+        };
+        Bytes plain;
+        assert(client.Start(0xc0a80102, v3::Administration, now));
+        for (unsigned step = 0; step < 12 && !client.Ready(now); ++step)
+        {
+            auto reply = exchange();
+            assert(client.Receive(reply.data(), reply.size(), now, plain) != Event::Ignored);
+        }
+        assert(client.Ready(now));
+        if (pending == Pending::Renewal)
+            now += seconds(270); // after both renewal timers, before either lease expires
+        else if (pending == Pending::Admin)
+        {
+            Id id{};
+            Random(id.data(), id.size());
+            const std::string command = R"({"operation":"capabilities"})";
+            assert(client.Request(v3::Type::AdminRequest, id, Bytes(command.begin(), command.end()), now));
+        }
+        else
+            assert(client.Request(v3::Type::Probe, Id{1}, {}, now));
+        auto held = exchange();
+        const auto until = Clock::now() + seconds(2);
+        assert(!client.Request(v3::Type::Probe, Id{2}, {}, now));
+        assert(client.Request(v3::Type::Close, Id{3}, {}, now));
+        assert(client.Closing() && !client.Ready(now));
+        auto closed = exchange();
+        assert(client.Receive(closed.data(), closed.size(), now, plain) == Event::Closed);
+
+        // Same socket, invitation and running server. No 3.0 offer means "Only 2.x".
+        ProtocolV2Session legacy(issued, impl.listenAddress, data);
+        const auto active = Connect(legacy);
+        assert(active && active->version == ControlVersion::V21);
+        peer.sin_port = htons(active->port);
+        Bytes packet{0x45,0,0,28,0,0,0,0,64,17,0,0};
+        Put32(packet, active->addresses.at(0xc0a80102));
+        packet.insert(packet.end(), {8,0,0,1,0,1,0,2,0,8,0,1});
+        Bytes cipher;
+        assert(EncryptData(active->keys.dataC2S, active->keys.prefixC2S, packet.data(), packet.size(), cipher));
+        assert(Send(data, peer, cipher) && readPacket(tun) == packet);
+        std::swap_ranges(packet.begin() + 12, packet.begin() + 16, packet.begin() + 16);
+        assert(write(tun, packet.data(), packet.size()) == ssize_t(packet.size()));
+        cipher = readPacket(data);
+        assert(DecryptData(active->keys.dataS2C, active->keys.prefixS2C, cipher.data(), cipher.size(), plain));
+        assert(plain == packet);
+        std::this_thread::sleep_until(until);
+        assert(client.Receive(held.data(), held.size(), now + seconds(2), plain) == Event::Ignored);
+        running.store(false);
+        worker.join();
+        assert(impl.allocations3.empty() && impl.sessions.size() == 1 && impl.occupiedSlots == 1);
+        assert(!impl.sessions.begin()->second->transport3 && impl.slotsByClient.at(issued.clientId) == 1);
+        legacy.Stop();
+        close(data);
+        close(tun);
+        std::cout << (pending == Pending::Renewal ? "Renewal" : pending == Pending::Admin ? "Admin" : "Probe")
+                  << " delayed 2s: Closed, no v3 allocation, only 2.1 in slot 1/1, UDP roundtrip passed" << std::endl;
+    }
+
     static void CheckNegotiation()
     {
         assert(Initialize());
@@ -396,6 +489,8 @@ struct V2ServerTests
             close(tun);
         }
         {
+            for (auto pending : {Pending::Probe, Pending::Renewal, Pending::Admin})
+                CheckClosePriority(directory, privateKey, issued, pending);
             V2Server restarted;
             auto &impl = *restarted.impl_;
             const auto tun = PrepareServer(impl, directory, privateKey, issued);
