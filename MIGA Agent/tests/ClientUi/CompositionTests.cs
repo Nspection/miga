@@ -96,7 +96,7 @@ internal static class CompositionTests
         Check(picker.All.Content.Equals("Доступно (1)"));
         picker.Search.Text = "none";
         picker.Tabs.SelectedIndex = 1;
-        Check(picker.Rows.Items.Count == 0 && picker.Count.Text.Contains("скрыто 2"));
+        Check(picker.Rows.Items.Count == 0 && picker.HiddenCount.Text.Contains("скрыто 2"));
         picker.Search.Clear();
         picker.ImportFiles(["Portable.exe", "known.exe", "PORTABLE.EXE"]);
         Check(picker.Tabs.SelectedIndex == 2 && picker.Rows.Items.Count == 1 && picker.Save.Content.Equals("Добавить 3"));
@@ -122,7 +122,61 @@ internal static class CompositionTests
         Console.WriteLine("PASS known, mixed, unique EXE, last unchecked, reselect, late catalogs, disabled, filtered selection");
     }
 
-    private static async Task RetryAfterFailure()
+    private static void LongPicker()
+    {
+        var names = Enumerable.Range(0, 500).Select(i => $"entry{i}.exe").ToArray();
+        var list = new RuleList(Guid.NewGuid().ToString(), "Scroll", [], [], []);
+        var picker = new RuleCompositionWindow(list, "", new(), source: new(names, []))
+            { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+        picker.Show();
+        try
+        {
+            picker.UpdateLayout();
+            var scroll = (ScrollViewer)System.Windows.Media.VisualTreeHelper.GetChild(picker.Rows, 0);
+            scroll.ScrollToEnd();
+            picker.UpdateLayout();
+            Check(scroll.VerticalOffset > 0 && picker.Rows.ItemContainerGenerator.ContainerFromIndex(names.Length - 1) != null);
+        }
+        finally { picker.Close(); }
+        Console.WriteLine("PASS WPF scroll to last row in 500-item picker");
+    }
+
+    private static void PartialSelection()
+    {
+        var list = new RuleList(Guid.NewGuid().ToString(), "Selection",
+            ["alpha.exe", "alpine.exe", "beta.exe", "other.exe"], [], []);
+        var dialog = new RuleCompositionWindow(list, "", new(), _ => true, source: new([], []))
+            { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+        dialog.Show();
+        void Space()
+        {
+            foreach (var key in new[] { Keyboard.KeyDownEvent, Keyboard.KeyUpEvent })
+                dialog.All.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(dialog.All),
+                    Environment.TickCount, Key.Space) { RoutedEvent = key });
+        }
+        try
+        {
+            dialog.Search.Text = "beta";
+            Space();
+            dialog.Search.Text = "alpha";
+            Space();
+            dialog.Search.Text = "alp";
+            Check(dialog.All.IsChecked == null && dialog.HiddenCount.Text == "скрыто 1");
+            Space();
+            Check(dialog.All.IsChecked == true && dialog.Count.Text == "Выбрано 3");
+            Space();
+            Check(dialog.All.IsChecked == false && dialog.Count.Text == "Выбрано 1");
+            Space();
+            dialog.Trash.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(dialog.Search.Text == "alp" && dialog.Rows.Items.Count == 0);
+            dialog.Search.Clear();
+            Check(dialog.Rows.Items.Count == 1);
+        }
+        finally { dialog.Hide(); }
+        Console.WriteLine("PASS WPF Space from partial selection, hidden marks, deletion preserves filter");
+    }
+
+    internal static async Task RetryAfterFailure(string? snapshot = null)
     {
         var list = new RuleList(Guid.NewGuid().ToString(), "Retry", [], [], []);
         int attempts = 0;
@@ -145,6 +199,18 @@ internal static class CompositionTests
                     var retry = (Button)buttons.Children[1];
                     focused = popup.Title == "Сбой записи" && retry.Content.Equals("Повторить") &&
                         (retry.IsKeyboardFocused || FocusManager.GetFocusedElement(popup) == retry);
+                    if (snapshot != null)
+                    {
+                        var panel = (StackPanel)popup.Content;
+                        panel.UpdateLayout();
+                        var frame = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(panel.ActualWidth),
+                            (int)Math.Ceiling(panel.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                        frame.Render(panel);
+                        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
+                        using var stream = File.Create(snapshot);
+                        png.Save(stream);
+                    }
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 }
                 finally { if (popup.IsVisible) popup.Close(); }
@@ -174,6 +240,8 @@ internal static class CompositionTests
             return;
         }
         Portable();
+        PartialSelection();
+        LongPicker();
         await RetryAfterFailure();
         var portableDirectory = Directory.CreateTempSubdirectory("miga-portable-");
         try
@@ -237,7 +305,7 @@ internal static class CompositionTests
                     dialog.All.IsChecked = true;
                     dialog.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                     dialog.Search.Text = "zzz";
-                    Check(dialog.Count.Text.Contains("скрыто 2"));
+                    Check(dialog.HiddenCount.Text.Contains("скрыто 2"));
                     Click(dialog.Trash);
                     Click(dialog.Save);
                 }

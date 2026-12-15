@@ -89,7 +89,7 @@
       <Grid Background="Transparent">
        <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
        <Border Name="Tick" Height="20" Margin="-1,0" CornerRadius="1" BorderThickness="2" BorderBrush="{DynamicResource control}" Background="{DynamicResource checkFace}">
-        <Path Name="Mark" Stroke="{DynamicResource on}" Data="M2 8L6 12L14 4" Visibility="Hidden"/>
+        <Path Name="Mark" Stroke="{DynamicResource on}" Data="M3 8L6.5 11.5L13 4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Hidden"/>
        </Border>
        <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"/>
       </Grid>
@@ -188,7 +188,10 @@
      <Border DockPanel.Dock="Top" Style="{StaticResource Strip}" Padding="20,1" BorderThickness="0,1">
       <DockPanel TextElement.FontSize="13">
        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" x:Name="Actions">
-        <TextBlock x:Name="Count" VerticalAlignment="Center" FontWeight="Bold" Margin="0,0,6,0"/>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+         <TextBlock x:Name="Count" FontWeight="Bold"/>
+         <TextBlock x:Name="HiddenCount" Foreground="{DynamicResource sub}"/>
+        </StackPanel>
         <Button Style="{StaticResource Danger}" ToolTip="Снять выделение" Click="ResetClicked"><Viewbox Width="19" Height="19"><Path Width="24" Height="24" Data="M5 5l14 14M5 19L19 5"/></Viewbox></Button>
         <Button x:Name="Trash" Style="{StaticResource Danger}" ToolTip="Удалить выбранные" Click="DeleteSelected"><Viewbox Width="19" Height="19"><Path Style="{StaticResource {x:Type Path}}" Width="24" Height="24" Data="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></Viewbox></Button>
        </StackPanel>
@@ -198,7 +201,18 @@
      <Grid>
       <ItemsControl x:Name="Rows" Margin="20,0,0,0" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
        <ItemsControl.Template><ControlTemplate TargetType="ItemsControl">
-        <ScrollViewer VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" CanContentScroll="True" Focusable="False"><ItemsPresenter/></ScrollViewer>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" CanContentScroll="True" Focusable="False">
+         <ScrollViewer.Style>
+          <Style TargetType="ScrollViewer">
+           <Setter Property="VerticalScrollBarVisibility" Value="Hidden"/>
+           <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="VerticalScrollBarVisibility" Value="Auto"/></Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="VerticalScrollBarVisibility" Value="Auto"/></Trigger>
+           </Style.Triggers>
+          </Style>
+         </ScrollViewer.Style>
+         <ItemsPresenter/>
+        </ScrollViewer>
        </ControlTemplate></ItemsControl.Template>
        <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
        <ItemsControl.ItemTemplate>
@@ -250,7 +264,7 @@
           <ToggleButton Width="220" Height="34" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Focusable="False" IsChecked="{Binding IsDropDownOpen,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}">
            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
             <Border x:Name="Outline" BorderThickness="1" CornerRadius="8" Background="{DynamicResource panel}" BorderBrush="{DynamicResource control}">
-             <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0" Stroke="{DynamicResource fg}" Data="M0 0l4 4 4-4"/>
+             <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0" Stroke="{DynamicResource fg}" StrokeThickness="1.7" StrokeLineJoin="Round" Data="M0 0L4 4L8 0"/>
             </Border>
             <ControlTemplate.Triggers>
              <DataTrigger Binding="{Binding IsKeyboardFocusWithin,RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True"><Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource accent}"/><Setter TargetName="Outline" Property="BorderThickness" Value="2"/></DataTrigger>

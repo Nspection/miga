@@ -35,6 +35,7 @@ internal static class CompositionFrames
         foreach (var theme in new[] { "Light", "Dark" })
         {
             ThemePreference.Apply(Application.Current, theme);
+            await CompositionTests.RetryAfterFailure(Path.Combine(folder, $"retry-{theme}.png"));
             foreach (var state in new[] { "empty", "editor", "selected", "search", "picker", "portable", "error", "replace" })
             {
                 bool picker = state is "picker" or "portable";

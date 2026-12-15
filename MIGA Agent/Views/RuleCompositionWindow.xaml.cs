@@ -197,7 +197,9 @@ public partial class RuleCompositionWindow : Window
         All.IsEnabled = count != 0;
         All.Content = (count == found.Length ? "Все" : "Доступно") + $" ({count})";
         int hidden = selected.Count - visible;
-        Count.Text = selected.Count == 0 ? "" : $"Выбрано {selected.Count}" + (hidden > 0 ? $"\nскрыто {hidden}" : "");
+        Count.Text = $"Выбрано {selected.Count}";
+        HiddenCount.Text = $"скрыто {hidden}";
+        HiddenCount.Visibility = hidden > 0 ? Visibility.Visible : Visibility.Collapsed;
         Actions.Visibility = selected.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (!picker) return;
         Save.Content = $"Добавить {selected.Count}";
@@ -214,16 +216,18 @@ public partial class RuleCompositionWindow : Window
 
     private void AllClicked(object sender, RoutedEventArgs e)
     {
+        // WPF has already toggled an indeterminate checkbox to false by Click.
+        bool selectAll = found.Any(row => row.Enabled && !row.Selected);
         foreach (var row in found.Where(r => r.Enabled))
         {
-            row.Selected = All.IsChecked == true;
+            row.Selected = selectAll;
             if (row.Selected) selected.Add(row.Value); else selected.Remove(row.Value);
         }
         UpdateSelection();
     }
 
     private void ResetClicked(object sender, RoutedEventArgs e) { selected.Clear(); Refresh(); }
-    private void DeleteSelected(object sender, RoutedEventArgs e) => Set(fields[tab].Except(selected, Compare));
+    private void DeleteSelected(object sender, RoutedEventArgs e) => Set(fields[tab].Except(selected, Compare), keepFilter: true);
     private void DeleteOne(object sender, RoutedEventArgs e)
     {
         var value = ((Row)((Button)sender).DataContext).Value;
@@ -240,7 +244,7 @@ public partial class RuleCompositionWindow : Window
 
     private bool Confirm(string title, string message, string action)
     {
-        var panel = new StackPanel();
+        var panel = new StackPanel { Background = Background };
         var popup = new Window
         {
             Owner = this, Title = title, Width = 496, SizeToContent = SizeToContent.Height, MaxHeight = 460,
@@ -267,12 +271,12 @@ public partial class RuleCompositionWindow : Window
         return popup.ShowDialog() == true;
     }
 
-    private void Set(IEnumerable<string> values)
+    private void Set(IEnumerable<string> values, bool keepFilter = false)
     {
         fields[tab] = values.ToArray();
         selected.Clear();
         Error.Text = "";
-        Search.Clear();
+        if (!keepFilter) Search.Clear();
         Refresh();
     }
 
