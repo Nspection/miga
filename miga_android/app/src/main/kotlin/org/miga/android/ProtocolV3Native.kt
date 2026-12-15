@@ -50,12 +50,37 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
     fun reply() = ProtocolV3Native.reply(handle)
     fun close(notify: Boolean) {
         if (handle == 0L) return
-        try {
-            if (notify) runCatching { if (ProtocolV3Native.request(handle, 2, 0, 0, null)) tick() }
-        } finally {
-            ProtocolV3Native.close(handle)
-            handle = 0L
+        val closing = handle
+        handle = 0L
+        if (!notify || ProtocolV3Native.phase(closing) != 9) {
+            ProtocolV3Native.close(closing)
             socket.close()
+            return
+        }
+        // VpnService stops on the main thread. Transfer exclusive ownership of the socket
+        // and native state so Close can be sent even after the TUN reader has stopped.
+        kotlin.concurrent.thread(name = "miga-close", isDaemon = true) {
+            try {
+                val until = android.os.SystemClock.elapsedRealtime() + 1500
+                val reply = DatagramPacket(ByteArray(2048), 2048)
+                var requested = false
+                socket.soTimeout = 120
+                while (android.os.SystemClock.elapsedRealtime() < until && ProtocolV3Native.phase(closing) == 9) {
+                    if (!requested) requested = ProtocolV3Native.request(closing, 2, 0, 0, null)
+                    ProtocolV3Native.poll(closing)?.let {
+                        socket.send(DatagramPacket(it, it.size, server, port))
+                    }
+                    reply.length = reply.data.size
+                    try { socket.receive(reply) } catch (_: java.net.SocketTimeoutException) { continue }
+                    if (reply.address == server && reply.port == port)
+                        ProtocolV3Native.receive(closing, reply.data.copyOf(reply.length))
+                }
+            } catch (_: java.io.IOException) {
+                android.util.Log.w("MigaUdpBuffer", "3.0 close interrupted by network loss")
+            } finally {
+                ProtocolV3Native.close(closing)
+                socket.close()
+            }
         }
     }
 }

@@ -619,10 +619,11 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             candidateNetwork = null
             pendingTcp?.clear()
             pendingTcp = null
-            active3?.close(true)
+            val retiring = active3
+            retiring?.close(true)
             active3 = null
             if (handle != 0L) { confirmedPort(); ProtocolV2Native.close(handle); handle = 0L }
-            data.close()
+            if (retiring?.socket !== data) data.close()
             control.close()
         }
     }
