@@ -1,4 +1,5 @@
 """Offline GitHub mirror checks using a real signed v2 manifest and disposable site."""
+import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -58,6 +59,127 @@ class GitHubMirrorTests(unittest.TestCase):
             relative = self.release["payload"][platform]["path"].lstrip("/")
             self.assertEqual(self.release["staging"][relative], (self.site_root / relative).read_bytes())
         return mirror.load_state(self.state_dir)
+
+    def configure(self, source="github"):
+        state = mirror.load_state(self.state_dir)
+        state.update(origin=fixtures.ORIGIN, channel=fixtures.CHANNEL, enabled=True)
+        mirror.save_state(self.state_dir, state)
+        self.args.source = source
+        self.args.release_only = True
+        self.args.target_manifest_sha256 = None
+        mirror.op_site_source(self.args)
+
+    def test_signed_release_only_no_timer_reset_or_script_refresh(self):
+        self.configure()
+        first = mirror.op_site_update_check(self.args)
+        self.assertEqual("not_published", first["state"])
+        self.assertFalse(self.manifest.exists())
+        self.args.target_manifest_sha256 = first["latest"]["manifest_sha256"]
+        with mock.patch.object(mirror, "refresh_runtime_safe") as refresh:
+            result = mirror.op_site_update(self.args)
+            self.assertEqual(fixtures.RELEASE, result["published"]["release"])
+            self.assertEqual(self.release["manifest"], self.manifest.read_bytes())
+            for platform in ("windows", "android"):
+                path = self.release["payload"][platform]["path"].lstrip("/")
+                self.assertEqual(self.release["staging"][path], (self.site_root / path).read_bytes())
+            self.assertEqual("up_to_date", mirror.op_site_update_check(self.args)["state"])
+            refresh.assert_not_called()
+        self.ensure_timer.assert_called_once()
+
+    def test_fresh_signed_release_replaces_page_manifest_and_both_installers(self):
+        old = self.publish()
+        self.args.release_only = True
+        self.args.expected_release = old["release"]
+        self.args.expected_manifest_sha256 = old["manifest_sha256"]
+        self.assertEqual("up_to_date", mirror.op_site_update_check(self.args)["state"])
+        new = "1.3.41"
+        payload = json.loads(json.dumps(self.release["payload"]).replace(fixtures.RELEASE, new))
+        payload["sequence"] += 1
+        payload["android"]["version_code"] += 1
+        files = {}
+        for platform in ("windows", "android"):
+            entry = payload[platform]
+            data = (platform + new).encode() * 64
+            entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            files[entry["path"].lstrip("/")] = data
+            self.assets[Path(entry["path"]).name] = data
+        raw = fixtures.envelope(payload, fixtures.KEY_ID, self.release["private"])
+        self.assets["manifest.json"] = raw
+        self.qa.update(tag_name="v1.3.41-qa", assets=[{"name": name} for name in self.assets])
+        check = mirror.op_site_update_check(self.args)
+        self.assertEqual("update_available", check["state"])
+        self.assertEqual(self.release["manifest"], self.manifest.read_bytes())
+        self.args.target_manifest_sha256 = check["latest"]["manifest_sha256"]
+        self.assets["manifest.json"] = self.release["manifest"]
+        with self.assertRaisesRegex(mirror.MirrorError, "site_changed"):
+            mirror.op_site_update(self.args)
+        self.assertEqual(self.release["manifest"], self.manifest.read_bytes())
+        self.assets["manifest.json"] = raw
+        result = mirror.op_site_update(self.args)
+        self.assertEqual(new, result["release"])
+        self.assertIn(new, self.page.read_text("utf8"))
+        self.assertEqual(raw, self.manifest.read_bytes())
+        for path, data in files.items():
+            self.assertEqual(data, (self.site_root / path).read_bytes())
+        self.ensure_timer.assert_called_once()
+
+    def test_timer_wins_race_and_folder_disables_scheduled_fetch(self):
+        self.configure()
+        first = mirror.op_site_update_check(self.args)
+        self.args.target_manifest_sha256 = first["latest"]["manifest_sha256"]
+        self.args.scheduled = True
+        with mock.patch.object(mirror, "refresh_runtime_safe") as refresh:
+            self.publish()
+            refresh.assert_not_called()
+        self.ensure_timer.assert_called_once()
+        with mock.patch.object(mirror, "publish_release") as publish:
+            with self.assertRaisesRegex(mirror.MirrorError, "site_changed"):
+                mirror.op_site_update(self.args)
+            publish.assert_not_called()
+        self.args.source = "folder"
+        mirror.op_site_source(self.args)
+        self.github_fetch.reset_mock()
+        self.assertTrue(mirror.op_github(self.args)["skipped"])
+        with self.assertRaisesRegex(mirror.MirrorError, "site_changed"):
+            mirror.op_site_update_check(self.args)
+        self.github_fetch.assert_not_called()
+
+    def test_manual_signed_folder_offline_and_changed_files(self):
+        self.configure("folder")
+        self.args.folder = self.folder
+        (self.folder / "manifest.json").write_bytes(self.release["manifest"])
+        check = mirror.op_site_update_check(self.args)
+        self.args.target_manifest_sha256 = check["latest"]["manifest_sha256"]
+        apk = self.folder / "MIGA.apk"
+        old = apk.read_bytes()
+        apk.write_bytes(b"bad")
+        with self.assertRaises(mirror.MirrorError):
+            mirror.op_site_update(self.args)
+        self.assertFalse(self.manifest.exists())
+        apk.write_bytes(old)
+        mirror.op_site_update(self.args)
+        self.assertEqual(self.release["manifest"], self.manifest.read_bytes())
+        self.github_fetch.assert_not_called()
+        self.ensure_timer.assert_not_called()
+
+    def test_channel_change_keeps_legacy_status_and_previous_manifest(self):
+        self.publish()
+        self.args.source, self.args.channel = "github", "stable"
+        mirror.op_site_source(self.args)
+        status = mirror.op_status(self.args)
+        self.assertEqual("qa", status["channel"])
+        self.assertEqual("stable", status["source_channel"])
+        self.args.channel = "qa"
+        self.assertEqual("up_to_date", mirror.op_site_update_check(self.args)["state"])
+        self.args.release_only = True
+        with self.assertRaisesRegex(mirror.MirrorError, "site_changed"):
+            mirror.op_site_update_check(self.args)
+        self.args.scheduled = True
+        with self.assertRaises(mirror.MirrorError):
+            mirror.op_github(self.args)
+        self.assertEqual("stable", self.args.channel)
+        self.assertEqual(self.release["manifest"], self.manifest.read_bytes())
+        self.assertEqual("qa", mirror.load_state(self.state_dir)["channel"])
 
     def test_recovery_switches_to_manual_before_reporting_success(self):
         self.publish()

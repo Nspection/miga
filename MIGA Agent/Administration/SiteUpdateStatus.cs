@@ -115,41 +115,13 @@ internal sealed record SiteUpdateCheck(
     }
 }
 
-internal enum SiteBannerKind
-{
-    Hidden,
-    Neutral,
-    Checking,
-    Warning,
-    Error,
-    Success,
-}
-
-internal enum SiteBannerAction
-{
-    None,
-    RetryCheck,
-    UpdateSite,
-    UpdateComponents,
-}
-
-internal sealed record SiteUpdatePresentation(
-    SiteBannerKind Kind,
-    string Title,
-    string Text,
-    SiteBannerAction Action = SiteBannerAction.None,
-    string? ActionText = null,
-    string? ActionSub = null)
-{
-    internal static readonly SiteUpdatePresentation Hidden = new(SiteBannerKind.Hidden, "", "");
-}
-
 internal static class SiteUpdateTexts
 {
     internal static string Reason(string? code) => code switch
     {
         "github_unavailable" => "GitHub недоступен",
         "github_release_missing" => "подписанный выпуск не найден в GitHub",
+        "folder_signature_mismatch" => "подпись комплекта в папке не подтверждена",
         "signature_invalid" => "подпись выпуска не подтверждена",
         "manifest_expired" => "срок действия подписанного манифеста истёк",
         "manifest_not_yet" => "подписанный манифест ещё не вступил в силу",
@@ -179,104 +151,4 @@ internal static class SiteUpdateTexts
         _ => "проверка не удалась",
     };
 
-    internal static SiteUpdatePresentation Checking(string? published, string channel)
-    {
-        var state = published is { Length: > 0 }
-            ? $"Опубликована {published} (канал {channel})."
-            : "На сайте пока нет опубликованного выпуска.";
-        return new SiteUpdatePresentation(
-            SiteBannerKind.Checking,
-            "Проверяем доступный выпуск…",
-            state + " Основные действия доступны.");
-    }
-
-    internal static SiteUpdatePresentation Components(
-        string? moduleRevision,
-        int? portalSchema,
-        int? portalSchemaRequired)
-    {
-        var module = string.IsNullOrWhiteSpace(moduleRevision) ? "неизвестно" : moduleRevision;
-        var schema = portalSchema?.ToString() ?? "неизвестна";
-        var required = portalSchemaRequired?.ToString() ?? "7";
-        return new SiteUpdatePresentation(
-            SiteBannerKind.Warning,
-            "Компоненты сайта устарели",
-            $"Модуль сайта {module}, схема портала {schema}, нужна {required}. " +
-            "Обновление сохранит пользователей, 2FA, списки и настройки; VPN не перезапустится.",
-            SiteBannerAction.UpdateComponents,
-            "Обновить компоненты сайта");
-    }
-
-    internal static SiteUpdatePresentation Describe(
-        SiteUpdateCheck check,
-        string? publishedFallback,
-        string channel,
-        bool enabled)
-    {
-        var published = check.Published?.Release ?? publishedFallback;
-        var publishedChannel = check.Published?.Channel ?? check.Channel ?? channel;
-        var latest = check.Latest?.Release;
-        var latestChannel = check.Latest?.Channel ?? check.Channel ?? channel;
-        var disabledWarning = enabled
-            ? ""
-            : " Сайт отключён: обновление сохранит отключённое состояние.";
-        switch (check.State)
-        {
-            case "update_available":
-            {
-                var shown = string.IsNullOrWhiteSpace(published) ? "—" : published;
-                var available = string.IsNullOrWhiteSpace(latest) ? "неизвестна" : latest;
-                return new SiteUpdatePresentation(
-                    SiteBannerKind.Warning,
-                    $"Сайт устарел: опубликована {shown}, доступна {available}",
-                    $"Канал {latestChannel}. Текущая публикация сохранится, если обновление не удастся." +
-                    disabledWarning,
-                    SiteBannerAction.UpdateSite,
-                    "Обновить сайт",
-                    $"{available} · канал {latestChannel}");
-            }
-            case "up_to_date":
-            {
-                var shown = string.IsNullOrWhiteSpace(published) ? "неизвестно" : published;
-                return new SiteUpdatePresentation(
-                    SiteBannerKind.Success,
-                    $"Сайт актуален: опубликована {shown} (канал {publishedChannel}).",
-                    "Обновлений нет.");
-            }
-            case "not_published":
-            {
-                var title = string.IsNullOrWhiteSpace(latest)
-                    ? "На сайте ещё нет опубликованного выпуска."
-                    : $"На сайте ещё нет опубликованного выпуска. Доступна {latest}.";
-                var hasLatest = !string.IsNullOrWhiteSpace(latest);
-                return new SiteUpdatePresentation(
-                    SiteBannerKind.Neutral,
-                    title,
-                    "Опубликуйте подписанный выпуск — ссылки на MSI и APK появятся автоматически." +
-                    disabledWarning,
-                    hasLatest ? SiteBannerAction.UpdateSite : SiteBannerAction.None,
-                    hasLatest ? "Обновить сайт" : null,
-                    hasLatest ? $"{latest} · канал {latestChannel}" : null);
-            }
-            case "no_release":
-                return new SiteUpdatePresentation(
-                    SiteBannerKind.Neutral,
-                    $"Доступного выпуска нет для канала {latestChannel}.",
-                    "Подписанный выпуск не найден. Текущая публикация не изменена." +
-                    disabledWarning);
-            default:
-            {
-                var reason = Reason(check.ErrorCode);
-                var publication = string.IsNullOrWhiteSpace(published)
-                    ? "Текущая публикация не изменена."
-                    : $"Текущая публикация {published} не изменена.";
-                return new SiteUpdatePresentation(
-                    SiteBannerKind.Error,
-                    $"Не удалось проверить обновления сайта: {reason}",
-                    publication,
-                    SiteBannerAction.RetryCheck,
-                    "Повторить проверку");
-            }
-        }
-    }
 }

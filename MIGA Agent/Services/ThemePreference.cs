@@ -81,6 +81,31 @@ internal static class ThemePreference
             ? "TextFillColorPrimaryBrush" : "TextOnAccentFillColorSelectedTextBrush"];
         var resources = application.Resources;
         var highContrast = SystemParameters.HighContrast;
+        void SiteColor(string key, string day, string night, Brush contrast) =>
+            resources["Site" + key] = highContrast ? contrast :
+                new SolidColorBrush((Color)ColorConverter.ConvertFromString("#" + (light ? day : night)));
+        SiteColor("Surface","f6f7f8","202020",SystemColors.WindowBrush);
+        SiteColor("Card","ffffff","2c2c2c",SystemColors.WindowBrush);
+        SiteColor("Outline","d9dfe4","454545",SystemColors.WindowTextBrush);
+        SiteColor("Stroke","747b83","9a9a9a",SystemColors.WindowTextBrush);
+        SiteColor("Button","ffffff","393939",SystemColors.ControlBrush);
+        SiteColor("Hover","edf3f8","494949",SystemColors.ControlBrush);
+        SiteColor("Accent","0067a5","60cdff",SystemColors.HighlightBrush);
+        SiteColor("OnAccent","ffffff","101010",SystemColors.HighlightTextBrush);
+        SiteColor("Text","202124","fafafa",SystemColors.WindowTextBrush);
+        SiteColor("Muted","4e5862","d0d0d0",SystemColors.WindowTextBrush);
+        SiteColor("ReadOnly","f1f3f5","373737",SystemColors.WindowBrush);
+        SiteColor("Panel","f3f5f7","202020",SystemColors.WindowBrush);
+        void Banner(string key,string fill,string line,string icon,string night)
+        {
+            SiteColor(key, fill, "292929", SystemColors.WindowBrush);
+            SiteColor(key+"Line",line,night,SystemColors.WindowTextBrush);
+            SiteColor(key+"Icon",icon,night,SystemColors.WindowTextBrush);
+        }
+        Banner("Info","edf6ff","bdd9ef","00619c","69caff");
+        Banner("New","fff8e6","e9d296","885700","ffcc66");
+        Banner("Ok","ecf8ed","bcddc0","19652c","76ce6a");
+        Banner("Bad","fff1f0","f1c1bb","a91c19","ff9898");
         resources["MigaPrimaryTextBrush"] = highContrast ? SystemColors.HighlightTextBrush : Brushes.White;
         resources["MigaPrimaryHoverBrush"] = highContrast ? SystemColors.HighlightBrush :
             new SolidColorBrush(Color.FromRgb(5, 78, 139));

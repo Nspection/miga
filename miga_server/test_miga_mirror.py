@@ -648,7 +648,7 @@ class MirrorTestCase(unittest.TestCase):
         self.assertTrue(result["site_update_supported"])
         self.assertEqual(mirror.PORTAL_SCHEMA_REQUIRED, 7)
         self.assertEqual(result["portal_schema_required"], 7)
-        self.assertEqual(mirror.MODULE_REVISION, "3.4.0")
+        self.assertEqual(mirror.MODULE_REVISION, "3.5.0")
 
     def _latest(self, release="1.4.0", sequence=SEQUENCE + 1, manifest_sha="c" * 64):
         return {"channel": CHANNEL, "sequence": sequence, "manifest_sha256": manifest_sha,

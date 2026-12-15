@@ -37,7 +37,6 @@ internal sealed partial class DownloadSiteWindow
         _loginUrl = links.LoginUrl;
         _downloadUrl = links.DownloadUrl;
         _updateUrl = links.UpdateUrl;
-        _addressText.Text = _siteUrl;
         _downloadUrlText.Text = _downloadUrl;
         _updateAddressText.Text = _updateUrl;
         if (_ownerInfo.Visibility == Visibility.Visible)
@@ -50,20 +49,12 @@ internal sealed partial class DownloadSiteWindow
         _folderActive = source == "folder";
         _local.IsChecked = _folderActive;
         _automatic.IsChecked = !_folderActive;
-        var details = !_modern ? LegacyHint : _folderActive ? "Из папки · автоматическая замена выключена." :
-            $"GitHub Releases · Nspection/miga · {ChannelLabel(_publishedChannel)}\n" + (_githubActive && _enabled
-                ? "Сервер проверяет подписанные выпуски каждый час."
-                : "После применения сервер будет проверять подписанные выпуски каждый час.");
-        if (_modern && _release != null)
-            details += $"\nWindows · MSI  {_release}      Android · APK  {_release}";
-        if (DateTimeOffset.TryParse(Text(root, "checked_at"), out var date))
-            details += $"\nПоследняя проверка   {date.ToLocalTime():dd.MM.yyyy HH:mm}";
-        if (Text(root, "last_error") is { Length: > 0 } code)
-            details += "\n" + MirrorErrors.GetValueOrDefault(code, "Проверка не удалась. Откройте журнал сайта.");
-        _updates.Text = details;
-        UpdateComponentsText();
+        _releaseOnly = Flag(root, "release_only_supported");
+        _serverCheck = DateTimeOffset.TryParse(Text(root, "checked_at"), out var stamp)
+            ? $"Проверка на сервере · {stamp.ToLocalTime():dd.MM.yyyy HH:mm:ss}" +
+              (Text(root, "last_error") is { Length: > 0 } code ? " · " + SiteUpdateTexts.Reason(code) : "")
+            : null;
         _verified = true;
-        UpdateSiteBanner();
         if (_pending != null && _portal && _pending.RequestId == Text(root, "owner_request_id"))
             ShowOwner(_pending);
         UpdateControls();
@@ -116,7 +107,7 @@ internal sealed partial class DownloadSiteWindow
 
     private async Task RecoverOwnerAsync()
     {
-        if (!_setupV2) await InstallMirrorAsync();
+        if (!_setupV2) throw new InvalidOperationException("Сначала обновите сайт.");
         using var info = await ExecuteMirrorAsync("site-owner --json", StatusTimeout);
         var login = Text(info.RootElement, "login");
         if (string.IsNullOrWhiteSpace(login)) throw new InvalidDataException("Владелец не найден.");
@@ -211,297 +202,117 @@ internal sealed partial class DownloadSiteWindow
         _operation.Text = $"Сайт снят с публикации. Архив на VPS — {archive}";
     }
 
-    /// <summary>
-    /// MIGA-11 §2.6/§2.8: «Проверить выпуск без публикации» is read-only. Only the explicit
-    /// «Обновить сайт» confirmation (site-update) may publish a new release.
-    /// </summary>
-    private async Task CheckReleaseAsync()
+    private async Task SaveSourceAsync()
     {
-        var origin = _configured ? _origin : SuggestedOrigin(_siteOrigin.Text, "");
-        if (origin.Length == 0) throw new InvalidOperationException("Укажите адрес сайта.");
-        using var check = await ExecuteMirrorAsync(
-            $"github --origin {Quote(origin)} --channel {Quote(_channel.SelectedItem as string ?? "stable")} --check-only --json",
-            ActionTimeout);
-        var version = Text(check.RootElement, "release") ?? throw new InvalidDataException(MirrorErrors["github_release_missing"]);
-        _operation.Text = version == _release
-            ? $"На сайте актуальная версия {version}."
-            : $"Доступна версия {version}. Публикация не изменена.";
-    }
-
-    /// <summary>
-    /// MIGA-11 N1: an old mirror module lacks site-update-support fields. Update the module
-    /// (and for an existing configured site apply site-mode so the portal/runtime and schema
-    /// catch up) before an apply or publication. Light and full sites take the same path.
-    /// </summary>
-    private async Task EnsureComponentSupportAsync()
-    {
-        if (_setupV2 && _siteUpdateSupported && !_componentsOutdated) return;
-        var address = _origin;
-        var selectedChannel = _channel.SelectedItem as string ?? _publishedChannel;
-        var selectedFull = _siteType.SelectedIndex == 1;
-        var local = _local.IsChecked == true;
-        var configured = _configured;
-        var publishedFull = _portal;
-        var publishedChannel = _publishedChannel;
-        await InstallMirrorAsync();
-        _siteOrigin.Text = address;
-        ReadPublicationSource();
-        if (selectedChannel is "qa" or "stable") _channel.SelectedItem = selectedChannel;
-        _siteType.SelectedIndex = selectedFull ? 1 : 0;
-        _local.IsChecked = local;
-        _automatic.IsChecked = !local;
-        if (configured && !_legacySite && _publishedOrigin.Length > 0 && address.Length > 0)
+        if (!Compatible || _baseline == null) return;
+        var draft = CurrentDraft;
+        var source = draft.Folder ? "folder" : "github";
+        var channel = (string)_channel.SelectedItem;
+        if (!Confirm("Сохранить настройки релизов?", channel + " · " +
+            (draft.Folder ? "Из папки, без автопубликации" : "GitHub, автопубликация раз в час"), "Сохранить"))
         {
-            // Apply the currently published site settings (not pending UI edits) so the
-            // component update never bypasses the normal owner/preflight apply path.
-            var mode = publishedFull ? "full" : "light";
-            _operation.Text = "Применяем настройки сайта и обновляем компоненты…";
-            using var response = await WithOwnerAsync(
-                $"site-mode --origin {Quote(address)} --mode {mode} --channel {publishedChannel} --json",
-                null, MergeTimeout);
-            if (Text(response.RootElement, "mode") != mode)
-                throw new InvalidDataException("Режим не подтверждён. Обновите состояние сайта перед повтором.");
-            await RefreshAsync();
-            _siteOrigin.Text = address;
-            ReadPublicationSource();
-            if (selectedChannel is "qa" or "stable") _channel.SelectedItem = selectedChannel;
-            _siteType.SelectedIndex = selectedFull ? 1 : 0;
-            _local.IsChecked = local;
-            _automatic.IsChecked = !local;
+            _operation.Text = "Изменения не сохранены.";
+            return;
         }
+        using var response = await ExecuteMirrorAsync(
+            $"site-source --source {source} --channel {channel} --origin {Quote(_publishedOrigin)} --json", ActionTimeout);
+        await RefreshAsync();
+        if (_publishedChannel != channel || _folderActive != draft.Folder || _githubActive == draft.Folder)
+            throw new InvalidDataException("Источник и канал не подтверждены. Проверьте состояние сайта.");
+        await OpeningCheckAsync();
+        _operation.Text = "Источник и канал сохранены.";
     }
 
-    /// <summary>
-    /// MIGA-11 A3: site-mode on a new/legacy site with a channel publishes the signed release
-    /// on the server. Callers must confirm this publication before invoking site-mode.
-    /// </summary>
-    private bool ConfirmSiteModePublication(string? origin, bool full, string channel, bool folderSource)
-    {
-        var site = string.IsNullOrWhiteSpace(origin) ? "указанный адрес" : origin.TrimEnd('/') + "/";
-        var type = full ? "Полный портал" : "Лёгкий сайт";
-        var source = folderSource
-            ? "подписанный выпуск из папки (MSI и APK)"
-            : "подписанный выпуск GitHub Releases";
-        var explanation = folderSource
-            ? "Для нового или заменяемого сайта применение настроек с папкой запускает публикацию из папки на сервере (site-mode с --folder)."
-            : "Для нового или заменяемого сайта применение настроек (site-mode с каналом) запускает публикацию GitHub-выпуска на сервере.";
-        return Confirm("Опубликовать выпуск при настройке сайта?",
-            $"MIGA настроит сайт {site} ({type}) и опубликует {source} для канала {channel}.\n\n" +
-            explanation + " Это действие выполняется только после вашего подтверждения.\n\n" +
-            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
-            "Опубликовать", defaultAccept: false);
-    }
-
-    /// <summary>
-    /// MIGA-11 A2/A3: «Применить» on the «Сайт» tab applies address/type only. The channel is
-    /// never applied here: for a configured managed site the server ignores site-mode --channel,
-    /// so the UI explains where to change it. For a new/legacy site site-mode with a channel
-    /// publishes, therefore ConfigureSiteAsync requires an explicit publication confirmation.
-    /// </summary>
     private async Task ApplySiteSettingsAsync()
     {
         ReadPublicationSource();
+        var draft = CurrentDraft;
         var address = _origin;
-        var requestedChannel = _channel.SelectedItem as string ?? "stable";
-        var full = _siteType.SelectedIndex == 1;
-        var replaceLegacy = _legacySite || !_setupV2;
-        var local = _local.IsChecked == true;
-        var pair = local ? _files : null;
-        var managedBefore = _configured && !_legacySite && _publishedOrigin.Length > 0;
-        if (!managedBefore && local && pair == null)
+        var initial = !_configured || _legacySite;
+        var channel = (string)_channel.SelectedItem;
+        var source = draft.Folder ? "folder" : "github";
+        if (!initial && !Compatible)
+            throw new InvalidOperationException("Сначала проверьте состояние и обновите модуль сайта.");
+        if (!Confirm("Применить настройки сайта?",
+            $"{address} · {channel.ToUpperInvariant()} · {(draft.Folder ? "Папка" : "GitHub")}\n" +
+            (_legacySite ? "Прежний сайт будет заменён. " : "") +
+            "Выпуски сейчас не публикуются. VPN не перезапускается.", "Применить"))
         {
-            _operation.Text = "Выберите папку с MSI и APK в разделе «Обновления».";
+            _operation.Text = "Настройка отменена.";
             return;
         }
-        await EnsureComponentSupportAsync();
-        var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
-        var channelChanged = requestedChannel != _publishedChannel;
-        // On an already configured managed site the channel is not part of Apply.
-        var needsApply = _legacySite || !_configured || _publishedOrigin.Length == 0 ||
-            _portal != full || _origin != address;
-        if (!needsApply)
+        if (initial && !_releaseOnly)
         {
-            if (channelChanged)
-            {
-                _channel.SelectedItem = _publishedChannel;
-                _operation.Text = "Настройки сайта применены. Канал не изменён: смена канала выполняется публикацией выпуска или переключением источника на вкладке «Обновления».";
-            }
-            else
-            {
-                _operation.Text = "Настройки сайта применены. Публикация не выполнялась.";
-            }
-            return;
+            if (_moduleRevision != null && (!Version.TryParse(_moduleRevision, out var server) || _bundle == null || server >= _bundle))
+                throw new InvalidOperationException("Проверьте версию комплекта сайта.");
+            await InstallMirrorAsync();
+            if (_configured && !_legacySite || !_releaseOnly) throw new InvalidOperationException("Проверьте состояние сайта.");
+            _origin = address;
         }
-        var siteModeChannel = managed ? _publishedChannel : requestedChannel;
-        async Task<bool> ApplyCoreAsync(string? staging)
+        if (initial || _portal != (draft.Type == 1))
         {
-            if (!await ConfigureSiteAsync(full, siteModeChannel, replaceLegacy && _legacySite, staging)) return false;
-            await RefreshAsync();
-            if (_portal != full || _publishedOrigin != address)
-                throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
-            if (managed)
-            {
-                _operation.Text = channelChanged
-                    ? "Настройки сайта применены. Канал не изменён: смена канала выполняется публикацией выпуска или переключением источника на вкладке «Обновления»."
-                    : "Настройки сайта применены. Публикация не выполнялась.";
-            }
-            else
-            {
-                if (local && staging != null)
-                {
-                    // MIGA-11 R5: a successful folder Apply consumes the selected pair just like
-                    // PublishSourceAsync; the next Apply must not reuse the already published files.
-                    _files = null;
-                    _folderDetails.Text = "";
-                }
-                _operation.Text = _release != null
-                    ? (local && staging != null
-                        ? $"Сайт настроен, выпуск {_release} опубликован из папки."
-                        : $"Сайт настроен, выпуск {_release} опубликован.")
-                    : (local
-                        ? "Сайт настроен. Проверьте публикацию из папки на вкладке «Обновления»."
-                        : "Сайт настроен. Проверьте выпуск на вкладке «Обновления».");
-            }
-            return true;
+            if (!await ConfigureSiteAsync(draft.Type == 1, channel, _legacySite, source)) return;
         }
-        if (!managed && local && pair is { } files)
-            await WithStagedPairAsync(files, ApplyCoreAsync);
-        else
-            await ApplyCoreAsync(null);
-    }
-
-    /// <summary>
-    /// MIGA-11 B2/N5: explicit «Опубликовать с GitHub…» button on the «Обновления» tab. A
-    /// confirmation naming the address, type and channel is mandatory before publishing.
-    /// </summary>
-    private async Task PublishGitHubAsync()
-    {
-        ReadPublicationSource();
-        var address = _origin;
-        var channel = _channel.SelectedItem as string ?? "stable";
-        var type = _siteType.SelectedIndex == 1 ? "Полный портал" : "Лёгкий сайт";
-        var siteAddress = _siteUrl.Length > 0 ? _siteUrl : address + "/";
-        if (!Confirm("Опубликовать выпуск с GitHub?",
-                "MIGA проверит подпись и целостность последнего подписанного выпуска GitHub, загрузит и опубликует его на сайте.\n\n" +
-                $"Адрес сайта: {siteAddress}\nТип сайта: {type}\nКанал: {channel}\n\n" +
-                "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
-                "Опубликовать", defaultAccept: false))
+        else if (channel != _publishedChannel || draft.Folder != _folderActive)
         {
-            _operation.Text = "Публикация отменена.";
-            return;
+            using var response = await ExecuteMirrorAsync(
+                $"site-source --source {source} --channel {channel} --origin {Quote(address)} --json", ActionTimeout);
         }
-        await PublishSourceAsync(githubConfirmed: true);
-    }
-
-    private async Task PublishSourceAsync(bool githubConfirmed = false)
-    {
-        var local = _local.IsChecked == true;
-        var pair = local ? _files : null;
-        if (local && pair == null) throw new InvalidOperationException("Выберите папку с MSI и APK.");
-        ReadPublicationSource();
-        var address = _origin;
-        var channel = _channel.SelectedItem as string ?? "stable";
-        var full = _siteType.SelectedIndex == 1;
-        var replaceLegacy = _legacySite || !_setupV2;
-        await EnsureComponentSupportAsync();
-        var publicationConfirmed = githubConfirmed;
-
-        async Task<bool> PublishAsync(string? staging)
+        var before = _baseline;
+        _baseline = null;
+        try { await RefreshAsync(); }
+        catch
         {
-            if (_legacySite || _publishedOrigin.Length == 0 || _portal != full || !_configured)
-            {
-                var managed = _configured && !_legacySite && _publishedOrigin.Length > 0;
-                if (!managed && !publicationConfirmed)
-                {
-                    // The confirmation must precede ConfigureSiteAsync because its site-mode
-                    // call may publish on a new/legacy site.
-                    if (!ConfirmSiteModePublication(address, full, channel, local))
-                    {
-                        _operation.Text = "Публикация отменена. Сервер не изменён.";
-                        return false;
-                    }
-                    publicationConfirmed = true;
-                }
-                if (!await ConfigureSiteAsync(full, channel, replaceLegacy && _legacySite, staging,
-                        publicationConfirmed: true))
-                    return false;
-                await RefreshAsync();
-                if (_portal != full || _publishedOrigin != address)
-                    throw new InvalidDataException("Сайт не подтверждён. Проверьте состояние.");
-            }
-            if (!publicationConfirmed)
-            {
-                if (local)
-                {
-                    if (!Confirm("Опубликовать выпуск из папки?",
-                            $"MIGA проверит подпись и опубликует подготовленный выпуск из папки (MSI и APK) на {address}/.\n\n" +
-                            $"Канал: {channel}\n\n" +
-                            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
-                            "Опубликовать", defaultAccept: false))
-                    {
-                        _operation.Text = "Публикация отменена.";
-                        return false;
-                    }
-                }
-                else
-                {
-                    // Any other path that reaches GitHub publication (for example «Создать/Заменить
-                    // сайт MIGA» in the summary) still needs an explicit publication confirmation.
-                    var confirmType = _portal ? "Полный портал" : "Лёгкий сайт";
-                    var confirmAddress = _siteUrl.Length > 0 ? _siteUrl : address + "/";
-                    if (!Confirm("Опубликовать выпуск с GitHub?",
-                            "MIGA проверит подпись и целостность последнего подписанного выпуска GitHub, загрузит и опубликует его на сайте.\n\n" +
-                            $"Адрес сайта: {confirmAddress}\nТип сайта: {confirmType}\nКанал: {channel}\n\n" +
-                            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
-                            "Опубликовать", defaultAccept: false))
-                    {
-                        _operation.Text = "Публикация отменена.";
-                        return false;
-                    }
-                }
-                publicationConfirmed = true;
-            }
-            _operation.Text = local ? "Проверяем подписи и публикуем обе сборки…" :
-                "Получаем выпуск Nspection/miga на GitHub и проверяем подписи…";
-            var folder = staging == null ? "" : $" --folder {Quote(staging)}";
-            using var result = await ExecuteMirrorAsync($"github --origin {Quote(address)} --channel {channel}{folder} --json", MergeTimeout);
-            await RefreshAsync();
-            return true;
+            _baseline = before;
+            draft.Restore(this);
+            throw;
         }
-
-        var proceed = pair is { } files
-            ? await WithStagedPairAsync(files, PublishAsync)
-            : await PublishAsync(null);
-        if (!proceed) return;
-        if (!_configured || !_enabled || _publishedOrigin != address || _release == null ||
-            (local ? !_folderActive : !_githubActive) || _publishedChannel != channel)
-            throw new InvalidDataException("Публикация не подтверждена. Проверьте состояние сайта и журнал.");
-        _files = null;
-        _folderDetails.Text = "";
-        _operation.Text = $"Опубликована версия {_release}. " + _https.Text;
+        if (_publishedOrigin != address || _portal != (draft.Type == 1) || _publishedChannel != channel || _folderActive != draft.Folder)
+            throw new InvalidDataException("Настройки не подтверждены. Проверьте состояние сайта.");
+        if (initial)
+        {
+            _advanced.Visibility = Visibility.Collapsed;
+            _simple.Visibility = Visibility.Visible;
+            Width = 628;
+        }
+        await OpeningCheckAsync();
+        _operation.Text = "Настройки применены.";
     }
 
     private async Task<bool> WithStagedPairAsync((string Windows, string Android) files, Func<string, Task<bool>> publish)
     {
+        var directory = Path.GetDirectoryName(files.Windows)!;
+        var manifest = Path.Combine(directory, $"manifest-{_publishedChannel}.json");
+        if (!File.Exists(manifest)) manifest = Path.Combine(directory, "manifest.json");
+        if (!File.Exists(manifest) || File.GetAttributes(manifest).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException("Добавьте подписанный manifest.json к MSI и APK.");
+        var uploads = new List<(string,string)> { (files.Windows, "MIGA.msi"), (files.Android, "MIGA.apk"), (manifest,"manifest.json") };
+        foreach (var patch in Directory.EnumerateFiles(directory, "*.msp"))
+        {
+            var name = Path.GetFileName(patch);
+            if (File.GetAttributes(patch).HasFlag(FileAttributes.ReparsePoint) || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                throw new InvalidDataException("Недопустимое имя MSP.");
+            uploads.Add((patch, name));
+        }
         var staging = "/var/lib/miga-mirror/staging/" + Guid.NewGuid().ToString("N");
         var token = _waiting!.Token;
         token.ThrowIfCancellationRequested();
         await _ssh.ExecuteCheckedAsync($"mkdir -m 700 -p -- {staging}", ActionTimeout);
         try
         {
-            foreach (var (path, name) in new[] { (files.Windows, "MIGA.msi"), (files.Android, "MIGA.apk") })
+            foreach (var (path, name) in uploads)
             {
                 token.ThrowIfCancellationRequested();
                 _operation.Text = "Загружаем " + Path.GetFileName(path) + "…";
                 await _ssh.UploadFileAsync(path, staging + "/" + name);
             }
             token.ThrowIfCancellationRequested();
-            _operation.Text = "Проверяем подписи и публикуем обе сборки…";
+            _operation.Text = "Проверяем подписи и целостность комплекта…";
             return await publish(staging);
         }
         finally
         {
-            try { await _ssh.ExecuteCheckedAsync($"rm -f -- {staging}/MIGA.msi {staging}/MIGA.apk && rmdir -- {staging}", StatusTimeout); }
+            var paths = string.Join(" ", uploads.Select(file => Quote(staging + "/" + file.Item2)));
+            try { await _ssh.ExecuteCheckedAsync($"rm -f -- {paths} && rmdir -- {staging}", StatusTimeout); }
             catch { /* A disconnected SSH session must not hide the publication result. */ }
         }
     }

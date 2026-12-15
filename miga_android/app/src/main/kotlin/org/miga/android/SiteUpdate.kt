@@ -108,7 +108,7 @@ internal data class SiteUpdateCheck(
 }
 
 internal fun siteReleaseRef(reply: JSONObject?): SiteReleaseRef? {
-    val release = reply?.optString("release")?.takeIf { it.isNotBlank() } ?: return null
+    val release = (reply?.opt("release") as? String)?.takeIf { it.isNotBlank() } ?: return null
     return SiteReleaseRef(
         release = release,
         channel = reply.optString("channel").takeIf { it.isNotBlank() },
@@ -120,7 +120,7 @@ internal fun siteReleaseRef(reply: JSONObject?): SiteReleaseRef? {
 
 private fun parsedRelease(reply: JSONObject?): SiteReleaseRef? {
     if (reply == null) return null
-    val release = reply.optString("release").takeIf { it.isNotBlank() } ?: return null
+    val release = (reply.opt("release") as? String)?.takeIf { it.isNotBlank() } ?: return null
     return SiteReleaseRef(
         release = release,
         channel = reply.optString("channel").takeIf { it.isNotBlank() },
@@ -265,6 +265,8 @@ internal fun siteUpdateArguments(
 
 internal fun siteUpdateFailureReason(code: String, detail: String?): String {
     val base = when (code) {
+        "manifest_missing", "folder_manifest_missing" -> "В папке нет подписанного манифеста выбранного канала"
+        "site_source_changed", "site_source_mismatch" -> "Источник или канал изменился. Проверьте состояние"
         "github_unavailable" -> "GitHub недоступен"
         "github_release_missing" -> "Подписанный выпуск не найден"
         "signature_invalid", "folder_signature_mismatch" -> "Подпись выпуска не подтверждена"
@@ -324,22 +326,22 @@ internal fun siteUpdateBanner(check: SiteUpdateCheck, enabled: Boolean, publishe
             SiteBannerText("Проверяем доступный выпуск…", "$status Основные действия доступны.")
         }
         SiteUpdateState.UPDATE_AVAILABLE -> SiteBannerText(
-            title = "Сайт устарел: опубликована ${published ?: "—"}, доступна ${latest ?: "—"}",
-            text = "Канал $channel. Текущая публикация сохранится, если обновление не удастся." +
+            title = "В GitHub появился релиз $latest · ${channel?.uppercase()}",
+            text = "Опубликован $published. Доступен $latest для Windows и Android." +
                 if (!enabled) " Сайт отключён: обновление сохранит отключённое состояние." else "",
-            action = "Обновить сайт",
+            action = "Опубликовать $latest",
             actionDetail = "$latest · канал $channel",
             warning = true,
         )
         SiteUpdateState.UP_TO_DATE -> SiteBannerText(
-            title = "Сайт актуален: опубликована ${check.published?.release ?: latest ?: "—"} (канал $channel).",
-            text = "Обновлений нет.",
+            title = "Обновлений нет",
+            text = "Опубликован последний релиз $published · ${channel?.uppercase()}",
             success = true,
         )
         SiteUpdateState.NOT_PUBLISHED -> SiteBannerText(
-            title = "На сайте ещё нет опубликованного выпуска. Доступна ${latest ?: "—"}.",
-            text = "Опубликуйте подписанный выпуск — ссылки на MSI и APK появятся автоматически.",
-            action = "Обновить сайт",
+            title = "В GitHub появился релиз $latest · ${channel?.uppercase()}",
+            text = "Первая публикация. Доступен $latest для Windows и Android.",
+            action = "Опубликовать $latest",
             actionDetail = "$latest · канал $channel",
             warning = true,
         )
@@ -352,7 +354,7 @@ internal fun siteUpdateBanner(check: SiteUpdateCheck, enabled: Boolean, publishe
             val publication = if (!published.isNullOrBlank()) " Текущая публикация $published не изменена."
             else " Текущая публикация не изменена."
             SiteBannerText(
-                title = "Не удалось проверить обновления сайта",
+                title = "Не удалось проверить релиз",
                 text = reason + "." + publication,
                 action = "Повторить проверку",
                 retry = true,
@@ -366,4 +368,33 @@ internal fun siteUpdateBanner(check: SiteUpdateCheck, enabled: Boolean, publishe
             warning = true,
         )
     }
+}
+
+internal fun JSONObject.searchChannel() = (opt("source_channel") as? String) ?: (opt("channel") as? String)
+
+internal fun canSearchGithub(status: JSONObject?) = status != null && status.opt("configured") == true &&
+    status.opt("legacy_site") != true && status.opt("source") == "github" &&
+    status.searchChannel() in setOf("qa", "stable") && status.siteOrigin() != null
+
+internal fun validRevision(value: String) = value.matches(Regex("[0-9]{1,9}([.][0-9]{1,9}){2,3}"))
+
+internal fun compareSite(installed: String?, bundled: String): Int? {
+    if (installed == null || !validRevision(installed) || !validRevision(bundled)) return null
+    val a = installed.split('.')
+    val b = bundled.split('.')
+    for (i in 0..3) {
+        val order = (a.getOrNull(i)?.toInt() ?: 0).compareTo(b.getOrNull(i)?.toInt() ?: 0)
+        if (order != 0) return order
+    }
+    return 0
+}
+
+internal val SiteUpdateCheck.available get() =
+    state in setOf(SiteUpdateState.UPDATE_AVAILABLE, SiteUpdateState.NOT_PUBLISHED) && latest != null
+
+internal fun releaseArguments(check: SiteUpdateCheck): List<String> {
+    require(check.available)
+    return siteUpdateArguments(requireNotNull(check.origin), requireNotNull(check.channel),
+        check.published?.release.orEmpty(), check.published?.manifestSha256.orEmpty(),
+        requireNotNull(check.latest).manifestSha256) + "--release-only"
 }

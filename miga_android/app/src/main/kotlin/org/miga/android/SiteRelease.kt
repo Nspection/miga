@@ -71,7 +71,7 @@ internal fun copySiteValue(context: Context, value: String, secret: Boolean = fa
 }.isSuccess
 
 internal class SiteDocument(val name: String, val uri: Uri)
-internal class SiteFolder(val msi: SiteDocument, val apk: SiteDocument)
+internal class SiteFolder(val msi: SiteDocument, val apk: SiteDocument, val extra: List<SiteDocument> = emptyList())
 
 internal fun installerNames(names: List<String>): Pair<String, String> {
     fun one(extension: String): String {
@@ -91,12 +91,15 @@ internal fun readSiteFolder(context: Context, tree: Uri): SiteFolder {
         while (rows.moveToNext()) {
             if (rows.getString(2) == Documents.Document.MIME_TYPE_DIR) continue
             val name = rows.getString(0) ?: continue
-            if (name.endsWith(".apk", true) || name.endsWith(".msi", true))
+            if (name.endsWith(".apk", true) || name.endsWith(".msi", true) ||
+                name in setOf("manifest.json", "manifest-qa.json", "manifest-stable.json") ||
+                name.matches(Regex("[a-zA-Z0-9_.-]+[.]msp")))
                 files += SiteDocument(name, Documents.buildDocumentUriUsingTree(tree, rows.getString(1)))
         }
     }
     val (msi, apk) = installerNames(files.map { it.name })
-    return SiteFolder(files.single { it.name == msi }, files.single { it.name == apk })
+    return SiteFolder(files.single { it.name == msi }, files.single { it.name == apk },
+        files.filter { it.name != msi && it.name != apk })
 }
 
 internal fun validSiteStage(folder: String) = folder.matches(Regex("/tmp/miga-site-[a-z0-9_]{8}"))

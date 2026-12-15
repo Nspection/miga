@@ -187,8 +187,8 @@ class SiteUpdateTest {
         val latest = SiteReleaseRef("1.4.4-qa", "qa", 2, "b".repeat(64))
         val available = SiteUpdateCheck(SiteUpdateState.UPDATE_AVAILABLE, origin, "qa", published, latest)
         val banner = siteUpdateBanner(available, enabled = true, publishedFallback = null)!!
-        assertEquals("Сайт устарел: опубликована 1.4.2, доступна 1.4.4-qa", banner.title)
-        assertEquals("Обновить сайт", banner.action)
+        assertEquals("В GitHub появился релиз 1.4.4-qa · QA", banner.title)
+        assertEquals("Опубликовать 1.4.4-qa", banner.action)
         assertEquals("1.4.4-qa · канал qa", banner.actionDetail)
         assertTrue(banner.warning)
         val disabled = siteUpdateBanner(available, enabled = false, publishedFallback = null)!!
@@ -196,7 +196,7 @@ class SiteUpdateTest {
 
         val actual = siteUpdateBanner(SiteUpdateCheck(SiteUpdateState.UP_TO_DATE, origin, "qa", latest, latest),
             enabled = true, publishedFallback = null)!!
-        assertEquals("Сайт актуален: опубликована 1.4.4-qa (канал qa).", actual.title)
+        assertEquals("Обновлений нет", actual.title)
         assertNull(actual.action)
         assertTrue(actual.success)
 
@@ -204,14 +204,14 @@ class SiteUpdateTest {
             SiteUpdateCheck(SiteUpdateState.NOT_PUBLISHED, origin, "qa", null, latest),
             enabled = true, publishedFallback = null,
         )!!
-        assertEquals("На сайте ещё нет опубликованного выпуска. Доступна 1.4.4-qa.", notPublished.title)
-        assertEquals("Обновить сайт", notPublished.action)
+        assertEquals("В GitHub появился релиз 1.4.4-qa · QA", notPublished.title)
+        assertEquals("Опубликовать 1.4.4-qa", notPublished.action)
 
         val error = siteUpdateBanner(
             SiteUpdateCheck(SiteUpdateState.ERROR, origin, "qa", published, errorCode = "signature_invalid"),
             enabled = true, publishedFallback = null,
         )!!
-        assertEquals("Не удалось проверить обновления сайта", error.title)
+        assertEquals("Не удалось проверить релиз", error.title)
         assertTrue(error.text.contains("Подпись выпуска не подтверждена"))
         assertTrue(error.text.contains("Текущая публикация 1.4.2 не изменена"))
         assertFalse(error.title.contains("актуален"))

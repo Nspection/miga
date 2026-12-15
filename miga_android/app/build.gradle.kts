@@ -17,6 +17,14 @@ val qaRelease = providers.gradleProperty("migaQaRelease").orNull?.toBooleanStric
 check(qaRelease || !requestedVersion.endsWith("-qa")) { "A QA version requires the QA update channel" }
 val endToEnd = providers.gradleProperty("migaE2e").orNull == "true"
 val serverAssets = providers.gradleProperty("migaServerAssets").map { file(it) }
+// Compare against the site module actually packaged in this APK.
+val mirrorScript = serverAssets.orNull?.let { assets ->
+    tarTree(resources.gzip(assets.resolve("vpn-server/server-bundle.dat")))
+        .matching { include("**/miga-mirror.py") }.singleFile
+} ?: rootProject.file("../miga_server/miga-mirror.py")
+val mirrorRevision = Regex("""(?m)^MODULE_REVISION = "([0-9]+\.[0-9]+\.[0-9]+)"\s*$""")
+    .find(providers.fileContents(layout.projectDirectory.file(mirrorScript.absolutePath)).asText.get())
+    ?.groupValues?.get(1).orEmpty()
 val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
     from(rootProject.file("../MIGA Agent/Administration/server-lifecycle.py"))
     into(layout.buildDirectory.dir("generated/lifecycleAssets"))
@@ -40,6 +48,7 @@ android {
     defaultConfig {
         applicationId = "org.miga.android"
         minSdk = 29
+        buildConfigField("String", "SITE_REVISION", "\"$mirrorRevision\"")
         targetSdk = 37
         versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 39).also {
             require(it > 33) { "The merged Android client must upgrade versionCode 33." }

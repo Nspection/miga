@@ -47,6 +47,16 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--site14", var folder])
+                {
+                    foreach (var selected in new[] { "Light", "Dark" })
+                    {
+                        ThemePreference.Apply(app, selected);
+                        await UpdateIntegrationTests.CheckSiteWindowAsync(Path.Combine(folder, selected));
+                    }
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--composition-demo" or "--composition-smoke", var theme])
                 {
                     ThemePreference.Apply(app, theme);

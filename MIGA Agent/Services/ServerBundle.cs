@@ -12,6 +12,26 @@ internal static class ServerBundle
     private static string ArchivePath => Path.Combine(AppContext.BaseDirectory, Archive);
     internal static bool HasArchive => File.Exists(ArchivePath);
 
+    internal static Version? SiteRevision()
+    {
+        try
+        {
+            using var file = File.OpenRead(ArchivePath);
+            using var gzip = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionMode.Decompress);
+            using var tar = new System.Formats.Tar.TarReader(gzip);
+            while (tar.GetNextEntry() is { } entry)
+            {
+                if (entry.Name is not ("miga-mirror.py" or "./miga-mirror.py") || entry.DataStream == null) continue;
+                using var reader = new StreamReader(entry.DataStream);
+                while (reader.ReadLine() is { } line)
+                    if (line.StartsWith("MODULE_REVISION = ", StringComparison.Ordinal))
+                        return Version.TryParse(line[18..].Trim('"'), out var version) ? version : null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or FormatException) { }
+        return null;
+    }
+
     // Only directories created by this process are ever passed to the cleanup command.
     internal static string NewStaging() => "/usr/local/.miga-package-" + Guid.NewGuid().ToString("N");
 

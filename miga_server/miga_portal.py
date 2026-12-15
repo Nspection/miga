@@ -919,10 +919,14 @@ def apply(args, mirror, result, owner):
                         args.unit_dir / "miga-github.timer", args.unit_dir / "miga-github.service"])
     else:
         channel = None
+    configure = getattr(args, "no_publish", False)
+    if configure:
+        channel = None
+        changed.extend([mirror.state_path(args.state_dir), args.unit_dir / "miga-github.timer",
+                        args.unit_dir / "miga-github.service"])
     if full:
         changed.append(args.unit_dir / UNIT)
-    if not page.exists():
-        changed.append(page)
+    changed.extend([page, mirror.state_path(args.state_dir)])
     snapshots = {p: p.read_bytes() if p.is_file() else None for p in changed}
     directory, cleanup = None, []
     packages = result["packages"]
@@ -1013,6 +1017,12 @@ def apply(args, mirror, result, owner):
                 mirror.write_atomic(request_path, owner["owner_request_id"].encode(), 0o600)
             else:
                 request_path.unlink(missing_ok=True)
+        if configure:
+            state = mirror.load_state(args.state_dir)
+            if not state.get("origin"):
+                state.update(origin=args.origin, enabled=True, channel=args.channel)
+                mirror.save_state(args.state_dir, state)
+            mirror.save_source_locked(args)
         state_result = backfill_portal_state(args, mirror, full)
         if state_result not in ("updated", "current", "state_missing"):
             raise PortalError("portal_state_failed")
@@ -1031,7 +1041,7 @@ def apply(args, mirror, result, owner):
                     mirror.journal(args.state_dir, "portal_rollback", "database_restore_failed")
         if switched:
             nginx.switch(after, before, run, mirror.write_atomic, PortalError)
-        if channel and snapshots.get(args.unit_dir / "miga-github.timer") is None and (args.unit_dir / "miga-github.timer").exists():
+        if (configure or channel) and snapshots.get(args.unit_dir / "miga-github.timer") is None and (args.unit_dir / "miga-github.timer").exists():
             run("systemctl", "disable", "--now", "miga-github.timer", optional=True)
         if directory and CURRENT.is_symlink() and CURRENT.resolve() == directory:
             run("systemctl", "disable", "--now", UNIT, optional=True)
@@ -1043,7 +1053,8 @@ def apply(args, mirror, result, owner):
             if data is None:
                 path.unlink(missing_ok=True)
             else:
-                mirror.write_atomic(path, data)
+                private = path in (request_path, mirror.state_path(args.state_dir))
+                mirror.write_atomic(path, data, 0o600 if private else 0o644)
         run("systemctl", "daemon-reload", optional=True)
         if result["mode"] == "full":
             if runtime().selected():
@@ -1215,5 +1226,10 @@ def manage(args, mirror):
         raise PortalError("legacy_confirmation_required")
     if result["checks"].get("legacy_site") and not args.channel:
         raise PortalError("github_release_missing")
+    if getattr(args, "no_publish", False) and args.channel not in mirror.CHANNELS:
+        raise PortalError("invalid_channel")
+    if getattr(args, "expected_revision", None) and (result["mode"] != args.mode or
+            (args.mode == "full" and result["owner_required"])):
+        raise PortalError("site_changed")
     owner = credentials(sys.stdin) if args.mode == "full" and result["owner_required"] else None
     return apply(args, mirror, result, owner)

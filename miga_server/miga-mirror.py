@@ -85,7 +85,7 @@ RELEASE_DIR = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
 RETENTION_DAYS = 30
 DEFAULT_KEEP = 2
 CHANNELS = ("qa", "stable")
-MODULE_REVISION = "3.4.0"
+MODULE_REVISION = "3.5.0"
 PORTAL_SCHEMA_REQUIRED = 7
 
 
@@ -160,6 +160,8 @@ class MirrorLock:
                 self.handle.seek(0)
                 msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as error:
+            if self.handle is not None:
+                self.handle.close()
             raise MirrorError("mirror_busy", str(error)) from error
         return self
 
@@ -355,7 +357,7 @@ def published_manifest_path(root: Path, channel: str) -> Path:
 def publications(state: dict) -> dict:
     # Keep the schema-1 top level for status, the page and older admin bundles.
     records = dict(state.get("publications", {}))
-    if state.get("channel") in CHANNELS:
+    if state.get("release") and state.get("channel") in CHANNELS:
         records[state["channel"]] = {key: state.get(key) for key in
                                      ("release", "previous_release", "sequence", "manifest_sha256", "shared")}
     return records
@@ -555,6 +557,8 @@ def op_status(arguments) -> dict:
         "origin": origin,
         "host": urllib.parse.urlsplit(origin).hostname if origin else None,
         "channel": state.get("channel"),
+        "source_channel": state.get("source_channel") or state.get("channel"),
+        "release_only_supported": True,
         "release": state.get("release"),
         "previous_release": state.get("previous_release"),
         "sequence": state.get("sequence"),
@@ -564,7 +568,7 @@ def op_status(arguments) -> dict:
         "github_supported": True,
         "site_setup_v2": True,
         "legacy_site": legacy_site,
-        "suggested_channel": state.get("channel") or suggested_channel(arguments),
+        "suggested_channel": state.get("source_channel") or state.get("channel") or "stable",
         "source": state.get("source"),
         "checked_at": state.get("checked_at"),
         "last_error": state.get("last_error"),
@@ -1347,7 +1351,7 @@ def op_github(args):
         if args.scheduled:
             if state.get("source") != "github" or not state.get("enabled"):
                 return {"ok": True, "skipped": True}
-            args.origin, args.channel = state["origin"], state["channel"]
+            args.origin, args.channel = state["origin"], state.get("source_channel") or state["channel"]
         if not args.origin:
             raise MirrorError("invalid_origin")
         origin = _require_origin(args.origin)
@@ -1432,11 +1436,63 @@ def _published_summary(state):
             "sequence": state.get("sequence"), "manifest_sha256": state.get("manifest_sha256")}
 
 
+def save_source_locked(args):
+    state = load_state(args.state_dir)
+    origin = _require_origin(args.origin)
+    if state.get("origin") != origin or args.channel not in CHANNELS:
+        raise MirrorError("site_changed")
+    if args.source == "github" and (state.get("source") != "github" or
+                                    not (args.unit_dir / "miga-github.timer").is_file()):
+        ensure_timer(args)
+    # The top-level publication still describes the files actually being served.
+    state.update(source=args.source, source_channel=args.channel, last_error=None, checked_at=None)
+    save_state(args.state_dir, state)
+    return {"ok": True, "source": args.source, "channel": args.channel}
+
+
+def op_site_source(args):
+    with MirrorLock(args.lock):
+        return save_source_locked(args)
+
+
+def release_context(args, state, channel):
+    if not getattr(args, "release_only", False):
+        return _published_summary(state)
+    if (args.origin != state["origin"] or not args.channel or
+            channel != (state.get("source_channel") or state.get("channel")) or
+            state.get("source") != ("folder" if args.folder else "github")):
+        raise MirrorError("site_changed")
+    return _published_summary(state) if state.get("channel") == channel else None
+
+
+def release_candidate(args, channel, keyring, staging):
+    folder = getattr(args, "folder", None)
+    if not folder or not getattr(args, "release_only", False):
+        return github_release(channel, folder, keyring, staging)
+    path = folder / ("manifest-" + channel + ".json")
+    if not path.exists():
+        path = folder / "manifest.json"
+    if not path.is_file() or path.is_symlink():
+        raise MirrorError("folder_signature_mismatch")
+    raw = read_bounded(path, MAX_MANIFEST_BYTES)
+    manifest = verify_signed_manifest(raw, keyring, now_utc(), channel)
+    if not manifest["windows_path"] or not manifest["android_path"] or (
+            _release_from_path(manifest["windows_path"]) != _release_from_path(manifest["android_path"])):
+        raise MirrorError("folder_signature_mismatch")
+    for platform, filename in (("windows", "MIGA.msi"), ("android", "MIGA.apk"),
+                               ("msp", Path(manifest["msp_path"] or "").name)):
+        if filename:
+            if (folder / filename).is_symlink():
+                raise MirrorError("folder_signature_mismatch")
+            verify_artifact(folder / filename, manifest[platform + "_size"], manifest[platform + "_sha256"])
+    return manifest, raw, "", set()
+
+
 def _trusted_latest(arguments, channel):
     keyring = (RELEASE_KEYS if getattr(arguments, "keyring", DEFAULT_KEYRING) == DEFAULT_KEYRING
                and not DEFAULT_KEYRING.exists() else load_keyring(getattr(arguments, "keyring", DEFAULT_KEYRING)))
     with tempfile.TemporaryDirectory(prefix="miga-site-update-") as tmp:
-        manifest, manifest_bytes, base, assets = github_release(channel, None, keyring, Path(tmp))
+        manifest, manifest_bytes, base, assets = release_candidate(arguments, channel, keyring, Path(tmp))
         release = _release_from_path(manifest.get("windows_path") or manifest["android_path"])
         return {"release": release, "channel": channel, "sequence": manifest["sequence"],
                 "manifest_sha256": manifest["manifest_sha256"]}
@@ -1455,7 +1511,7 @@ def op_site_update_check(arguments):
         channel = getattr(arguments, "channel", None) or state.get("channel") or "qa"
         if channel not in CHANNELS:
             raise MirrorError("invalid_channel")
-        published = _published_summary(state)
+        published = release_context(arguments, state, channel)
         try:
             latest = _trusted_latest(arguments, channel)
         except MirrorError as error:
@@ -1485,15 +1541,18 @@ def op_site_update(arguments):
         if origin != state.get("origin"):
             raise MirrorError("site_changed")
         channel = getattr(arguments, "channel", None) or state.get("channel") or "qa"
-        if channel not in CHANNELS or state.get("channel") not in (None, channel):
+        strict = getattr(arguments, "release_only", False)
+        if channel not in CHANNELS or (not strict and state.get("channel") not in (None, channel)):
             raise MirrorError("site_changed")
         expected_release = getattr(arguments, "expected_release", None)
         expected_hash = getattr(arguments, "expected_manifest_sha256", None)
-        if expected_release and state.get("release") != expected_release:
+        published = release_context(arguments, state, channel)
+        if strict and (not arguments.target_manifest_sha256 or (published and not (expected_release and expected_hash))):
             raise MirrorError("site_changed")
-        if expected_hash and state.get("manifest_sha256") != expected_hash:
+        if expected_release and (published or {}).get("release") != expected_release:
             raise MirrorError("site_changed")
-        published = _published_summary(state)
+        if expected_hash and (published or {}).get("manifest_sha256") != expected_hash:
+            raise MirrorError("site_changed")
         latest = _trusted_latest(arguments, channel)
         target_hash = getattr(arguments, "target_manifest_sha256", None)
         if target_hash and (target_hash != latest["manifest_sha256"] or
@@ -1503,13 +1562,15 @@ def op_site_update(arguments):
         if published is not None and not (newer and
                 (not isinstance(published.get("sequence"), int) or
                  latest["sequence"] > published["sequence"])):
-            refresh_runtime_safe(arguments)
-            refresh_portal_links(arguments, sys.modules[__name__])
+            if not strict:
+                refresh_runtime_safe(arguments)
+                refresh_portal_links(arguments, sys.modules[__name__])
             return {"ok": True, "up_to_date": True, "release": published["release"],
                     "channel": channel, "origin": origin, "published": published, "latest": latest}
         preserve_source = state.get("source") == "folder"
         arguments.channel = channel
-        arguments.folder = None
+        if not strict:
+            arguments.folder = None
         arguments.check_only = False
         arguments.scheduled = False
         arguments.origin = origin
@@ -1554,7 +1615,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         manifest_file = staging / "manifest.json"
         now = now_utc()
         if github:
-            manifest, manifest_bytes, base, assets = github_release(channel, arguments.folder, keyring, staging)
+            manifest, manifest_bytes, base, assets = release_candidate(arguments, channel, keyring, staging)
             if target_hash and manifest["manifest_sha256"] != target_hash:
                 raise MirrorError("site_changed")
             source = {"source": "folder" if arguments.folder else "github", "checked_at": iso(now), "last_error": None}
@@ -1564,6 +1625,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
             _download(manifest_url, manifest_file, MAX_MANIFEST_BYTES)
             manifest_bytes = manifest_file.read_bytes()
             manifest = verify_signed_manifest(manifest_bytes, keyring, now, channel)
+        release_only = github and (arguments.scheduled or getattr(arguments, "release_only", False))
         current = load_state(arguments.state_dir)
         if github and preserve_source and current.get("source") == "folder":
             source["source"] = "folder"
@@ -1585,7 +1647,11 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
             return github_installers(staging, url, keyring, origin, channel, manifest, portal,
                                      artifacts, direct=dynamic)
 
-        if isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
+        # Switching back to an already served channel may reselect its exact
+        # signed publication. Never let this bypass the per-channel sequence floor.
+        reselect = (github and current.get("channel") != channel and
+                    previous.get("manifest_sha256") == manifest["manifest_sha256"])
+        if not reselect and isinstance(previous.get("sequence"), int) and manifest["sequence"] <= previous["sequence"]:
             # SIGKILL can leave page and state committed before the final
             # manifest rename. Complete only that exact signed publication.
             published = published_manifest_path(arguments.site_root, channel)
@@ -1613,9 +1679,11 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
             if github:
                 if not recovered:
                     verify_published_artifacts(arguments.site_root, manifest)
-                if not arguments.folder and not arguments.scheduled:
+                if not arguments.folder and not release_only:
                     ensure_timer(arguments)
                 current.update(source)
+                if not arguments.scheduled:
+                    current.pop("source_channel", None)
                 # Packages can be attached after the common release. Do not fetch
                 # them every hour or replace a previously verified pair on a retry.
                 if (current.get("mode") == "pull" and
@@ -1633,7 +1701,8 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                 save_state(arguments.state_dir, current)
             # Even an up-to-date/recovered check is a successful recovery point: recheck the
             # runtime scripts and clear a stale runtime_error warning when they are healthy.
-            refresh_runtime_safe(arguments)
+            if not release_only:
+                refresh_runtime_safe(arguments)
             journal(arguments.state_dir, "sync", "up-to-date sequence=%s" % manifest["sequence"])
             refresh_portal_links(arguments, sys.modules[__name__])
             return {"ok": True, "up_to_date": True, "recovered": recovered, "release": previous.get("release"),
@@ -1650,7 +1719,9 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
             target = staging / path.lstrip("/")
             if github:
                 name = Path(path).name
-                if arguments.folder and kind in ("msi", "apk"):
+                if arguments.folder and release_only and kind == "msp":
+                    target = arguments.folder / name
+                elif arguments.folder and kind in ("msi", "apk"):
                     target = arguments.folder / ("MIGA." + kind)
                 else:
                     if name not in assets or not NAME.fullmatch(name):
@@ -1685,13 +1756,16 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         entries = site_pair(artifacts)
         state.update(full_portal=portal, site_asset=asset if entries else None)
         state.update(source)
+        if getattr(arguments, "operation", None) == "site-update" and current.get("source_channel"):
+            state["source_channel"] = current["source_channel"]
         if current.get("runtime_error"):
             state["runtime_error"] = current["runtime_error"]
-        if github and not arguments.folder and not arguments.scheduled:
+        if github and not arguments.folder and not release_only:
             ensure_timer(arguments)
         state = publish_release(arguments.state_dir, arguments.site_root, state, manifest_bytes,
                                 artifacts, page_entries(origin, release, "push" if entries else "pull", entries, shared), "pull")
-        refresh_runtime_safe(arguments)
+        if not release_only:
+            refresh_runtime_safe(arguments)
         journal(arguments.state_dir, "sync", "release=%s sequence=%s upstream=%s"
                 % (release, manifest["sequence"], upstream))
         refresh_portal_links(arguments, sys.modules[__name__])
@@ -1805,11 +1879,45 @@ def op_journal(arguments) -> dict:
     return {"lines": journal_tail(arguments.state_dir, arguments.lines)}
 
 
+MIRROR_CURRENT = Path("/usr/local/lib/miga-mirror/current")
+ADMIN_CURRENT = Path("/usr/local/lib/miga-admin/current")
+
+
+def activate_site(args, portal):
+    # Run from immutable staged files. Keep the old entry point until we own
+    # the same lock as the hourly publisher and have checked the installed revision.
+    previous = MIRROR_CURRENT.resolve(strict=True) if MIRROR_CURRENT.is_symlink() else None
+    installed = (previous or ADMIN_CURRENT) / "miga-mirror.py"
+    revision = re.search(r'^MODULE_REVISION = "([0-9.]+)"', installed.read_text("utf8"), re.M)
+    if (not revision or revision[1] != args.expected_revision or
+            not release_key(revision[1]) or not _version_newer(MODULE_REVISION, {"release": revision[1]})):
+        raise MirrorError("site_changed")
+    state = load_state(args.state_dir)
+    args.origin = _require_origin(state.get("origin") or "")
+    if (args.service_dir / "site-origin").read_text().strip() != args.origin:
+        raise MirrorError("site_changed")
+    args.mode = "full" if (args.service_dir / "portal-host").is_file() else "light"
+    link = MIRROR_CURRENT.with_name(".activate-" + os.urandom(8).hex())
+    link.symlink_to(HERE)
+    link.replace(MIRROR_CURRENT)
+    try:
+        return portal.manage(args, sys.modules[__name__])
+    except BaseException:
+        if previous:
+            link.symlink_to(previous)
+            link.replace(MIRROR_CURRENT)
+        else:
+            MIRROR_CURRENT.unlink()
+        raise
+
+
 def op_site(arguments):
     import miga_portal
-    arguments.origin = _require_origin(arguments.origin)
     with MirrorLock(arguments.lock):
         try:
+            if arguments.operation == "site-activate":
+                return activate_site(arguments, miga_portal)
+            arguments.origin = _require_origin(arguments.origin)
             return miga_portal.manage(arguments, sys.modules[__name__])
         except miga_portal.PortalError as error:
             raise MirrorError(error.code, error.detail) from error
@@ -1836,12 +1944,19 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--keyring", type=Path, default=DEFAULT_KEYRING)
         sub.add_argument("--json", action="store_true")
 
+    sub = subparsers.add_parser("site-activate")
+    sub.add_argument("--expected-revision", required=True)
+    sub.set_defaults(handler=op_site, channel=None, folder=None, replace_legacy=False,
+                     scheduled=False, check_only=False, keyring=DEFAULT_KEYRING)
+
     for name in ("site-preflight", "site-mode"):
         sub = subparsers.add_parser(name)
         common(sub)
         sub.add_argument("--origin", required=True)
         sub.add_argument("--mode", required=name == "site-mode", default="full", choices=("light", "full"))
         sub.add_argument("--folder", type=Path)
+        sub.add_argument("--no-publish", action="store_true")
+        sub.add_argument("--source", choices=("github", "folder"), default="github")
         sub.add_argument("--replace-legacy", action="store_true")
         sub.set_defaults(handler=op_site, channel=None, keyring=DEFAULT_KEYRING, scheduled=False, check_only=False, folder=None)
 
@@ -1868,13 +1983,23 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--login", required=True)
     sub.set_defaults(handler=op_site_owner_check)
 
+    sub = subparsers.add_parser("site-source")
+    common(sub)
+    sub.add_argument("--origin", required=True)
+    sub.add_argument("--source", choices=("github", "folder"), required=True)
+    sub.set_defaults(handler=op_site_source, channel=None)
+
     sub = subparsers.add_parser("site-update-check")
+    sub.add_argument("--release-only", action="store_true")
+    sub.add_argument("--folder", type=Path)
     common(sub, True)
     sub.add_argument("--origin")
     sub.set_defaults(handler=op_site_update_check, folder=None, scheduled=False, check_only=False,
                      channel=None)
 
     sub = subparsers.add_parser("site-update")
+    sub.add_argument("--release-only", action="store_true")
+    sub.add_argument("--folder", type=Path)
     common(sub, True)
     sub.add_argument("--origin", required=True)
     sub.add_argument("--target-manifest-sha256")
@@ -1961,6 +2086,8 @@ def journal_sync_failure(arguments, code: str) -> None:
 def main(argv: list[str]) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
+    if getattr(arguments, "folder", None) and arguments.operation in ("site-update-check", "site-update") and not arguments.release_only:
+        parser.error("--folder requires --release-only")
     try:
         result = arguments.handler(arguments)
     except MirrorError as error:

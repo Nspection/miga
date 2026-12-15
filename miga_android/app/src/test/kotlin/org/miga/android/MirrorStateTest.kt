@@ -327,4 +327,89 @@ class MirrorStateTest {
         controller.applyStatusRuntimeError(null)
         assertNull(controller.runtimeError)
     }
+
+    private fun mirror(source: String = "github", configured: Boolean = true) =
+        MirrorController(SavedStateHandle()).apply {
+            panel = SitePanelState(JSONObject().put("origin", "https://example.org")
+                .put("channel", "stable").put("source_channel", "qa")
+                .put("source", source).put("configured", configured).put("enabled", true)
+                .put("site_mode", "light").put("release_only_supported", true)
+                .put("site_update_supported", true).put("module_revision", "3.4.0"))
+            ready = true
+            opened = true
+            domain = origin
+            lightSite = true
+        }
+
+    @Test fun freshChecksUseSavedSourceAndOnlyConfirmAnUnchangedOffer() = runBlocking {
+        val c = mirror()
+        var calls = 0
+        var version = "1.4.7"
+        var published = "1.4.6"
+        val request: suspend (List<String>, SiteFolder?) -> JSONObject = { args, pair ->
+            calls++
+            assertNull(pair)
+            assertEquals(siteUpdateCheckArguments(c.origin, "qa") + "--release-only", args)
+            JSONObject().put("ok", true).put("state", if (published == version) "up_to_date" else "update_available")
+                .put("published", JSONObject().put("release", published).put("manifest_sha256", "a".repeat(64)))
+                .put("latest", JSONObject().put("release", version).put("manifest_sha256", "b".repeat(64)))
+        }
+        mirror("folder").search(request = request)
+        mirror(configured = false).search(request = request)
+        assertEquals(0, calls)
+        c.search(request = request)
+        assertEquals(1, calls)
+        assertNull(c.updateConfirm)
+        version = "1.4.8"
+        c.search(c.updateCheck.latest, request)
+        assertEquals(2, calls)
+        assertNull(c.updateConfirm)
+        assertEquals(version, c.updateCheck.latest?.release)
+        c.search(c.updateCheck.latest, request)
+        val args = releaseArguments(checkNotNull(c.updateConfirm))
+        assertTrue(args.containsAll(listOf("site-update", "--release-only", "--target-manifest-sha256",
+            "b".repeat(64), "--expected-release", published, "--expected-manifest-sha256", "a".repeat(64))))
+        c.updateConfirm = null
+        published = version
+        c.search(c.updateCheck.latest, request)
+        assertNull(c.updateConfirm)
+        assertFalse(c.updateCheck.available)
+        assertEquals(4, calls)
+    }
+
+    @Test fun revisionComparisonDoesNotDependOnReleaseOrSchema() {
+        assertNull(compareSite(null, "3.5.0"))
+        assertNull(compareSite("3.x.0", "3.5.0"))
+        assertNull(compareSite("3.4.0", ""))
+        assertEquals(0, compareSite("3.5.0", "3.5.0"))
+        assertEquals(1, compareSite("3.10.0", "3.5.0"))
+        assertEquals(-1, compareSite("3.4.0", "3.5.0"))
+        val c = mirror()
+        c.ready = false
+        assertNull(c.comparison)
+        c.ready = true
+        c.panel = SitePanelState(c.reply!!.put("module_revision", JSONObject.NULL))
+        assertTrue(c.compatible)
+        assertNull(c.comparison)
+        c.panel = SitePanelState(c.reply!!.put("release_only_supported", false))
+        assertFalse(c.compatible)
+    }
+
+    @Test fun draftSurvivesTabsAndExitRequiresAnExplicitDiscard() {
+        val c = mirror()
+        c.page = MirrorPage.SETTINGS
+        c.chosenChannel = "stable"
+        c.selectTab(MirrorTab.ADVANCED)
+        c.leave(true)
+        assertTrue(c.dirty)
+        assertEquals(true, c.exitToSummary)
+        assertEquals(MirrorPage.SETTINGS, c.page)
+        c.exitToSummary = null
+        c.leave(false)
+        assertTrue(c.opened)
+        c.leave(true, discard = true)
+        assertFalse(c.dirty)
+        assertEquals("qa", c.selectedChannel)
+        assertEquals(MirrorPage.SUMMARY, c.page)
+    }
 }

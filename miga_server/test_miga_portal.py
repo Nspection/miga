@@ -189,6 +189,58 @@ class PortalTests(unittest.TestCase):
             self.assertFalse(portal.apply(self.args, mirror, result, None)["owner_created"])
             self.assertEqual(owner["owner_request_id"], (self.args.service_dir / "owner-request-id").read_text())
 
+    def test_configure_without_publish(self):
+        self.args.mode, self.args.channel = "light", "qa"
+        self.args.no_publish = True
+        result = {"checks": {"tls": "valid", "domain": "test.example"}, "mode": "light", "packages": []}
+        with mock.patch.object(portal, "run"), mock.patch.object(mirror, "_service_active", return_value=False), \
+                mock.patch.object(mirror, "prepare_site_runtime"), mock.patch.object(mirror, "ensure_timer") as timer, \
+                mock.patch.object(mirror, "sync_locked") as sync, mock.patch.object(portal.socket, "create_connection"), \
+                mock.patch.object(portal.ssl, "create_default_context") as context:
+            context.return_value.wrap_socket.return_value.__enter__.return_value.recv.return_value = b" 200 "
+            portal.apply(self.args, mirror, result, None)
+            timer.assert_called_once()
+            sync.assert_not_called()
+        state = mirror.load_state(self.args.state_dir)
+        self.assertEqual(("github", "qa", fixtures.ORIGIN), (state["source"], state["source_channel"], state["origin"]))
+        self.assertNotIn("release", state)
+
+    def test_activate_rollback_and_revision_guard(self):
+        old, new, current = self.root / "old", self.root / "new", self.root / "current"
+        old.mkdir()
+        new.mkdir()
+        try:
+            current.symlink_to(old, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        (old / "miga-mirror.py").write_text('MODULE_REVISION = "3.4.0"')
+        (self.args.service_dir / "site-origin").write_text(fixtures.ORIGIN)
+        state = {"schema": 1, "origin": fixtures.ORIGIN, "channel": "qa", "source": "folder",
+                 "enabled": True, "release": fixtures.RELEASE}
+        mirror.save_state(self.args.state_dir, state)
+        self.args.expected_revision = "3.4.0"
+        self.args.operation = "site-activate"
+        self.args.channel = None
+        with mock.patch.object(mirror, "MIRROR_CURRENT", current), mock.patch.object(mirror, "HERE", new), \
+                mock.patch.object(portal, "manage", side_effect=portal.PortalError("portal_migration_failed")) as manage:
+            with self.assertRaisesRegex(mirror.MirrorError, "portal_migration_failed"):
+                mirror.op_site(self.args)
+            self.assertEqual(old, current.resolve())
+            self.assertEqual(state, mirror.load_state(self.args.state_dir))
+            manage.side_effect = None
+            for revision in ("3.3.0", "3.6.0"):
+                self.args.expected_revision = revision
+                if revision == "3.6.0":
+                    (old / "miga-mirror.py").write_text('MODULE_REVISION = "3.6.0"')
+                with self.assertRaisesRegex(mirror.MirrorError, "site_changed"):
+                    mirror.op_site(self.args)
+            manage.assert_called_once()
+            (old / "miga-mirror.py").write_text('MODULE_REVISION = "3.4.0"')
+            self.args.expected_revision = "3.4.0"
+            mirror.op_site(self.args)
+            self.assertEqual(new, current.resolve())
+            self.assertEqual(state, mirror.load_state(self.args.state_dir))
+
     def test_portal_apply_clears_runtime_error_after_successful_restart(self):
         self.args.mode = "light"
         mirror.save_state(self.args.state_dir, {

@@ -4,8 +4,9 @@ umask 077
 
 [[ $(id -u) = 0 ]] || { echo root_required >&2; exit 1; }
 [[ $(uname -s) = Linux && $(uname -m) = x86_64 ]] || { echo linux_x86_64_required >&2; exit 1; }
-[[ $# = 1 && ( $1 = --update-existing || $1 = --mirror-only || $1 =~ ^[0-9]{1,5}$ ) ]] ||
-    { echo 'usage: install-admin.sh HTTPS_PORT | --update-existing | --mirror-only' >&2; exit 1; }
+[[ ( $# = 2 && $1 = --mirror-only && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ) ||
+   $# = 1 && ( $1 = --update-existing || $1 = --mirror-only || $1 =~ ^[0-9]{1,5}$ ) ]] ||
+    { echo 'usage: install-admin.sh HTTPS_PORT | --update-existing | --mirror-only [EXPECTED_REVISION]' >&2; exit 1; }
 if [[ $1 = --update-existing && ! -e /var/lib/miga-admin && ! -L /var/lib/miga-admin &&
       ! -e /etc/systemd/system/miga-admin.service && ! -L /etc/systemd/system/miga-admin.service ]]; then
     exit 0
@@ -62,6 +63,24 @@ if [[ $1 = --mirror-only ]]; then
         valid_regular_path "$target/$file" && cmp -- "$file" "$target/$file" ||
             { echo invalid_mirror_package >&2; exit 1; }
     done
+    if [[ $# = 2 ]]; then
+        exec python3 "$target/miga-mirror.py" site-activate --expected-revision "$2"
+    fi
+    valid_regular_path /run/miga-mirror.lock || exit 1
+    exec 7>>/run/miga-mirror.lock
+    flock -n 7 || { echo mirror_busy >&2; exit 1; }
+    installed="$mirror/current/miga-mirror.py"
+    [[ -f "$installed" ]] || installed="$root/current/miga-mirror.py"
+    if [[ -f "$installed" ]]; then
+        python3 - "$installed" "$target/miga-mirror.py" <<'PY'
+import pathlib, re, sys
+def revision(path):
+    match = re.search(r'^MODULE_REVISION = "([0-9.]+)"', pathlib.Path(path).read_text("utf8"), re.M)
+    return tuple(map(int, match[1].split("."))) if match else ()
+if revision(sys.argv[1]) > revision(sys.argv[2]):
+    raise SystemExit("site_downgrade")
+PY
+    fi
     ln -sfnT -- "$target" "$mirror/.next"
     mv -Tf -- "$mirror/.next" "$mirror/current"
     # The static HTTPS service runs from its own readable copy. Refresh it together with

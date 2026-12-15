@@ -13,63 +13,6 @@ internal sealed partial class DownloadSiteWindow
             ? number
             : null;
 
-    private bool CanCheckSiteUpdate =>
-        _verified && _configured && !_legacySite && !_componentsOutdated &&
-        _origin.Length > 0 && !_closed;
-
-    private SiteUpdatePresentation CurrentSiteUpdatePresentation()
-    {
-        if (!_verified) return SiteUpdatePresentation.Hidden;
-        if (_componentsOutdated)
-            return SiteUpdateTexts.Components(_moduleRevision, _portalSchema, _portalSchemaRequired);
-        if (!_configured || _legacySite) return SiteUpdatePresentation.Hidden;
-        if (_siteUpdateCheckPending)
-            return SiteUpdateTexts.Checking(_release, _publishedChannel);
-        if (_siteUpdateCheck != null)
-            return SiteUpdateTexts.Describe(_siteUpdateCheck, _release, _publishedChannel, _enabled);
-        return SiteUpdatePresentation.Hidden;
-    }
-
-    private void UpdateSiteBanner()
-    {
-        var presentation = CurrentSiteUpdatePresentation();
-        _summaryBanner.Apply(presentation);
-        _updatesBanner.Apply(presentation);
-    }
-
-    private void UpdateComponentsText()
-    {
-        if (_componentsOutdated)
-        {
-            _componentsText.Text =
-                $"Модуль сайта {_moduleRevision ?? "неизвестно"} · схема портала " +
-                $"{_portalSchema?.ToString() ?? "неизвестна"} (нужна {_portalSchemaRequired ?? 7}) · " +
-                $"выпуск {_release ?? "не опубликован"}";
-            _updateComponents.Content = "Обновить компоненты";
-        }
-        else
-        {
-            var schema = _portal
-                ? (_portalSchema?.ToString() ?? "неизвестна")
-                : "не требуется для лёгкого сайта";
-            _componentsText.Text = _configured
-                ? $"Модуль сайта {_moduleRevision ?? "неизвестно"} · схема портала {schema} · " +
-                  $"выпуск {_release ?? "не опубликован"}"
-                : "Сайт ещё не настроен.";
-            _updateComponents.Content = "Проверить компоненты";
-        }
-        if (_runtimeError is { Length: > 0 } runtimeError)
-        {
-            _runtimeErrorText.Text = RuntimeErrorText(runtimeError);
-            _runtimeErrorText.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            _runtimeErrorText.Text = "";
-            _runtimeErrorText.Visibility = Visibility.Collapsed;
-        }
-    }
-
     private static string RuntimeErrorText(string code) => code switch
     {
         "restart_failed" =>
@@ -83,218 +26,203 @@ internal sealed partial class DownloadSiteWindow
             "возможна старая CSP/скрипт. Проверьте miga-site.service и повторите обновление компонентов.",
     };
 
-    private void QueueSiteUpdateCheck(bool manual = false)
+    private bool _releaseOnly, _comparisonValid, _siteUpdated, _checking;
+    private Version? _bundle;
+    private string? _serverCheck, _checked, _publishedResult, _siteError, _failure;
+    private bool Compatible => _configured && _verified && !_legacySite && !_componentsOutdated && _releaseOnly && _publishedOrigin.Length > 0;
+    private Version? Installed => _comparisonValid && Version.TryParse(_moduleRevision, out var v) ? v : null;
+    private bool Upgrade => _configured && Installed != null && _bundle != null && Installed < _bundle;
+    private SitePublication? Target => _siteUpdateCheck?.State is "update_available" or "not_published"
+        && _siteUpdateCheck.Latest is { Release.Length: > 0, ManifestSha256.Length: > 0 } latest ? latest : null;
+
+    private void ClearRelease()
     {
-        if (!CanCheckSiteUpdate)
-        {
-            _siteUpdateCheckPending = false;
-            UpdateSiteBanner();
-            return;
-        }
-        _siteUpdateCheckGeneration++;
-        var generation = _siteUpdateCheckGeneration;
-        _siteUpdateCheckCancellation?.Cancel();
-        _siteUpdateCheckCancellation?.Dispose();
-        _siteUpdateCheckCancellation = new CancellationTokenSource();
-        var token = _siteUpdateCheckCancellation.Token;
         _siteUpdateCheck = null;
-        _siteUpdateCheckPending = true;
-        if (manual) _operation.Text = "Проверяем доступный выпуск…";
-        UpdateSiteBanner();
-        UpdateControls();
-        _ = RunSiteUpdateCheckAsync(generation, token, manual);
+        _checked = _publishedResult = _failure = null;
+        _files = null;
+        _folderDetails.Text = "";
     }
 
-    private async Task RunSiteUpdateCheckAsync(int generation, CancellationToken token, bool manual)
+    private void RenderUpdates()
     {
-        SiteUpdateCheck result;
-        try
-        {
-            result = await FetchSiteUpdateCheckAsync(token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        catch (Exception error)
-        {
-            result = SiteUpdateCheck.Error("check_failed", error.Message);
-        }
-        if (_closed || generation != _siteUpdateCheckGeneration || token.IsCancellationRequested) return;
-        _siteUpdateCheckPending = false;
-        _siteUpdateCheck = result;
-        UpdateSiteBanner();
-        UpdateControls();
-        if (manual)
-        {
-            var presentation = CurrentSiteUpdatePresentation();
-            _operation.Text = presentation.Kind == SiteBannerKind.Hidden
-                ? "Проверка завершена."
-                : presentation.Title;
-        }
+        var active = Compatible && (_githubActive || _folderActive);
+        _independent.Visibility = Show(active && Upgrade && Target != null);
+        _saveFirst.Visibility = Show(!active || Dirty);
+        _schedule.Text = _tabSchedule.Text = _folderActive ? "Ручная публикация из папки. Автопубликация отключена."
+            : !_enabled ? "Пока сайт отключён, автопубликация не работает."
+            : "Сервер проверяет GitHub и публикует новые релизы раз в час. Ручная проверка и публикация не меняют расписание.";
+        _schedule.Visibility = Show(active);
+        _tabSchedule.Visibility = Show(active && !Dirty);
+        RenderRelease(_releaseHome, active);
+        RenderRelease(_releaseTab, active && !Dirty);
+        RenderSite(_siteHome, false);
+        RenderSite(_siteTab, true);
+        var schema = !_portal ? "Для лёгкого сайта схема не требуется." : _portalSchema == null ? "Версия схемы неизвестна."
+            : $"Схема {_portalSchema}. Версии модуля могут отличаться при одной схеме.";
+        var source = _folderActive ? "Папка" : _githubActive ? "GitHub Releases · Nspection/miga" : "не задан";
+        _details.Text = _moreText.Text =
+            $"Источник релизов · {source}\nПоставка сайта — модуль и портал. На сервере · {Installed?.ToString() ?? "неизвестна"}, " +
+            $"в установленном MSI · {_bundle?.ToString() ?? "неизвестна"}.\nСхема определяет совместимость данных. {schema}\n" +
+            $"Локальный клиент · {typeof(DownloadSiteWindow).Assembly.GetName().Version?.ToString(3)}. Проверка состояния ничего не публикует." +
+            (_serverCheck == null ? "" : "\n" + _serverCheck);
     }
 
-    private async Task<SiteUpdateCheck> FetchSiteUpdateCheckAsync(CancellationToken token)
+    private void RenderRelease(Banner banner, bool visible)
     {
-        var command = $"site-update-check --origin {Quote(_origin)} --channel {Quote(_publishedChannel)} --json";
-        try
-        {
-            using var document = await ExecuteMirrorAsync(command, StatusTimeout, token);
-            return SiteUpdateCheck.Parse(document.RootElement);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (SshCommandFailure failure)
-        {
-            return SiteUpdateCheck.Error(failure.ServerErrorCode ?? "check_failed");
-        }
-        catch (InvalidOperationException error)
-        {
-            return SiteUpdateCheck.Error("check_failed", error.Message);
-        }
-        catch (Exception error) when (error is IOException or JsonException or TimeoutException or InvalidDataException)
-        {
-            return SiteUpdateCheck.Error("check_failed", error.Message);
-        }
+        banner.Root.Visibility = Show(visible);
+        if (!visible) return;
+        var target = Target?.Release;
+        var channel = _publishedChannel.ToUpperInvariant();
+        banner.Probe.Content = _folderActive ? "Выбрать папку" : "Проверить обновления";
+        banner.Probe.Tag = _folderActive && target == null ? "primary" : null;
+        banner.Action.Content = $"Опубликовать {target}";
+        banner.Action.Visibility = Show(target != null);
+        banner.Action.Tag = "primary";
+        banner.Stamp.Text = _checked ?? "";
+        banner.Stamp.Visibility = Show(_checked != null);
+        if (_checking) banner.Set("Info", "Проверка обновлений", _folderActive ? "Проверяем файлы…" : $"Источник · GitHub, канал {channel}");
+        else if (_failure != null) banner.Set("Bad", _failure, "Повторите проверку перед публикацией.");
+        else if (_publishedResult != null) banner.Set("Ok", $"Опубликован {_publishedResult}", "Windows MSI и Android APK доступны для скачивания.");
+        else if (target != null) banner.Set("New", _folderActive ? $"Комплект {target} проверен" : $"В GitHub появился релиз {target} · {channel}",
+            (_release == null ? "Первая публикация. " : $"Опубликован {_release}. ") + $"Доступен {target} для Windows и Android.");
+        else if (_siteUpdateCheck?.State == "up_to_date") banner.Set("Ok", "Обновлений нет", $"Опубликован последний релиз {_release} · {channel}");
+        else if (_siteUpdateCheck != null) banner.Set("Info","Выпуск не найден", $"В канале {channel} нет доступной подписанной версии.");
+        else if (_folderActive) banner.Set("Info", "Релизы из папки", "Выберите папку с подписанным комплектом MSI и APK.");
+        else banner.Set("Info", "Проверьте обновления", "Совместимость подтверждена. Проверьте наличие релиза в GitHub.");
     }
 
-    private async Task RunBannerActionAsync(SiteUpdatePresentation presentation)
+    private void RenderSite(Banner banner, bool full)
     {
-        if (_busy) return;
-        switch (presentation.Action)
-        {
-            case SiteBannerAction.RetryCheck:
-                QueueSiteUpdateCheck(manual: true);
-                break;
-            case SiteBannerAction.UpdateSite:
-                await RunAsync("Обновляем сайт…", UpdateSiteAsync);
-                break;
-            case SiteBannerAction.UpdateComponents:
-                await RunAsync("Обновляем компоненты сайта…", UpdateComponentsAsync);
-                break;
-        }
+        banner.Root.Visibility = Show(_configured);
+        if (!_configured) return;
+        banner.Action.Visibility = Show(Upgrade);
+        banner.Action.Tag = !Compatible || Target == null || full ? "primary" : null;
+        banner.Action.Content = "Обновить сайт";
+        if (_siteError != null || _runtimeError != null)
+            banner.Set("Bad", "Ошибка установки. Повторите попытку.", _siteError ?? RuntimeErrorText(_runtimeError!));
+        else if (Upgrade) banner.Set("Info", "Доступно обновление сайта",
+            (Compatible ? "" : "Для публикации релизов сначала обновите сайт. ") +
+            $"Версия {Installed} → {_bundle}. Релизы не изменятся.");
+        else if (Installed == null || _bundle == null || !Compatible)
+            banner.Set("Info", Installed == null || _bundle == null ? "Версия сайта неизвестна" : "Проверьте состояние сайта",
+                Compatible ? "Совместимость подтверждена. Релизы можно публиковать независимо от версии сайта. Нажмите «Проверить состояние», чтобы уточнить версию."
+                    : "Совместимость не подтверждена. Публикация заблокирована. Нажмите «Проверить состояние».");
+        else if (Installed > _bundle) banner.Set("Info", "На сервере более новая версия сайта", "Понижение версии отключено.");
+        else if (!_folderActive && !_githubActive) banner.Set("Info","Выберите источник", "Откройте «Полная настройка…» → «Обновления».");
+        else if (full || _siteUpdated) banner.Set("Ok", _siteUpdated ? "Сайт обновлён" : "Сайт актуален", $"Версия {Installed}. Опубликованные релизы сохранены.");
+        else banner.Root.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task OpeningCheckAsync()
+    {
+        if (Compatible && _githubActive) await CheckReleasesAsync(false);
     }
 
     private async Task UpdateComponentsAsync()
     {
-        if (!Confirm("Обновить компоненты сайта?",
-                "MIGA обновит модуль сайта и портал до схемы 7. Пользователи, 2FA, списки, статистика импортов, адрес, канал и настройки сохранятся. " +
-                "Владелец и пароль не изменятся, повторный диалог владельца не появится.\n\n" +
-                "VPN не перезапустится. Сначала создаётся резервная копия базы; при ошибке миграции она восстанавливается.",
-                "Обновить компоненты", defaultAccept: false)) return;
-        var origin = _origin;
-        var full = _portal;
-        var channel = _publishedChannel;
-        var configured = _configured;
-        _suppressSiteUpdateCheck = true;
+        if (!Upgrade) return;
+        var old = _moduleRevision;
+        var blocked = !Compatible;
+        if (!Confirm($"Обновить сайт до версии {_bundle}?",
+            $"{_siteUrl}\n\nМодуль и портал · {old} → {_bundle} из установленного MSI.\n\n" +
+            "Настройки, опубликованные MSI и APK останутся без изменений. Служба VPN не перезапускается.", "Обновить"))
+        {
+            _operation.Text = "Обновление сайта отменено.";
+            return;
+        }
+        _siteError = null;
         try
         {
-            await InstallMirrorAsync();
-            if (configured && !_legacySite && _publishedOrigin.Length > 0 && origin.Length > 0)
-            {
-                var mode = full ? "full" : "light";
-                _operation.Text = "Применяем настройки сайта и мигрируем портал…";
-                using var response = await WithOwnerAsync(
-                    $"site-mode --origin {Quote(origin)} --mode {mode} --channel {channel} --json",
-                    null, MergeTimeout);
-                if (Text(response.RootElement, "mode") != mode)
-                    throw new InvalidDataException(
-                        "Режим не подтверждён. Обновите состояние сайта перед повтором.");
-            }
+            await InstallMirrorAsync(old);
+            if (Installed != _bundle || _runtimeError != null) throw new InvalidDataException("Не удалось подтвердить обновление сайта.");
+            _siteUpdated = true;
+            _operation.Text = "";
         }
-        finally
+        catch
         {
-            _suppressSiteUpdateCheck = false;
+            try { await RefreshAsync(); } catch { _comparisonValid = false; }
+            _siteError = "Проверьте состояние сайта и журнал операций.";
+            throw;
         }
-        await RefreshAsync();
-        _operation.Text = "Компоненты сайта обновлены.";
+        if (blocked) await OpeningCheckAsync();
     }
 
-    private async Task UpdateSiteAsync()
+    private async Task CheckReleasesAsync(bool publish)
     {
-        if (_componentsOutdated)
+        if (!Compatible || (!_githubActive && !_folderActive)) return;
+        var target = Target;
+        var previous = _siteUpdateCheck?.Published;
+        if (publish && target == null) return;
+        _checking = true;
+        _failure = _publishedResult = null;
+        _operation.Text = "";
+        RenderUpdates();
+        void Record(string result) => _checked = $"Последняя проверка · {DateTime.Now:HH:mm:ss} · {result}";
+        async Task<bool> CheckAsync(string? staging)
         {
-            await UpdateComponentsAsync();
-            return;
+            var options = $"--origin {Quote(_publishedOrigin)} --channel {Quote(_publishedChannel)} --release-only" +
+                (staging == null ? "" : $" --folder {Quote(staging)}");
+            using var check = await ExecuteMirrorAsync($"site-update-check {options} --json", staging == null ? StatusTimeout : MergeTimeout);
+            var response = SiteUpdateCheck.Parse(check.RootElement);
+            if (response.State == "error") throw new InvalidDataException(SiteUpdateTexts.Reason(response.ErrorCode));
+            if (response.Channel != _publishedChannel || response.Origin != _publishedOrigin)
+                throw new InvalidDataException("Источник изменился. Проверьте состояние сайта.");
+            _siteUpdateCheck = response;
+            _checking = false;
+            if (response.Published != null || response.State == "not_published") _release = response.Published?.Release;
+            var latest = Target;
+            Record(latest != null ? $"Найден релиз {latest.Release}" : response.State == "up_to_date" ? "Обновлений нет" : "Выпуск не найден");
+            UpdateControls();
+            _operation.Text = "";
+            if (!publish || latest == null) return false;
+            if (latest != target || previous != response.Published)
+            {
+                _operation.Text = "За время проверки выпуск изменился. Проверьте версию перед публикацией.";
+                return false;
+            }
+            var version = latest.Release;
+            var source = staging == null ? "с GitHub" : "из папки";
+            if (!Confirm($"Опубликовать релиз {version} {source}?",
+                $"{_siteUrl} · {_publishedChannel.ToUpperInvariant()}\n\nWindows MSI и Android APK · {(_release == null ? "" : _release + " → ")}{version}\n\n" +
+                "MIGA проверит подпись и целостность файлов. При ошибке текущая публикация сохранится.\n\n" +
+                "Сайт, локальный клиент и VPN не изменятся.", $"Опубликовать {version}"))
+            {
+                _operation.Text = "Публикация отменена. Релизы не изменились.";
+                return false;
+            }
+            var expected = "";
+            if (_release != null)
+            {
+                if (string.IsNullOrWhiteSpace(previous?.ManifestSha256)) throw new InvalidDataException("Не подтверждён текущий манифест.");
+                expected = $" --expected-release {Quote(_release)} --expected-manifest-sha256 {Quote(previous.ManifestSha256)}";
+            }
+            _operation.Text = "Загружаем MSI и APK, проверяем подпись и публикуем релиз…";
+            using var result = await ExecuteMirrorAsync($"site-update {options}{expected} --target-manifest-sha256 {Quote(latest.ManifestSha256!)} --json", MergeTimeout);
+            await RefreshAsync();
+            if (_release != version) throw new InvalidDataException("Проверьте состояние сайта. Версия публикации не подтверждена.");
+            ClearRelease();
+            _publishedResult = _release;
+            Record("Обновлений нет");
+            return true;
         }
-        var check = _siteUpdateCheck;
-        if (check == null || check.State is not ("update_available" or "not_published") ||
-            string.IsNullOrWhiteSpace(check.Latest?.Release))
-        {
-            QueueSiteUpdateCheck(manual: true);
-            return;
-        }
-        var origin = _origin;
-        var channel = check.Channel is "qa" or "stable" ? check.Channel : _publishedChannel;
-        var latest = check.Latest!.Release!;
-        var latestChannel = check.Latest.Channel ?? channel;
-        var published = check.Published?.Release ?? _release;
-        var expectedManifest = check.Published?.ManifestSha256 ?? "";
-        var type = _portal ? "Полный портал" : "Лёгкий сайт";
-        var current = string.IsNullOrWhiteSpace(published) ? "нет публикации" : published;
-        var message =
-            "MIGA проверит подпись и целостность выпуска, загрузит и опубликует его на сайте. " +
-            "Это действие выполняется только после вашего подтверждения.\n\n" +
-            (!_enabled ? "Сайт отключён: обновление сохранит отключённое состояние.\n\n" : "") +
-            $"Адрес сайта: {origin}/\nТип сайта: {type}\nКанал: {channel}\n" +
-            $"Версия: {current} → {latest} ({latestChannel})\n\n" +
-            "Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.";
-        if (!Confirm("Обновить сайт?", message, "Обновить сайт", defaultAccept: false)) return;
-        ResetChecklist("Проверяем подписанный выпуск", "Проверяем подпись и SHA-256 файлов",
-            "Загружаем и публикуем на VPS", "Проверяем страницу и ссылки на MSI/APK");
-        SetChecklist(0, "⟳");
-        _operation.Text = $"Проверяем подписанный выпуск {latest}…";
         try
         {
-            var expected = string.IsNullOrWhiteSpace(published)
-                ? ""
-                : $" --expected-release {Quote(published)} --expected-manifest-sha256 {Quote(expectedManifest)}";
-            if (check.Latest.SupportsTargetHash)
-            {
-                if (string.IsNullOrWhiteSpace(check.Latest.ManifestSha256))
-                    throw new InvalidDataException("Не получена контрольная сумма выпуска");
-                expected += $" --target-manifest-sha256 {Quote(check.Latest.ManifestSha256)}";
-            }
-            var upToDate = false;
-            var release = latest;
-            using (var document = await ExecuteMirrorAsync(
-                       $"site-update --origin {Quote(origin)} --channel {Quote(channel)}{expected} --json",
-                       MergeTimeout))
-            {
-                var root = document.RootElement;
-                upToDate = Flag(root, "up_to_date");
-                release = Text(root, "release") ?? latest;
-            }
-            SetChecklist(0, "✓");
-            SetChecklist(1, "✓");
-            SetChecklist(2, "✓");
-            SetChecklist(3, "✓");
-            try { await RefreshAsync(); }
-            catch (Exception)
-            {
-                // The server confirmed the publication; a failed status refresh must not turn it into an error.
-            }
-            _operation.Text = upToDate
-                ? $"Сайт уже актуален: опубликована {release}."
-                : $"Сайт обновлён до {release}.";
+            if (!_folderActive) await CheckAsync(null);
+            else if (_files is { } pair) await WithStagedPairAsync(pair, path => CheckAsync(path));
         }
-        catch (Exception error)
+        catch (Exception e)
         {
-            for (var index = 0; index < _checklistSteps.Count; index++)
-                if (_checklistSteps[index].Status == "⟳") SetChecklist(index, "!");
-            var reason = error switch
+            _siteUpdateCheck = null;
+            _failure = e switch
             {
-                SshCommandFailure { ServerErrorCode: { } code } => SiteUpdateTexts.Reason(code),
-                InvalidDataException or InvalidOperationException => error.Message,
-                OperationCanceledException => "операция отменена",
-                _ => SiteUpdateTexts.Reason(null),
+                SshCommandFailure failure => SiteUpdateTexts.Reason(failure.ServerErrorCode),
+                InvalidDataException or InvalidOperationException => e.Message,
+                OperationCanceledException => "Ожидание отменено. Проверьте состояние сайта.",
+                _ => "Не удалось проверить выпуск. Проверьте соединение и состояние сайта."
             };
-            var errorText = $"Не удалось обновить сайт: {reason}. Проверьте состояние сайта и журнал перед повтором.";
-            try { await RefreshAsync(); }
-            catch (Exception) { /* Keep the original update error. */ }
-            throw new InvalidOperationException(errorText);
+            Record("Ошибка");
+            _operation.Text = "";
         }
+        finally { _checking = false; }
     }
 }

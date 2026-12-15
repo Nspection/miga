@@ -81,7 +81,7 @@ internal data class OwnerDialog(
     val availabilityError: String? = null,
 )
 
-internal data class SiteUpdateResult(val title: String, val message: String, val error: Boolean)
+
 
 /**
  * Hoisted state and operations of the site management panel. This is a ViewModel, so rotation
@@ -242,14 +242,11 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     private var closePanelAfterOwner by mutableStateOf(false)
 
     var updateCheck by mutableStateOf(SiteUpdateCheck())
-    private var updateCheckJob: Job? = null
-    private var updateCheckGeneration = 0
     private var generation = 0
     private var needsResume = false
     var updateConfirm by mutableStateOf<SiteUpdateCheck?>(null)
     var siteUpdateProgress by mutableStateOf(false)
     var progressTitle by mutableStateOf("Обновляем сайт…")
-    var siteUpdateResult by mutableStateOf<SiteUpdateResult?>(null)
     var adminService by mutableStateOf<Boolean?>(null)
     var runtimeError by saved<String?>("mirror.runtimeError", null)
 
@@ -264,7 +261,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         if (task == null && ((fresh && opened && !ready) || (needsResume && opened))) {
             // A restored (process death) or returned-to panel refreshes the server state.
             needsResume = false
-            run("status")
+            run("open")
         }
         applyPendingSecretNotice()
     }
@@ -300,15 +297,11 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             ownerSecretNotice = null
         }
         generation++
-        updateCheckGeneration++
         task?.cancel()
         task = null
-        updateCheckJob?.cancel()
-        updateCheckJob = null
         updateCheck = SiteUpdateCheck()
         updateConfirm = null
         siteUpdateProgress = false
-        siteUpdateResult = null
         ownerDialog = null
         access = null
         waitingAccess = null
@@ -323,8 +316,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     override fun onCleared() {
         generation++
-        updateCheckGeneration++
-        updateCheckJob?.cancel()
         task?.cancel()
         access = null
         waitingAccess = null
@@ -345,9 +336,9 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     val origin get() = reply?.siteOrigin().orEmpty()
     val links get() = siteLinks(reply)
     val full get() = reply?.optString("site_mode") == "full"
-    val channel get() = reply?.optString("channel").orEmpty()
+    val channel get() = reply?.searchChannel().orEmpty()
     val source get() = reply?.opt("source") as? String
-    val selectedChannel get() = siteChannel(reply, chosenChannel, BuildConfig.UPDATE_CHANNEL)
+    val selectedChannel get() = siteChannel(reply, chosenChannel ?: channel, BuildConfig.UPDATE_CHANNEL)
     val planAddress get() = UpdateOrigin.normalizeOrNull(domain).orEmpty()
     val siteAddress get() = origin.ifBlank {
         if (!configured && (reply?.opt("origin") as? String).isNullOrBlank()) publicSiteOrigin(host).orEmpty() else ""
@@ -358,7 +349,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         if (!opened) {
             opened = true
             page = MirrorPage.SUMMARY
-            if (task != null) needsResume = true else run("status")
+            if (task != null) needsResume = true else run("open")
         } else {
             if (hasOwnerSecret()) {
                 closePanelAfterOwner = true
@@ -369,7 +360,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     private fun closePanel() {
         generation++
-        updateCheckGeneration++
         opened = false
         page = MirrorPage.SUMMARY
         ownerDialog = null
@@ -381,12 +371,9 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         notice = ""
         task?.cancel()
         task = null
-        updateCheckJob?.cancel()
-        updateCheckJob = null
         updateCheck = SiteUpdateCheck()
         updateConfirm = null
         siteUpdateProgress = false
-        siteUpdateResult = null
         ready = false
     }
 
@@ -404,7 +391,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     fun startSetup() {
         if (task != null) return
-        if (legacy) action = "setup" else run("setup")
+        action = "setup"
     }
 
     fun requestApply() {
@@ -430,75 +417,106 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         ownerCopyStatus = if (copySiteValue(context, value, secret)) "Скопировано" else "Не удалось скопировать."
     }
 
-    fun checkUpdateNow() {
-        if (!opened) return
-        scheduleUpdateCheck()
-    }
+    val revision get() = (reply?.opt("module_revision") as? String)?.takeIf(::validRevision)
+    val comparison get() = if (ready && configured) compareSite(revision, BuildConfig.SITE_REVISION) else null
+    val compatible get() = configured && !legacy && reply?.opt("release_only_supported") == true && modern
+    val github get() = canSearchGithub(reply)
+    val draftSource get() = if (sourceFolder) "folder" else "github"
+    val dirty get() = (domainEdited && domain != origin) ||
+        (typeEdited && lightSite != (configured && !full)) ||
+        (sourceEdited && draftSource != (source ?: "github")) ||
+        (chosenChannel != null && selectedChannel != siteChannel(reply, channel, BuildConfig.UPDATE_CHANNEL))
+    var exitToSummary by mutableStateOf<Boolean?>(null)
+    var checked by mutableStateOf("")
+    var publishedNow by mutableStateOf<String?>(null)
+    var upgraded by mutableStateOf(false)
+    var upgradeError by mutableStateOf(false)
 
-    private fun scheduleUpdateCheck() {
-        updateCheckJob?.cancel()
-        updateCheckJob = null
-        val checkToken = ++updateCheckGeneration
-        val current = reply
-        val isConfigured = current?.opt("configured") == true
-        val isLegacy = current?.opt("legacy_site") == true
-        val targetOrigin = current?.siteOrigin()
-        val targetChannel = siteChannel(current, null, BuildConfig.UPDATE_CHANNEL)
-        if (current == null) {
-            updateCheck = SiteUpdateCheck()
+    fun leave(summary: Boolean, discard: Boolean = false) {
+        if (task != null) return
+        if (!discard && dirty) {
+            exitToSummary = summary
             return
         }
-        // The component check applies to new/legacy sites too: an old module without
-        // site-update/site-owner-check must offer the update before the owner is chosen.
-        if (siteComponentsOutdated(current)) {
-            updateCheck = componentsOutdatedCheck(current, targetChannel)
-            return
-        }
-        if (!isConfigured || isLegacy || targetOrigin == null) {
-            updateCheck = SiteUpdateCheck()
-            return
-        }
-        val published = siteReleaseRef(current)
-        updateCheck = SiteUpdateCheck(SiteUpdateState.CHECKING, targetOrigin, targetChannel, published)
-        val job = scope.launch {
-            val parsed = try {
-                val raw = withContext(Dispatchers.IO) {
-                    connection.checkSiteUpdate(identity, targetOrigin, targetChannel)
-                }
-                parseSiteUpdateCheck(raw, targetOrigin, targetChannel, published)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: AdminCommandFailure) {
-                SiteUpdateCheck(SiteUpdateState.ERROR, targetOrigin, targetChannel, published,
-                    errorCode = failure.reason)
-            } catch (_: Exception) {
-                SiteUpdateCheck(SiteUpdateState.ERROR, targetOrigin, targetChannel, published,
-                    errorCode = "check_failed", detail = "Не удалось связаться с VPS")
-            }
-            if (checkToken == updateCheckGeneration && stillCurrentSite(targetOrigin, targetChannel)) {
-                updateCheck = parsed
-            }
-        }
-        updateCheckJob = job
+        exitToSummary = null
+        domain = origin.ifBlank { publicSiteOrigin(host).orEmpty() }
+        sourceFolder = source == "folder"
+        chosenChannel = null
+        lightSite = configured && !full
+        domainEdited = false
+        typeEdited = false
+        sourceEdited = false
+        report = null
+        notice = ""
+        if (summary) page = MirrorPage.SUMMARY else togglePanel()
     }
 
-    private fun stillCurrentSite(targetOrigin: String, targetChannel: String): Boolean {
-        val current = reply ?: return false
-        return current.opt("configured") == true && current.opt("legacy_site") != true &&
-            current.siteOrigin() == targetOrigin &&
-            siteChannel(current, null, BuildConfig.UPDATE_CHANNEL) == targetChannel
+    private fun resetRelease() {
+        publishedNow = null
+        checked = ""
+        updateConfirm = null
+        updateCheck = SiteUpdateCheck()
     }
 
-    fun requestSiteUpdate(check: SiteUpdateCheck) {
-        if (check.state != SiteUpdateState.UPDATE_AVAILABLE && check.state != SiteUpdateState.NOT_PUBLISHED) return
-        updateConfirm = check
+    internal suspend fun search(target: SiteReleaseRef? = null,
+                                request: suspend (List<String>, SiteFolder?) -> JSONObject = { args, pair ->
+                                    connection.releaseOperation(context, identity, args, pair)
+                                }) {
+        if (!ready || !compatible || pending != null || (!github && source != "folder")) return
+        val pair = if (source == "folder") folder ?: return else null
+        val address = origin
+        val selected = channel
+        if (address.isBlank() || selected !in setOf("stable", "qa")) return
+        publishedNow = null
+        notice = if (pair != null) "Проверяем комплект MSI и APK…"
+            else "Проверяем обновления в GitHub · ${selected.uppercase()}…"
+        updateCheck = SiteUpdateCheck(SiteUpdateState.CHECKING, address, selected, siteReleaseRef(reply))
+        val parsed = try {
+            val raw = request(siteUpdateCheckArguments(address, selected) + "--release-only", pair)
+            parseSiteUpdateCheck(raw, address, selected)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            SiteUpdateCheck(SiteUpdateState.ERROR, address, selected,
+                errorCode = (error as? AdminCommandFailure)?.reason ?: "check_failed")
+        }
+        notice = ""
+        checked = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+        updateCheck = parsed
+        if (parsed.state != SiteUpdateState.ERROR) {
+            val fresh = JSONObject(checkNotNull(reply).toString())
+            fresh.put("release", parsed.published?.release)
+            panel = panel.copy(reply = fresh)
+        }
+        if (target != null && parsed.available) {
+            if (target == parsed.latest) updateConfirm = parsed
+            else notice = "За время проверки появился другой релиз. Проверьте версию перед публикацией."
+        }
     }
 
     fun confirmSiteUpdate() {
         val check = updateConfirm ?: return
-        if (task != null) return
+        if (!canChange || !compatible || check != updateCheck) return
         updateConfirm = null
-        startTask("site-update") { performSiteUpdate(check) }
+        startTask("site-update") {
+            progressTitle = "Загружаем MSI и APK, проверяем подпись и целостность релиза…"
+            siteUpdateProgress = true
+            val pair = if (source == "folder") checkNotNull(folder) else null
+            val result = connection.releaseOperation(context, identity, releaseArguments(check), pair)
+            if (result.opt("ok") != true) {
+                updateCheck = check.copy(state = SiteUpdateState.ERROR,
+                    errorCode = result.optString("error"), detail = result.optString("detail"))
+                return@startTask
+            }
+            resetRelease()
+            refresh()
+            val actual = siteReleaseRef(reply)
+            if (actual != null && actual.release == check.latest?.release) {
+                publishedNow = actual.release
+                updateCheck = SiteUpdateCheck(SiteUpdateState.UP_TO_DATE, origin, channel, actual, actual)
+                checked = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+            } else notice = "Проверьте состояние сайта. Версия публикации изменилась."
+        }
     }
 
     fun confirmAction(operation: String) {
@@ -520,12 +538,15 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             missingTool = true
             panel = SitePanelState(statusText = "Модуль сайта не установлен на этом VPS.")
             runtimeError = null
-            if (domain.isBlank()) domain = publicSiteOrigin(identity.host).orEmpty()
+            if (domain.isBlank() && !domainEdited) domain = publicSiteOrigin(identity.host).orEmpty()
             ready = true
             updateCheck = SiteUpdateCheck()
             return
         }
         missingTool = false
+        if (status.siteOrigin() != origin || status.searchChannel() != channel || status.opt("source") != source ||
+            siteReleaseRef(status)?.release != siteReleaseRef(reply)?.release || !configured ||
+            status.opt("release_only_supported") != true) resetRelease()
         panel = panel.refreshed(status)
         // Parsed on every successful status: a later status without runtime_error clears it.
         applyStatusRuntimeError(status)
@@ -538,7 +559,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 ownerCopyStatus = null
             }
         }
-        if (domain.isBlank() || (status.opt("configured") == true && !domainEdited)) {
+        if (!domainEdited && (domain.isBlank() || status.opt("configured") == true)) {
             domain = status.siteOrigin().orEmpty().ifBlank {
                 if (status.opt("configured") == false && (status.opt("origin") as? String).isNullOrBlank())
                     publicSiteOrigin(identity.host).orEmpty() else ""
@@ -547,62 +568,17 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         if (!typeEdited && status.opt("configured") == true) lightSite = status.optString("site_mode") != "full"
         if (!sourceEdited && status.opt("configured") == true) sourceFolder = status.opt("source") == "folder"
         ready = true
-        scheduleUpdateCheck()
     }
 
-    /** Old modules (no site-update/site-owner-check or outdated portal schema) must be
-     * updated before owner selection, owner check, publication or type changes. */
     private suspend fun ensureCurrentModule() {
-        if (modern) return
-        notice = "Обновляем модуль сайта без перезапуска VPN…"
-        connection.updateSiteTool(context, identity)
-        refresh()
-    }
-
-    /**
-     * Publication/check entry must not use a full portal whose PHP components are still on
-     * an old schema (github --scheduled publishes). Update the module, then apply the
-     * ownerless site-mode with the current origin/type/channel, and block if still incomplete.
-     */
-    private suspend fun ensureComponentsForPublication() {
-        val current = reply ?: return
-        when (sitePublicationReadiness(current)) {
-            SitePublicationReadiness.READY -> return
-            SitePublicationReadiness.NOT_CONFIGURED -> return
-            SitePublicationReadiness.NEEDS_COMPONENTS -> Unit
-        }
-        notice = "Обновляем компоненты сайта без перезапуска VPN…"
-        connection.updateSiteTool(context, identity)
-        refresh()
-        val status = reply
-        if (status != null && status.opt("configured") == true && siteComponentsOutdated(status)) {
-            val target = status.siteOrigin() ?: throw AdminCommandFailure("not_configured")
-            val mode = if (status.optString("site_mode") == "full") "full" else "light"
-            val targetChannel = siteChannel(status, null, BuildConfig.UPDATE_CHANNEL)
-            notice = "Применяем компоненты сайта…"
-            connection.applySiteMode(identity, target, mode, targetChannel)
-            refresh()
-        }
-        val after = reply
-        if (after != null && after.opt("configured") == true && siteComponentsOutdated(after)) {
+        if (reply?.opt("release_only_supported") == true && modern) return
+        // Bootstrapping a new site is explicitly confirmed. Existing sites have a separate update.
+        val installed = revision
+        if (configured || (installed != null && compareSite(installed, BuildConfig.SITE_REVISION) != -1))
             throw AdminCommandFailure("components_outdated")
-        }
-    }
-
-    private suspend fun publish(site: String, releaseChannel: String, preview: Boolean = false, pair: SiteFolder? = null) {
-        // Publication must never reuse an old module/runtime (N1).
-        if (!preview) ensureComponentsForPublication()
-        notice = if (pair == null) "Проверяем GitHub и подписи пакетов…" else "Отправляем MSI и APK для проверки подписей…"
-        val result = connection.publishSite(context, identity, site, releaseChannel, preview, pair)
-        if (preview) {
-            notice = "Доступен выпуск ${result.getString("release")}. Публикация после применения."
-            return
-        }
-        sourceEdited = false
+        notice = "Подготавливаем модуль сайта…"
+        connection.updateSiteTool(context, identity, null)
         refresh()
-        val published = checkNotNull(panel.reply)
-        notice = publicationNotice(result, published, site, releaseChannel, pair != null)
-        if (published.opt("source") == "folder" && pair != null) folder = null
     }
 
     private suspend fun performSetupFlow() {
@@ -627,16 +603,14 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     private suspend fun performSetup(owner: SiteAccess?) {
         val target = planAddress
-        val pair = if (sourceFolder) checkNotNull(folder) else null
         ensureCurrentModule()
         notice = "Проверяем сервер, адрес и порты…"
         val current = connection.site(identity, "status")
         val replace = confirmSiteTarget(panel.reply, current, target)
         waitingAccess = owner
-        notice = if (pair == null) "Подготавливаем компоненты, проверяем подписи и подключаем сайт…"
-        else "Отправляем MSI и APK, проверяем подписи и подключаем сайт…"
+        notice = "Подключаем сайт…"
         val mode = if (lightSite) "light" else "full"
-        val result = connection.setupSite(context, identity, target, mode, selectedChannel, replace, owner, pair)
+        val result = connection.setupSite(identity, target, mode, selectedChannel, replace, owner, draftSource)
         if (owner != null && result.opt("owner_created") == true) {
             access = owner
             waitingAccess = null
@@ -645,7 +619,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             ownerCloseWarning = false
             ownerCopyStatus = null
         }
-        notice = "Проверяем HTTPS и загрузки…"
+        chosenChannel = null
+        notice = "Проверяем HTTPS…"
         domainEdited = false
         typeEdited = false
         sourceEdited = false
@@ -653,8 +628,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         val published = checkNotNull(panel.reply)
         check(published.opt("site_mode") == mode)
         if (owner != null && access == null) waitingAccess = null
-        notice = publicationNotice(result, published, target, selectedChannel, pair != null)
-        if (pair != null && published.opt("source") == "folder") folder = null
+        notice = "Сайт настроен. Проверьте обновления."
     }
 
     private suspend fun performApplyPreflight() {
@@ -872,164 +846,26 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
         }
     }
 
-    private fun surfaceRuntimeErrorAfterUpdate() {
-        val code = runtimeError ?: return
-        val text = siteRuntimeErrorText(code) ?: return
-        val result = siteUpdateResult
-        if (result == null || !result.error) {
-            siteUpdateResult = SiteUpdateResult("Обновление выполнено с ошибкой службы сайта", text, error = true)
-        }
-        notice = text
-    }
-
-    private suspend fun performSiteUpdate(check: SiteUpdateCheck) {
-        progressTitle = "Обновляем сайт…"
-        siteUpdateProgress = true
-        val targetOrigin = check.origin ?: origin
-        val targetChannel = check.channel ?: siteChannel(reply, null, BuildConfig.UPDATE_CHANNEL)
-        val expectedRelease = check.published?.release.orEmpty()
-        val expectedSha = check.published?.manifestSha256.orEmpty()
-        val targetHash = check.latest?.takeIf { it.supportsTargetHash }?.manifestSha256
-        val currentPublication = "Проверьте состояние сайта и журнал перед повтором."
-        try {
-            ensureComponentsForPublication()
-            val result = connection.updateSite(identity, targetOrigin, targetChannel, expectedRelease, expectedSha, targetHash)
-            siteUpdateProgress = false
-            if (result.opt("ok") == true) {
-                val release = result.optString("release").takeIf { it.isNotBlank() } ?: check.latest?.release.orEmpty()
-                if (result.opt("up_to_date") == true) {
-                    siteUpdateResult = SiteUpdateResult(
-                        "Сайт актуален",
-                        "Опубликована $release (канал $targetChannel). Текущая публикация не изменена.",
-                        error = false,
-                    )
-                    notice = "Сайт уже актуален: опубликована $release."
-                } else {
-                    siteUpdateResult = SiteUpdateResult(
-                        "Сайт обновлён до $release",
-                        "Опубликован выпуск $release (канал $targetChannel). Прямые ссылки на MSI и APK обновлены. " +
-                            "Адрес, тип и канал сохранены, VPN не перезапускался." +
-                            if (!enabled) " Сайт остаётся отключённым." else "",
-                        error = false,
-                    )
-                    notice = "Сайт обновлён до $release."
-                }
-            } else {
-                val code = result.optString("error").takeIf { it.isNotBlank() } ?: "site_update_failed"
-                val detail = result.optString("detail").takeIf { it.isNotBlank() }
-                val reason = siteUpdateFailureReason(code, detail)
-                siteUpdateResult = SiteUpdateResult(
-                    "Не удалось обновить сайт",
-                    "$reason. $currentPublication",
-                    error = true,
-                )
-                notice = "Не удалось обновить сайт: $reason"
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: AdminCommandFailure) {
-            siteUpdateProgress = false
-            val reason = siteUpdateFailureReason(failure.reason, null)
-            siteUpdateResult = SiteUpdateResult(
-                "Не удалось обновить сайт",
-                "$reason. $currentPublication",
-                error = true,
-            )
-            notice = "Не удалось обновить сайт: $reason"
-        } catch (_: Exception) {
-            siteUpdateProgress = false
-            siteUpdateResult = SiteUpdateResult(
-                "Не удалось обновить сайт",
-                "Результат неизвестен. $currentPublication",
-                error = true,
-            )
-            notice = "Результат обновления сайта неизвестен. Проверьте состояние и журнал."
-        }
-        try {
-            refresh()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: AdminCommandFailure) {
-            notice = siteFailure(failure.reason)
-        } catch (_: Exception) {
-            panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
-        }
-        surfaceRuntimeErrorAfterUpdate()
-    }
-
     private suspend fun performComponentsUpdate() {
-        progressTitle = "Обновляем компоненты сайта…"
+        if (comparison != -1 || pending != null) return
+        val blocked = !compatible
+        progressTitle = "Устанавливаем модуль и портал…"
         siteUpdateProgress = true
-        try {
-            notice = "Обновляем модуль сайта без перезапуска VPN…"
-            connection.updateSiteTool(context, identity)
-            val status = connection.site(identity, "status")
-            if (status.opt("configured") != true) {
-                // A new/legacy site has no portal to migrate yet; the module update is the
-                // whole action. Creation/replacement will use the new module afterwards.
-                siteUpdateProgress = false
-                siteUpdateResult = SiteUpdateResult(
-                    "Компоненты сайта обновлены",
-                    "Модуль сайта обновлён. Сайт ещё не создан, поэтому переносить нечего. " +
-                        "Владелец и пароль не изменялись, VPN не перезапускался.",
-                    error = false,
-                )
-                notice = "Модуль сайта обновлён."
-                try {
-                    refresh()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: AdminCommandFailure) {
-                    notice = siteFailure(failure.reason)
-                } catch (_: Exception) {
-                    panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
-                }
-                surfaceRuntimeErrorAfterUpdate()
-                return
-            }
-            val target = status.siteOrigin() ?: throw AdminCommandFailure("not_configured")
-            val mode = if (status.optString("site_mode") == "full") "full" else "light"
-            val targetChannel = siteChannel(status, null, BuildConfig.UPDATE_CHANNEL)
-            notice = "Применяем компоненты сайта…"
-            connection.applySiteMode(identity, target, mode, targetChannel)
-            siteUpdateProgress = false
-            siteUpdateResult = SiteUpdateResult(
-                "Компоненты сайта обновлены",
-                "Модуль сайта и портал обновлены. Пользователи, 2FA, списки, настройки, адрес, канал и выпуск сохранены. " +
-                    "Владелец и пароль не изменялись, VPN не перезапускался.",
-                error = false,
-            )
-            notice = "Компоненты сайта обновлены."
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: AdminCommandFailure) {
-            siteUpdateProgress = false
-            val reason = siteFailure(failure.reason)
-            siteUpdateResult = SiteUpdateResult("Не удалось обновить компоненты сайта", reason, error = true)
-            notice = "Не удалось обновить компоненты сайта: $reason"
-        } catch (_: Exception) {
-            siteUpdateProgress = false
-            siteUpdateResult = SiteUpdateResult(
-                "Не удалось обновить компоненты сайта",
-                "Операция не подтверждена. Проверьте состояние сайта и журнал.",
-                error = true,
-            )
-            notice = "Результат обновления компонентов неизвестен. Проверьте состояние и журнал."
-        }
-        try {
-            refresh()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: AdminCommandFailure) {
-            notice = siteFailure(failure.reason)
-        } catch (_: Exception) {
-            panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
-        }
-        surfaceRuntimeErrorAfterUpdate()
+        upgraded = false
+        upgradeError = true
+        connection.updateSiteTool(context, identity, checkNotNull(revision))
+        refresh()
+        if (comparison != 0 || runtimeError != null) throw AdminCommandFailure("components_outdated")
+        upgraded = true
+        upgradeError = false
+        siteUpdateProgress = false
+        if (blocked && github) search()
     }
 
     fun run(operation: String) {
         if (task != null) return
+        if (operation == "components" && (!canChange || comparison != -1)) return
+        if (operation == "status") upgradeError = false
         notice = ""
         stableMissing = false
         startTask(operation) {
@@ -1038,23 +874,24 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 "setup" -> performSetupFlow()
                 "applyPreflight" -> performApplyPreflight()
                 "apply" -> performApplyConfirmed()
-                "preview" -> publish(UpdateOrigin.normalizeOrNull(domain) ?: siteAddress, selectedChannel, preview = true)
-                "check" -> {
-                    if (!configured || legacy) throw AdminCommandFailure("not_configured")
-                    ensureComponentsForPublication()
-                    notice = "Проверяем GitHub и подписи пакетов…"
-                    val result = connection.checkActiveSite(identity)
+                "open" -> {
+                    resetRelease()
+                    upgraded = false
+                    upgradeError = false
                     refresh()
-                    notice = if (result.opt("skipped") == true) "Проверка пропущена. Состояние сайта изменилось."
-                    else publicationNotice(result, checkNotNull(panel.reply), origin, channel, folder = false)
+                    if (github) search()
                 }
-                "github", "folder" -> {
-                    if (!modern) {
-                        ensureComponentsForPublication()
-                        if (panel.reply?.siteOrigin() != origin || panel.reply?.opt("site_setup_v2") != true)
-                            throw AdminCommandFailure("site_changed")
-                    }
-                    publish(origin, selectedChannel, pair = if (operation == "folder") checkNotNull(folder) else null)
+                "probe" -> search()
+                "publish" -> if (updateCheck.available) search(updateCheck.latest)
+                "source" -> {
+                    check(compatible && pending == null)
+                    connection.saveSource(identity, origin, selectedChannel, draftSource)
+                    sourceEdited = false
+                    chosenChannel = null
+                    folder = null
+                    resetRelease()
+                    refresh()
+                    notice = "Источник и канал сохранены."
                 }
                 "ownerLogin" -> existingLogin = connection.siteOwner(identity)
                 "reset" -> {
@@ -1100,7 +937,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 "preflight", "preflight-light" -> {
                     val site = requireNotNull(UpdateOrigin.normalizeOrNull(domain))
                     lightCheck = operation == "preflight-light"
-                    ensureCurrentModule()
                     report = connection.manageSite(identity, site, mode = null, lightCheck = lightCheck)
                 }
                 "journal" -> {
@@ -1133,7 +969,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                 "enable", "disable" -> {
                     ready = false
                     val status = connection.site(identity, "status")
-                    check(status.opt("origin") == origin && status.opt("channel") == channel &&
+                    check(status.opt("origin") == origin && status.searchChannel() == channel &&
                         status.opt("enabled") == enabled)
                     if (operation == "enable") check(connection.site(identity, "check-https").let {
                         SiteHttpsStatus.fromReply(it).canEnable
@@ -1142,13 +978,6 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                     refresh()
                 }
                 "components" -> performComponentsUpdate()
-                "site-update" -> {
-                    val check = updateConfirm
-                    if (check != null) {
-                        updateConfirm = null
-                        performSiteUpdate(check)
-                    }
-                }
                 "checkAdminService" -> {
                     val state = connection.adminServiceActive(identity)
                     adminService = state
@@ -1196,8 +1025,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                             availabilityError = "Сайт не изменён: ${siteFailure(failure.reason)}")
                     } else null
                     waitingAccess = null
-                    if (operation == "status") panel = panel.refreshFailed("Проверьте версию службы сайта.")
-                    if (operation !in setOf("preview", "status")) {
+                    if (operation in setOf("open", "status")) panel = panel.refreshFailed("Проверьте версию службы сайта.")
+                    if (operation !in setOf("open", "status")) {
                         ready = false
                         runCatching { refresh() }.onFailure { if (it is CancellationException) throw it }
                     }
@@ -1214,13 +1043,14 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
                     waitingAccess = null
                     siteUpdateProgress = false
                     if (operation in setOf("apply", "applyPreflight", "setup", "ownerSubmit", "reset", "remove",
-                            "check", "github", "folder", "components", "site-update", "ownerLogin", "checkAdminService")) {
+                            "source", "folder", "components", "site-update", "ownerLogin", "checkAdminService")) {
                         notice = "Результат неизвестен. Проверьте состояние сайта и журнал перед повтором."
                     } else if (operation.startsWith("preflight")) {
                         notice = "Проверка недоступна. Проверьте адрес и версию службы сайта."
                     } else if (operation == "sync" || operation == "recover") {
                         notice = "Результат не подтверждён. Обновите состояние и проверьте журнал."
                     }
+                    if (notice.isEmpty()) notice = "Не удалось получить состояние сайта. Повторите проверку."
                     panel = panel.refreshFailed("Обновите состояние, проверьте настройки сайта и права SSH.")
                 }
             } finally {
@@ -1239,12 +1069,14 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 
     fun onFolderPicked(tree: Uri?) {
         if (tree == null || task != null) return
+        resetRelease()
         folder = null
         notice = "Проверяем папку…"
         startTask("folder") {
             try {
                 folder = withContext(Dispatchers.IO) { readSiteFolder(context, tree) }
                 notice = ""
+                if (source == "folder") search()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: AdminCommandFailure) {
@@ -1259,7 +1091,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
 @Composable
 private fun SiteCard(modifier: Modifier = Modifier, error: Boolean = false,
                      content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
@@ -1267,47 +1099,7 @@ private fun SiteCard(modifier: Modifier = Modifier, error: Boolean = false,
 }
 
 @Composable
-private fun SiteAction(label: String, onClick: () -> Unit, enabled: Boolean = true,
-                       primary: Boolean = false, modifier: Modifier = Modifier) {
-    val min = modifier.heightIn(min = 48.dp)
-    if (primary) {
-        Button(onClick = onClick, enabled = enabled, modifier = min) {
-            Text(label, textAlign = TextAlign.Center)
-        }
-    } else {
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = min) {
-            Text(label, textAlign = TextAlign.Center)
-        }
-    }
-}
-
-@Composable
-private fun SiteMenuRow(title: String, subtitle: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(horizontal = 4.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
-    }
-}
-
-@Composable
-private fun SitePill(text: String, ok: Boolean = false) {
-    val colors = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(50), color = if (ok) colors.primaryContainer else colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant)) {
-        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelMedium, color = if (ok) colors.onPrimaryContainer else colors.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun SiteNotice(c: MirrorController) {
+internal fun SiteNotice(c: MirrorController) {
     if (c.notice.isNotBlank()) Text(c.notice, style = MaterialTheme.typography.bodyMedium)
     if (c.stableMissing && c.selectedChannel == "stable" && !c.sourceFolder && c.canChange) {
         SiteAction("Выбрать тестовую версию (qa)", {
@@ -1319,7 +1111,7 @@ private fun SiteNotice(c: MirrorController) {
 }
 
 @Composable
-private fun RuntimeErrorNote(c: MirrorController) {
+internal fun RuntimeErrorNote(c: MirrorController) {
     val text = siteRuntimeErrorText(c.runtimeError) ?: return
     SiteCard(error = true) {
         Text("Служба сайта обновлена с ошибкой", style = MaterialTheme.typography.titleSmall,
@@ -1329,56 +1121,13 @@ private fun RuntimeErrorNote(c: MirrorController) {
 }
 
 @Composable
-private fun SiteBusy(c: MirrorController) {
+internal fun SiteBusy(c: MirrorController) {
     val job = c.task ?: return
     if (c.siteUpdateProgress) return
     Text("Если прекратить ожидание, сервер может продолжить работу.", style = MaterialTheme.typography.bodySmall)
     LinearProgressIndicator(Modifier.fillMaxWidth())
     TextButton(onClick = { job.cancel() }, modifier = Modifier.heightIn(min = 48.dp)) {
         Text("Прекратить ожидание")
-    }
-}
-
-@Composable
-private fun SiteDetails(c: MirrorController) {
-    TextButton(onClick = { c.showDetails = !c.showDetails }, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text(if (c.showDetails) "Свернуть" else "Подробнее")
-    }
-    if (c.showDetails) {
-        Text("Сайт обновляется автоматически каждый час из подписанного выпуска выбранного канала. " +
-            "Обновление сайта не перезапускает VPN и не меняет настройки подключения.", style = MaterialTheme.typography.bodySmall)
-        Text("Пароль владельца в приложении не хранится и не пишется в журнал, трекер и команды. " +
-            "Служба администрирования, журнал и удаление — в «Полной настройке» → «Дополнительно».",
-            style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
-private fun SiteUpdateBannerView(c: MirrorController, check: SiteUpdateCheck, enabled: Boolean,
-                                publishedFallback: String?, onOpen: (String?) -> Unit) {
-    val banner = siteUpdateBanner(check, enabled, publishedFallback) ?: return
-    SiteCard(error = banner.error) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (check.state == SiteUpdateState.CHECKING) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            }
-            Text(banner.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        }
-        Text(banner.text, style = MaterialTheme.typography.bodySmall)
-        val actionLabel = banner.action
-        if (actionLabel != null) {
-            when {
-                banner.retry -> SiteAction(actionLabel, { c.checkUpdateNow() }, modifier = Modifier.fillMaxWidth())
-                actionLabel == "Обновить компоненты сайта" ->
-                    SiteAction(actionLabel, { c.action = "components" }, primary = true, modifier = Modifier.fillMaxWidth())
-                else -> SiteAction(actionLabel, { c.requestSiteUpdate(check) }, primary = true,
-                    modifier = Modifier.fillMaxWidth())
-            }
-            banner.actionDetail?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 
@@ -1426,110 +1175,14 @@ private fun SitePreflightReport(c: MirrorController, result: JSONObject) {
 }
 
 @Composable
-private fun MirrorSummary(c: MirrorController, onOpen: (String?) -> Unit) {
-    val reply = c.reply
-    val links = c.links
-    if (c.installing) {
-        SiteCard {
-            Text(if (c.legacy) "На этом адресе уже есть сайт MIGA." else c.panel.statusText,
-                style = MaterialTheme.typography.bodyMedium)
-            if (c.legacy) {
-                Text("После успешной проверки прежняя главная страница и пакеты MIGA будут заменены. VPN продолжит работать.",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            Text("Адрес будущего сайта", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            SelectionContainer {
-                Text(plannedSiteUrl(c.planAddress, c.lightSite) ?: c.planAddress.ifBlank { "Укажите адрес в полной настройке" },
-                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            }
-            Text("Тип: ${if (c.lightSite) "Лёгкий сайт" else "Полный портал"} · канал ${c.selectedChannel.uppercase()}",
-                style = MaterialTheme.typography.bodySmall)
-            if (!c.legacy) {
-                Text("Сервер ${c.host}. Тип и адрес меняются в полной настройке.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            val setupLabel = if (c.legacy) "Заменить сайт MIGA" else siteSetupLabel(reply)
-            SiteAction(setupLabel, { c.startSetup() },
-                enabled = c.canChange && c.planAddress.isNotBlank() && (!c.sourceFolder || c.folder != null),
-                primary = true, modifier = Modifier.fillMaxWidth())
-            SiteAction("Полная настройка", {
-                c.page = MirrorPage.SETTINGS
-                c.tab = MirrorTab.SITE
-            }, enabled = c.canChange)
-        }
-        if (c.updateCheck.state == SiteUpdateState.COMPONENTS_OUTDATED) {
-            // New and legacy sites on an old module also need the component update
-            // (site_update_supported / site-owner-check) before a full portal can be created.
-            SiteUpdateBannerView(c, c.updateCheck, c.enabled, null, onOpen)
-        }
-        RuntimeErrorNote(c)
-        SiteNotice(c)
-        SiteBusy(c)
-        SiteDetails(c)
-        return
+internal fun MirrorSiteTab(c: MirrorController) {
+    AddressField(c)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SiteAction("Применить", { c.requestApply() }, c.canChange && c.planAddress.isNotBlank())
+        SiteAction("Проверить HTTPS", { c.run("https") }, c.canChange && c.origin.isNotBlank() && c.planAddress == c.origin)
     }
-    SiteCard {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SitePill(if (c.enabled) "Сайт работает" else "Сайт отключён", ok = c.enabled)
-            SitePill("HTTPS")
-            SitePill(if (c.full) "Полный портал" else "Лёгкий сайт")
-            if (c.runtimeError != null) SitePill("Компоненты: ошибка")
-        }
-        SelectionContainer {
-            Text(links.siteUrl ?: c.origin.ifBlank { "—" }, style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold)
-        }
-        c.panel.https?.let { Text(it.text, style = MaterialTheme.typography.bodySmall) }
-        val release = reply?.optString("release")?.takeIf { it.isNotBlank() }
-        Text("Опубликовано: " + if (release != null) "$release · канал ${c.channel.uppercase()}" else "ещё не опубликован",
-            style = MaterialTheme.typography.bodyMedium)
-        if (!c.enabled) {
-            Text("Загрузки временно недоступны. Сайт и публикации сохранены.", style = MaterialTheme.typography.bodySmall)
-        }
-    }
-    RuntimeErrorNote(c)
-    if (c.updateCheck.state != SiteUpdateState.IDLE) {
-        val fallback = reply?.optString("release")?.takeIf { it.isNotBlank() }
-        SiteUpdateBannerView(c, c.updateCheck, c.enabled, fallback, onOpen)
-    }
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (c.enabled) {
-            SiteAction("Открыть сайт ↗", { onOpen(links.siteUrl) }, enabled = links.siteUrl != null, primary = true)
-        } else {
-            SiteAction("Включить сайт", { c.action = "enable" },
-                enabled = c.canChange && c.panel.https?.canEnable == true, primary = true)
-        }
-        SiteAction("Копировать ссылку", { c.copyLink(links.siteUrl) }, enabled = links.siteUrl != null)
-        SiteAction("Обновления", {
-            c.page = MirrorPage.SETTINGS
-            c.tab = MirrorTab.UPDATES
-        })
-    }
-    if (c.full && c.supported) {
-        SiteMenuRow("Доступ владельца", "Логин, «Получить доступ»", enabled = c.task == null) { c.openOwnerTab() }
-    }
-    SiteMenuRow("Полная настройка", "Сайт · Обновления · Дополнительно", enabled = c.task == null) {
-        c.page = MirrorPage.SETTINGS
-        c.tab = MirrorTab.SITE
-    }
-    SiteNotice(c)
-    SiteBusy(c)
-    SiteDetails(c)
-}
-
-@Composable
-private fun MirrorSiteTab(c: MirrorController) {
-    Text("Адрес сайта", style = MaterialTheme.typography.titleMedium)
-    OutlinedTextField(c.domain, {
-        c.domain = it
-        c.domainEdited = true
-        c.report = null
-    }, singleLine = true, enabled = c.canChange, modifier = Modifier.fillMaxWidth(),
-        label = { Text("Адрес HTTPS") })
-    Text("Только адрес сайта без пути, параметров и пароля. Например https://45.90.16.221.",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    c.panel.https?.let { Text(it.text, style = MaterialTheme.typography.bodySmall) }
+    Spacer(Modifier.height(13.dp))
     Text("Тип сайта", style = MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FilterChip(!c.lightSite, {
@@ -1546,18 +1199,7 @@ private fun MirrorSiteTab(c: MirrorController) {
     Text(if (c.lightSite) "Только загрузки и зеркало. Каталога и входа нет."
     else "Каталог правил, учётные записи, личный кабинет и владелец.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    SiteCard {
-        Text("HTTPS", style = MaterialTheme.typography.titleSmall)
-        Text(c.panel.https?.text ?: "HTTPS ещё не проверялось.", style = MaterialTheme.typography.bodyMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SiteAction("Проверить HTTPS", { c.run("https") },
-                enabled = c.canChange && c.origin.isNotBlank())
-            SiteAction(if (c.installing) siteSetupLabel(c.reply) else "Применить", { c.requestApply() },
-                enabled = c.canChange && c.planAddress.isNotBlank() && (!c.sourceFolder || c.folder != null),
-                primary = true)
-        }
-    }
-    Text("Применение проверяет адрес, порты 80 и 443 и сертификат. VPN не перезапускается, настройки подключения не меняются.",
+    Text("Применение проверяет адрес, порты 80 и 443 и сертификат.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text("Проверка без изменений", style = MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1570,105 +1212,7 @@ private fun MirrorSiteTab(c: MirrorController) {
 }
 
 @Composable
-private fun MirrorUpdatesTab(c: MirrorController, onPickFolder: () -> Unit, onOpen: (String?) -> Unit) {
-    val reply = c.reply
-    Text("Канал выпусков", style = MaterialTheme.typography.titleMedium)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FilterChip(c.selectedChannel == "stable", { c.chosenChannel = "stable" }, { Text("Стабильный (stable)") },
-            enabled = c.canChange, modifier = Modifier.heightIn(min = 48.dp))
-        FilterChip(c.selectedChannel == "qa", { c.chosenChannel = "qa" }, { Text("Тестовый (qa)") },
-            enabled = c.canChange, modifier = Modifier.heightIn(min = 48.dp))
-    }
-    Text("Источник обновлений", style = MaterialTheme.typography.titleMedium)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FilterChip(!c.sourceFolder, {
-            if (c.sourceFolder) {
-                c.sourceFolder = false
-                c.sourceEdited = true
-            }
-        }, { Text("Автоматически (GitHub)") }, enabled = c.canChange, modifier = Modifier.heightIn(min = 48.dp))
-        FilterChip(c.sourceFolder, {
-            if (!c.sourceFolder) {
-                c.sourceFolder = true
-                c.sourceEdited = true
-            }
-        }, { Text("Из папки") }, enabled = c.canChange, modifier = Modifier.heightIn(min = 48.dp))
-    }
-    if (c.sourceFolder) {
-        SiteCard {
-            Text("Папка с MSI и APK", style = MaterialTheme.typography.titleSmall)
-            Text("Выберите папку с одним MSI и одним APK из одного подписанного выпуска MIGA. " +
-                "Сервер проверит подпись выпуска на GitHub и сверит оба файла. После публикации автоматическая замена отключится.",
-                style = MaterialTheme.typography.bodySmall)
-            SiteAction(if (c.folder == null) "Выбрать папку…" else "Сменить папку…", onPickFolder,
-                enabled = c.canChange)
-            c.folder?.let { Text("Windows · ${it.msi.name}\nAndroid · ${it.apk.name}", style = MaterialTheme.typography.bodySmall) }
-        }
-    } else {
-        Text("Автоматически (GitHub): сайт проверяет подписанные выпуски каждый час.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    if (!c.installing) {
-        val release = reply?.optString("release")?.takeIf { it.isNotBlank() }
-        val source = c.source
-        val channel = c.channel
-        val enabled = c.enabled
-        if (source == "folder") {
-            Text("Из папки · автоматическая замена выключена.")
-        } else {
-            Text("GitHub Releases · Nspection/miga · ${if (channel == "qa") "QA" else "Стабильный"}")
-            Text(when {
-                source == "github" && !enabled -> "Ежечасные проверки приостановлены до включения сайта."
-                source == "github" -> "Сайт проверяет выпуски каждый час, даже когда телефон выключен."
-                else -> "После применения сайт будет каждый час получать подписанные релизы MIGA."
-            }, style = MaterialTheme.typography.bodySmall)
-        }
-        if (release != null) Text("Windows · MSI $release\nAndroid · APK $release", style = MaterialTheme.typography.bodySmall)
-        (reply?.opt("checked_at") as? String)?.let {
-            Text("Последняя проверка · ${localSiteCheckTime(it)}", style = MaterialTheme.typography.bodySmall)
-        }
-        (reply?.opt("last_error") as? String)?.takeIf { it.isNotBlank() }?.let {
-            Text(siteFailure(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        val same = c.origin.isNotBlank() && UpdateOrigin.normalizeOrNull(c.domain) == c.origin && c.canChange
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (c.sourceFolder) {
-                SiteAction("Опубликовать", { c.action = "folder" },
-                    enabled = c.canChange && same && c.folder != null, primary = true)
-            } else {
-                if (c.supported) {
-                    SiteAction("Проверить выпуск без публикации", { c.run("preview") },
-                        enabled = c.canChange && c.planAddress.isNotBlank())
-                }
-                SiteAction("Применить источник", { c.action = "github" }, enabled = c.canChange && same, primary = true)
-                if (c.supported && source == "github" && enabled) {
-                    SiteAction("Проверить обновления на сервере", { c.action = "check" },
-                        enabled = c.canChange && c.siteAddress.isNotBlank())
-                }
-            }
-        }
-        if (c.updateCheck.state != SiteUpdateState.IDLE) {
-            SiteUpdateBannerView(c, c.updateCheck, c.enabled, release, onOpen)
-        }
-        SiteAction("Проверить сейчас", { c.checkUpdateNow() },
-            enabled = c.ready && c.updateCheck?.isBusy != true && c.task == null)
-    } else {
-        if (!c.sourceFolder && c.supported) {
-            SiteAction("Проверить выпуск без публикации", { c.run("preview") },
-                enabled = c.canChange && c.planAddress.isNotBlank())
-        }
-        if (c.updateCheck.state == SiteUpdateState.COMPONENTS_OUTDATED) {
-            SiteUpdateBannerView(c, c.updateCheck, c.enabled, null, onOpen)
-        }
-        if (c.sourceFolder) {
-            Text("Папка будет проверена при создании сайта.", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
+internal fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
     if (!c.full) {
         SiteCard {
             Text("Лёгкий сайт не содержит учётных записей и личного кабинета. Владелец и вход доступны только в полном портале.",
@@ -1685,6 +1229,13 @@ private fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
             Text(c.existingLogin.ifBlank { "—" }, style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold)
         }
+        c.links.loginUrl?.let { link ->
+            Text(link, style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SiteAction("Войти на сайт", { onOpen(link) })
+                SiteAction("Копировать адрес входа", { c.copyLink(link) })
+            }
+        }
         Text("«Получить доступ» задаёт новый пароль владельцу. Старый пароль перестанет работать. " +
             "Двухфакторная проверка сохранится, остальные сеансы завершатся.", style = MaterialTheme.typography.bodySmall)
         Text("Пароль не хранится в приложении, не пишется в журнал, трекер и команды. После смены MIGA покажет новый пароль один раз.",
@@ -1695,38 +1246,14 @@ private fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SiteAction("Получить доступ", { c.action = "reset" }, enabled = c.canChange && c.supported, primary = true)
-            SiteAction("Войти на сайт", { onOpen(c.links.loginUrl) }, enabled = c.links.loginUrl != null)
         }
     }
 }
 
 @Composable
-private fun MirrorAdvancedTab(c: MirrorController) {
+internal fun MirrorAdvancedTab(c: MirrorController) {
     val reply = c.reply
     if (reply != null) {
-        SiteCard {
-            Text("Компоненты сайта", style = MaterialTheme.typography.titleSmall)
-            val module = reply.optString("module_revision").takeIf { it.isNotBlank() }
-            val schema = (reply.opt("portal_schema") as? Number)?.toInt()
-            val required = (reply.opt("portal_schema_required") as? Number)?.toInt()
-            val release = reply.optString("release").takeIf { it.isNotBlank() }
-            val parts = mutableListOf<String>()
-            parts += if (module != null) "модуль сайта $module" else "модуль сайта неизвестен"
-            when {
-                schema != null && required != null -> parts += "схема портала $schema (нужна $required)"
-                schema != null -> parts += "схема портала $schema"
-                required != null -> parts += "нужна схема портала $required"
-            }
-            if (release != null) parts += "выпуск $release"
-            Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-            if (siteComponentsOutdated(reply)) {
-                Text("Компоненты устарели: обновление сохранит пользователей, 2FA, списки и настройки.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                SiteAction("Обновить компоненты", { c.action = "components" }, enabled = c.canChange, primary = true)
-            } else {
-                SiteAction("Проверить компоненты", { c.run("status") }, enabled = c.canChange)
-            }
-        }
         SiteCard {
             Text("Служба администрирования", style = MaterialTheme.typography.titleSmall)
             Text(when (c.adminService) {
@@ -1738,34 +1265,16 @@ private fun MirrorAdvancedTab(c: MirrorController) {
         }
     }
     SiteCard {
-        Text("Журнал", style = MaterialTheme.typography.titleSmall)
+        Text("Журнал операций", style = MaterialTheme.typography.titleSmall)
         SiteAction("Обновить журнал", { c.run("journal") },
-            enabled = c.canChange && (c.configured || c.legacy || c.origin.isNotBlank()))
+            enabled = c.ready && c.task == null && (c.configured || c.legacy || c.origin.isNotBlank()))
+        if (c.log.isEmpty()) Text("Записей нет.", style = MaterialTheme.typography.bodySmall)
         if (c.log.isNotEmpty()) {
             SelectionContainer { Text(c.log, style = MaterialTheme.typography.bodySmall) }
         }
     }
     SiteCard {
-        Text("Состояние", style = MaterialTheme.typography.titleSmall)
-        if (reply != null) {
-            val release = reply.optString("release").takeIf { it.isNotBlank() }
-            val channel = reply.optString("channel").takeIf { it.isNotBlank() }
-            Text("Выпуск: " + (release ?: "ещё не опубликован") +
-                if (channel != null) " · канал $channel" else "", style = MaterialTheme.typography.bodySmall)
-            (reply.opt("checked_at") as? String)?.let {
-                Text("Последняя проверка · ${localSiteCheckTime(it)}", style = MaterialTheme.typography.bodySmall)
-            }
-            (reply.opt("last_error") as? String)?.takeIf { it.isNotBlank() }?.let {
-                Text(siteFailure(it), style = MaterialTheme.typography.bodySmall)
-            }
-            c.runtimeError?.let {
-                Text(siteRuntimeErrorText(it) ?: it, color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-        } else {
-            Text(c.panel.statusText, style = MaterialTheme.typography.bodySmall)
-        }
-        SiteAction("Проверить состояние", { c.run("status") }, enabled = c.task == null)
+        Text(c.panel.statusText)
     }
     if (c.configured || c.legacy) {
         SiteCard {
@@ -1780,7 +1289,6 @@ private fun MirrorAdvancedTab(c: MirrorController) {
                     SiteAction("Включить сайт", { c.action = "enable" },
                         enabled = c.canChange && c.panel.https?.canEnable == true, primary = true)
                 }
-                SiteAction("К сводке", { c.page = MirrorPage.SUMMARY })
             }
         }
     }
@@ -1790,11 +1298,11 @@ private fun MirrorAdvancedTab(c: MirrorController) {
                 Text("Осталась незавершённая синхронизация прежней версии. Её результат недоступен через SSH. Проверьте журнал сайта.",
                     style = MaterialTheme.typography.bodySmall)
             } else if (c.pending != null) {
-                SiteAction("Проверить результат синхронизации", { c.run("recover") }, enabled = c.canChange)
+                SiteAction("Проверить результат синхронизации", { c.run("recover") }, enabled = c.ready && c.task == null)
             }
             if (c.pending?.legacy == true || c.pending?.unknown == true) {
                 SiteAction("Завершить проверку после просмотра журнала", { c.action = "ack" },
-                    enabled = c.log.isNotEmpty() && c.canChange)
+                    enabled = c.log.isNotEmpty() && c.ready && c.task == null)
             } else if (c.pending == null && c.configured && c.ready) {
                 if (c.source == null) {
                     SiteAction("Синхронизировать", { c.action = "sync" }, enabled = c.enabled && c.canChange)
@@ -1813,42 +1321,7 @@ private fun MirrorAdvancedTab(c: MirrorController) {
 }
 
 @Composable
-private fun MirrorSettings(c: MirrorController, onPickFolder: () -> Unit, onOpen: (String?) -> Unit) {
-    val full = c.full
-    LaunchedEffect(c.tab, full) {
-        if (c.tab == MirrorTab.OWNER && !full) c.tab = MirrorTab.SITE
-    }
-    TextButton(onClick = { c.page = MirrorPage.SUMMARY }, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text("‹ Сайт загрузок")
-    }
-    Text("Полная настройка", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-    Text("Сервер ${c.host} · ${if (full) "полный портал" else "лёгкий сайт"}",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    val tabs = buildList {
-        add(MirrorTab.SITE to "Сайт")
-        add(MirrorTab.UPDATES to "Обновления")
-        if (full) add(MirrorTab.OWNER to "Доступ владельца")
-        add(MirrorTab.ADVANCED to "Дополнительно")
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        tabs.forEach { (value, label) ->
-            FilterChip(c.tab == value, { c.selectTab(value) }, { Text(label) },
-                modifier = Modifier.heightIn(min = 48.dp))
-        }
-    }
-    HorizontalDivider()
-    SiteNotice(c)
-    SiteBusy(c)
-    when (c.tab) {
-        MirrorTab.SITE -> MirrorSiteTab(c)
-        MirrorTab.UPDATES -> MirrorUpdatesTab(c, onPickFolder, onOpen)
-        MirrorTab.OWNER -> MirrorOwnerTab(c, onOpen)
-        MirrorTab.ADVANCED -> MirrorAdvancedTab(c)
-    }
-}
-
-@Composable
-private fun OwnerFirstDialog(c: MirrorController) {
+internal fun OwnerFirstDialog(c: MirrorController) {
     val dialog = c.ownerDialog ?: return
     AlertDialog(
         onDismissRequest = { if (!dialog.busy) c.cancelOwnerDialog() },
@@ -1923,7 +1396,7 @@ private fun OwnerFirstDialog(c: MirrorController) {
 }
 
 @Composable
-private fun OwnerSuccessDialog(c: MirrorController, onOpen: (String?) -> Unit) {
+internal fun OwnerSuccessDialog(c: MirrorController, onOpen: (String?) -> Unit) {
     val credentials = c.access ?: return
     val loginUrl = c.links.loginUrl ?: c.origin.takeIf { it.isNotBlank() }?.let { "$it/?p=login" }
     val reset = c.ownerWasReset
@@ -1984,7 +1457,7 @@ private fun OwnerSuccessDialog(c: MirrorController, onOpen: (String?) -> Unit) {
 }
 
 @Composable
-private fun OwnerCloseWarningDialog(c: MirrorController) {
+internal fun OwnerCloseWarningDialog(c: MirrorController) {
     if (!c.ownerCloseWarning) return
     AlertDialog(
         onDismissRequest = { c.ownerStay() },
@@ -2002,17 +1475,17 @@ private fun OwnerCloseWarningDialog(c: MirrorController) {
 }
 
 @Composable
-private fun MirrorActionDialog(c: MirrorController) {
+internal fun MirrorActionDialog(c: MirrorController) {
     val operation = c.action ?: return
     var confirmation by remember(operation, c.origin) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { c.action = null },
-        title = { Text("Сайт загрузки") },
+        title = { Text("Сайт загрузок") },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(when (operation) {
-                    "setup" -> "Заменить сайт MIGA на ${c.planAddress.ifBlank { c.origin }}? После успешной проверки " +
+                    "setup" -> if (!c.legacy) "Настроить сайт ${c.planAddress}? Публикация выполняется отдельно." else "Заменить сайт MIGA на ${c.planAddress.ifBlank { c.origin }}? После успешной проверки " +
                         "MIGA заменит прежнюю главную страницу и пакеты MIGA на этом адресе. Неизвестные файлы и VPN не изменятся."
                     "apply-full" -> "Применить настройки полного портала на ${c.planAddress.ifBlank { c.domain }}? " +
                         "MIGA проверит адрес, порты 80 и 443 и сертификат. VPN не перезапускается, настройки подключения не меняются."
@@ -2021,15 +1494,7 @@ private fun MirrorActionDialog(c: MirrorController) {
                     "reset" -> "Сбросить пароль владельца ${c.existingLogin.ifBlank { "" }} на ${c.origin}? " +
                         "Прежний пароль перестанет действовать. Двухфакторная проверка сохранится, остальные сеансы завершатся."
                     "remove" -> "Удалить сайт ${c.origin}? Сайт будет снят с публикации, данные архивированы на VPS. VPN не изменится."
-                    "github" -> "Получить выпуск ${c.selectedChannel} из Nspection/miga для ${c.origin} и включить ежечасную проверку? " +
-                        "Сборки из папки могут быть заменены."
-                    "folder" -> "Опубликовать выбранные MSI и APK на ${c.origin} (${c.selectedChannel})? Автоматическая замена отключится."
-                    "check" -> "Проверить обновления сайта ${c.origin} на сервере и опубликовать новый подписанный выпуск, если он доступен? " +
-                        "Текущая публикация сохранится при ошибке."
-                    "components" -> "Обновить компоненты сайта" +
-                        (c.origin.ifBlank { c.planAddress.ifBlank { c.host } }.takeIf { it.isNotBlank() }?.let { " на $it" } ?: "") +
-                        "? MIGA обновит модуль сайта" + (if (c.configured || c.legacy) " и портал" else "") +
-                        ". Пользователи, 2FA, списки, настройки, адрес и канал сохранятся. Владелец и пароль не изменятся."
+                    "source" -> "Сохранить источник ${if (c.sourceFolder) "из папки" else "GitHub"} и канал ${c.selectedChannel}? Релизы не изменятся."
                     "sync" -> "Обновить зеркало ${c.origin} с официального источника? Канал ${c.channel}."
                     "ack" -> "Результат остался неизвестным. Снять блокировку повтора после проверки журнала?"
                     "disable" -> "Отключить сайт ${c.origin}? VPN продолжит работать."
@@ -2052,9 +1517,7 @@ private fun MirrorActionDialog(c: MirrorController) {
                 Text(when (operation) {
                     "remove" -> "Удалить сайт"
                     "apply-full", "apply-light" -> "Применить"
-                    "setup" -> "Заменить сайт MIGA"
-                    "components" -> "Обновить компоненты"
-                    "check" -> "Проверить"
+                    "setup" -> if (c.legacy) "Заменить сайт MIGA" else "Настроить сайт"
                     "reset" -> "Получить доступ"
                     "disable" -> "Отключить сайт"
                     "enable" -> "Включить сайт"
@@ -2069,44 +1532,7 @@ private fun MirrorActionDialog(c: MirrorController) {
 }
 
 @Composable
-private fun MirrorUpdateConfirmDialog(c: MirrorController) {
-    val check = c.updateConfirm ?: return
-    val channel = check.channel ?: c.channel
-    val published = check.published?.release
-    val latest = check.latest?.release
-    AlertDialog(
-        onDismissRequest = { c.updateConfirm = null },
-        title = { Text("Обновить сайт?") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("MIGA проверит подпись и целостность выпуска, загрузит и опубликует его на сайте. " +
-                    "Это действие выполняется только после вашего подтверждения.", style = MaterialTheme.typography.bodySmall)
-                Text("Адрес сайта: ${c.links.siteUrl ?: c.origin}", style = MaterialTheme.typography.bodySmall)
-                Text("Тип сайта: ${if (c.full) "Полный портал" else "Лёгкий сайт"}", style = MaterialTheme.typography.bodySmall)
-                Text("Канал: $channel", style = MaterialTheme.typography.bodySmall)
-                Text("Версия: ${published ?: "нет публикации"} → ${latest ?: "—"} ($channel)",
-                    style = MaterialTheme.typography.bodySmall)
-                if (!c.enabled) {
-                    Text("Сайт отключён: после обновления он останется отключённым.", style = MaterialTheme.typography.bodySmall)
-                }
-                Text("Ошибка сохранит текущую публикацию. Адрес, тип, канал, настройки и VPN не изменятся.",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = {
-            Button({ c.confirmSiteUpdate() }, enabled = c.task == null, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Обновить сайт")
-            }
-        },
-        dismissButton = {
-            TextButton({ c.updateConfirm = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Отмена") }
-        },
-    )
-}
-
-@Composable
-private fun MirrorProgressDialog(c: MirrorController) {
+internal fun MirrorProgressDialog(c: MirrorController) {
     if (!c.siteUpdateProgress) return
     AlertDialog(
         onDismissRequest = { },
@@ -2124,41 +1550,6 @@ private fun MirrorProgressDialog(c: MirrorController) {
             }
         },
         confirmButton = { },
-    )
-}
-
-@Composable
-private fun MirrorSiteUpdateResultDialog(c: MirrorController, onOpen: (String?) -> Unit) {
-    val result = c.siteUpdateResult ?: return
-    AlertDialog(
-        onDismissRequest = { c.siteUpdateResult = null },
-        title = { Text(result.title) },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(result.message, style = MaterialTheme.typography.bodyMedium)
-                if (result.error) {
-                    Text("Проверьте канал, подключение к GitHub и ключи подписи, затем повторите. " +
-                        "Недостоверный выпуск опубликован не будет.", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        },
-        confirmButton = {
-            Button({ c.siteUpdateResult = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Готово") }
-        },
-        dismissButton = {
-            if (result.error) {
-                TextButton({
-                    c.siteUpdateResult = null
-                    c.checkUpdateNow()
-                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Повторить проверку") }
-            } else {
-                TextButton({
-                    c.siteUpdateResult = null
-                    onOpen(c.links.siteUrl)
-                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Открыть сайт") }
-            }
-        },
     )
 }
 
@@ -2203,27 +1594,8 @@ internal fun MirrorPanel(connection: VpsAccess.Connection, identity: VpnIdentity
     val pickFolder: () -> Unit = {
         if (controller.canChange) picker.launch(null)
     }
-    androidx.activity.compose.BackHandler(enabled = controller.opened && controller.page == MirrorPage.SETTINGS) {
-        controller.page = MirrorPage.SUMMARY
-    }
     VariantPanel {
-        VariantRow("Сайт загрузок", if (controller.opened) "Свернуть" else "Управление через SSH") {
-            controller.togglePanel()
-        }
-        if (controller.opened) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (controller.page) {
-                    MirrorPage.SUMMARY -> MirrorSummary(controller, ::open)
-                    MirrorPage.SETTINGS -> MirrorSettings(controller, pickFolder, ::open)
-                }
-            }
-        }
+        VariantRow("Сайт загрузок", "Управление через SSH") { controller.togglePanel() }
     }
-    OwnerFirstDialog(controller)
-    OwnerSuccessDialog(controller, ::open)
-    OwnerCloseWarningDialog(controller)
-    MirrorActionDialog(controller)
-    MirrorUpdateConfirmDialog(controller)
-    MirrorProgressDialog(controller)
-    MirrorSiteUpdateResultDialog(controller, ::open)
+    if (controller.opened) MirrorWindow(controller, pickFolder, ::open)
 }

@@ -202,17 +202,18 @@ internal object VpsAccess {
                 ownerCheckState(result)
             }
 
-        /** Read-only site update offer check; failure codes are returned to the UI, not thrown. */
-        suspend fun checkSiteUpdate(expected: VpnIdentity, origin: String, channel: String): JSONObject =
-            withContext(Dispatchers.IO) {
-                siteRaw(expected, siteUpdateCheckArguments(origin, channel), 120_000)
+        suspend fun releaseOperation(context: Context, expected: VpnIdentity, args: List<String>,
+                                     pair: SiteFolder?) = withContext(Dispatchers.IO) {
+            withSiteFolder(context, expected, pair) { stage ->
+                val command = if (stage == null) args else args + listOf("--folder", stage)
+                siteRaw(expected, command, 900_000)
             }
+        }
 
-        /** Explicit confirmed site update; the server validates the signed release and publishes. */
-        suspend fun updateSite(expected: VpnIdentity, origin: String, channel: String,
-                              expectedRelease: String, expectedManifestSha256: String, targetHash: String?): JSONObject =
+        suspend fun saveSource(expected: VpnIdentity, origin: String, channel: String, source: String) =
             withContext(Dispatchers.IO) {
-                siteRaw(expected, siteUpdateArguments(origin, channel, expectedRelease, expectedManifestSha256, targetHash), 900_000)
+                siteAction(expected, listOf("site-source", "--origin", origin, "--channel", channel,
+                    "--source", source, "--json"))
             }
 
         /** Raw mirror reply: `ok:false` error/detail is preserved for the UI instead of thrown. */
@@ -265,27 +266,13 @@ internal object VpsAccess {
             siteAction(expected, listOf("site-remove", "--origin", origin, "--json")).getString("archive")
         }
 
-        suspend fun checkActiveSite(expected: VpnIdentity) = withContext(Dispatchers.IO) {
-            siteAction(expected, listOf("github", "--scheduled", "--json"))
+        suspend fun setupSite(expected: VpnIdentity, origin: String, mode: String, channel: String,
+                              replace: Boolean, owner: SiteAccess?, source: String) = withContext(Dispatchers.IO) {
+            require(owner == null || mode == "full")
+            val args = siteArguments(origin, mode, channel = channel, replaceLegacy = replace) +
+                listOf("--no-publish", "--source", source)
+            siteAction(expected, args, owner).also { check(it.opt("mode") == mode) }
         }
-
-        suspend fun publishSite(context: Context, expected: VpnIdentity, origin: String, channel: String,
-                                preview: Boolean = false, folder: SiteFolder? = null) = withContext(Dispatchers.IO) {
-            require(!preview || folder == null)
-            withSiteFolder(context, expected, folder) { stage ->
-                siteAction(expected, githubArguments(origin, channel, preview, stage))
-            }
-        }
-
-        suspend fun setupSite(context: Context, expected: VpnIdentity, origin: String, mode: String,
-                              channel: String, replace: Boolean, owner: SiteAccess?, folder: SiteFolder?) =
-            withContext(Dispatchers.IO) {
-                require(owner == null || mode == "full")
-                withSiteFolder(context, expected, folder) { stage ->
-                    val args = siteArguments(origin, mode, channel = channel, replaceLegacy = replace, folder = stage)
-                    siteAction(expected, args, owner).also { check(it.opt("mode") == mode) }
-                }
-            }
 
         private suspend fun withSiteFolder(context: Context, expected: VpnIdentity, folder: SiteFolder?,
                                            action: suspend (String?) -> JSONObject): JSONObject {
@@ -307,7 +294,8 @@ internal object VpsAccess {
                         override fun count(count: Long) = job?.isActive != false
                         override fun end() {}
                     }
-                    for ((doc, name) in listOf(folder.msi to "MIGA.msi", folder.apk to "MIGA.apk")) {
+                    for ((doc, name) in listOf(folder.msi to "MIGA.msi", folder.apk to "MIGA.apk") +
+                        folder.extra.map { it to it.name }) {
                         checkNotNull(context.contentResolver.openInputStream(doc.uri)).use {
                             upload.put(it, "$stage/$name", monitor)
                         }
@@ -389,9 +377,10 @@ internal object VpsAccess {
                                id: UUID = UUID.randomUUID()): JSONObject =
             installServerBundle(context, host, update, id, mirrorOnly = false)
 
-        suspend fun updateSiteTool(context: Context, expected: VpnIdentity) {
+        suspend fun updateSiteTool(context: Context, expected: VpnIdentity, revision: String?) {
+            require(revision == null || validRevision(revision))
             check(identity == expected)
-            val result = installServerBundle(context, expected.host, expected, UUID.randomUUID(), mirrorOnly = true)
+            val result = installServerBundle(context, expected.host, expected, UUID.randomUUID(), mirrorOnly = true, revision = revision)
             check(result.optString("state") != "candidate_failed") {
                 "Комплект MIGA не прошёл проверку на VPS. Проверьте совместимость с Linux x86-64."
             }
@@ -399,7 +388,7 @@ internal object VpsAccess {
         }
 
         private suspend fun installServerBundle(context: Context, host: String, update: VpnIdentity?,
-                                                id: UUID, mirrorOnly: Boolean): JSONObject = withContext(Dispatchers.IO) {
+                                                id: UUID, mirrorOnly: Boolean, revision: String? = null): JSONObject = withContext(Dispatchers.IO) {
             require(!mirrorOnly || update != null)
             val prefix = "vpn-server/"
             val filename = "server-bundle.dat"
@@ -435,7 +424,7 @@ internal object VpsAccess {
                 upload.connect(8000)
                 archive.inputStream().use { upload.put(it, "$stage/package.tar.gz") }
                 val installer = if (mirrorOnly) """
-                    subprocess.run(["bash", private + "/install-admin.sh", "--mirror-only"], check=True,
+                    subprocess.run(["bash", private + "/install-admin.sh", "--mirror-only"${revision?.let { ", \"$it\"" }.orEmpty()}], check=True,
                                    stdout=subprocess.DEVNULL)
                     result = dict(state="installed")
                 """.trimIndent() else if (update != null) """
