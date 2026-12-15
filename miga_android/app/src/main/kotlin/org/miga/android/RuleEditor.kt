@@ -68,8 +68,9 @@ private fun style(size: Int, bold: Boolean = false) = TextStyle(
 
 @Composable
 private fun Label(text: String, modifier: Modifier = Modifier, color: Color = colors.fg,
-                  size: Int = 14, bold: Boolean = false, center: Boolean = false) {
-    Text(text, modifier, color, style = style(size, bold),
+                  size: Int = 14, bold: Boolean = false, center: Boolean = false,
+                  lineHeight: TextUnit = TextUnit.Unspecified) {
+    Text(text, modifier, color, style = style(size, bold), lineHeight = lineHeight,
         textAlign = if (center) TextAlign.Center else TextAlign.Start)
 }
 
@@ -346,8 +347,10 @@ private fun SelectionBar(available: List<String>, restricted: Boolean, checked: 
                 Row(if (large) Modifier.fillMaxWidth() else Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                     Column(Modifier.weight(1f, fill = false).padding(end = 2.dp)) {
-                        Label("Выбрано ${checked.size}", size = 13, bold = true)
-                        if (hidden > 0) Label("скрыто $hidden", color = colors.sub, size = 13)
+                        Label("Выбрано ${checked.size}", size = 13, bold = true,
+                            lineHeight = if (hidden > 0) 1.3.em else TextUnit.Unspecified)
+                        if (hidden > 0) Label("скрыто $hidden", color = colors.sub, size = 12,
+                            bold = true, lineHeight = 1.3.em)
                     }
                     Tool("Снять выделение", Glyph.Close, true) { select(emptySet()) }
                     if (remove != null) Tool("Удалить выбранные (${checked.size})", Glyph.Delete, true, remove)
