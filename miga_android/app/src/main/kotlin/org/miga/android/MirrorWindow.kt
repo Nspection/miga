@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -116,7 +117,7 @@ private fun Releases(c: MirrorController, pick: () -> Unit) {
     }
     val check = c.updateCheck
     val latest = check.latest?.release.orEmpty()
-    val data = siteUpdateBanner(check, c.enabled, siteReleaseRef(c.reply)?.release)
+    val data = siteUpdateBanner(check, c.enabled, c.publicationLabel)
     val title = when {
         c.publishedNow != null -> "Опубликован ${c.publishedNow}"
         check.isBusy -> "Проверка обновлений"
@@ -223,7 +224,7 @@ private fun Summary(c: MirrorController, pick: () -> Unit, open: (String?) -> Un
         val https = c.panel.https
         val state = if (!c.enabled) "Сайт отключён." else "Сайт включён."
         Label("$state " + (if (https?.state == "working") "HTTPS работает." else https?.text.orEmpty()) +
-            " Канал ${c.channel.uppercase()}.", modifier = Modifier.padding(top = 7.dp))
+            " ${c.channelLabel}", modifier = Modifier.padding(top = 7.dp))
         val v = siteReleaseRef(c.reply)?.release
         Label(if (v == null) "Релизы ещё не опубликованы." else "Windows · MSI $v　 Android · APK $v",
             modifier = Modifier.padding(vertical = 7.dp))
@@ -305,7 +306,7 @@ private fun Updates(c: MirrorController, pick: () -> Unit) {
     else Releases(c, pick)
     if (c.configured) CardBlock {
         Label("Адрес обновлений", 15, true)
-        val url = (c.reply?.opt("update_url") as? String) ?: "${c.origin}/update/${c.channel}/v2/manifest.json"
+        val url = (c.reply?.opt("update_url") as? String) ?: "${c.origin}/update/${c.publishedChannel.ifBlank { c.channel }}/v2/manifest.json"
         BasicTextField(url, {}, Modifier.padding(vertical = 7.dp).fillMaxWidth().heightIn(min = 46.dp)
             .semantics { contentDescription = "Адрес обновлений" }
             .background(if (dark) Color(0xFF373737) else Color(0xFFF1F3F5), RoundedCornerShape(4.dp))
@@ -384,10 +385,21 @@ private fun Settings(c: MirrorController, pick: () -> Unit, open: (String?) -> U
 }
 
 @Composable
+internal fun safeDialogFocus(): Modifier {
+    val focus = remember { FocusRequester() }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    // Android touch mode normally excludes clickable controls from focus. Make the
+    // safe choice eligible even before the first hardware key enters the dialog.
+    LaunchedEffect(focused) {
+        if (focused) focus.requestFocus()
+    }
+    return Modifier.focusProperties { canFocus = true }.focusRequester(focus)
+}
+
+@Composable
 private fun Confirmation(title: String, body: String, yes: String, cancel: () -> Unit,
                          discard: Boolean = false, confirm: () -> Unit) {
     Dialog(cancel, DialogProperties(usePlatformDefaultWidth = false)) {
-        val focus = remember { FocusRequester() }
         Surface(Modifier.fillMaxWidth(.94f), shape = RoundedCornerShape(9.dp), border = BorderStroke(1.dp, cs.outlineVariant)) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Label(title, 17, true, Modifier.semantics { heading() })
@@ -396,11 +408,10 @@ private fun Confirmation(title: String, body: String, yes: String, cancel: () ->
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SiteAction(yes, confirm, primary = !discard)
                     SiteAction(if (discard) "Остаться" else "Отмена", cancel, primary = discard,
-                        modifier = Modifier.focusRequester(focus))
+                        modifier = safeDialogFocus())
                 }
             }
         }
-        LaunchedEffect(Unit) { focus.requestFocus() }
     }
 }
 
@@ -456,9 +467,9 @@ internal fun MirrorWindow(c: MirrorController, pick: () -> Unit, open: (String?)
             val v = it.latest?.release
             Confirmation("Опубликовать релиз $v ${if (c.source == "folder") "из папки" else "с GitHub"}?",
                 "${c.links.siteUrl} · ${c.channel.uppercase()}\n\nWindows MSI и Android APK · " +
-                    (it.published?.let { ref -> "${ref.release} → " } ?: "") + "$v\n\nMIGA проверит подпись и целостность файлов. " +
+                    (c.publicationLabel?.let { current -> "$current → " } ?: "") + "$v\n\nMIGA проверит подпись и целостность файлов. " +
                     "При ошибке текущая публикация сохранится.\n\nСайт, локальный клиент и VPN не изменятся.",
-                "Опубликовать $v", { c.updateConfirm = null; c.notice = "Публикация отменена. Релизы не изменились." }) {
+                "Опубликовать $v", { c.cancelPublication() }) {
                 c.confirmSiteUpdate()
             }
         }

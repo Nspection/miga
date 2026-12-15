@@ -32,7 +32,7 @@ internal sealed partial class DownloadSiteWindow
         _componentsOutdated = !_siteUpdateSupported || schemaOld;
 
         // MIGA-11 §2.1: use the server's addresses, falling back to origin + site_mode for old modules.
-        var links = SiteLinks.Resolve(root, _origin, _publishedChannel, _portal);
+        var links = SiteLinks.Resolve(root, _origin, _release == null ? _sourceChannel : _publishedChannel, _portal);
         _siteUrl = links.SiteUrl;
         _loginUrl = links.LoginUrl;
         _downloadUrl = links.DownloadUrl;
@@ -217,7 +217,7 @@ internal sealed partial class DownloadSiteWindow
         using var response = await ExecuteMirrorAsync(
             $"site-source --source {source} --channel {channel} --origin {Quote(_publishedOrigin)} --json", ActionTimeout);
         await RefreshAsync();
-        if (_publishedChannel != channel || _folderActive != draft.Folder || _githubActive == draft.Folder)
+        if (_sourceChannel != channel || _folderActive != draft.Folder || _githubActive == draft.Folder)
             throw new InvalidDataException("Источник и канал не подтверждены. Проверьте состояние сайта.");
         await OpeningCheckAsync();
         _operation.Text = "Источник и канал сохранены.";
@@ -253,7 +253,7 @@ internal sealed partial class DownloadSiteWindow
         {
             if (!await ConfigureSiteAsync(draft.Type == 1, channel, _legacySite, source)) return;
         }
-        else if (channel != _publishedChannel || draft.Folder != _folderActive)
+        else if (channel != _sourceChannel || draft.Folder != _folderActive)
         {
             using var response = await ExecuteMirrorAsync(
                 $"site-source --source {source} --channel {channel} --origin {Quote(address)} --json", ActionTimeout);
@@ -267,7 +267,7 @@ internal sealed partial class DownloadSiteWindow
             draft.Restore(this);
             throw;
         }
-        if (_publishedOrigin != address || _portal != (draft.Type == 1) || _publishedChannel != channel || _folderActive != draft.Folder)
+        if (_publishedOrigin != address || _portal != (draft.Type == 1) || _sourceChannel != channel || _folderActive != draft.Folder)
             throw new InvalidDataException("Настройки не подтверждены. Проверьте состояние сайта.");
         if (initial)
         {
@@ -282,7 +282,7 @@ internal sealed partial class DownloadSiteWindow
     private async Task<bool> WithStagedPairAsync((string Windows, string Android) files, Func<string, Task<bool>> publish)
     {
         var directory = Path.GetDirectoryName(files.Windows)!;
-        var manifest = Path.Combine(directory, $"manifest-{_publishedChannel}.json");
+        var manifest = Path.Combine(directory, $"manifest-{_sourceChannel}.json");
         if (!File.Exists(manifest)) manifest = Path.Combine(directory, "manifest.json");
         if (!File.Exists(manifest) || File.GetAttributes(manifest).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException("Добавьте подписанный manifest.json к MSI и APK.");
         var uploads = new List<(string,string)> { (files.Windows, "MIGA.msi"), (files.Android, "MIGA.apk"), (manifest,"manifest.json") };

@@ -544,7 +544,7 @@ internal sealed partial class DownloadSiteWindow : Window
 
     private async Task RefreshAsync()
     {
-        var beforeRefresh = (_configured, _publishedOrigin, _publishedChannel, _githubActive, _folderActive, _release);
+        var beforeRefresh = (_configured, _publishedOrigin, _publishedChannel, _sourceChannel, _githubActive, _folderActive, _release);
         var draft = Dirty ? CurrentDraft : null;
         _comparisonValid = false;
         RenderUpdates();
@@ -561,13 +561,19 @@ internal sealed partial class DownloadSiteWindow : Window
         var configured = root.TryGetProperty("configured", out var configuredElement) && configuredElement.GetBoolean();
         var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
         var release = Text(root, "release");
-        var channel = Text(root, "source_channel") ?? Text(root, "channel");
+        var channel = Text(root, "channel");
         _configured = configured;
         _enabled = enabled;
         _publishedChannel = channel is "qa" or "stable" ? channel : "stable";
-        _channel.SelectedItem = configured ? _publishedChannel :
+        _sourceChannel = Text(root, "source_channel") switch
+        {
+            "qa" => "qa",
+            "stable" => "stable",
+            _ => _publishedChannel
+        };
+        _channel.SelectedItem = configured ? _sourceChannel :
             Text(root, "suggested_channel") is "qa" or "stable" ? Text(root, "suggested_channel") :
-            Flag(root, "site_setup_v2") ? _publishedChannel : UpdateOptions.BuildChannel;
+            Flag(root, "site_setup_v2") ? _sourceChannel : UpdateOptions.BuildChannel;
         _siteType.SelectedIndex = !configured || Text(root, "site_mode") == "full" ? 1 : 0;
         var lines = new List<string>
         {
@@ -610,7 +616,7 @@ internal sealed partial class DownloadSiteWindow : Window
         PresentStatus(root);
         _comparisonValid = true;
         _siteError = null;
-        if (beforeRefresh != (_configured, _publishedOrigin, _publishedChannel, _githubActive, _folderActive, _release))
+        if (beforeRefresh != (_configured, _publishedOrigin, _publishedChannel, _sourceChannel, _githubActive, _folderActive, _release))
             ClearRelease();
         _baseline = CurrentDraft;
         draft?.Restore(this);

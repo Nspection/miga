@@ -309,13 +309,15 @@ internal static class UpdateIntegrationTests
         }
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         static string Modern(string data) => data.Replace("\"site_setup_v2\":true", "\"site_setup_v2\":true,\"release_only_supported\":true");
-        foreach (var scenario in new[] { "both", "release", "site", "current", "empty", "old", "unknown", "blocked", "folder", "newer", "first" })
+        foreach (var scenario in new[] { "both", "release", "site", "current", "empty", "old", "unknown", "blocked", "folder", "newer", "first", "switch-github", "switch-folder" })
         {
             var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
             var fake = (SiteSsh)ssh;
             var status = Modern(InitialStatus);
             fake.CustomStatus = scenario switch
             {
+                "switch-github" or "switch-folder" => status.Replace("3.4.0","3.5.0")
+                    .Replace("\"source\":\"github\"", $"\"source\":\"{scenario[7..]}\",\"source_channel\":\"stable\""),
                 "old" => InitialStatus,
                 "empty" => Modern(NewSiteStatus),
                 "unknown" => status.Replace("3.4.0","?"),
@@ -328,6 +330,7 @@ internal static class UpdateIntegrationTests
             };
             fake.UpdateCheckResponse = scenario switch
             {
+                "switch-github" or "switch-folder" => """{"ok":true,"origin":"https://mirror.example.org","channel":"stable","state":"not_published","published":null,"latest":{"release":"1.4.4","channel":"stable","manifest_sha256":"bbbb"}}""",
                 "current" or "site" => UpToDate142,
                 "first" => """{"ok":true,"origin":"https://mirror.example.org","channel":"qa","state":"not_published","latest":{"release":"1.4.4-qa","manifest_sha256":"bbbb"}}""",
                 _ => UpdateAvailable
@@ -346,7 +349,7 @@ internal static class UpdateIntegrationTests
             await Ready();
             var release = F<DownloadSiteWindow.Banner>("_releaseHome");
             var portal = F<DownloadSiteWindow.Banner>("_siteHome");
-            var auto = scenario is not ("empty" or "old" or "folder" or "blocked");
+            var auto = scenario is not ("empty" or "old" or "folder" or "blocked" or "switch-folder");
             Check(fake.UpdateCheckCalls == (auto ? 1 : 0) && fake.SiteUpdateCalls == 0, scenario + " opening");
             Check(portal.Action.IsVisible == (scenario is "both" or "site" or "old" or "first" or "folder"), scenario + " site visibility");
             Check(release.Action.IsVisible == (auto && scenario is not ("site" or "current")), scenario + " release action " + release.Title.Text);
@@ -354,6 +357,63 @@ internal static class UpdateIntegrationTests
             Click(F<Button>("_refresh"));
             await Ready();
             Check(fake.UpdateCheckCalls == (auto ? 1 : 0) && fake.SiteUpdateCalls == 0, scenario + " status");
+            if (scenario is "switch-github" or "switch-folder")
+            {
+                var directory = Directory.CreateTempSubdirectory("miga14-switch");
+                try
+                {
+                    foreach (var file in new[] { "MIGA.msi","MIGA.apk","manifest-stable.json" })
+                        File.WriteAllText(Path.Combine(directory.FullName,file),"fixture");
+                    async Task Probe()
+                    {
+                        if (scenario == "switch-folder") await site.CheckFolderAsync(directory.FullName);
+                        else Click(release.Probe);
+                        await Ready();
+                        Check(release.Action.IsVisible, "stable candidate");
+                    }
+                    void Previous(string step)
+                    {
+                        Check(F<string>("_release") == "1.4.2" && F<string>("_publishedChannel") == "qa" &&
+                            F<string>("_sourceChannel") == "stable" && F<TextBlock>("_packages").Text.Contains("MSI 1.4.2") &&
+                            F<TextBlock>("_summary").Text.Contains("Канал QA. Для обновлений выбран STABLE.") &&
+                            F<string>("_updateUrl") == UpdateUrl, scenario + " " + step);
+                        Capture(site,scenario + "-" + step);
+                    }
+                    await Probe();
+                    Previous("available");
+                    ConfirmNext(site,"Отмена");
+                    Click(release.Action);
+                    await Ready();
+                    Check(fake.SiteUpdateCalls == 0, "no publication on cancel");
+                    Previous("cancel");
+                    Click(F<Button>("_toggle"));
+                    await Ready();
+                    Check(Equals(F<ComboBox>("_channel").SelectedItem,"stable"), "source selector stable");
+                    Click(F<Button>("_back"));
+                    await Ready();
+                    Previous("return");
+                    fake.SiteUpdateError = """{"ok":false,"error":"signature_invalid"}""";
+                    ConfirmNext(site,"Опубликовать 1.4.4");
+                    Click(release.Action);
+                    await Ready();
+                    Check(fake.SiteUpdateCalls == 1 && release.Title.Text.Contains("подпись"), "failed switch");
+                    Previous("error");
+                    fake.SiteUpdateError = null;
+                    fake.SiteUpdateStatusAfter = fake.CustomStatus!.Replace("\"channel\":\"qa\"", "\"channel\":\"stable\"")
+                        .Replace("1.4.2","1.4.4").Replace("/update/qa/","/update/stable/");
+                    await Probe();
+                    ConfirmNext(site,"Опубликовать 1.4.4");
+                    Click(release.Action);
+                    await Ready();
+                    Check(fake.SiteUpdateCalls == 2 && !fake.LastSiteUpdateCommand!.Contains("--expected-") &&
+                        fake.LastSiteUpdateCommand.Contains("--target-manifest-sha256 'bbbb'") &&
+                        fake.LastSiteUpdateCommand.Contains("--folder") == (scenario == "switch-folder") &&
+                        F<string>("_publishedChannel") == "stable" && F<string>("_release") == "1.4.4" &&
+                        F<string>("_updateUrl").Contains("/stable/") && release.Title.Text == "Опубликован 1.4.4", "published stable");
+                    Capture(site,scenario + "-success");
+                }
+                finally { directory.Delete(true); }
+            }
             if (scenario == "old")
             {
                 fake.MirrorOnlyStatus = Modern(InitialStatus).Replace("3.4.0","3.5.0");
@@ -452,7 +512,7 @@ internal static class UpdateIntegrationTests
                 Click(F<Button>("_saveSource"));
                 await Ready();
                 Check(fake.SiteModeCalls == 0 && fake.SiteUpdateCalls == 0 && fake.UpdateCheckCalls == 1 &&
-                    F<bool>("_folderActive") && F<string>("_publishedChannel") == "stable" && !F<TextBlock>("_dirty").IsVisible,
+                    F<bool>("_folderActive") && F<string>("_sourceChannel") == "stable" && F<string>("_publishedChannel") == "qa" && !F<TextBlock>("_dirty").IsVisible,
                     "save folder source and channel without publication");
             }
             if (scenario == "blocked")
@@ -1045,7 +1105,7 @@ internal static class UpdateIntegrationTests
                 if (UpdateCheckError != null) throw new SshCommandFailure(UpdateCheckError, 1);
                 return Task.FromResult(UpdateCheckResponse ?? UpToDate142);
             }
-            if (command.Contains("site-update --origin 'https://mirror.example.org' --channel 'qa'"))
+            if (command.Contains("site-update --origin 'https://mirror.example.org' --channel "))
             {
                 SiteUpdateCalls++;
                 LastSiteUpdateCommand = command;

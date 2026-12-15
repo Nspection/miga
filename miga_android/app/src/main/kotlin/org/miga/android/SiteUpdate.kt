@@ -340,7 +340,8 @@ internal fun siteUpdateBanner(check: SiteUpdateCheck, enabled: Boolean, publishe
         )
         SiteUpdateState.NOT_PUBLISHED -> SiteBannerText(
             title = "В GitHub появился релиз $latest · ${channel?.uppercase()}",
-            text = "Первая публикация. Доступен $latest для Windows и Android.",
+            text = (if (published == null) "Первая публикация." else "Опубликован $published.") +
+                " Доступен $latest для Windows и Android.",
             action = "Опубликовать $latest",
             actionDetail = "$latest · канал $channel",
             warning = true,

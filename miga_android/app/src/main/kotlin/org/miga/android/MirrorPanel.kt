@@ -337,6 +337,15 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     val links get() = siteLinks(reply)
     val full get() = reply?.optString("site_mode") == "full"
     val channel get() = reply?.searchChannel().orEmpty()
+    val publishedChannel get() = (reply?.opt("channel") as? String).orEmpty()
+    private val differentChannels get() = siteReleaseRef(reply) != null && publishedChannel.isNotBlank() &&
+        publishedChannel != channel
+    val channelLabel get() = if (differentChannels)
+        "Канал ${publishedChannel.uppercase()}. Для обновлений выбран ${channel.uppercase()}."
+        else "Канал ${channel.uppercase()}."
+    val publicationLabel get() = siteReleaseRef(reply)?.release?.let {
+        if (differentChannels) "$it (${publishedChannel.uppercase()})" else it
+    }
     val source get() = reply?.opt("source") as? String
     val selectedChannel get() = siteChannel(reply, chosenChannel ?: channel, BuildConfig.UPDATE_CHANNEL)
     val planAddress get() = UpdateOrigin.normalizeOrNull(domain).orEmpty()
@@ -480,12 +489,24 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             SiteUpdateCheck(SiteUpdateState.ERROR, address, selected,
                 errorCode = (error as? AdminCommandFailure)?.reason ?: "check_failed")
         }
+        applySearchResult(parsed, target)
+    }
+
+    internal fun applySearchResult(parsed: SiteUpdateCheck, target: SiteReleaseRef? = null) {
+        val address = parsed.origin ?: return
+        val selected = parsed.channel ?: return
+        if (address != origin || selected != channel) return
         notice = ""
         checked = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
         updateCheck = parsed
-        if (parsed.state != SiteUpdateState.ERROR) {
+        // published describes the selected channel only. A different channel may still be live.
+        if (parsed.published != null && parsed.state != SiteUpdateState.ERROR) {
             val fresh = JSONObject(checkNotNull(reply).toString())
-            fresh.put("release", parsed.published?.release)
+            fresh.put("release", parsed.published.release)
+            fresh.put("channel", selected)
+            fresh.put("manifest_sha256", parsed.published.manifestSha256)
+            if (publishedChannel != selected)
+                fresh.put("update_url", "$address/update/$selected/v2/manifest.json")
             panel = panel.copy(reply = fresh)
         }
         if (target != null && parsed.available) {
@@ -493,6 +514,15 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             else notice = "За время проверки появился другой релиз. Проверьте версию перед публикацией."
         }
     }
+
+    fun cancelPublication() {
+        updateConfirm = null
+        notice = "Публикация отменена. Релизы не изменились."
+    }
+
+    internal fun publicationConfirmed(check: SiteUpdateCheck): Boolean =
+        check.origin == origin && check.channel == channel && publishedChannel == channel &&
+            check.latest != null && siteReleaseRef(reply)?.release == check.latest.release
 
     fun confirmSiteUpdate() {
         val check = updateConfirm ?: return
@@ -511,7 +541,7 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             resetRelease()
             refresh()
             val actual = siteReleaseRef(reply)
-            if (actual != null && actual.release == check.latest?.release) {
+            if (actual != null && publicationConfirmed(check)) {
                 publishedNow = actual.release
                 updateCheck = SiteUpdateCheck(SiteUpdateState.UP_TO_DATE, origin, channel, actual, actual)
                 checked = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
@@ -544,7 +574,8 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
             return
         }
         missingTool = false
-        if (status.siteOrigin() != origin || status.searchChannel() != channel || status.opt("source") != source ||
+        if (status.siteOrigin() != origin || status.searchChannel() != channel ||
+            status.opt("channel") != publishedChannel || status.opt("source") != source ||
             siteReleaseRef(status)?.release != siteReleaseRef(reply)?.release || !configured ||
             status.opt("release_only_supported") != true) resetRelease()
         panel = panel.refreshed(status)
@@ -1388,7 +1419,7 @@ internal fun OwnerFirstDialog(c: MirrorController) {
             }
         },
         dismissButton = {
-            TextButton({ c.cancelOwnerDialog() }, enabled = !dialog.busy, modifier = Modifier.heightIn(min = 48.dp)) {
+            TextButton({ c.cancelOwnerDialog() }, enabled = !dialog.busy, modifier = safeDialogFocus().heightIn(min = 48.dp)) {
                 Text("Отмена")
             }
         },
@@ -1464,7 +1495,7 @@ internal fun OwnerCloseWarningDialog(c: MirrorController) {
         title = { Text("Пароль не сохранён") },
         text = { Text("Пароль ещё не сохранён. Закрыть без сохранения? После закрытия пароль больше не покажем.") },
         confirmButton = {
-            Button({ c.ownerStay() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Остаться") }
+            Button({ c.ownerStay() }, modifier = safeDialogFocus().heightIn(min = 48.dp)) { Text("Остаться") }
         },
         dismissButton = {
             TextButton({ c.ownerForceClose() }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -1526,7 +1557,7 @@ internal fun MirrorActionDialog(c: MirrorController) {
             }
         },
         dismissButton = {
-            TextButton({ c.action = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Отмена") }
+            TextButton({ c.action = null }, modifier = safeDialogFocus().heightIn(min = 48.dp)) { Text("Отмена") }
         },
     )
 }

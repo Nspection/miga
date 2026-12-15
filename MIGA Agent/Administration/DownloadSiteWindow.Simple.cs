@@ -50,6 +50,9 @@ internal sealed partial class DownloadSiteWindow
     }
     private string _publishedOrigin = "";
     private string _publishedChannel = "stable";
+    private string _sourceChannel = "stable";
+    private bool DifferentChannel => _release != null && _publishedChannel != _sourceChannel;
+    private string PublishedLabel => DifferentChannel ? $"{_release} ({_publishedChannel.ToUpperInvariant()})" : _release ?? "";
     private SiteOwner? _pending;
     private sealed record SiteOwner(string Login, string Password, string RequestId);
     private readonly StackPanel _simple = new();
@@ -518,7 +521,10 @@ internal sealed partial class DownloadSiteWindow
         _toggle.Tag = live ? null : "primary";
         _apply.Content = ShouldRefresh ? "Проверить снова" : "Применить";
         _summary.Text = (_enabled ? "Сайт включён. " : "Сайт отключён. ") +
-            (_httpsReady ? "HTTPS работает." : _https.Text) + $" Канал {_publishedChannel.ToUpperInvariant()}.";
+            (_httpsReady ? "HTTPS работает." : _https.Text) +
+            (DifferentChannel
+                ? $" Канал {_publishedChannel.ToUpperInvariant()}. Для обновлений выбран {_sourceChannel.ToUpperInvariant()}."
+                : $" Канал {_sourceChannel.ToUpperInvariant()}.");
         _packages.Text = _release == null ? "Релизы ещё не опубликованы." : $"Windows · MSI {_release}　 Android · APK {_release}";
         _access.IsEnabled = _remove.IsEnabled = !Dirty && !_busy && _verified && _modern && _publishedOrigin.Length > 0;
         _show.IsEnabled = !_busy && _ownerInfo.Visibility == Visibility.Visible;

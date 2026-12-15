@@ -72,7 +72,7 @@ internal sealed partial class DownloadSiteWindow
         banner.Root.Visibility = Show(visible);
         if (!visible) return;
         var target = Target?.Release;
-        var channel = _publishedChannel.ToUpperInvariant();
+        var channel = _sourceChannel.ToUpperInvariant();
         banner.Probe.Content = _folderActive ? "Выбрать папку" : "Проверить обновления";
         banner.Probe.Tag = _folderActive && target == null ? "primary" : null;
         banner.Action.Content = $"Опубликовать {target}";
@@ -84,7 +84,7 @@ internal sealed partial class DownloadSiteWindow
         else if (_failure != null) banner.Set("Bad", _failure, "Повторите проверку перед публикацией.");
         else if (_publishedResult != null) banner.Set("Ok", $"Опубликован {_publishedResult}", "Windows MSI и Android APK доступны для скачивания.");
         else if (target != null) banner.Set("New", _folderActive ? $"Комплект {target} проверен" : $"В GitHub появился релиз {target} · {channel}",
-            (_release == null ? "Первая публикация. " : $"Опубликован {_release}. ") + $"Доступен {target} для Windows и Android.");
+            (_release == null ? "Первая публикация. " : $"Опубликован {PublishedLabel}. ") + $"Доступен {target} для Windows и Android.");
         else if (_siteUpdateCheck?.State == "up_to_date") banner.Set("Ok", "Обновлений нет", $"Опубликован последний релиз {_release} · {channel}");
         else if (_siteUpdateCheck != null) banner.Set("Info","Выпуск не найден", $"В канале {channel} нет доступной подписанной версии.");
         else if (_folderActive) banner.Set("Info", "Релизы из папки", "Выберите папку с подписанным комплектом MSI и APK.");
@@ -160,16 +160,26 @@ internal sealed partial class DownloadSiteWindow
         void Record(string result) => _checked = $"Последняя проверка · {DateTime.Now:HH:mm:ss} · {result}";
         async Task<bool> CheckAsync(string? staging)
         {
-            var options = $"--origin {Quote(_publishedOrigin)} --channel {Quote(_publishedChannel)} --release-only" +
+            var options = $"--origin {Quote(_publishedOrigin)} --channel {Quote(_sourceChannel)} --release-only" +
                 (staging == null ? "" : $" --folder {Quote(staging)}");
             using var check = await ExecuteMirrorAsync($"site-update-check {options} --json", staging == null ? StatusTimeout : MergeTimeout);
             var response = SiteUpdateCheck.Parse(check.RootElement);
             if (response.State == "error") throw new InvalidDataException(SiteUpdateTexts.Reason(response.ErrorCode));
-            if (response.Channel != _publishedChannel || response.Origin != _publishedOrigin)
+            if (response.Channel != _sourceChannel || response.Origin != _publishedOrigin)
                 throw new InvalidDataException("Источник изменился. Проверьте состояние сайта.");
             _siteUpdateCheck = response;
             _checking = false;
-            if (response.Published != null || response.State == "not_published") _release = response.Published?.Release;
+            // A new source channel has no publication context yet. The previous
+            // channel and its signed files are still served until the switch succeeds.
+            if (response.Published is { Release.Length: > 0 } published)
+            {
+                if (published.Channel != null && published.Channel != _sourceChannel)
+                    throw new InvalidDataException("Канал выпуска изменился. Проверьте состояние сайта.");
+                if (_publishedChannel != _sourceChannel)
+                    _updateUrl = $"{_publishedOrigin}/update/{_sourceChannel}/v2/manifest.json";
+                _release = published.Release;
+                _publishedChannel = _sourceChannel;
+            }
             var latest = Target;
             Record(latest != null ? $"Найден релиз {latest.Release}" : response.State == "up_to_date" ? "Обновлений нет" : "Выпуск не найден");
             UpdateControls();
@@ -183,7 +193,7 @@ internal sealed partial class DownloadSiteWindow
             var version = latest.Release;
             var source = staging == null ? "с GitHub" : "из папки";
             if (!Confirm($"Опубликовать релиз {version} {source}?",
-                $"{_siteUrl} · {_publishedChannel.ToUpperInvariant()}\n\nWindows MSI и Android APK · {(_release == null ? "" : _release + " → ")}{version}\n\n" +
+                $"{_siteUrl} · {_sourceChannel.ToUpperInvariant()}\n\nWindows MSI и Android APK · {(_release == null ? "" : PublishedLabel + " → ")}{version}\n\n" +
                 "MIGA проверит подпись и целостность файлов. При ошибке текущая публикация сохранится.\n\n" +
                 "Сайт, локальный клиент и VPN не изменятся.", $"Опубликовать {version}"))
             {
@@ -191,15 +201,16 @@ internal sealed partial class DownloadSiteWindow
                 return false;
             }
             var expected = "";
-            if (_release != null)
+            if (previous != null)
             {
-                if (string.IsNullOrWhiteSpace(previous?.ManifestSha256)) throw new InvalidDataException("Не подтверждён текущий манифест.");
-                expected = $" --expected-release {Quote(_release)} --expected-manifest-sha256 {Quote(previous.ManifestSha256)}";
+                if (string.IsNullOrWhiteSpace(previous.Release) || string.IsNullOrWhiteSpace(previous.ManifestSha256)) throw new InvalidDataException("Не подтверждён текущий манифест.");
+                expected = $" --expected-release {Quote(previous.Release)} --expected-manifest-sha256 {Quote(previous.ManifestSha256)}";
             }
             _operation.Text = "Загружаем MSI и APK, проверяем подпись и публикуем релиз…";
             using var result = await ExecuteMirrorAsync($"site-update {options}{expected} --target-manifest-sha256 {Quote(latest.ManifestSha256!)} --json", MergeTimeout);
             await RefreshAsync();
-            if (_release != version) throw new InvalidDataException("Проверьте состояние сайта. Версия публикации не подтверждена.");
+            if (_release != version || _publishedChannel != response.Channel || _sourceChannel != response.Channel)
+                throw new InvalidDataException("Проверьте состояние сайта. Версия публикации не подтверждена.");
             ClearRelease();
             _publishedResult = _release;
             Record("Обновлений нет");

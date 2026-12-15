@@ -412,4 +412,52 @@ class MirrorStateTest {
         assertEquals("qa", c.selectedChannel)
         assertEquals(MirrorPage.SUMMARY, c.page)
     }
+
+    @Test fun otherChannelIsStillLiveUntilPublicationSucceeds() {
+        for (source in listOf("github", "folder")) {
+            for ((published, selected) in listOf("qa" to "stable", "stable" to "qa")) {
+                val c = mirror(source)
+                val url = "${c.origin}/update/$published/v2/manifest.json"
+                c.panel = SitePanelState(c.reply!!.put("release", "1.4.6").put("channel", published)
+                    .put("source_channel", selected).put("update_url", url))
+                val current = "1.4.6 (${published.uppercase()})"
+                val offer = parseSiteUpdateCheck(JSONObject().put("ok", true).put("state", "not_published")
+                    .put("published", JSONObject.NULL)
+                    .put("latest", JSONObject().put("release", "1.4.7").put("manifest_sha256", "a".repeat(64))),
+                    c.origin, selected)
+                c.applySearchResult(offer, offer.latest)
+                assertEquals("Канал ${published.uppercase()}. Для обновлений выбран ${selected.uppercase()}.", c.channelLabel)
+                assertEquals(current, c.publicationLabel)
+                val text = siteUpdateBanner(c.updateCheck, true, c.publicationLabel)!!.text
+                assertTrue(text.contains("Опубликован $current. Доступен 1.4.7"))
+                val args = releaseArguments(checkNotNull(c.updateConfirm))
+                assertEquals(selected, args[args.indexOf("--channel") + 1])
+                assertFalse(args.contains("--expected-release"))
+                assertFalse(args.contains("--expected-manifest-sha256"))
+                c.cancelPublication()
+                assertNull(c.updateConfirm)
+                assertEquals(current, c.publicationLabel)
+                c.applySearchResult(offer.copy(state = SiteUpdateState.ERROR, errorCode = "signature_invalid"))
+                assertEquals(current, c.publicationLabel)
+                assertEquals(url, c.reply!!.getString("update_url"))
+                assertFalse(c.publicationConfirmed(offer))
+                c.panel = SitePanelState(c.reply!!.put("release", "1.4.7"))
+                assertFalse(c.publicationConfirmed(offer))
+                val live = SiteReleaseRef("1.4.7", selected)
+                c.applySearchResult(offer.copy(state = SiteUpdateState.UP_TO_DATE, published = live))
+                assertEquals("1.4.7", c.publicationLabel)
+                assertEquals("Канал ${selected.uppercase()}.", c.channelLabel)
+                assertEquals("${c.origin}/update/$selected/v2/manifest.json", c.reply!!.getString("update_url"))
+                assertTrue(c.publicationConfirmed(offer))
+                val custom = "${c.origin}/custom/manifest.json"
+                c.panel = SitePanelState(c.reply!!.put("update_url", custom))
+                c.applySearchResult(offer.copy(state = SiteUpdateState.UP_TO_DATE, published = live))
+                assertEquals(custom, c.reply!!.getString("update_url"))
+                c.panel = SitePanelState(c.reply!!.put("source_channel", published))
+                assertFalse(c.publicationConfirmed(offer))
+                c.applySearchResult(offer.copy(state = SiteUpdateState.UP_TO_DATE, published = live.copy(release = "stale")))
+                assertEquals("1.4.7", c.reply!!.getString("release"))
+            }
+        }
+    }
 }
