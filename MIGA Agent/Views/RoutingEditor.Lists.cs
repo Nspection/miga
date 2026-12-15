@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using MIGA_Agent.Services;
+using MIGA_Agent.Models;
 using MIGA_Agent.ViewModels;
 using MIGA_Agent.Views.Dialogs;
 using Rules = MIGA_Agent.Models.RuleList;
@@ -248,38 +249,57 @@ public partial class RoutingEditor
         return true;
     }
 
-    private void Edit(Rules? before)
+    internal static (string Assignment, Dictionary<string, string> Owners) CompositionUsage(
+        ClientConfig snapshot, string[] labels, string? current)
     {
-        var model = _model!;
-        var snapshot = model.RoutingSnapshot();
-        var servers = model.SavedClientProfiles.ToArray();
         var usage = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        string Describe(Rules list)
+        var assignment = "Без назначения";
+        string Describe(int index, bool enabled)
+        {
+            var status = !enabled || !Eligible(snapshot.Servers[index]) ? "отключено" :
+                snapshot.RoutingMode == "full" ? "приостановлено · полный режим" : "активно";
+            return $"{labels[index]} · {status}";
+        }
+        void Record(IEnumerable<string> apps, string description)
+        {
+            foreach (string value in apps)
+            {
+                if (!usage.TryGetValue(value, out var links)) usage[value] = links = [];
+                links.Add(description);
+            }
+        }
+        for (int i = 0; i < snapshot.Servers.Count; i++)
+        {
+            var server = snapshot.Servers[i];
+            if (server.HiddenFromRoutes) continue;
+            bool manual = !RulePlan.ListsEnabled(snapshot, server) || server.Binding.Manual;
+            Record(server.RedirectProcesses, "Ручной список · " + Describe(i, manual));
+        }
+        foreach (var list in snapshot.RuleLists)
         {
             List<string> links = [];
             for (int i = 0; i < snapshot.Servers.Count; i++)
             {
                 var server = snapshot.Servers[i];
-                if (!server.Binding.Lists.TryGetValue(list.Id, out bool enabled)) continue;
-                bool active = enabled && Eligible(server) && snapshot.RoutingState?.Enabled != false && snapshot.RoutingMode != "full";
-                links.Add(model.RoutingServerLabel(servers[i]) + (active ? " · активно" : " · отключено"));
+                if (server.Binding.Lists.TryGetValue(list.Id, out bool enabled))
+                    links.Add(Describe(i, enabled && RulePlan.ListsEnabled(snapshot, server)));
             }
-            return links.Count == 0 ? "Без назначения" : string.Join(", ", links);
+            string description = links.Count == 0 ? "Без назначения" : string.Join(", ", links);
+            if (list.Id == current) assignment = description;
+            else Record(list.Apps, $"{list.Name} · {description}");
         }
-        foreach (var other in model.RuleLists.Where(x => x.Id != before?.Id))
-        {
-            string label = $"{other.Name} · {Describe(other)}";
-            foreach (string value in other.Apps)
-            {
-                if (!usage.TryGetValue(value, out var links)) usage[value] = links = [];
-                links.Add(label);
-            }
-        }
-        var owners = usage.ToDictionary(p => p.Key, p => string.Join("\n", p.Value), StringComparer.OrdinalIgnoreCase);
+        return (assignment, usage.ToDictionary(p => p.Key, p => string.Join("\n", p.Value), StringComparer.OrdinalIgnoreCase));
+    }
+
+    private void Edit(Rules? before)
+    {
+        var model = _model!;
+        var labels = model.SavedClientProfiles.Select(model.RoutingServerLabel).ToArray();
+        var (assignment, owners) = CompositionUsage(model.RoutingSnapshot(), labels, before?.Id);
         var parent = Window.GetWindow(this);
         RuleCompositionWindow? dialog = null;
         dialog = new(before ?? new(Guid.NewGuid().ToString(), "", [], [], []),
-            before == null ? "Без назначения" : Describe(before), owners, result =>
+            assignment, owners, result =>
             {
                 if (before != null && !model.RuleLists.Contains(before))
                     throw new InvalidDataException("Список изменился. Откройте его заново.");

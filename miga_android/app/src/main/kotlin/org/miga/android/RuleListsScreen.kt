@@ -132,7 +132,12 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
         }
         confirm = RuleAction(details, if (previous.isEmpty()) "Подтвердить" else "Перенести", ::apply)
     }
-    fun submit(updated: RuleLibrary, changed: List<RuleList>, success: () -> Unit, failure: (String) -> Unit) {
+    fun submit(updated: RuleLibrary, changed: List<RuleList>, success: () -> Unit, failure: (String) -> Unit,
+               draft: RuleListDraft? = null) {
+        fun commit(next: SavedSettings) {
+            if (draft == null) model.commitRoutes(saved, next, success, failure)
+            else editor.commit(draft, success) { done, failed -> model.commitRoutes(saved, next, done, failed) }
+        }
         val proposed = saved.copy(library = updated)
         val changedIds = changed.mapTo(hashSetOf()) { it.id }
         val issue = if (RoutePlan(proposed).conflicts.isEmpty()) null else saved.routeProfiles.firstNotNullOfOrNull { profile ->
@@ -140,10 +145,8 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
                 if (list.id in changedIds) saved.activationConflict(updated, list.id, profile) else null
             }
         }
-        if (issue == null) model.commitRoutes(saved, proposed, success, failure)
-        else resolution = PendingResolution(issue, saved, { failure("Изменения отменены") }) {
-            model.commitRoutes(saved, it, success, failure)
-        }
+        if (issue == null) commit(proposed)
+        else resolution = PendingResolution(issue, saved, { failure("Изменения отменены") }, ::commit)
     }
     fun delete(list: RuleList) {
         val note = if (list.source.isEmpty()) "" else " Публикация в каталоге сохранится."
@@ -225,14 +228,13 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
         }
     }
     editor.draft?.let { draft ->
-        EditRules(draft, catalog, saved, { editor.draft = null }, { list ->
+        EditRules(draft, catalog, saved, { editor.dismiss(draft) }, { list ->
             require(draft.original == lib) { "Списки изменились. Откройте редактор заново." }
             val updated = lib.store(list)
             updated.validate(saved)
             submit(updated, listOf(list), {
                 if (draft.list !in lib.lists) clearFilters()
-                editor.draft = null
-            }, { draft.error = it })
+            }, { draft.error = it }, draft)
         }, if (draft.list !in lib.lists) null else ({ delete(draft.list) }))
     }
     if (browse) CatalogDialog(saved, lib.lists.find { it.id == updatingId }, { browse = false }) { batch, failure ->
@@ -365,4 +367,31 @@ internal fun ResolveActivation(request: PendingResolution, close: () -> Unit) {
 // Keep raw rule text across Activity recreation without putting large lists into the saved state Bundle.
 internal class RuleListEditor : ViewModel() {
     var draft by mutableStateOf<RuleListDraft?>(null)
+
+    fun dismiss(current: RuleListDraft) {
+        if (draft === current && !current.saving) draft = null
+    }
+
+    // Start only after any conflict has been resolved. A recreated Activity keeps the pending draft.
+    fun commit(current: RuleListDraft, success: () -> Unit, write: (() -> Unit, (String) -> Unit) -> Unit) {
+        if (draft !== current || current.saving) return
+        current.saving = true
+        current.error = ""
+        var finished = false
+        fun finish(error: String?) {
+            if (finished) return
+            finished = true
+            current.saving = false
+            if (draft !== current) return
+            if (error != null) current.error = error else {
+                draft = null
+                success()
+            }
+        }
+        try { write({ finish(null) }, { finish(it) }) }
+        catch (ex: Exception) {
+            current.saving = false
+            throw ex
+        }
+    }
 }

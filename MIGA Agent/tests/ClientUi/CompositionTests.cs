@@ -16,8 +16,40 @@ internal static class CompositionTests
         if (!condition) throw new Exception("Composition check failed");
     }
 
+    private static void CheckUsage()
+    {
+        var named = new RuleList(Guid.NewGuid().ToString(), "Named", ["both.exe"], [], []);
+        var current = new RuleList(Guid.NewGuid().ToString(), "Edited", ["current.exe"], [], []);
+        var a = new ServerEntry { RedirectProcesses = ["firefox.exe", "both.exe"] };
+        var b = new ServerEntry { Enabled = false, RedirectProcesses = ["firefox.exe"] };
+        a.Binding.Lists[named.Id] = true;
+        b.Binding.Lists[current.Id] = true;
+        var config = new ClientConfig { Servers = [a, b], RuleLists = [named, current] };
+        void Verify(string manual, string lists)
+        {
+            var (assignment, owners) = RoutingEditor.CompositionUsage(config, ["A", "B"], current.Id);
+            Check(assignment == "B · отключено" && !owners.ContainsKey("current.exe"));
+            Check(owners["FIREFOX.exe"] == $"Ручной список · A · {manual}\nРучной список · B · отключено");
+            Check(owners["both.exe"] == $"Ручной список · A · {manual}\nNamed · A · {lists}");
+            var route = RulePlan.Create(config).Routes[0].RedirectProcesses;
+            Check(route.Contains("firefox.exe") == (manual == "активно"));
+            Check(route.Contains("both.exe") == (manual == "активно" || lists == "активно"));
+        }
+        Verify("активно", "активно");
+        a.Binding = a.Binding with { Manual = false };
+        Verify("отключено", "активно");
+        config.RoutingState = new(1, false, true);
+        Verify("активно", "отключено");
+        config.RoutingMode = "full";
+        Verify("приостановлено · полный режим", "отключено");
+        config.RoutingState = new(1, true, true);
+        Verify("отключено", "приостановлено · полный режим");
+        Console.WriteLine("PASS manual and named usage matches effective routes, combined/disabled/paused modes");
+    }
+
     internal static void Limits()
     {
+        CheckUsage();
         var input = RuleCompositionWindow.Preview(["old.exe"], RedirectKind.Process, "Demo.exe\n\n!\ndemo.EXE", true);
         Check(input.Errors.Single().StartsWith("Строка 3") && input.Added == 1 && input.Removed == 1);
         var ids = Enumerable.Range(0, 10000);

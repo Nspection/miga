@@ -1,8 +1,13 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package org.miga.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
@@ -19,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 internal class RuleListDraft(val list: RuleList, val original: RuleLibrary? = null) {
+    var saving by mutableStateOf(false)
     var picking by mutableStateOf(false)
     var picked by mutableStateOf(emptySet<String>())
     var selected by mutableStateOf(emptySet<String>())
@@ -67,20 +73,27 @@ internal fun previewRules(tab: Int, old: List<String>, text: String, replace: Bo
     return RuleInput(next.toList(), errors, next.size - old.size + removed, removed)
 }
 
+internal fun SavedSettings.compositionOwners(): Map<RoutingRow, String> {
+    val labels = serverLabels(profiles)
+    return routingRows().associateWith { row ->
+        val server = row.server ?: return@associateWith "Без назначения"
+        val status = when {
+            !row.active || !server.enabled || server.hiddenFromRoutes || server.requiresInvitation ||
+                !row.manual && library.mode == RoutesMode.ORDINARY -> "отключено"
+            full.enabled -> "приостановлено · полный режим"
+            else -> "активно"
+        }
+        "${labels[server.id] ?: server.name} · $status"
+    }
+}
+
 @Composable
 internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: SavedSettings, dismiss: () -> Unit,
     save: (RuleList) -> Unit, remove: (() -> Unit)?) = with(draft) {
     val titles = listOf("Приложения", "Домены", "IP")
     val apps = remember(catalog.apps) { catalog.apps.toMap() }
     val owners = remember(saved, list.id) {
-        val labels = serverLabels(saved.profiles)
-        saved.routingRows().associateWith { row ->
-            val s = row.server
-            if (s == null) "Без назначения" else {
-                val active = row.active && s.enabled && !s.hiddenFromRoutes && (row.manual || saved.library.mode != RoutesMode.ORDINARY)
-                "${labels[s.id] ?: s.name} · " + if (active) "активно" else "отключено"
-            }
-        }
+        saved.compositionOwners()
     }
     val usage = remember(owners) {
         buildMap<String, MutableList<String>> {
@@ -96,6 +109,7 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
     var clear by remember(draft) { mutableStateOf(false) }
     var discard by remember(draft) { mutableStateOf(false) }
     fun cancel() {
+        if (saving) return
         when {
             picking -> picking = false
             raw != null -> raw = null
@@ -111,27 +125,21 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
         query = ""
         selected = emptySet()
     }
-    Dialog(::cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(::cancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        dismissOnBackPress = !saving, dismissOnClickOutside = !saving)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 10.dp)) {
-                if (!picking) {
-                    Column(Modifier.heightIn(max = 156.dp).verticalScroll(rememberScrollState())) {
-                        OutlinedTextField(name, { name = it; error = "" }, Modifier.fillMaxWidth(),
-                            label = { Text("Название") }, singleLine = true)
-                        Text(listOfNotNull(if (list.source.isEmpty()) null else "Каталог v${list.version}",
-                            owners.filterKeys { it.list.id == list.id }.values.joinToString("\n").ifEmpty { "Без назначения" }
-                        ).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                        PrimaryScrollableTabRow(tab, edgePadding = 0.dp, minTabWidth = 48.dp) {
-                            titles.forEachIndexed { i, label ->
-                                Tab(i == tab, { tab = i; query = ""; selected = emptySet(); error = "" },
-                                    enabled = raw == null, text = { Text("$label · ${values[i].size}", maxLines = 1) })
-                            }
-                        }
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
+                .padding(horizontal = 10.dp)) {
+                if (saving) {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Text("Сохранение…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
-                } else Text("Выбор приложений", style = MaterialTheme.typography.titleLarge)
-                if (raw != null) {
+                } else if (raw != null) {
                     val preview = remember(raw, replace, tab, current) { previewRules(tab, current, raw.orEmpty(), replace) }
-                    Column(Modifier.weight(2f).verticalScroll(rememberScrollState())) {
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                        Text(titles[tab], style = MaterialTheme.typography.titleMedium)
                         listOf("Добавить к существующим", "Заменить существующие").forEachIndexed { i, title ->
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { replace = i == 1 },
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -141,21 +149,19 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
                         }
                         Text(listOf("org.mozilla.firefox", "site.org\n*.example.org", "192.0.2.5\n192.0.2.0/24")[tab])
                         OutlinedTextField(raw.orEmpty(), { raw = it }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 8,
-                            label = { Text("По одному правилу в строке") })
-                        preview.errors.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+                            label = { Text("По одному в строке") })
                     }
                     if (preview.errors.isEmpty()) Text("+${preview.added}  −${preview.removed} · станет ${preview.next.size}")
-                    else Text("Ошибок · ${preview.errors.size}", color = MaterialTheme.colorScheme.error)
-                    Row {
+                    else Column(Modifier.heightIn(max = 84.dp).verticalScroll(rememberScrollState())
+                        .semantics { liveRegion = LiveRegionMode.Polite }) {
+                        preview.errors.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(::cancel) { Text("Отмена") }
-                        Button({ apply(preview.next) }, enabled = preview.errors.isEmpty() && !raw.isNullOrBlank()) { Text("Применить") }
+                        Button({ apply(preview.next) }, enabled = preview.errors.isEmpty() && !raw.isNullOrBlank(),
+                            contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Применить") }
                     }
                 } else {
-                    if (!picking) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                        if (tab == 0) TextButton({ picked = emptySet(); pickQuery = ""; picking = true }) { Text("+ Приложения") }
-                        TextButton({ raw = ""; replace = false }) { Text(if (tab == 0) "Ввести" else "Ввести правила") }
-                        TextButton({ clear = true }, enabled = current.isNotEmpty()) { Text("Очистить") }
-                    }
                     val search = if (picking) pickQuery else query
                     val checked = if (picking) picked else selected
                     fun select(next: Set<String>) { if (picking) picked = next else selected = next }
@@ -166,26 +172,58 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
                         }
                     }
                     val available = remember(found, picking, existing) { if (picking) found - existing else found }
-                    OutlinedTextField(search, { if (picking) pickQuery = it else query = it }, Modifier.fillMaxWidth(),
-                        singleLine = true, label = { Text(if (tab == 0) "Название или пакет" else "Поиск") })
-                    if (picking && catalog.loading) Text("Загрузка приложений…")
-                    if (picking && catalog.error) Text("Не удалось получить приложения. Введите пакеты вручную.")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val all = available.isNotEmpty() && checked.containsAll(available)
-                        Checkbox(all, { select(if (it) checked + available else checked - available.toSet()) },
-                            Modifier.semantics { contentDescription = "Все найденные" }, enabled = available.isNotEmpty())
-                        val hidden = checked.size - available.count { it in checked }
-                        Text(if (checked.isEmpty()) "Все (${available.size})" else "Выбрано ${checked.size}" +
-                            if (hidden > 0) " · скрыто $hidden" else "", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                        if (checked.isNotEmpty()) {
-                            IconButton({ select(emptySet()) }, Modifier.semantics { contentDescription = "Снять выделение" }) {
-                                Box(Modifier.size(36.dp).border(1.dp, MaterialTheme.colorScheme.error, MaterialTheme.shapes.small),
-                                    contentAlignment = Alignment.Center) { Text("×", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleLarge) }
+                    val scroll = key(picking) { rememberLazyListState() }
+                    LazyColumn(Modifier.weight(1f), state = scroll) {
+                        if (!picking) {
+                            item {
+                                OutlinedTextField(name, { name = it; error = "" }, Modifier.fillMaxWidth(),
+                                    label = { Text("Название") }, singleLine = true)
+                                Text(listOfNotNull(if (list.source.isEmpty()) null else "Каталог v${list.version}",
+                                    owners.filterKeys { it.list.id == list.id }.values.joinToString("\n").ifEmpty { "Без назначения" }
+                                ).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                             }
-                            if (!picking) DeleteIcon("Удалить выбранные") { apply(current - checked) }
+                            item {
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    titles.forEachIndexed { i, label ->
+                                        val active = i == tab
+                                        val color = MaterialTheme.colorScheme.primary
+                                        TextButton({ tab = i; query = ""; selected = emptySet(); error = "" },
+                                            Modifier.semantics { role = Role.Tab; this.selected = active },
+                                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("$label · ${values[i].size}")
+                                                if (active) HorizontalDivider(Modifier.width(40.dp), 3.dp, color)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    val padding = PaddingValues(horizontal = 4.dp)
+                                    if (tab == 0) TextButton({ picked = emptySet(); pickQuery = ""; picking = true },
+                                        contentPadding = padding) { Text("+ Приложения") }
+                                    TextButton({ raw = ""; replace = false }, contentPadding = padding) {
+                                        Text(if (tab == 0) "Ввести" else "Ввести правила")
+                                    }
+                                    TextButton({ clear = true }, enabled = current.isNotEmpty(), contentPadding = padding) {
+                                        Text("Очистить")
+                                    }
+                                }
+                            }
+                        } else item { Text("Выбор приложений", style = MaterialTheme.typography.titleLarge) }
+                        item {
+                            OutlinedTextField(search, { if (picking) pickQuery = it else query = it }, Modifier.fillMaxWidth(),
+                                singleLine = true, label = { Text(if (tab == 0) "Название или пакет" else "Поиск") })
+                            if (picking && catalog.loading) Text("Загрузка приложений…")
+                            if (picking && catalog.error) Text("Не удалось получить приложения. Введите пакеты вручную.")
                         }
-                    }
-                    LazyColumn(Modifier.weight(2f)) {
+                        stickyHeader {
+                            Surface {
+                                SelectionBar(available, checked, ::select,
+                                    if (picking) null else ({ apply(current - checked) }))
+                            }
+                        }
                         if (found.isEmpty()) item { Text(if (search.isBlank()) "Нет правил" else "Ничего не найдено") }
                         items(found, key = { it }) { value ->
                             val included = picking && value in existing
@@ -206,15 +244,17 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
                     }
                     if (picking && picked.size + current.size > 1000) Text("Допустимо до 1000 приложений", color = MaterialTheme.colorScheme.error)
                     if (!picking && error.isNotEmpty()) Text(error, Modifier.heightIn(max = 80.dp).verticalScroll(rememberScrollState()), color = MaterialTheme.colorScheme.error)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!picking && remove != null) DeleteIcon("Удалить список") { remove() }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(::cancel) { Text("Отмена") }
-                        if (picking) Button({ apply(current + picked) }, enabled = picked.isNotEmpty() && picked.size + current.size <= 1000) {
-                            Text("Добавить (${picked.size})")
-                        } else Button({
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        val padding = PaddingValues(horizontal = 6.dp)
+                        if (!picking && remove != null) TextButton(remove, contentPadding = padding) {
+                            Text("Удалить список", color = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(::cancel, contentPadding = padding) { Text("Отмена") }
+                        if (picking) Button({ apply(current + picked) }, enabled = picked.isNotEmpty() && picked.size + current.size <= 1000,
+                            contentPadding = padding) { Text("Добавить (${picked.size})") }
+                        else Button({
                             try { save(result()) } catch (ex: IllegalArgumentException) { error = ex.message ?: "Проверьте правила" }
-                        }) { Text("Сохранить") }
+                        }, contentPadding = padding) { Text("Сохранить") }
                     }
                 }
             }
@@ -228,6 +268,30 @@ internal fun EditRules(draft: RuleListDraft, catalog: AppCatalogState, saved: Sa
                 else "Черновик не будет сохранён.") },
             confirmButton = { TextButton({ if (clear) apply(emptyList()) else dismiss(); close() }) { Text(if (clear) "Очистить" else "Отбросить") } },
             dismissButton = { TextButton(::close) { Text("Отмена") } })
+    }
+}
+
+@Composable
+private fun SelectionBar(available: List<String>, checked: Set<String>, select: (Set<String>) -> Unit,
+                         remove: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val all = available.isNotEmpty() && checked.containsAll(available)
+        Checkbox(all, { select(if (it) checked + available else checked - available.toSet()) },
+            Modifier.semantics { contentDescription = "Все найденные" }, enabled = available.isNotEmpty())
+        val hidden = checked.size - available.count { it in checked }
+        Text(if (checked.isEmpty()) "Все (${available.size})" else "Выбрано ${checked.size}" +
+            if (hidden > 0) " · скрыто $hidden" else "", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+        if (checked.isNotEmpty()) {
+            val red = MaterialTheme.colorScheme.error
+            Box(Modifier.size(48.dp).clickable(role = Role.Button) { select(emptySet()) }
+                .semantics { contentDescription = "Снять выделение" }, contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(36.dp).border(1.dp, red, MaterialTheme.shapes.small).padding(11.dp)) {
+                    drawLine(red, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx())
+                    drawLine(red, Offset(size.width, 0f), Offset(0f, size.height), 2.dp.toPx())
+                }
+            }
+            if (remove != null) DeleteIcon("Удалить выбранные", remove)
+        }
     }
 }
 

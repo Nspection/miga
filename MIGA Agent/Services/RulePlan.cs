@@ -77,6 +77,9 @@ internal sealed class RulePlan
             throw new InvalidDataException("Разрешите пересечения маршрутов перед применением. " + string.Join(Environment.NewLine, Warnings.Take(5)));
     }
 
+    internal static bool ListsEnabled(ClientConfig config, ServerEntry server) =>
+        config.RoutingState?.Enabled ?? (config.RuleLists.Count > 0 || !server.Binding.Manual);
+
     internal static RulePlan Create(ClientConfig config, bool checkPaused = false)
     {
         var plan = new RulePlan();
@@ -90,7 +93,7 @@ internal sealed class RulePlan
             plan.Routes.Add(new());
             if (!server.Enabled || server.HiddenFromRoutes || server.RequiresInvitation) continue;
             if (!checkPaused && config.RoutingMode == "full") continue;
-            bool lists = config.RoutingState?.Enabled ?? (config.RuleLists.Count > 0 || !server.Binding.Manual);
+            bool lists = ListsEnabled(config, server);
             if (!lists || server.Binding.Manual) Add(server.RedirectProcesses, server.RedirectDomains, server.RedirectIps);
             if (!lists) continue;
             foreach (var (id, active) in server.Binding.Lists)

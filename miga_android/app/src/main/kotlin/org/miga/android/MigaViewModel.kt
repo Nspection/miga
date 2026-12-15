@@ -364,7 +364,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun change(onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = {}, offerSplit: Boolean = true,
                        action: suspend () -> SavedSettings) {
-        if (mutableSettings.value == null) return
+        if (mutableSettings.value == null) {
+            onFailure("Настройки ещё не загружены. Повторите сохранение.")
+            return
+        }
         viewModelScope.launch {
             try {
                 editLock.withLock {
