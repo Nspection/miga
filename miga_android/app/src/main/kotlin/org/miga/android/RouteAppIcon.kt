@@ -22,20 +22,24 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal val LocalRouteIconLoader = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Drawable?)?> { null }
+
 @Composable
-internal fun RouteAppIcon(packageName: String, modifier: Modifier = Modifier.size(32.dp)) {
+internal fun RouteAppIcon(packageName: String, modifier: Modifier = Modifier.size(32.dp), fallback: (@Composable () -> Unit)? = null) {
+    val loader = LocalRouteIconLoader.current
     val packages = LocalContext.current.applicationContext.packageManager
     var drawable by remember(packages, packageName) { mutableStateOf<Drawable?>(null) }
-    LaunchedEffect(packages, packageName) {
+    LaunchedEffect(packages, packageName, loader) {
         drawable = withContext(Dispatchers.IO) {
             try {
-                packages.getApplicationIcon(packageName)
+                if (loader == null) packages.getApplicationIcon(packageName) else loader(packageName)
             } catch (_: Exception) {
                 null
             }
         }
     }
     if (drawable == null) {
+        if (fallback != null) { fallback(); return }
         val letter = packageName.substringAfterLast('.').take(1).uppercase()
         val hue = Math.floorMod(packageName.hashCode(), 360).toFloat()
         Box(modifier.background(Color.hsv(hue, .68f, .58f), CircleShape), contentAlignment = Alignment.Center) {

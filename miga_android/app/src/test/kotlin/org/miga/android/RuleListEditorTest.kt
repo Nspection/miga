@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RuleListEditorTest {
+    @Test fun replacingDomainsRetainsCatalogAndOtherCategories() {
+        val list = RuleList(name = "Каталог", source = "https://example.org", remoteId = 7, version = 3,
+            apps = listOf("org.example.work"), domains = listOf("old.org"), ips = listOf("192.0.2.1"))
+        val draft = RuleListDraft(list)
+        val invalid = previewRules(1, list.domains, "new.org\n!\n\n!", true)
+        assertEquals(listOf("Строка 2 · !", "Строка 4 · !"), invalid.errors)
+        assertEquals(listOf(2, 4), invalid.invalidLines)
+        assertEquals(list, draft.result())
+        val valid = previewRules(1, list.domains, "new.org\nNEW.ORG", true)
+        draft.fields[1] = valid.next.joinToString("\n")
+        assertEquals(list.copy(domains = listOf("new.org")), draft.result())
+        assertEquals(1, valid.added)
+        assertEquals(1, valid.removed)
+    }
     @Test fun delayedWriteKeepsTheSubmittedDraftAndIgnoresStaleCompletion() {
         val editor = RuleListEditor()
         val first = RuleListDraft(RuleList(name = "Original"))
@@ -22,6 +36,7 @@ class RuleListEditorTest {
         editor.commit(first, {}) { _, _ -> fail("Duplicate submission") }
         reject("Ошибка записи")
         assertFalse(first.saving)
+        assertTrue(first.writeFailed)
         assertEquals("Ошибка записи", first.error)
         assertEquals("Edited", first.name)
         assertEquals("keep.org", first.fields[1])
@@ -30,6 +45,7 @@ class RuleListEditorTest {
         late()
         assertSame(first, editor.draft)
         assertTrue(first.saving)
+        assertFalse(first.writeFailed)
         assertEquals("", first.error)
         complete()
         assertNull(editor.draft)

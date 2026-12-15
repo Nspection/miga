@@ -15,10 +15,21 @@ namespace MIGA_Agent.Views;
 
 public sealed class ExeAvatar : Border
 {
-    internal record Catalog(string[] Running, string[] Installed);
+    internal record AppInfo(string Name, string Title, int Index, ImageSource? Image = null);
+
+    internal record Catalog(string[] Running, string[] Installed,
+        IReadOnlyDictionary<string, AppInfo>? Details = null)
+    {
+        internal AppInfo Describe(string name) => Details?.GetValueOrDefault(name) ?? new(name, Display(name), name[0]);
+    }
     private static readonly ConcurrentDictionary<string, string> Paths = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, ImageSource> Images = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, int> Processes = new(StringComparer.OrdinalIgnoreCase);
     private static Task<Catalog>? loading;
+
+    private static readonly ConcurrentDictionary<string, string> Names = new(StringComparer.OrdinalIgnoreCase);
+    internal static string Display(string name) => Names.TryGetValue(name, out var title) ? title :
+        name.Length > 4 ? char.ToUpperInvariant(name[0]) + name[1..^4] : name;
 
     public ExeAvatar()
     {
@@ -46,6 +57,7 @@ public sealed class ExeAvatar : Border
         {
             if (RoutingRuleInput.Normalize(RedirectKind.Process, Path.GetFileName(file)) is not { } name) continue;
             Paths[name] = file;
+            Names[name] = Path.GetFileNameWithoutExtension(file);
             yield return name;
         }
     }
@@ -63,7 +75,7 @@ public sealed class ExeAvatar : Border
                     if (process.Id is 0 or 4 ||
                         RoutingRuleInput.Normalize(RedirectKind.Process, process.ProcessName + ".exe") is not { } name) continue;
                     running.Add(name);
-                    if (process.MainModule?.FileName is { } path) Paths[name] = path;
+                    Processes[name] = process.Id;
                 }
                 catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException) { }
             }
@@ -90,41 +102,112 @@ public sealed class ExeAvatar : Border
         return new([.. running], [.. installed]);
     }
 
+    // Reading MainModule can stall on protected or busy processes. Resolve it after the
+    // picker is usable, and verify the process identity in case Windows recycled its ID.
+    private static string? ResolvePath(string name)
+    {
+        if (Paths.TryGetValue(name, out var known)) return known;
+        if (!Processes.TryGetValue(name, out var id)) return null;
+        try
+        {
+            using var process = Process.GetProcessById(id);
+            if (process.MainModule?.FileName is { } file && Path.GetFileName(file).Equals(name, StringComparison.OrdinalIgnoreCase))
+                return Paths.GetOrAdd(name, file);
+        }
+        catch (Exception e) when (e is Win32Exception or ArgumentException or InvalidOperationException or NotSupportedException) { }
+        return null;
+    }
+
+    internal static Catalog WithTitles(Catalog catalog)
+    {
+        Dictionary<string, AppInfo> details = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in catalog.Running.Union(catalog.Installed, StringComparer.OrdinalIgnoreCase))
+        {
+            details[name] = new(name, Display(name), details.Count);
+            if (ResolvePath(name) is not { } file) continue;
+            try
+            {
+                if (LocalFile(file) && FileVersionInfo.GetVersionInfo(file).FileDescription?.Trim() is { Length: > 0 and < 128 } title)
+                    details[name] = details[name] with { Title = title };
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException) { }
+        }
+        return catalog with { Details = details };
+    }
+
+    private static SolidColorBrush Tone(int hue, double light)
+    {
+        byte Channel(int n)
+        {
+            double k = (n + hue / 30.0) % 12;
+            double a = .65 * Math.Min(light, 1 - light);
+            return (byte)Math.Round(255 * (light - a * Math.Clamp(Math.Min(k - 3, 9 - k), -1, 1)));
+        }
+        return new SolidColorBrush(Color.FromRgb(Channel(0), Channel(8), Channel(4)));
+    }
+
     private async void Render()
     {
-        var name = DataContext as string;
+        var info = DataContext as AppInfo;
+        var name = info?.Name ?? DataContext as string;
         if (name == null || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             Visibility = Visibility.Collapsed;
             return;
         }
         Visibility = Visibility.Visible;
-        Background = (StringComparer.OrdinalIgnoreCase.GetHashCode(name) & 3) switch
+        if (info != null)
         {
-            0 => Brushes.SlateBlue, 1 => Brushes.Teal, 2 => Brushes.SteelBlue, _ => Brushes.IndianRed
-        };
-        Child = new TextBlock { Text = name[..1].ToUpperInvariant(), Foreground = Brushes.White,
-            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            Width = Height = 34;
+            Margin = new Thickness(0, 0, 12, 0);
+            CornerRadius = new CornerRadius(10);
+            int hue = (info.Index * 71 + 210) % 360;
+            Background = Tone(hue, .91);
+            Child = new TextBlock { Text = info.Title[..1].ToUpperInvariant(), Foreground = Tone(hue, .31),
+                FontSize = 17, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center };
+        }
+        else
+        {
+            Background = (StringComparer.OrdinalIgnoreCase.GetHashCode(name) & 3) switch
+            {
+                0 => Brushes.SlateBlue, 1 => Brushes.Teal, 2 => Brushes.SteelBlue, _ => Brushes.IndianRed
+            };
+            Child = new TextBlock { Text = name[..1].ToUpperInvariant(), Foreground = Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        }
         if (!IsLoaded) return;
-        await Load();
-        if (!Paths.TryGetValue(name, out var path)) return;
+        if (info?.Image is { } known)
+        {
+            Background = Brushes.Transparent;
+            Child = new Image { Source = known };
+            return;
+        }
+        if (info == null) await Load();
+        if (!Paths.TryGetValue(name, out var path))
+        {
+            path = await Task.Run(() => ResolvePath(name));
+            if (path == null) return;
+        }
         if (!Images.TryGetValue(path, out var image))
         {
             image = await Task.Run(() => Extract(path));
             if (image == null) return;
             if (Images.Count < 512) Images[path] = image;
         }
-        if (DataContext as string != name) return;
+        if (DataContext != (object?)info && DataContext as string != name) return;
         Background = Brushes.Transparent;
         Child = new Image { Source = image };
     }
+
+    private static bool LocalFile(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith('\\') &&
+        new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Fixed && File.Exists(path);
 
     private static ImageSource? Extract(string path)
     {
         try
         {
-            if (!Path.IsPathFullyQualified(path) || path.StartsWith('\\') ||
-                new DriveInfo(Path.GetPathRoot(path)!).DriveType != DriveType.Fixed || !File.Exists(path)) return null;
+            if (!LocalFile(path)) return null;
             ExtractIconEx(path, 0, out var handle, IntPtr.Zero, 1);
             if (handle == IntPtr.Zero) return null;
             try

@@ -86,6 +86,79 @@ internal static class CompositionTests
         Console.WriteLine("PASS composition preview, migration 8000+5000, 9999/10000/10001 x4, catalog and binding");
     }
 
+    internal static void Portable()
+    {
+        var source = new ExeAvatar.Catalog(["known.exe", "both.exe"], ["both.exe", "installed.exe"]);
+        var before = new RuleList(Guid.NewGuid().ToString(), "Test", ["both.exe"], [], []);
+        var picker = new RuleCompositionWindow(before, "", new(), source: source);
+        picker.ImportFiles(["Known.exe", "KNOWN.EXE", "Both.exe", "Installed.exe"]);
+        Check(picker.Tabs.Items.Count == 2 && picker.Save.Content.Equals("Добавить 2"));
+        Check(picker.All.Content.Equals("Доступно (1)"));
+        picker.Search.Text = "none";
+        picker.Tabs.SelectedIndex = 1;
+        Check(picker.Rows.Items.Count == 0 && picker.Count.Text.Contains("скрыто 2"));
+        picker.Search.Clear();
+        picker.ImportFiles(["Portable.exe", "known.exe", "PORTABLE.EXE"]);
+        Check(picker.Tabs.SelectedIndex == 2 && picker.Rows.Items.Count == 1 && picker.Save.Content.Equals("Добавить 3"));
+        picker.Close();
+        var late = new RuleCompositionWindow(before, "", new());
+        late.ImportFiles(["installed.exe", "Portable.exe"]);
+        late.CatalogReady(source);
+        Check(late.Tabs.SelectedIndex == 2 && late.Rows.Items.Count == 1 && late.Save.Content.Equals("Добавить 2"));
+        late.Close();
+        var known = new RuleCompositionWindow(before, "", new());
+        known.ImportFiles(["installed.exe"]);
+        known.CatalogReady(source);
+        Check(known.Tabs.Items.Count == 2 && known.All.IsChecked == true && known.Save.IsEnabled);
+        known.Close();
+        var portable = new RuleCompositionWindow(before, "", new(), source: source);
+        portable.ImportFiles(["Portable.exe"]);
+        portable.All.IsChecked = false;
+        portable.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        Check(portable.Rows.Items.Count == 1 && portable.Tabs.Items.Count == 3 && !portable.Save.IsEnabled);
+        portable.ImportFiles(["PORTABLE.EXE"]);
+        Check(portable.Save.IsEnabled && portable.Rows.Items.Count == 1);
+        portable.Close();
+        Console.WriteLine("PASS known, mixed, unique EXE, last unchecked, reselect, late catalogs, disabled, filtered selection");
+    }
+
+    private static async Task RetryAfterFailure()
+    {
+        var list = new RuleList(Guid.NewGuid().ToString(), "Retry", [], [], []);
+        int attempts = 0;
+        bool focused = false;
+        var dialog = new RuleCompositionWindow(list, "", new(), candidate =>
+        {
+            if (++attempts == 1) throw new IOException("Simulated failure");
+            return candidate.Name == "Draft";
+        }, source: new([], [])) { ShowActivated = false, Opacity = 0 };
+        var action = dialog.Dispatcher.InvokeAsync(() =>
+        {
+            dialog.ListName.Text = "Draft";
+            dialog.Dispatcher.InvokeAsync(() =>
+            {
+                var popup = dialog.OwnedWindows.OfType<Window>().SingleOrDefault();
+                if (popup == null) return;
+                try
+                {
+                    var buttons = (StackPanel)((StackPanel)popup.Content).Children[2];
+                    var retry = (Button)buttons.Children[1];
+                    focused = popup.Title == "Сбой записи" && retry.Content.Equals("Повторить") &&
+                        (retry.IsKeyboardFocused || FocusManager.GetFocusedElement(popup) == retry);
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                finally { if (popup.IsVisible) popup.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            dialog.Save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            dialog.Dispatcher.InvokeAsync(() => { if (dialog.IsVisible) dialog.Hide(); }, DispatcherPriority.ApplicationIdle);
+        }, DispatcherPriority.ApplicationIdle);
+        bool? result = dialog.ShowDialog();
+        await action;
+        if (result != true || attempts != 2 || !focused)
+            throw new Exception($"Retry result {result}, attempts {attempts}, focus {focused}, {dialog.Error.Text}");
+        Console.WriteLine("PASS WPF failed write, focus retry, draft retained");
+    }
+
     internal static async Task Run(bool demo)
     {
         var list = new RuleList(Guid.NewGuid().ToString(), "Работа", ["firefox.exe", "portable.exe"],
@@ -94,71 +167,108 @@ internal static class CompositionTests
         foreach (string exe in new[] { "explorer.exe", "chrome.exe", "firefox.exe", "telegram.exe", "msedge.exe" })
             owners[exe] = "Общение · Германия · активно\nМедиа · Франция · отключено";
         RuleCompositionWindow Open() => new(list, "Финляндия · активно", owners,
-            candidate => { RulePlan.Validate(new() { RuleLists = [candidate] }); list = candidate; return true; }, () => false);
+            candidate => { RulePlan.Validate(new() { RuleLists = [candidate] }); list = candidate; return true; }, editing: true);
         if (demo)
         {
             while (Open().ShowDialog() == true) Console.WriteLine($"Saved {list.Count} · reopening");
             return;
         }
-        var dialog = Open();
-        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        dialog.ShowActivated = false;
-        dialog.Opacity = 0;
-        var operation = dialog.Dispatcher.InvokeAsync(() =>
+        Portable();
+        await RetryAfterFailure();
+        var portableDirectory = Directory.CreateTempSubdirectory("miga-portable-");
+        try
         {
-            try
+            var file = Path.Combine(portableDirectory.FullName, "Portable.exe");
+            File.WriteAllText(file, "test fixture");
+            list = list with { Apps = ["firefox.exe", "second.exe"] };
+            await EditAndReopen(file);
+            Check(File.ReadAllText(file) == "test fixture");
+        }
+        finally { portableDirectory.Delete(recursive: true); }
+
+        async Task EditAndReopen(string file)
+        {
+            var dialog = Open();
+            void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            dialog.ShowActivated = false;
+            dialog.Opacity = 0;
+            var operation = dialog.Dispatcher.InvokeAsync(() =>
             {
-                dialog.ListName.Text = "Draft";
-                foreach (bool accept in new[] { false, true })
+                try
                 {
-                    var choose = dialog.Dispatcher.InvokeAsync(async () =>
+                    dialog.ListName.Text = "Draft";
+                    foreach (bool accept in new[] { false, true })
                     {
-                        var picker = dialog.OwnedWindows.OfType<RuleCompositionWindow>().Single();
-                        try
+                        var choose = dialog.Dispatcher.InvokeAsync(async () =>
                         {
-                            using var process = System.Diagnostics.Process.GetCurrentProcess();
-                            picker.Search.Text = process.ProcessName + ".exe";
-                            // ApplicationIdle does not imply that background process enumeration has completed.
-                            for (int i = 0; i < 600 && picker.Rows.Items.Count == 0; i++)
-                                await Task.Delay(50);
-                            Check(picker.Rows.Items.Count == 1);
-                            picker.All.IsChecked = true;
-                            picker.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-                            Check(picker.Save.IsEnabled);
-                            picker.Tabs.SelectedIndex = 1;
-                            Check(picker.Save.IsEnabled);
-                            if (accept) Click(picker.Save);
-                        }
-                        finally { if (picker.IsVisible) picker.Close(); }
-                    }, DispatcherPriority.ApplicationIdle);
-                    Click(dialog.Choose);
-                    choose.Task.Unwrap().GetAwaiter().GetResult();
-                    Check(dialog.ListName.Text == "Draft" && dialog.Rows.Items.Count == (accept ? 3 : 2));
+                            var picker = dialog.OwnedWindows.OfType<RuleCompositionWindow>().Single();
+                            try
+                            {
+                                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                                picker.Search.Text = process.ProcessName + ".exe";
+                                // ApplicationIdle does not imply that background process enumeration has completed.
+                                for (int i = 0; i < 600 && picker.Rows.Items.Count == 0; i++)
+                                    await Task.Delay(50);
+                                if (picker.Rows.Items.Count != 1)
+                                    throw new Exception($"Process picker: {picker.Rows.Items.Count}, state: {picker.Empty.Text}");
+                                picker.All.IsChecked = true;
+                                picker.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                                Check(picker.Save.IsEnabled);
+                                picker.Tabs.SelectedIndex = 1;
+                                Check(picker.Save.IsEnabled);
+                                picker.Search.Clear();
+                                picker.ImportFiles([file]);
+                                Check(picker.Tabs.SelectedIndex == 2 && picker.Save.Content.Equals("Добавить 2"));
+                                if (accept) Click(picker.Save);
+                            }
+                            finally { if (picker.IsVisible) picker.Close(); }
+                        }, DispatcherPriority.ApplicationIdle);
+                        Click(dialog.Choose);
+                        choose.Task.Unwrap().GetAwaiter().GetResult();
+                        Check(dialog.ListName.Text == "Draft" && dialog.Rows.Items.Count == (accept ? 4 : 2));
+                    }
+                    dialog.Tabs.SelectedIndex = 1;
+                    Click(dialog.Input);
+                    dialog.Raw.Text = "a.org\n\n!";
+                    Check(!dialog.Apply.IsEnabled && dialog.Issues.Text.Contains("Проверьте строки 3"));
+                    dialog.Raw.Text = "A.org\na.org";
+                    Click(dialog.Apply);
+                    dialog.Search.Text = "example";
+                    dialog.All.IsChecked = true;
+                    dialog.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    dialog.Search.Text = "zzz";
+                    Check(dialog.Count.Text.Contains("скрыто 2"));
+                    Click(dialog.Trash);
+                    Click(dialog.Save);
                 }
-                dialog.Tabs.SelectedIndex = 1;
-                Click(dialog.Input);
-                dialog.Raw.Text = "a.org\n\n!";
-                Check(!dialog.Apply.IsEnabled && dialog.Issues.Text.Contains("Строка 3"));
-                dialog.Raw.Text = "A.org\na.org";
-                Click(dialog.Apply);
-                dialog.Search.Text = "example";
-                dialog.All.IsChecked = true;
-                dialog.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-                dialog.Search.Text = "zzz";
-                Check(dialog.Count.Text.Contains("скрыто 2"));
-                Click(dialog.Trash);
-                Click(dialog.Save);
-            }
-            finally { if (dialog.IsVisible) dialog.Hide(); }
-        }, DispatcherPriority.ApplicationIdle);
-        var saved = dialog.ShowDialog();
-        await operation;
-        Check(saved == true);
-        Check(list.Name == "Draft" && list.Domains.SequenceEqual(["a.org"]) && list.Version == 3 && list.Apps.Length == 3);
-        var reopened = Open();
-        Check(reopened.Rows.Items.Count == 3);
-        reopened.Close();
-        Console.WriteLine("PASS WPF process picker, cancel, accept, filter, hidden selection, bulk, save and reopen");
+                finally { if (dialog.IsVisible) dialog.Hide(); }
+            }, DispatcherPriority.ApplicationIdle);
+            var saved = dialog.ShowDialog();
+            await operation;
+            Check(saved == true);
+            Check(list.Name == "Draft" && list.Domains.SequenceEqual(["a.org"]) && list.Version == 3 && list.Apps.Length == 4 && list.Apps.Contains("portable.exe"));
+            var reopened = Open();
+            Check(reopened.Rows.Items.Count == 4);
+            reopened.ShowActivated = false;
+            reopened.Opacity = 0;
+            var remove = reopened.Dispatcher.InvokeAsync(() =>
+            {
+                try
+                {
+                    reopened.Search.Text = "portable.exe";
+                    Check(reopened.Rows.Items.Count == 1);
+                    reopened.All.IsChecked = true;
+                    reopened.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    Click(reopened.Trash);
+                    Click(reopened.Save);
+                }
+                finally { if (reopened.IsVisible) reopened.Hide(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Check(reopened.ShowDialog() == true);
+            await remove;
+            Check(!list.Apps.Contains("portable.exe") && list.Version == 3);
+        }
+        Console.WriteLine("PASS WPF process and portable file, cancel, accept, filter, hidden selection, bulk, save, reopen, remove rule without deleting file");
         var root = Directory.CreateTempSubdirectory("miga-composition-");
         try { await SourceChecks(root.FullName); }
         finally { root.Delete(true); }

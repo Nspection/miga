@@ -32,6 +32,7 @@ internal static class ThemePreference
     private static readonly SolidColorBrush LightBrandBrush = new(Color.FromRgb(0x16, 0x74, 0xC5));
     private static readonly SolidColorBrush LightNavigationSelectionBrush = new(Color.FromRgb(0xAD, 0xD4, 0xF3));
     private static bool useDarkFrame;
+    internal static bool DarkFrame => useDarkFrame;
     internal static string Selected { get; private set; } = "System";
 
     static ThemePreference()

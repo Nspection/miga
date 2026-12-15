@@ -304,7 +304,7 @@ public partial class RoutingEditor
                 if (before != null && !model.RuleLists.Contains(before))
                     throw new InvalidDataException("Список изменился. Откройте его заново.");
                 return Store(result, dialog!);
-            }, before == null ? null : () => DeleteList(before, dialog)) { Owner = parent, Icon = parent.Icon };
+            }, editing: before != null) { Owner = parent, Icon = parent.Icon };
         if (dialog.ShowDialog() == true) Changed();
     }
 

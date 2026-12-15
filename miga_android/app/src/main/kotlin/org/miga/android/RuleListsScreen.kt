@@ -235,7 +235,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
             submit(updated, listOf(list), {
                 if (draft.list !in lib.lists) clearFilters()
             }, { draft.error = it }, draft)
-        }, if (draft.list !in lib.lists) null else ({ delete(draft.list) }))
+        }, profiles.firstOrNull()?.let { server -> { manual(server.id) } })
     }
     if (browse) CatalogDialog(saved, lib.lists.find { it.id == updatingId }, { browse = false }) { batch, failure ->
         if (batch.original != lib) failure("Списки изменились. Повторите просмотр.")
@@ -375,6 +375,7 @@ internal class RuleListEditor : ViewModel() {
     // Start only after any conflict has been resolved. A recreated Activity keeps the pending draft.
     fun commit(current: RuleListDraft, success: () -> Unit, write: (() -> Unit, (String) -> Unit) -> Unit) {
         if (draft !== current || current.saving) return
+        current.writeFailed = false
         current.saving = true
         current.error = ""
         var finished = false
@@ -383,7 +384,10 @@ internal class RuleListEditor : ViewModel() {
             finished = true
             current.saving = false
             if (draft !== current) return
-            if (error != null) current.error = error else {
+            if (error != null) {
+                current.error = error
+                current.writeFailed = true
+            } else {
                 draft = null
                 success()
             }

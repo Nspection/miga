@@ -47,6 +47,12 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--composition-frames", var frames])
+                {
+                    await CompositionFrames.Run(frames);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--site14", var folder])
                 {
                     foreach (var selected in new[] { "Light", "Dark" })
