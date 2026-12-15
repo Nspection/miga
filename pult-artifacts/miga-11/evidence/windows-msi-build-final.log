@@ -4,7 +4,7 @@
   Configuration     : ReleaseLIB
   PlatformToolset   : v145
   TargetPath        : D:\miga-wt\miga-11\Build\protocol-v2\lib\libsodium.lib
-  Will copy D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\libsodium-1.0.22\builds\msvc\vs2026\libsodium\..\..\version.h -> D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\libsodium-1.0.22\builds\msvc\vs2026\libsodium\..\..\..\..\src\libsodium\include\sodium\version.h
+  Will copy D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\libsodium-1.0.22\builds\msvc\vs2026\libsodium\..\..\version.h -> D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\libsodium-1.0.22\builds\msvc\vs2026\libsodium\..\..\..\..\src\libsodium\include\sodium\version.h
   Option-amd64asm   : 
   Скопировано файлов:         1.
   crypto_generichash.c
@@ -156,12 +156,12 @@
   handshakestate.c
   hashstate.c
   internal.c
-D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\protocol\internal.c(44,9): warning C4013: crypto_aead_aes256gcm_is_available: нет определения; предполагается "extern" с возвратом типа "int" [D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\generated\noiseprotocol.vcxproj]
+D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\protocol\internal.c(44,9): warning C4013: crypto_aead_aes256gcm_is_available: нет определения; предполагается "extern" с возвратом типа "int" [D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\generated\noiseprotocol.vcxproj]
   names.c
   patterns.c
   rand_sodium.c
   randstate.c
-D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\protocol\randstate.c(303,94): warning C4267: функция: преобразование из "size_t" в "uint32_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\generated\noiseprotocol.vcxproj]
+D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\protocol\randstate.c(303,94): warning C4267: функция: преобразование из "size_t" в "uint32_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\generated\noiseprotocol.vcxproj]
   signstate.c
   symmetricstate.c
   util.c
@@ -169,7 +169,7 @@ D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-c
   cipher-aesgcm.c
   cipher-chachapoly.c
   dh-curve25519.c
-D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\crypto\donna\curve25519-donna.c(480,27): warning C4244: =: преобразование "limb" в "s32", возможна потеря данных [D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\generated\noiseprotocol.vcxproj]
+D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\crypto\donna\curve25519-donna.c(480,27): warning C4244: =: преобразование "limb" в "s32", возможна потеря данных [D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\generated\noiseprotocol.vcxproj]
   (компиляция исходного файла "../source/noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6/src/backend/sodium/dh-curve25519.c")
   
   hash-blake2b.c
@@ -177,59 +177,59 @@ D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-c
   hash-sha512.c
   sign-ed25519.c
   cipher-aesgcm.c
-D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\backend\ref\cipher-aesgcm.c(118,20): warning C4267: =: преобразование из "size_t" в "uint8_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\generated\noiseprotocol.vcxproj]
+D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\backend\ref\cipher-aesgcm.c(118,20): warning C4267: =: преобразование из "size_t" в "uint8_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\generated\noiseprotocol.vcxproj]
   hash-blake2s.c
   blake2s.c
-D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\crypto\blake2\blake2s.c(235,23): warning C4267: =: преобразование из "size_t" в "uint8_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\generated\noiseprotocol.vcxproj]
+D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\crypto\blake2\blake2s.c(235,23): warning C4267: =: преобразование из "size_t" в "uint8_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\generated\noiseprotocol.vcxproj]
   rijndael-alg-fst.c
   ghash.c
-D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\crypto\ghash\ghash.c(194,20): warning C4267: =: преобразование из "size_t" в "uint8_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\48a46671af9243688d30992a9c5644d9\generated\noiseprotocol.vcxproj]
+D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\source\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\src\crypto\ghash\ghash.c(194,20): warning C4267: =: преобразование из "size_t" в "uint8_t"; возможна потеря данных [D:\miga-wt\miga-11\Build\.work\c03e71011cce4d4ab3502ae79a5b7298\generated\noiseprotocol.vcxproj]
   noiseprotocol.vcxproj -> D:\miga-wt\miga-11\Build\protocol-v2\lib\noiseprotocol.lib
 Protocol v2 static libraries: D:\miga-wt\miga-11\Build\protocol-v2\lib
   Определение проектов для восстановления...
-  Восстановлен D:\miga-wt\miga-11\tools\update-manifest\src\Miga.UpdateManifest\Miga.UpdateManifest.csproj (за 335 мс).
-  Восстановлен D:\miga-wt\miga-11\miga_diagnostics\miga_diagnostics.csproj (за 341 мс).
-  Восстановлен D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj (за 424 мс).
-  Miga.UpdateManifest -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
-  miga_diagnostics -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_diagnostics\bin\Release\net10.0-windows\win-x64\miga_diagnostics.dll
-D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wncs55jp_wpftmp.csproj]
-D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wncs55jp_wpftmp.csproj]
-D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wncs55jp_wpftmp.csproj]
-D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wncs55jp_wpftmp.csproj]
-D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wncs55jp_wpftmp.csproj]
+  Восстановлен D:\miga-wt\miga-11\tools\update-manifest\src\Miga.UpdateManifest\Miga.UpdateManifest.csproj (за 2,92 с).
+  Восстановлен D:\miga-wt\miga-11\miga_diagnostics\miga_diagnostics.csproj (за 2,92 с).
+  Восстановлен D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj (за 3,29 с).
+  Miga.UpdateManifest -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
+  miga_diagnostics -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_diagnostics\bin\Release\net10.0-windows\win-x64\miga_diagnostics.dll
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wk1xboum_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wk1xboum_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wk1xboum_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wk1xboum_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_wk1xboum_wpftmp.csproj]
 D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
 D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
 D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
 D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
 D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
-  MIGA Agent -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\MIGA Agent\bin\Release\net10.0-windows\win-x64\MIGA.dll
-  MIGA Agent -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\payload\Client\
+  MIGA Agent -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\MIGA Agent\bin\Release\net10.0-windows\win-x64\MIGA.dll
+  MIGA Agent -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\payload\Client\
   Определение проектов для восстановления...
-  Восстановлен D:\miga-wt\miga-11\miga_diagnostics\miga_diagnostics.csproj (за 551 мс).
-  miga_diagnostics -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_diagnostics\bin\Release\net10.0-windows\win-x64\miga_diagnostics.dll
-  miga_diagnostics -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\payload\Diagnostics\
+  Восстановлен D:\miga-wt\miga-11\miga_diagnostics\miga_diagnostics.csproj (за 1,12 с).
+  miga_diagnostics -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_diagnostics\bin\Release\net10.0-windows\win-x64\miga_diagnostics.dll
+  miga_diagnostics -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\payload\Diagnostics\
 Версия MSBuild 18.11.1-1.26513.3+940033be3 для .NET Framework
-Сборка начата 15.12.2026 2:47:12.
+Сборка начата 15.12.2026 3:06:45.
 
      1>Проект "D:\miga-wt\miga-11\miga_client\miga_client.vcxproj" в узле 1 (целевые объекты Build).
      1>PrepareForBuild:
-         Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\".
+         Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\".
          Структурированный вывод включен. Форматирование диагностики компилятора будет отражать иерархию ошибок. Подробнее см. https://aka.ms/cpp/structured-output.
-         Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_client\bin\x64\Release\".
-         Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.tlog\".
+         Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_client\bin\x64\Release\".
+         Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.tlog\".
        InitializeBuildStatus:
-         Создание "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.tlog\unsuccessfulbuild", так как было задано "AlwaysCreate".
-         Обращение к "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.tlog\unsuccessfulbuild".
+         Создание "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.tlog\unsuccessfulbuild", так как было задано "AlwaysCreate".
+         Обращение к "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.tlog\unsuccessfulbuild".
        ComputeStdModulesCompileInputs:
          Чтение файла манифеста библиотеки "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\modules\modules.json", который предоставляет данные для библиотеки "microsoft/STL".
          Добавление источника модуля "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\modules\std.ixx" из библиотеки "microsoft/STL" для сборки с этим проектом.
          Добавление источника модуля "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\modules\std.compat.ixx" из библиотеки "microsoft/STL" для сборки с этим проектом.
        MakeDirsForCl:
-         Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\microsoft\STL".
+         Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\microsoft\STL".
        SetModuleDependencies:
-         Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client_MD.tlog\".
+         Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client_MD.tlog\".
        ClCompile:
-         C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\CL.exe /c /I"D:\miga-wt\miga-11\miga_client\include" /I"D:\miga-wt\miga-11\miga_client\..\Shared" /I"D:\miga-wt\miga-11\miga_client\..\dependencies\libsodium-1.0.22\src\libsodium\include" /I"D:\miga-wt\miga-11\miga_client\..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include" /I"D:\miga-wt\miga-11\Shared" /I"D:\miga-wt\miga-11\Shared\\" /Zi /nologo /W3 /WX- /diagnostics:column /sdl /O2 /Oi /GL /D SODIUM_STATIC /D NDEBUG /D _CONSOLE /D _UNICODE /D UNICODE /Gm- /EHsc /MD /GS /Gy /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /std:c++20 /permissive- /Fo"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\\" /Fd"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\vc145.pdb" /external:W3 /Gd /TP /FC /errorReport:queue "D:\miga-wt\miga-11\Shared\Logger.cpp" "D:\miga-wt\miga-11\Shared\InternetChecksum.cpp" "D:\miga-wt\miga-11\Shared\LogFormat.cpp" "D:\miga-wt\miga-11\Shared\LogTime.cpp" src\ConfigManager.cpp src\main.cpp src\QrCamera.cpp src\NetworkRuntime.cpp src\DiagnosticSession.cpp src\ProtocolProfiles.cpp src\ProtocolCatalog.cpp src\V2Transport.cpp src\V2DirectAdmin.cpp src\ProtocolV2Session.cpp ..\Shared\ProtocolV2.cpp ..\Shared\DiagnosticLoad.cpp ..\Shared\ProtocolV2Packets.cpp src\MigaClient.cpp src\ServiceManager.cpp src\ServiceRecovery.cpp src\AsyncTunnelSender.cpp src\Ipv4Batch.cpp src\PacketBufferPool.cpp src\PacketTypes.cpp src\ProcessIdentityCache.cpp src\TunnelDatagram.cpp src\TunnelRouteCache.cpp src\WindowsProcessIdentity.cpp src\runtime\DnsClassifier.cpp src\runtime\SyntheticDnsStore.cpp src\runtime\SyntheticDnsResolver.cpp src\runtime\SyntheticDnsWire.cpp src\runtime\FlowTable.cpp src\runtime\RuntimeConfig.cpp src\runtime\RuntimeTypes.cpp src\runtime\SocketDirectory.cpp src\runtime\WindowsSnapshot.cpp
+         C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\CL.exe /c /I"D:\miga-wt\miga-11\miga_client\include" /I"D:\miga-wt\miga-11\miga_client\..\Shared" /I"D:\miga-wt\miga-11\miga_client\..\dependencies\libsodium-1.0.22\src\libsodium\include" /I"D:\miga-wt\miga-11\miga_client\..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include" /I"D:\miga-wt\miga-11\Shared" /I"D:\miga-wt\miga-11\Shared\\" /Zi /nologo /W3 /WX- /diagnostics:column /sdl /O2 /Oi /GL /D SODIUM_STATIC /D NDEBUG /D _CONSOLE /D _UNICODE /D UNICODE /Gm- /EHsc /MD /GS /Gy /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /std:c++20 /permissive- /Fo"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\\" /Fd"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\vc145.pdb" /external:W3 /Gd /TP /FC /errorReport:queue "D:\miga-wt\miga-11\Shared\Logger.cpp" "D:\miga-wt\miga-11\Shared\InternetChecksum.cpp" "D:\miga-wt\miga-11\Shared\LogFormat.cpp" "D:\miga-wt\miga-11\Shared\LogTime.cpp" src\ConfigManager.cpp src\main.cpp src\QrCamera.cpp src\NetworkRuntime.cpp src\DiagnosticSession.cpp src\ProtocolProfiles.cpp src\ProtocolCatalog.cpp src\V2Transport.cpp src\V2DirectAdmin.cpp src\ProtocolV2Session.cpp ..\Shared\ProtocolV2.cpp ..\Shared\DiagnosticLoad.cpp ..\Shared\ProtocolV2Packets.cpp src\MigaClient.cpp src\ServiceManager.cpp src\ServiceRecovery.cpp src\AsyncTunnelSender.cpp src\Ipv4Batch.cpp src\PacketBufferPool.cpp src\PacketTypes.cpp src\ProcessIdentityCache.cpp src\TunnelDatagram.cpp src\TunnelRouteCache.cpp src\WindowsProcessIdentity.cpp src\runtime\DnsClassifier.cpp src\runtime\SyntheticDnsStore.cpp src\runtime\SyntheticDnsResolver.cpp src\runtime\SyntheticDnsWire.cpp src\runtime\FlowTable.cpp src\runtime\RuntimeConfig.cpp src\runtime\RuntimeTypes.cpp src\runtime\SocketDirectory.cpp src\runtime\WindowsSnapshot.cpp
          Logger.cpp
          InternetChecksum.cpp
          LogFormat.cpp
@@ -269,141 +269,141 @@ D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS
          SocketDirectory.cpp
          WindowsSnapshot.cpp
        ResourceCompile:
-         C:\Program Files (x86)\Windows Kits\10\bin\10.0.19041.0\x64\rc.exe /D _UNICODE /D UNICODE /l"0x0409" /nologo /fo"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.res" miga_client.rc 
+         C:\Program Files (x86)\Windows Kits\10\bin\10.0.19041.0\x64\rc.exe /D _UNICODE /D UNICODE /l"0x0409" /nologo /fo"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.res" miga_client.rc 
        Link:
-         C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\link.exe /ERRORREPORT:QUEUE /OUT:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_client\bin\x64\Release\miga_client.exe" /NOLOGO /LIBPATH:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\windivert" ws2_32.lib iphlpapi.lib WinDivert.lib crypt32.lib advapi32.lib shell32.lib mf.lib mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib delayimp.lib "D:\miga-wt\miga-11\miga_client\..\Build\protocol-v2\lib\libsodium.lib" "D:\miga-wt\miga-11\miga_client\..\Build\protocol-v2\lib\noiseprotocol.lib" Delayimp.lib /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG /PDB:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.pdb" /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF /LTCG:incremental /LTCGOUT:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.iobj" /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_client\bin\x64\Release\miga_client.lib" /MACHINE:X64 "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.res"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\Logger.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\InternetChecksum.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\LogFormat.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\LogTime.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ConfigManager.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\main.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\QrCamera.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\NetworkRuntime.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\DiagnosticSession.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ProtocolProfiles.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ProtocolCatalog.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\V2Transport.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\V2DirectAdmin.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ProtocolV2Session.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ProtocolV2.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\DiagnosticLoad.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ProtocolV2Packets.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\MigaClient.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ServiceManager.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ServiceRecovery.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\AsyncTunnelSender.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\Ipv4Batch.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\PacketBufferPool.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\PacketTypes.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\ProcessIdentityCache.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\TunnelDatagram.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\TunnelRouteCache.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\WindowsProcessIdentity.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\DnsClassifier.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\SyntheticDnsStore.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\SyntheticDnsResolver.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\SyntheticDnsWire.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\FlowTable.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\RuntimeConfig.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\RuntimeTypes.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\SocketDirectory.obj"
-         "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\WindowsSnapshot.obj"
+         C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\link.exe /ERRORREPORT:QUEUE /OUT:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_client\bin\x64\Release\miga_client.exe" /NOLOGO /LIBPATH:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\windivert" ws2_32.lib iphlpapi.lib WinDivert.lib crypt32.lib advapi32.lib shell32.lib mf.lib mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib delayimp.lib "D:\miga-wt\miga-11\miga_client\..\Build\protocol-v2\lib\libsodium.lib" "D:\miga-wt\miga-11\miga_client\..\Build\protocol-v2\lib\noiseprotocol.lib" Delayimp.lib /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG /PDB:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.pdb" /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF /LTCG:incremental /LTCGOUT:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.iobj" /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_client\bin\x64\Release\miga_client.lib" /MACHINE:X64 "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.res"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\Logger.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\InternetChecksum.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\LogFormat.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\LogTime.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ConfigManager.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\main.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\QrCamera.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\NetworkRuntime.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\DiagnosticSession.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ProtocolProfiles.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ProtocolCatalog.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\V2Transport.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\V2DirectAdmin.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ProtocolV2Session.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ProtocolV2.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\DiagnosticLoad.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ProtocolV2Packets.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\MigaClient.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ServiceManager.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ServiceRecovery.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\AsyncTunnelSender.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\Ipv4Batch.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\PacketBufferPool.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\PacketTypes.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\ProcessIdentityCache.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\TunnelDatagram.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\TunnelRouteCache.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\WindowsProcessIdentity.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\DnsClassifier.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\SyntheticDnsStore.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\SyntheticDnsResolver.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\SyntheticDnsWire.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\FlowTable.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\RuntimeConfig.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\RuntimeTypes.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\SocketDirectory.obj"
+         "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\WindowsSnapshot.obj"
          Создание кода
          Previous IPDB not found, fall back to full compilation.
          All 16332 functions were compiled because no usable IPDB/IOBJ from previous compilation was found.
          Создание кода завершено
-         miga_client.vcxproj -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_client\bin\x64\Release\miga_client.exe
+         miga_client.vcxproj -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_client\bin\x64\Release\miga_client.exe
        PostBuildEvent:
-         copy /y "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\windivert\WinDivert.dll" "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_client\bin\x64\Release\"
-         copy /y "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\windivert\WinDivert64.sys" "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\miga_client\bin\x64\Release\"
+         copy /y "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\windivert\WinDivert.dll" "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_client\bin\x64\Release\"
+         copy /y "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\windivert\WinDivert64.sys" "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\miga_client\bin\x64\Release\"
          :VCEnd
          Скопировано файлов:         1.
          Скопировано файлов:         1.
        FinalizeBuildStatus:
-         Файл "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.tlog\unsuccessfulbuild" удаляется.
-         Обращение к "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\miga_client\obj\x64\Release\miga_client.tlog\miga_client.lastbuildstate".
+         Файл "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.tlog\unsuccessfulbuild" удаляется.
+         Обращение к "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\miga_client\obj\x64\Release\miga_client.tlog\miga_client.lastbuildstate".
      1>Сборка проекта "D:\miga-wt\miga-11\miga_client\miga_client.vcxproj" завершена (целевые объекты Build).
 
 Сборка успешно завершена.
     Предупреждений: 0
     Ошибок: 0
 
-Прошло времени 00:01:59.91
-7f87e8448b28b5fa12d4aec9a0a95b69b11db6b6cf55149ad2773df5efbdaa2e  miga-server-linux-x86_64.tar.gz
+Прошло времени 00:02:40.52
+e5f23ad23f83fb0f85c4e1db9081686c79d3d27a062ca0794c1a1ce36b0a6603  miga-server-linux-x86_64.tar.gz
 Версия MSBuild 18.11.1-1.26513.3+940033be3 для .NET Framework
-Сборка начата 15.12.2026 2:49:15.
+Сборка начата 15.12.2026 3:09:30.
 
 Проект "D:\miga-wt\miga-11\MigaInstaller.Wix\ServiceState.vcxproj" в узле 1 (целевые объекты Build).
 PrepareForBuild:
-  Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\".
+  Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\".
   Структурированный вывод включен. Форматирование диагностики компилятора будет отражать иерархию ошибок. Подробнее см. https://aka.ms/cpp/structured-output.
-  Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\".
-  Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\ServiceState.tlog\".
+  Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\".
+  Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\ServiceState.tlog\".
 InitializeBuildStatus:
-  Создание "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\ServiceState.tlog\unsuccessfulbuild", так как было задано "AlwaysCreate".
-  Обращение к "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\ServiceState.tlog\unsuccessfulbuild".
+  Создание "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\ServiceState.tlog\unsuccessfulbuild", так как было задано "AlwaysCreate".
+  Обращение к "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\ServiceState.tlog\unsuccessfulbuild".
 ClCompile:
-  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\CL.exe /c /Zi /nologo /W4 /WX /diagnostics:column /O2 /D _WINDLL /Gm- /EHsc /MT /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /std:c++17 /Fo"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\\" /Fd"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\vc145.pdb" /external:W4 /Gd /TP /FC /errorReport:queue ServiceState.cpp
+  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\CL.exe /c /Zi /nologo /W4 /WX /diagnostics:column /O2 /D _WINDLL /Gm- /EHsc /MT /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /std:c++17 /Fo"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\\" /Fd"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\vc145.pdb" /external:W4 /Gd /TP /FC /errorReport:queue ServiceState.cpp
   ServiceState.cpp
 Link:
-  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\link.exe /ERRORREPORT:QUEUE /OUT:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\ServiceState.dll" /NOLOGO msi.lib advapi32.lib kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG:FULL /PDB:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\ServiceState.pdb" /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\ServiceState.lib" /MACHINE:X64 /DLL "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\ServiceState.obj"
-     Создается библиотека D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\ServiceState.lib и объект D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\ServiceState.exp
-  ServiceState.vcxproj -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\ServiceState\bin\x64\Release\ServiceState.dll
+  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\link.exe /ERRORREPORT:QUEUE /OUT:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\ServiceState.dll" /NOLOGO msi.lib advapi32.lib kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG:FULL /PDB:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\ServiceState.pdb" /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\ServiceState.lib" /MACHINE:X64 /DLL "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\ServiceState.obj"
+     Создается библиотека D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\ServiceState.lib и объект D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\ServiceState.exp
+  ServiceState.vcxproj -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\ServiceState\bin\x64\Release\ServiceState.dll
 FinalizeBuildStatus:
-  Файл "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\ServiceState.tlog\unsuccessfulbuild" удаляется.
-  Обращение к "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\ServiceState\obj\x64\Release\ServiceState.tlog\ServiceState.lastbuildstate".
+  Файл "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\ServiceState.tlog\unsuccessfulbuild" удаляется.
+  Обращение к "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\ServiceState\obj\x64\Release\ServiceState.tlog\ServiceState.lastbuildstate".
 Сборка проекта "D:\miga-wt\miga-11\MigaInstaller.Wix\ServiceState.vcxproj" завершена (целевые объекты Build).
 
 Сборка успешно завершена.
     Предупреждений: 0
     Ошибок: 0
 
-Прошло времени 00:00:02.19
+Прошло времени 00:00:05.29
 Версия MSBuild 18.11.1-1.26513.3+940033be3 для .NET Framework
-Сборка начата 15.12.2026 2:49:18.
+Сборка начата 15.12.2026 3:09:37.
 
 Проект "D:\miga-wt\miga-11\MigaInstaller.Wix\UpdateCA.vcxproj" в узле 1 (целевые объекты Build).
 PrepareForBuild:
-  Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\".
+  Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\".
   Структурированный вывод включен. Форматирование диагностики компилятора будет отражать иерархию ошибок. Подробнее см. https://aka.ms/cpp/structured-output.
-  Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\".
-  Создание каталога "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\".
+  Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\".
+  Создание каталога "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\".
 InitializeBuildStatus:
-  Создание "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\unsuccessfulbuild", так как было задано "AlwaysCreate".
-  Обращение к "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\unsuccessfulbuild".
+  Создание "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\unsuccessfulbuild", так как было задано "AlwaysCreate".
+  Обращение к "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\unsuccessfulbuild".
 ClCompile:
-  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\CL.exe /c /Zi /nologo /W4 /WX /diagnostics:column /O2 /D _WINDLL /Gm- /EHsc /MT /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /std:c++17 /Fo"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\\" /Fd"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\vc145.pdb" /external:W4 /Gd /TP /FC /errorReport:queue /utf-8 UpdateCA.cpp
+  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\CL.exe /c /Zi /nologo /W4 /WX /diagnostics:column /O2 /D _WINDLL /Gm- /EHsc /MT /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /std:c++17 /Fo"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\\" /Fd"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\vc145.pdb" /external:W4 /Gd /TP /FC /errorReport:queue /utf-8 UpdateCA.cpp
   UpdateCA.cpp
 Link:
-  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\link.exe /ERRORREPORT:QUEUE /OUT:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\UpdateCA.dll" /NOLOGO msi.lib advapi32.lib kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG:FULL /PDB:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\UpdateCA.pdb" /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\UpdateCA.lib" /MACHINE:X64 /DLL "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\UpdateCA.obj"
-     Создается библиотека D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\UpdateCA.lib и объект D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\UpdateCA.exp
-  UpdateCA.vcxproj -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\UpdateCA\bin\x64\Release\UpdateCA.dll
+  C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\HostX64\x64\link.exe /ERRORREPORT:QUEUE /OUT:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\UpdateCA.dll" /NOLOGO msi.lib advapi32.lib kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG:FULL /PDB:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\UpdateCA.pdb" /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\UpdateCA.lib" /MACHINE:X64 /DLL "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\UpdateCA.obj"
+     Создается библиотека D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\UpdateCA.lib и объект D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\UpdateCA.exp
+  UpdateCA.vcxproj -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\UpdateCA\bin\x64\Release\UpdateCA.dll
 FinalizeBuildStatus:
-  Файл "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\unsuccessfulbuild" удаляется.
-  Обращение к "D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\UpdateCA.lastbuildstate".
+  Файл "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\unsuccessfulbuild" удаляется.
+  Обращение к "D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\UpdateCA\obj\x64\Release\UpdateCA.tlog\UpdateCA.lastbuildstate".
 Сборка проекта "D:\miga-wt\miga-11\MigaInstaller.Wix\UpdateCA.vcxproj" завершена (целевые объекты Build).
 
 Сборка успешно завершена.
     Предупреждений: 0
     Ошибок: 0
 
-Прошло времени 00:00:03.09
+Прошло времени 00:00:05.79
   Определение проектов для восстановления...
-  Восстановлен D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj (за 344 мс).
+  Восстановлен D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj (за 545 мс).
 D:\miga-wt\miga-11\MigaInstaller.Wix\Package.wxs(74): warning WIX1152: The Directory/@Name attribute's value, 'M.I.G.A.', has been canonicalized to 'M.I.G.A'. [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
-D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE61: This product should remove only older versions of itself. The Maximum version is not less than the current product. (1.4.4 1.4.4) [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
-D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE69: Mismatched component reference. Entry 'MigaDesktopShortcut' of the Shortcut table belongs to component 'DesktopShortcut'. However, the formatted string in column 'Target' references file 'ClientGuiExe' which belongs to component 'ClientGui'. Components are in the same feature. [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
-  MigaInstaller.Wix -> D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\packages\MigaInstaller.Wix\bin\Release\ru-RU\MIGA-1.4.4-x64.msi
+D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE61: This product should remove only older versions of itself. The Maximum version is not less than the current product. (1.4.4 1.4.4) [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
+D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE69: Mismatched component reference. Entry 'MigaDesktopShortcut' of the Shortcut table belongs to component 'DesktopShortcut'. However, the formatted string in column 'Target' references file 'ClientGuiExe' which belongs to component 'ClientGui'. Components are in the same feature. [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
+  MigaInstaller.Wix -> D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\packages\MigaInstaller.Wix\bin\Release\ru-RU\MIGA-1.4.4-x64.msi
 
 Сборка успешно завершена.
 
 D:\miga-wt\miga-11\MigaInstaller.Wix\Package.wxs(74): warning WIX1152: The Directory/@Name attribute's value, 'M.I.G.A.', has been canonicalized to 'M.I.G.A'. [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
-D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE61: This product should remove only older versions of itself. The Maximum version is not less than the current product. (1.4.4 1.4.4) [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
-D:\miga-wt\miga-11\Build\.work\11578ab91a934b0183364d78f0b15e9e\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE69: Mismatched component reference. Entry 'MigaDesktopShortcut' of the Shortcut table belongs to component 'DesktopShortcut'. However, the formatted string in column 'Target' references file 'ClientGuiExe' which belongs to component 'ClientGui'. Components are in the same feature. [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
+D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE61: This product should remove only older versions of itself. The Maximum version is not less than the current product. (1.4.4 1.4.4) [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
+D:\miga-wt\miga-11\Build\.work\adbecf1697364b5aada494e6bb76b732\obj\MigaInstaller.Wix\obj\Release\ru-RU\MIGA-1.4.4-x64.msi : warning WIX1076: ICE69: Mismatched component reference. Entry 'MigaDesktopShortcut' of the Shortcut table belongs to component 'DesktopShortcut'. However, the formatted string in column 'Target' references file 'ClientGuiExe' which belongs to component 'ClientGui'. Components are in the same feature. [D:\miga-wt\miga-11\MigaInstaller.Wix\MigaInstaller.Wix.wixproj]
     Предупреждений: 3
     Ошибок: 0
 
-Прошло времени 00:01:03.71
+Прошло времени 00:01:24.00
 D:\miga-wt\miga-11\Build\MigaInstaller.Wix\bin\Release\ru-RU\MIGA-1.4.4-x64.msi
 exit=0

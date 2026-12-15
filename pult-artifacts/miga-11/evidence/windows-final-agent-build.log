@@ -2,11 +2,32 @@
   Все проекты обновлены для восстановления.
   Miga.UpdateManifest -> D:\miga-wt\miga-11\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
   miga_diagnostics -> D:\miga-wt\miga-11\Build\miga_diagnostics\bin\Release\net10.0-windows\miga_diagnostics.dll
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
   MIGA Agent -> D:\miga-wt\miga-11\Build\MIGA Agent\bin\Release\net10.0-windows\MIGA.dll
 
 Сборка успешно завершена.
-    Предупреждений: 0
+
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent_fwjxl30p_wpftmp.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(19,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(29,13): warning CS8602: Разыменование вероятной пустой ссылки. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(46,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(69,31): warning CS8600: Преобразование литерала, допускающего значение NULL или возможного значения NULL в тип, не допускающий значение NULL. [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+D:\miga-wt\miga-11\MIGA Agent\Helpers\PasswordBoxAssistant.cs(72,33): warning CS8604: Возможно, аргумент-ссылка, допускающий значение NULL, для параметра "dp" в "void PasswordBoxAssistant.SetUpdatingPassword(DependencyObject dp, bool value)". [D:\miga-wt\miga-11\MIGA Agent\MIGA Agent.csproj]
+    Предупреждений: 10
     Ошибок: 0
 
-Прошло времени 00:00:01.97
+Прошло времени 00:00:10.39
 agentbuild=0

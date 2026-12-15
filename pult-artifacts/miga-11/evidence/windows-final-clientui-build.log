@@ -3,11 +3,16 @@
   Miga.UpdateManifest -> D:\miga-wt\miga-11\tools\update-manifest\src\Miga.UpdateManifest\bin\Release\net10.0\Miga.UpdateManifest.dll
   miga_diagnostics -> D:\miga-wt\miga-11\Build\miga_diagnostics\bin\Release\net10.0-windows\miga_diagnostics.dll
   MIGA Agent -> D:\miga-wt\miga-11\Build\MIGA Agent\bin\Release\net10.0-windows\MIGA.dll
+D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\UpdateIntegrationTests.cs(360,11): warning CS8321: Локальная функция "Field" объявлена, но не используется. [D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\UpdateIntegrationTests.cs(781,11): warning CS8321: Локальная функция "Field" объявлена, но не используется. [D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
   ClientUiTests -> D:\miga-wt\miga-11\Build\ClientUiTests\bin\Release\net10.0-windows\ClientUiTests.dll
 
 Сборка успешно завершена.
-    Предупреждений: 0
+
+D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\UpdateIntegrationTests.cs(360,11): warning CS8321: Локальная функция "Field" объявлена, но не используется. [D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\UpdateIntegrationTests.cs(781,11): warning CS8321: Локальная функция "Field" объявлена, но не используется. [D:\miga-wt\miga-11\MIGA Agent\tests\ClientUi\ClientUiTests.csproj]
+    Предупреждений: 2
     Ошибок: 0
 
-Прошло времени 00:00:02.66
+Прошло времени 00:00:04.96
 clientuibuild=0
