@@ -1,5 +1,8 @@
 using System.IO;
 using System.Reflection;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.ServiceProcess;
 using System.Text.Json;
 using System.Windows;
@@ -120,6 +123,7 @@ internal static class AdministrationCardTests
             !ServerManagementWindow.TryRange("1023", "", out _, out _) &&
             !ServerManagementWindow.TryRange("0", "3000", out _, out _) &&
             !ServerManagementWindow.TryRange("65535", "1024", out _, out _), "UDP range validation");
+        await CheckUdpReportAsync();
         await RemovalReceiptTests.RunAsync();
         await AdministrationTransportTests.RunAsync(directory);
         await VerifyUnknownOutcomeAsync();
@@ -540,6 +544,68 @@ internal static class AdministrationCardTests
         Require(!journal.HasPending && sends == 2, "pause outcome check repeated a mutation");
     }
 
+    private static async Task CheckUdpReportAsync()
+    {
+        foreach (var theme in new[] { "Light", "Dark" })
+        {
+            ThemePreference.Apply(Application.Current, theme);
+            using var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var port = ((IPEndPoint)server.Client.LocalEndPoint!).Port;
+            var key = RandomNumberGenerator.GetBytes(32);
+            var id = RandomNumberGenerator.GetBytes(16);
+            string Enc(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var capabilities = Json("""{"management":1,"control_ports":1,"udp_probe_report":true}""");
+            int prepares = 0, checks = 0;
+            ServerAdminRequest request = (_, scope, operation, fields) =>
+            {
+                if (operation == "capabilities") return Task.FromResult(capabilities);
+                if (scope == "server") return Task.FromResult(Json("""{"running":true,"version":"1.4.2","sessions":1,"max_sessions":64}"""));
+                Require(scope == "udp_probe", "wrong scope");
+                if (operation == "prepare")
+                {
+                    Require(fields!["report"] is true, "not requesting server report");
+                    prepares++;
+                    return Task.FromResult(JsonSerializer.SerializeToElement(new { id = Enc(id), key = Enc(key), port }));
+                }
+                Require(operation == "status" && fields!["id"] as string == Enc(id), "wrong UDP report id");
+                checks++;
+                return Task.FromResult(Json("""{"received":1,"sent":1}"""));
+            };
+            var host = "127.0.0.1";
+            var panel = new ServerManagementWindow(request, host, "Стенд", section: ServerManagementSection.Diagnostics);
+            AdminPanel.AddSectionNavigation(panel, "Стенд", "diagnostics",
+                new ServerAdminChannel("MIGA 2.1", "vpn:fixture", host, capabilities, request), _ => { });
+            panel.Height = 790;
+            panel.Width = 800;
+            panel.Show();
+            try
+            {
+                await RenderAsync(panel);
+                var start = Buttons(panel).Single(button => Equals(button.Content, "Проверить из Windows"));
+                Click(start);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var packet = await server.ReceiveAsync(timeout.Token);
+                Require(packet.Buffer.Length == 384 && packet.Buffer.Take(16).SequenceEqual(id), "bad probe id");
+                var reply = new byte[384];
+                id.CopyTo(reply, 0);
+                var input = new byte[385];
+                input[0] = 1;
+                packet.Buffer.AsSpan(352).CopyTo(input.AsSpan(1));
+                reply.AsSpan(0, 352).CopyTo(input.AsSpan(33));
+                HMACSHA256.HashData(key, input).CopyTo(reply, 352);
+                await server.SendAsync(reply, packet.RemoteEndPoint);
+                while (!start.IsEnabled) await Task.Delay(10, timeout.Token);
+                await RenderAsync(panel);
+                Require(checks == 1 && prepares == 1 && Walk(panel).OfType<TextBlock>().Any(t =>
+                    t.Text.Contains(packet.RemoteEndPoint.Port.ToString()) && t.Text.Contains("Сервер → клиент · 1 из 1")),
+                    "missing real UDP delivery counts or actual port");
+                UnifiedServersTests.Capture(panel, $"miga16-probe-{theme}.png");
+            }
+            finally { panel.Close(); }
+        }
+        Console.WriteLine("UDP range: real loopback, reported outgoing and authenticated return, automatic port passed");
+    }
+
     private static async Task CaptureAdminViewsAsync(Window window, AdminPanel panel, LocalInvitations access)
     {
         var capabilities = Json("""{"management":1,"control_ports":1,"client_expiry":true,"client_roles":true}""");
@@ -607,6 +673,22 @@ internal static class AdministrationCardTests
             await RenderAsync(window);
             Require(Walk(editor).OfType<TextBox>().Any(t => t.IsVisible && t.Text == "7"), "new invitation must default to seven days");
             UnifiedServersTests.Capture(window, $"miga16-create-{theme}.png");
+            var clients = (ServerClientsWindow)typeof(AdminPanel).GetField("sectionEditor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panel)!;
+            var fields = Walk(editor).OfType<TextBox>().Where(t => t.IsVisible).ToArray();
+            var expiration = fields.Single(t => t.Text == "7");
+            var title = fields.Single(t => t.Text == "");
+            title.Text = "Тест";
+            var options = typeof(ServerClientsWindow).GetMethod("Options", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var invalid in new[] { "", "0", "-1" })
+            {
+                expiration.Text = invalid;
+                try { options.Invoke(clients, [null]); throw new Exception("invalid duration was accepted"); }
+                catch (TargetInvocationException failure) when (failure.InnerException is InvalidDataException) { }
+            }
+            expiration.Text = "7";
+            var saved = (Dictionary<string, object?>)options.Invoke(clients, [null])!;
+            Require(Math.Abs((long)saved["expires_at"]! - DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds()) <= 2, "incorrect expiry");
+            title.Clear();
             foreach (string tab in new[] { "sessions", "diagnostics", "settings", "ports" })
             {
                 var choice = Walk(editor).OfType<RadioButton>().Single(b => Equals(b.Tag, tab));
@@ -984,6 +1066,8 @@ internal static class AdministrationCardTests
         Require(sent == 0 && !journal.HasPending, "a known forbidden client mutation entered the journal or reached the wire");
 
         var ssh = vpn with { Label = "SSH", Initiator = "ssh", SshServiceActive = true };
+        await ExpectBlocked(() => journal.ExecuteAsync(ssh, Guid.NewGuid(), "client", "update",
+            new Dictionary<string, object?>(fields) { ["role"] = "admin" }), "одноразовое");
         await journal.ExecuteAsync(ssh, Guid.NewGuid(), "client", "update", roleEdit);
         await journal.ExecuteAsync(ssh, Guid.NewGuid(), "client", "disconnect", fields);
         await journal.ExecuteAsync(ssh, Guid.NewGuid(), "client", "revoke", fields);
