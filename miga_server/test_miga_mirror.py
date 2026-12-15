@@ -1060,9 +1060,48 @@ class MirrorTestCase(unittest.TestCase):
             run.return_value = mock.Mock(returncode=0)
             self.assertEqual("restarted", mirror.refresh_runtime_safe(args))
             self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
-        self.assertEqual(3, run.call_count)
+        self.assertEqual(4, run.call_count)
         journal = (self.state_dir / "journal.log").read_text(encoding="utf-8")
         self.assertIn("site_runtime restart_failed", journal)
+
+    def test_restart_requires_active_service(self):
+        self.deploy()
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        for name in mirror.SERVICE_SCRIPT_FILES:
+            (service / name).write_text("old runtime")
+        args = self.arguments((mirror.op_status, {}), service_dir=service)
+        # try-restart returns success, but is-active says the unit did not come up.
+        inactive = [mock.Mock(returncode=0), mock.Mock(returncode=3)]
+        with mock.patch.object(mirror, "_systemd_running", return_value=True), \
+                mock.patch("subprocess.run", side_effect=inactive):
+            self.assertEqual("restart_failed", mirror.refresh_runtime_safe(args))
+        self.assertEqual("restart_failed", mirror.load_state(self.state_dir)["runtime_error"])
+        # The retry path also must not accept try-restart without an active unit.
+        with mock.patch.object(mirror, "_systemd_running", return_value=True), \
+                mock.patch("subprocess.run", side_effect=inactive):
+            self.assertEqual("restart_failed", mirror.refresh_runtime_safe(args))
+        self.assertEqual("restart_failed", mirror.load_state(self.state_dir)["runtime_error"])
+        # Only confirmed active after the restart clears the warning.
+        with mock.patch.object(mirror, "_systemd_running", return_value=True), \
+                mock.patch("subprocess.run", side_effect=[mock.Mock(returncode=0), mock.Mock(returncode=0)]):
+            self.assertEqual("restarted", mirror.refresh_runtime_safe(args))
+        self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
+
+    def test_restart_confirms_active_after_updated_scripts(self):
+        self.deploy()
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        for name in mirror.SERVICE_SCRIPT_FILES:
+            (service / name).write_text("old runtime")
+        args = self.arguments((mirror.op_status, {}), service_dir=service)
+        with mock.patch.object(mirror, "_systemd_running", return_value=True), \
+                mock.patch("subprocess.run", side_effect=[mock.Mock(returncode=0), mock.Mock(returncode=0)]) as run:
+            self.assertEqual("updated", mirror.refresh_runtime_safe(args))
+            self.assertEqual(2, run.call_count)
+        self.assertNotIn("runtime_error", mirror.load_state(self.state_dir))
 
 
 class PageTests(unittest.TestCase):

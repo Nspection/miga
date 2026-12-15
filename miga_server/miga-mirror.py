@@ -800,9 +800,13 @@ def refresh_service_scripts(arguments, retry_restart=False):
         try:
             result = subprocess.run(["systemctl", "try-restart", SERVICE_NAME], check=False,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if result.returncode != 0:
+                raise MirrorError("restart_failed")
+            active = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE_NAME], check=False,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
         except (OSError, subprocess.SubprocessError) as error:
             raise MirrorError("restart_failed") from error
-        if result.returncode != 0:
+        if active.returncode != 0:
             raise MirrorError("restart_failed")
     if retry_restart and not _systemd_running():
         # A previous restart failure can only be cleared by a confirmed restart.
@@ -1596,7 +1600,6 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                             "sequence": previous["sequence"]}
             if manifest["sequence"] != previous["sequence"] or manifest["manifest_sha256"] != expected:
                 raise MirrorError("published_manifest_mismatch")
-            republished = False
             if github:
                 if not recovered:
                     verify_published_artifacts(arguments.site_root, manifest)
@@ -1615,7 +1618,6 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
                                          entries, current["shared"])
                     publish_release(arguments.state_dir, arguments.site_root, current,
                                     manifest_bytes, artifacts, links, "pull")
-                    republished = True
             if github or current.get("upstream") != upstream:
                 current["upstream"] = upstream
                 save_state(arguments.state_dir, current)
