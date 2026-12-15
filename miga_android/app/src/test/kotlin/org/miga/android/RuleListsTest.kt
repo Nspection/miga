@@ -52,6 +52,19 @@ class RuleListsTest {
         assertEquals(one.id, domains.profileFor("mail.example.org"))
     }
 
+    @Test fun migrateVersionNineWithAssignedListsAndPersistManualChoice() {
+        val current = java.util.Base64.getDecoder().decode(SettingsCodec.encode(saved))
+        val tail = java.io.ByteArrayOutputStream().also { library.write(java.io.DataOutputStream(it)) }.toByteArray()
+        val offset = current.size - tail.size - 6 // writeUTF("auto")
+        val legacy = current.copyOf(offset) + tail
+        legacy[3] = 9
+        val migrated = SettingsCodec.decode(java.util.Base64.getEncoder().encodeToString(legacy))
+        assertEquals(saved, migrated)
+        val strict = migrated.copy(protocolLimit = ProtocolLimit.V30)
+        assertEquals(strict, SettingsCodec.decode(SettingsCodec.encode(strict)))
+        assertEquals("3.0", strict.protocolLimit.transport)
+    }
+
     @Test fun roundTripAndActivation() {
         assertEquals(saved, SettingsCodec.decode(SettingsCodec.encode(saved)))
         assertThrows(IllegalArgumentException::class.java) {

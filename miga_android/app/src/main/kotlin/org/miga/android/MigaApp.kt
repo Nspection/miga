@@ -547,23 +547,23 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         if (connectionDetails) Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             saved?.let { settings ->
-                        var limitMenu by remember { mutableStateOf(false) }
-                        fun label(limit: ProtocolLimit) = if (limit == ProtocolLimit.Automatic)
-                            "Автоматически (рекомендуется)" else if (limit == ProtocolLimit.V30) "Только 3.0" else "Только 2.x"
-                            Box {
-                                VariantRow("Протокол", label(settings.protocolLimit),
-                                    enabled = !applying, onClick = { limitMenu = true })
-                                DropdownMenu(limitMenu, { limitMenu = false }) {
-                                    listOf(ProtocolLimit.Automatic, ProtocolLimit.V21, ProtocolLimit.V30).forEach { limit ->
-                                        DropdownMenuItem(text = { Text(label(limit)) }, onClick = {
-                                            limitMenu = false
-                                            model.setProtocolLimit(limit)
-                                        }, trailingIcon = {
-                                            if (settings.protocolLimit == limit) RadioButton(true, onClick = null)
-                                        })
+                                var limitMenu by remember { mutableStateOf(false) }
+                                fun label(limit: ProtocolLimit) = if (limit == ProtocolLimit.Automatic)
+                                    "Автоматически (рекомендуется)" else if (limit == ProtocolLimit.V30) "Только 3.0" else "Только 2.x"
+                                Box {
+                                    VariantRow("Протокол", label(settings.protocolLimit),
+                                        enabled = !applying, onClick = { limitMenu = true })
+                                    DropdownMenu(limitMenu, { limitMenu = false }) {
+                                        listOf(ProtocolLimit.Automatic, ProtocolLimit.V21, ProtocolLimit.V30).forEach { limit ->
+                                            DropdownMenuItem(text = { Text(label(limit)) }, onClick = {
+                                                limitMenu = false
+                                                model.setProtocolLimit(limit)
+                                            }, trailingIcon = {
+                                                if (settings.protocolLimit == limit) RadioButton(true, onClick = null)
+                                            })
+                                        }
                                     }
                                 }
-                            }
                             }
                             Text("Системный DNS VPN · 1.1.1.1")
                             Text("MSS · до ${org.miga.core.TunnelPacketLimits.TUNNEL_MAX_MSS} байт. " +

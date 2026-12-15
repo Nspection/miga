@@ -194,7 +194,8 @@ public partial class MainViewModel
         if (sequence != _homeSequence || !ReferenceEquals(active, _effectiveConfig) ||
             _localState != ServiceControllerStatus.Running || _serviceTransitionInProgress ||
             HomePrimary?.ProfileId != id || HomeSelectionPending) return;
-        _homeBusyText = statuses.Where(status => status.State == "unavailable" && status.Reason is not null)
+        _homeBusyText = statuses.Where(status => status.State == "unavailable" && status.Reason is "protocol_mismatch" or "server_busy" or "invitation_busy")
+            .OrderByDescending(status => status.Reason == "protocol_mismatch")
             .Select(BusyStatusText).FirstOrDefault();
         var primaryIndex = Array.IndexOf(ids, id);
         _homeCanTryLegacy = primaryIndex >= 0 && statuses[primaryIndex].CompatibilityAction == "try_legacy";
