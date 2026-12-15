@@ -28,7 +28,25 @@ internal fun probeRange(low: String, high: String): IntRange {
     return first..last
 }
 
-internal class UdpMeasurement(val localPorts: IntRange? = null) {
+internal class UdpMeasurement(val localPorts: IntRange? = null, val serverPorts: IntRange? = null) {
+    init {
+        require(localPorts == null || serverPorts == null)
+        for (ports in listOfNotNull(localPorts, serverPorts))
+            require(ports.first in 1024..65535 && ports.last in ports.first..65535)
+    }
+
+    fun prepare(report: Boolean) = JSONObject().apply {
+        if (report) put("report", true)
+        serverPorts?.let {
+            require(report)
+            put("server_low", it.first)
+            put("server_high", it.last)
+        }
+    }
+
+    fun permits(port: Int, expected: Int?) = port in 1024..65535 &&
+        (serverPorts?.contains(port) ?: (expected == null || expected == port))
+
     var port: Int? = null
     var sent = 0
     var confirmed = 0
@@ -85,7 +103,8 @@ internal fun checkAdministrationUdp(server: InetAddress, ticket: JSONObject, con
         require(id.size == 16 && key.size == 32 &&
             (if (confirmControlEntry) entryPort in 1024..65535 &&
                 scheduled.distinct().size == scheduled.size && scheduled.all { it in 1024..65535 && it != entryPort }
-            else entryPort in 1024..65535 && (expectedPort == null || entryPort == expectedPort)))
+            else measurement?.permits(entryPort, expectedPort)
+                ?: (entryPort in 1024..65535 && (expectedPort == null || entryPort == expectedPort))))
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
         val random = SecureRandom()

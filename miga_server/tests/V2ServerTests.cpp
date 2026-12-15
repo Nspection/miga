@@ -425,9 +425,36 @@ struct V2ServerTests
             first->enabled = false;
             assert(impl.HandleProbe(-1, {}, probe.data(), probe.size()) && impl.probeTickets.empty());
             assert(impl.ExecuteAdminCommand(prepare, &admin.id, Id{5}, MaxAdminPayload, second).contains("key"));
+            Json dedicated = withReport;
+            dedicated["server_low"] = 0;
+            dedicated["server_high"] = 0;
+            auto invalid = dedicated;
+            invalid["server_high"] = 1024;
+            assert(impl.ExecuteAdminCommand(invalid, &admin.id, Id{201}, MaxAdminPayload, second)["error"] == "invalid_request");
+            invalid["server_low"] = 1023;
+            assert(impl.ExecuteAdminCommand(invalid, &admin.id, Id{202}, MaxAdminPayload, second)["error"] == "invalid_request");
+            invalid["server_low"] = 1025;
+            assert(impl.ExecuteAdminCommand(invalid, &admin.id, Id{203}, MaxAdminPayload, second)["error"] == "invalid_request");
+            invalid = dedicated;
+            invalid["address"] = "127.0.0.1";
+            assert(impl.ExecuteAdminCommand(invalid, &admin.id, Id{204}, MaxAdminPayload, second)["error"] == "invalid_request");
+            std::vector<uint16_t> leased;
+            for (uint8_t i = 220; i < 224; ++i)
+            {
+                const auto lease = impl.ExecuteAdminCommand(dedicated, &admin.id, Id{i}, MaxAdminPayload, second);
+                leased.push_back(lease.at("port"));
+                assert(BindPort(leased.back(), 32768) < 0);
+            }
+            assert(impl.ExecuteAdminCommand(dedicated, &admin.id, Id{224}, MaxAdminPayload, second)["error"] == "probe_busy");
             const Json demote{{"scope", "client"}, {"operation", "update"}, {"role", "user"},
                               {"id", Base64(admin.id.data(), admin.id.size())}};
             assert(impl.AdminCommand(demote, geteuid())["ok"] && impl.probeTickets.empty());
+            for (const auto port : leased)
+            {
+                const int released = BindPort(port, 32768);
+                assert(released >= 0);
+                close(released);
+            }
             assert(impl.ExecuteAdminCommand(prepare, &admin.id, Id{5}, MaxAdminPayload, second)["error"] == "permission_denied");
             assert(impl.PrepareProbe().contains("key"));
             assert(impl.ExecuteAdminCommand(dns, &admin.id, Id{2}, MaxAdminPayload)["error"] == "permission_denied");

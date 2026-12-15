@@ -554,8 +554,10 @@ internal static class AdministrationCardTests
             var key = RandomNumberGenerator.GetBytes(32);
             var id = RandomNumberGenerator.GetBytes(16);
             string Enc(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-            var capabilities = Json("""{"management":1,"control_ports":1,"udp_probe_report":true}""");
+            var capabilities = Json("""{"management":1,"control_ports":1,"udp_probe_report":true,"udp_probe_port":true}""");
             int prepares = 0, checks = 0;
+            string scenario = "";
+            var blocked = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             ServerAdminRequest request = (_, scope, operation, fields) =>
             {
                 if (operation == "capabilities") return Task.FromResult(capabilities);
@@ -564,6 +566,15 @@ internal static class AdministrationCardTests
                 if (operation == "prepare")
                 {
                     Require(fields!["report"] is true, "not requesting server report");
+                    if (scenario is "server" or "auto")
+                    {
+                        int expected = scenario == "server" ? port : 0;
+                        Require((int)fields["server_low"]! == Math.Max(0, expected - 1) &&
+                            (int)fields["server_high"]! == expected, "server range not transmitted");
+                    }
+                    else Require(fields.Count == 1, "local range must stay local");
+                    if (scenario == "cancel") return blocked.Task;
+                    if (scenario == "timeout") throw new System.TimeoutException();
                     prepares++;
                     return Task.FromResult(JsonSerializer.SerializeToElement(new { id = Enc(id), key = Enc(key), port }));
                 }
@@ -581,25 +592,48 @@ internal static class AdministrationCardTests
             try
             {
                 await RenderAsync(panel);
-                var start = Buttons(panel).Single(button => Equals(button.Content, "Проверить из Windows"));
-                Click(start);
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                var packet = await server.ReceiveAsync(timeout.Token);
-                Require(packet.Buffer.Length == 384 && packet.Buffer.Take(16).SequenceEqual(id), "bad probe id");
-                var reply = new byte[384];
-                id.CopyTo(reply, 0);
-                var input = new byte[385];
-                input[0] = 1;
-                packet.Buffer.AsSpan(352).CopyTo(input.AsSpan(1));
-                reply.AsSpan(0, 352).CopyTo(input.AsSpan(33));
-                HMACSHA256.HashData(key, input).CopyTo(reply, 352);
-                await server.SendAsync(reply, packet.RemoteEndPoint);
-                while (!start.IsEnabled) await Task.Delay(10, timeout.Token);
-                await RenderAsync(panel);
-                Require(checks == 1 && prepares == 1 && Walk(panel).OfType<TextBlock>().Any(t =>
-                    t.Text.Contains(packet.RemoteEndPoint.Port.ToString()) && t.Text.Contains("Сервер → клиент · 1 из 1")),
-                    "missing real UDP delivery counts or actual port");
-                UnifiedServersTests.Capture(panel, $"miga16-probe-{theme}.png");
+                var inputs = Walk(panel).OfType<TextBox>().Where(input => input.IsVisible).ToArray();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                int expected = 0;
+                foreach (var run in new[] { "probe", "quick", "server", "auto", "cancel", "timeout" })
+                {
+                    scenario = run;
+                    inputs[0].Text = run switch { "quick" => "1023", "server" => (port - 1).ToString(), _ => "0" };
+                    inputs[1].Text = run == "server" ? port.ToString() : "";
+                    string label = run is "server" or "auto" ? "Проверить с сервера" :
+                        run == "probe" ? "Проверить из Windows" : "Проверить UDP";
+                    var start = Buttons(panel).Single(button => Equals(button.Content, label) && button.IsVisible);
+                    Click(start);
+                    if (run == "cancel") Click(Buttons(panel).Single(button => Equals(button.Content, "Отменить") && button.IsVisible));
+                    if (run is "cancel" or "timeout")
+                    {
+                        while (!start.IsEnabled) await Task.Delay(10, timeout.Token);
+                        await RenderAsync(panel);
+                        Require(Walk(panel).OfType<TextBlock>().Any(t =>
+                            t.Text.Contains(run == "cancel" ? "Проверка отменена" : "Нет подтверждённых данных") && !t.Text.Contains("1 из 1")),
+                            "stale UDP results on " + run);
+                        UnifiedServersTests.Capture(panel, $"miga16-{run}-{theme}.png");
+                        continue;
+                    }
+                    expected++;
+                    var packet = await server.ReceiveAsync(timeout.Token);
+                    Require(packet.Buffer.Length == 384 && packet.Buffer.Take(16).SequenceEqual(id), "bad probe id");
+                    var reply = new byte[384];
+                    id.CopyTo(reply, 0);
+                    var input = new byte[385];
+                    input[0] = 1;
+                    packet.Buffer.AsSpan(352).CopyTo(input.AsSpan(1));
+                    reply.AsSpan(0, 352).CopyTo(input.AsSpan(33));
+                    HMACSHA256.HashData(key, input).CopyTo(reply, 352);
+                    await server.SendAsync(reply, packet.RemoteEndPoint);
+                    while (!start.IsEnabled) await Task.Delay(10, timeout.Token);
+                    await RenderAsync(panel);
+                    Require(checks == expected && prepares == expected && Walk(panel).OfType<TextBlock>().Any(t =>
+                        t.Text.Contains(packet.RemoteEndPoint.Port.ToString()) && t.Text.Contains("Сервер → клиент · 1 из 1")),
+                        "missing real UDP delivery counts or actual port");
+                    UnifiedServersTests.Capture(panel, $"miga16-{scenario}-{theme}.png");
+                }
+                blocked.TrySetCanceled();
             }
             finally { panel.Close(); }
         }
@@ -664,6 +698,9 @@ internal static class AdministrationCardTests
                 await RenderAsync(window);
                 Require(Buttons(editor).Any(b => b.IsVisible && Equals(b.Content,
                     index == 0 ? "Новое приглашение администратора…" : "Отозвать приглашение…")), "unsafe role change " + page);
+                if (page == "pending")
+                    Require(Buttons(editor).Count(b => b.IsVisible && b.Content is string text && text.StartsWith("Отозвать")) == 1,
+                        "duplicate pending revoke");
                 UnifiedServersTests.Capture(window, $"miga16-{page}-{theme}.png");
                 role.IsChecked = old;
                 Click(Buttons(editor).Single(b => Equals(b.Content, "‹ К приглашениям")));
@@ -738,7 +775,7 @@ internal static class AdministrationCardTests
                     $"expected one visible action {caption}");
             if (Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY") != null)
             {
-                access.Reply = () => Json("""{"management":1,"control_ports":1,"client_expiry":true,"client_roles":true,"admin_claim":true,"site_status":true,"removal_preview":true,"removal_receipt":true,"server_restart":true}""");
+                access.Reply = () => Json("""{"management":1,"control_ports":1,"udp_probe_report":true,"udp_probe_port":true,"client_expiry":true,"client_roles":true,"admin_claim":true,"site_status":true,"removal_preview":true,"removal_receipt":true,"server_restart":true}""");
                 await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
                 card.ServiceStatus = "VPN работает · версия 1.4.2 · сеансов 2";
                 await CaptureAdminViewsAsync(window, panel, access);
@@ -774,6 +811,14 @@ internal static class AdministrationCardTests
                                 await Task.Delay(10);
                             await RenderAsync(window);
                             Require(card.IsDirectConnected == connect && card.ShowDashboard == connect, "direct connect or disconnect failed");
+                            if (!connect)
+                            {
+                                var commands = Buttons(details).Where(b => b.IsVisible).Select(b => b.Content as string).ToArray();
+                                Require(commands.Contains("Заменить приглашение") && !commands.Contains("Поделиться") &&
+                                    !commands.Contains("Подключить это устройство"), "offline actions");
+                                Require(Walk(details).OfType<TextBlock>().Count(t => t.IsVisible && t.Text.Contains("Сеанс управления MIGA не открыт")) == 1,
+                                    "duplicate status after disconnect");
+                            }
                             UnifiedServersTests.Capture(window, $"miga16-direct-{(connect ? "online" : "offline")}-{theme}.png");
                         }
                     }

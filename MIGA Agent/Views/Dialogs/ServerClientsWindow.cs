@@ -194,13 +194,13 @@ public sealed class ServerClientsWindow : Window
             editing = true;
             expiryLabel.Content = clients.SelectedItem == null ? "Срок в днях (от 1)" : "Срок в днях (0 — бессрочно, пусто — без изменения)";
             if (clients.SelectedItem == null && expiryField.Visibility == Visibility.Visible) days.Text = "7";
-            UpdateRoleEditor();
             list.Visibility = settingsGroup.Visibility = Visibility.Collapsed;
             scroll.Visibility = Visibility.Visible;
             scroll.ScrollToTop();
             create.Visibility = clients.SelectedItem == null ? Visibility.Visible : Visibility.Collapsed;
             foreach (var button in selectedActions)
                 button.Visibility = clients.SelectedItem == null ? Visibility.Collapsed : Visibility.Visible;
+            UpdateRoleEditor();
         }
         void ShowList()
         {
@@ -379,6 +379,10 @@ public sealed class ServerClientsWindow : Window
         bool cancelClaim = clients.SelectedItem is ClientRow { Pending: true } && role.IsChecked != true;
         if (saveChanges != null) saveChanges.Content = promote ? "Новое приглашение администратора…" :
             cancelClaim ? "Отозвать приглашение…" : "Сохранить изменения";
+        if (clients.SelectedItem is ClientRow selected)
+            foreach (var action in selectedActions.Where(b => b != saveChanges))
+                action.Visibility = cancelClaim || selected.Pending && Equals(action.Content, "Отключить текущие сеансы…")
+                    ? Visibility.Collapsed : Visibility.Visible;
         var restriction = roleRestriction ?? (clients.SelectedItem is not ClientRow { Role: "admin" } && !supportsAdminClaim
             ? "Для одноразовых приглашений администратора обновите MIGA на сервере." : null);
         role.IsEnabled = clients.SelectedItem is not ClientRow { HasDetails: false } && (restriction == null || canClearDraft);

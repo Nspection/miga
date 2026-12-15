@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.PersistableBundle
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -172,16 +174,24 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (text != null) readQr { text }
         else showCameraProblem("Камера не считала код. Можно открыть изображение.")
     }
-    fun scanFromCamera() {
-        qrError = ""
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-            showCameraProblem("Камера недоступна. Можно открыть изображение.")
-        } else try {
+    val cameraUnavailable = "Камера недоступна. Используйте файл, текст или изображение QR."
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) showCameraProblem(cameraUnavailable)
+        else try {
             camera.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                 .setBeepEnabled(false).setOrientationLocked(false))
         } catch (_: android.content.ActivityNotFoundException) {
-            showCameraProblem("Камера недоступна. Можно открыть изображение.")
+            showCameraProblem(cameraUnavailable)
+        } catch (_: SecurityException) {
+            showCameraProblem(cameraUnavailable)
         }
+    }
+    fun scanFromCamera() {
+        qrError = ""
+        message = ""
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
+            showCameraProblem(cameraUnavailable)
+        else permission.launch(android.Manifest.permission.CAMERA)
     }
     val qrImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readQr { readInvitationQrImage(resolver, uri) }
@@ -301,6 +311,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                     pastedInput = it.take(UserPackageCodec.MAX_BYTES)
                     pasteError = ""
                 }, label = { Text("Данные MIGA") }, maxLines = 4,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)

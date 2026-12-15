@@ -151,6 +151,15 @@ bool ValidSessionAdminRequest(const Json &command)
         return command.size() == 2 && (operation == "status" || operation == "version" ||
                                       operation == "network" || operation == "time" || operation == "sync_time" ||
                                       operation == "pause" || operation == "start" || operation == "restart");
+    if (scope == "udp_probe" && operation == "prepare" && command.contains("server_low"))
+    {
+        if (command.size() != 5 || !command.contains("report") || command.at("report") != true ||
+            !command.contains("server_high") || !ValidUnsigned(command.at("server_low"), 65535) ||
+            !ValidUnsigned(command.at("server_high"), 65535))
+            return false;
+        const auto low = command.at("server_low").get<unsigned>(), high = command.at("server_high").get<unsigned>();
+        return (!low && !high) || (low >= 1024 && low <= high);
+    }
     if (scope == "udp_probe")
         return (operation == "prepare" && (command.size() == 2 ||
                 (command.size() == 3 && command.contains("report") && command.at("report") == true))) ||
@@ -2199,13 +2208,17 @@ bool V2Server::Impl::TrySessionControl(int fd, const sockaddr_in &peer, const By
 void V2Server::Impl::ExpireProbes(Clock::time_point now)
 {
     for (auto it = probeTickets.begin(); it != probeTickets.end();)
-        if (it->second.expires <= now)
+    {
+        const auto owner = it->second.socket.lock();
+        if (it->second.expires <= now || (it->second.initiator && (!owner || !ActiveAdminSocket(*owner))))
             it = probeTickets.erase(it);
         else
             ++it;
+    }
 }
 
-Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_ptr<Socket> &socket, bool report)
+Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_ptr<Socket> &socket, bool report,
+                                  const std::shared_ptr<Socket> &listener)
 {
     const auto now = Clock::now();
     ExpireProbes(now);
@@ -2226,6 +2239,7 @@ Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_p
     if (!inserted)
         return Json{{"error", "probe_busy"}};
     entry->second.report = report;
+    entry->second.listener = listener;
     Random(entry->second.key.data(), entry->second.key.size());
     entry->second.expires = now + std::chrono::seconds(15);
     if (initiator)
@@ -2233,11 +2247,11 @@ Json V2Server::Impl::PrepareProbe(const ClientId *initiator, const std::shared_p
         entry->second.initiator = *initiator;
         entry->second.socket = socket;
     }
-    return Json{{"port", portStart}, {"id", Base64(id.data(), id.size())},
+    return Json{{"port", listener ? listener->port : portStart}, {"id", Base64(id.data(), id.size())},
                 {"key", Base64(entry->second.key.data(), entry->second.key.size())}};
 }
 
-bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size)
+bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size, bool dedicated)
 {
     if (probeTickets.empty() || size < ProbeMinSize || size > ProbeMaxSize)
         return false;
@@ -2251,7 +2265,8 @@ bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t 
         probeTickets.erase(found);
         return true;
     }
-    if (found->second.received)
+    if (found->second.received || dedicated != bool(found->second.listener) ||
+        (dedicated && found->second.listener->fd != fd))
         return true;
     if (found->second.initiator)
     {
@@ -2268,6 +2283,11 @@ bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t 
     const auto request = ProbeTag(found->second.key, 0, data, bodySize);
     if (sodium_memcmp(request.data(), data + bodySize, request.size()) != 0)
         return true;
+    if (dedicated && (!found->second.initiator || !store.ReadActiveAdmin(*found->second.initiator).value_or(false)))
+    {
+        probeTickets.erase(found);
+        return true;
+    }
     Bytes reply(size);
     Random(reply.data(), bodySize);
     const auto response = ProbeTag(found->second.key, 1, reply.data(), bodySize, &request);
@@ -2275,6 +2295,7 @@ bool V2Server::Impl::HandleProbe(int fd, const sockaddr_in &peer, const uint8_t 
     const bool sent = Send(fd, peer, reply);
     if (found->second.report)
     {
+        found->second.listener.reset();
         found->second.received = true;
         found->second.sent = sent;
         sodium_memzero(found->second.key.data(), found->second.key.size());
@@ -3101,6 +3122,60 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
             return Json{{"error", "update_unavailable"}};
         return result;
     }
+    if (scope == "udp_probe" && command.contains("server_low"))
+    {
+        if (!ValidSessionAdminRequest(command) || operation != "prepare")
+            return Json{{"error", "invalid_request"}};
+        if (!initiator || !socket)
+            return Json{{"error", "permission_denied"}};
+        const auto low = command.at("server_low").get<unsigned>(), high = command.at("server_high").get<unsigned>();
+        const auto reserved = OnControlOwner([&] {
+            return std::array<ControlRange, 2>{ControlRange{portStart, portEnd},
+                                               controlChange ? controlChange->range : ControlRange{}};
+        });
+        // Bind on the admin worker. A busy range must not stall the control or tunnel loops.
+        const auto deadline = Clock::now() + std::chrono::milliseconds(150);
+        const auto listener = std::make_shared<Socket>();
+        for (unsigned attempt = 0; attempt < (low ? high - low + 1 : 32) && Clock::now() < deadline; ++attempt)
+        {
+            const auto allowed = [&](unsigned port) {
+                return port >= 1024 && std::none_of(reserved.begin(), reserved.end(),
+                    [port](const auto &range) { return range[0] <= port && port <= range[1]; });
+            };
+            const auto candidate = low ? low + attempt : 0;
+            if (candidate && !allowed(candidate)) continue;
+            const int fd = BindPort(uint16_t(candidate), 32768, listenAddress);
+            if (fd < 0)
+            {
+                if (errno == EADDRINUSE) continue;
+                break;
+            }
+            sockaddr_in local{};
+            socklen_t length = sizeof(local);
+            if (getsockname(fd, reinterpret_cast<sockaddr *>(&local), &length) == 0 && allowed(ntohs(local.sin_port)))
+            {
+                listener->fd = fd;
+                listener->port = ntohs(local.sin_port);
+                break;
+            }
+            close(fd);
+        }
+        if (listener->fd < 0)
+            return Json{{"error", "probe_port_unavailable"}};
+        return OnControlOwner([&]() -> Json {
+            ExpireProbes(Clock::now());
+            size_t total = 0, own = 0;
+            for (const auto &ticket : probeTickets)
+                if (ticket.second.listener)
+                {
+                    ++total;
+                    if (ticket.second.initiator == *initiator) ++own;
+                }
+            if (total >= 16 || own >= 4)
+                return Json{{"error", "probe_busy"}};
+            return PrepareProbe(initiator, socket, true, listener);
+        });
+    }
     if (scope == "udp_probe")
         return OnControlOwner([&]() -> Json {
             if (!ValidSessionAdminRequest(command))
@@ -3201,7 +3276,7 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
                     {"removal_receipt", inspection && static_cast<bool>(receiptCapture)},
                     {"vpn_update", static_cast<bool>(updateCapture) && ::access("/usr/local/libexec/miga-vpn-update.py", R_OK) == 0},
                     {"add_request_id", true}, {"client_roles", true}, {"management", 1},
-                    {"udp_probe_report", initiator != nullptr}, {"admin_claim", true}, {"client_expiry", true}, {"vpn_control", true}, {"session_self", true}, {"server_restart", !instanceId.empty()},
+                    {"udp_probe_port", initiator != nullptr}, {"udp_probe_report", initiator != nullptr}, {"admin_claim", true}, {"client_expiry", true}, {"vpn_control", true}, {"session_self", true}, {"server_restart", !instanceId.empty()},
                     {"current_session_id", socket ? Json(Base64(socket->adminSession.data(), socket->adminSession.size())) : Json(nullptr)},
                     {"control_ports", 1}, {"scopes", {"client", "session", "settings", "server", "udp_probe", "control_ports"}}};
     std::optional<int64_t> expiresAt;
@@ -3466,6 +3541,10 @@ void V2Server::Impl::Run(const std::atomic<bool> &running)
         }
         for (const auto &socket : pending)
             descriptors.push_back({socket->fd, POLLIN, 0});
+        const size_t probeStart = descriptors.size();
+        for (const auto &ticket : probeTickets)
+            if (ticket.second.listener)
+                descriptors.push_back({ticket.second.listener->fd, POLLIN, 0});
         const size_t udpEnd = descriptors.size();
         descriptors.push_back({adminWake, POLLIN, 0});
         for (const auto &entry : adminPending)
@@ -3477,6 +3556,16 @@ void V2Server::Impl::Run(const std::atomic<bool> &running)
             {
                 if (!(descriptors[i].revents & POLLIN))
                     continue;
+                if (i >= probeStart)
+                {
+                    sockaddr_in peer{};
+                    socklen_t peerLength = sizeof(peer);
+                    const auto length = recvfrom(descriptors[i].fd, buffer.data(), buffer.size(), MSG_DONTWAIT,
+                                                 reinterpret_cast<sockaddr *>(&peer), &peerLength);
+                    if (length > 0)
+                        HandleProbe(descriptors[i].fd, peer, buffer.data(), size_t(length), true);
+                    continue;
+                }
                 if (i < controlEnd)
                 {
                     const int fd = descriptors[i].fd;

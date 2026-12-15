@@ -57,7 +57,7 @@ internal class AdminOperationIds(
         "session_not_found", "admin_busy", "operation_history_full", "request_conflict",
         "revision_required", "revision_conflict", "invalid_dns_server", "invalid_log_level",
         "settings_update_busy", "dns_reconcile_pending", "control_port_recovery_required",
-        "config_read_failed", "config_write_failed", "dns_apply_failed", "probe_busy", "probe_unavailable",
+        "config_read_failed", "config_write_failed", "dns_apply_failed", "probe_busy", "probe_unavailable", "probe_port_unavailable",
         "control_ports_too_narrow", "control_ports_unchanged", "control_ports_busy", "control_ports_check_failed",
         "control_port_occupied", "control_ports_session_reserve", "control_port_unavailable", "control_ports_entry_unavailable",
     )
@@ -149,7 +149,7 @@ private class ProfileAdministration(private val pending: AdminOperationIds, priv
     suspend fun verifyUdp(context: Context, ports: IntRange?, server: Boolean): String {
         val route = activeRoute()
         val sshProbe = server && route is AdministrationRoute.Ssh
-        val measurement = UdpMeasurement(if (sshProbe) null else ports)
+        val measurement = if (server) UdpMeasurement(serverPorts = checkNotNull(ports)) else UdpMeasurement(localPorts = ports)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val current = { job?.isActive == true && isCurrent(route) }
         if (sshProbe) {
@@ -157,18 +157,18 @@ private class ProfileAdministration(private val pending: AdminOperationIds, priv
                 route.checkUdp(context, ticket, measurement = measurement, isCurrent = current)
             }
         }
-        val report = route !is AdministrationRoute.Ssh && access().udpReport && (server || ports == null)
+        val report = route !is AdministrationRoute.Ssh && (if (server) access().udpPort else ports == null && access().udpReport)
         if (server && !report) throw AdministrationError("admin_route_changed")
         var remote = 0
         var received = 0
         var sent = 0
-        repeat(3) {
+        for (attempt in 1..3) {
             requireAdministrationRoute(current)
-            val fields = JSONObject()
-            if (report) fields.put("report", true)
+            val fields = measurement.prepare(report)
+            if (server && remote != 0) fields.put("server_low", remote).put("server_high", remote)
             val ticket = request("udp_probe", "prepare", fields, mutation = true, route = route)
             val port = ticket.getInt("port")
-            if (remote != 0 && remote != port) throw AdministrationError("admin_route_changed")
+            if (!measurement.permits(port, null) || remote != 0 && remote != port) throw AdministrationError("admin_route_changed")
             remote = port
             route.checkUdp(context, ticket, measurement = measurement, isCurrent = current)
             if (report) {
@@ -176,6 +176,8 @@ private class ProfileAdministration(private val pending: AdminOperationIds, priv
                 val (arrived, returned) = serverProbeCounts(counters)
                 received += arrived
                 sent += returned
+                // A lost request leaves the temporary port reserved until the ticket expires.
+                if (server && arrived == 0) break
             }
         }
         return if (report) measurement.report(remote, received, sent) else measurement.report(remote)
@@ -215,7 +217,8 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "invalid_invitation_name" -> "Введите имя приглашения длиной до 256 байт."
     "invalid_expiry" -> "Проверьте срок приглашения. Укажите целое положительное число дней."
     "invalid_limit" -> "Проверьте лимит подключений."
-    "probe_no_port" -> "Нет доступного порта. Выберите другой порт или диапазон."
+    "probe_busy" -> "Сервер выполняет другие проверки. Повторите позже."
+    "probe_port_unavailable", "probe_no_port" -> "Нет доступного порта. Выберите другой порт или диапазон."
     "invalid_probe_range" -> "Укажите один порт или диапазон от 1024 до 65535."
     "probe_expired" -> "Время проверки UDP истекло. Запустите её снова."
     "dns_apply_failed", "dns_reconcile_pending" -> "Сервер не подтвердил применение DNS. Обновите состояние службы."
@@ -616,7 +619,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     label = { Text("Порт или начало диапазона") }, supportingText = { Text("UDP · от 1024 до 65535") })
                 OutlinedTextField(high, { high = it }, enabled = !busy, singleLine = true,
                     label = { Text("Конец диапазона") }, supportingText = { Text("Для одного порта оставьте пустым") })
-                Text(if (access.route is AdministrationRoute.Ssh) "Проверка использует первый свободный порт на выбранной стороне."
+                Text(if (access.route is AdministrationRoute.Ssh || access.udpPort) "Проверка использует свободный порт на выбранной стороне."
                     else "Диапазон задаёт порт телефона. Порт сервера выбирает MIGA." )
                 if (probe != null) {
                     OutlinedButton({
@@ -625,12 +628,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     }) { Text("Отменить проверку UDP") }
                 } else {
                     OutlinedButton({ checkUdp(true) }, enabled = !busy) { Text("Проверить с телефона") }
-                    OutlinedButton({ checkUdp(true, server = true) }, enabled = !busy && (access.route is AdministrationRoute.Ssh || access.udpReport)) {
+                    OutlinedButton({ checkUdp(true, server = true) }, enabled = !busy && (access.route is AdministrationRoute.Ssh || access.udpPort)) {
                         Text("Проверить с сервера")
                     }
-                    if (access.route !is AdministrationRoute.Ssh) Text(if (access.udpReport)
-                        "Сервер сообщит, сколько пакетов получил и отправил. Для выбора порта на VPS нужен SSH."
-                        else "Для отчёта сервера обновите MIGA или подключитесь по SSH.")
+                    if (access.route !is AdministrationRoute.Ssh && !access.udpPort)
+                        Text("Для выбора порта на VPS обновите MIGA или подключитесь по SSH.")
                 }
                 if (details.isNotEmpty()) Text(details)
             }

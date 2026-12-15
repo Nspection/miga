@@ -119,14 +119,14 @@ internal sealed class ServerManagementWindow : Window
         CancellationTokenSource? scan = null;
         cancel.Click += (_, _) => scan?.Cancel();
         Closed += (_, _) => scan?.Cancel();
-        void Probe(string label, bool serverSide)
+        Button Probe(string label, bool serverSide, bool quick = false)
         {
             var start = new Button { Content = label, Margin = new Thickness(0, 0, 6, 4) };
             probeButtons.Children.Add(start);
             start.Click += async (_, _) =>
             {
                 if (scan != null) return;
-                if (!TryRange(low.Text, high.Text, out var first, out var last))
+                if (!TryRange(quick ? "0" : low.Text, quick ? "" : high.Text, out var first, out var last))
                 {
                     udpReport.Text = "Укажите порт или диапазон от 1024 до 65535. Для автоматического выбора введите 0 без конца диапазона.";
                     return;
@@ -135,13 +135,15 @@ internal sealed class ServerManagementWindow : Window
                 foreach (Button b in probeButtons.Children) b.IsEnabled = b == cancel;
                 cancel.Visibility = Visibility.Visible;
                 range.IsEnabled = false;
+                bool selectServerPort = serverSide && sshDiagnostics == null;
+                int total = selectServerPort ? 1 : last - first + 1;
                 int delivered = 0, returned = 0, sent = 0, known = 0, tested = 0;
                 try
                 {
-                    for (int port = first; port <= last; port++)
+                    for (int port = first; port < first + total; port++)
                     {
                         cancellation.Token.ThrowIfCancellationRequested();
-                        udpReport.Text = $"Проверяем UDP · {port} · выполнено {tested} из {last - first + 1}";
+                        udpReport.Text = $"Проверяем UDP · {label} · выполнено {tested} из {total}";
                         string endpoint;
                         if (serverSide && sshDiagnostics != null)
                         {
@@ -154,17 +156,27 @@ internal sealed class ServerManagementWindow : Window
                         }
                         else
                         {
-                            var ticket = await this.request(Guid.NewGuid(), "udp_probe", "prepare",
-                                udpReports ? new Dictionary<string, object?> { ["report"] = true } : null);
+                            Dictionary<string, object?>? fields = udpReports || selectServerPort ? new() { ["report"] = true } : null;
+                            if (selectServerPort)
+                            {
+                                fields!["server_low"] = first;
+                                fields["server_high"] = last;
+                            }
+                            var ticket = await this.request(Guid.NewGuid(), "udp_probe", "prepare", fields).WaitAsync(cancellation.Token);
                             cancellation.Token.ThrowIfCancellationRequested();
+                            int remote = ticket.GetProperty("port").GetInt32();
+                            if (selectServerPort && first != 0 && (remote < first || remote > last))
+                                throw new InvalidDataException("Сервер выбрал порт за пределами диапазона.");
                             int selected = 0;
-                            bool reply = await ServerAdministration.CheckUdpAsync(host, ticket, localPort: port, observePort: p => selected = p);
-                            endpoint = $"Windows · {selected} → {host}:{ticket.GetProperty("port")}";
+                            bool reply = await ServerAdministration.CheckUdpAsync(host, ticket, localPort: selectServerPort ? 0 : port,
+                                observePort: p => selected = p, cancellation: cancellation.Token);
+                            cancellation.Token.ThrowIfCancellationRequested();
+                            endpoint = $"{(quick ? "Быстрая проверка" : serverSide ? "Порт сервера" : "Порт Windows")} · Windows {selected} ↔ {host}:{remote}";
                             if (reply) returned++;
-                            if (udpReports)
+                            if (udpReports || selectServerPort)
                             {
                                 var report = await this.request(Guid.NewGuid(), "udp_probe", "status",
-                                    new Dictionary<string, object?> { ["id"] = ticket.GetProperty("id").GetString() });
+                                    new Dictionary<string, object?> { ["id"] = ticket.GetProperty("id").GetString() }).WaitAsync(cancellation.Token);
                                 delivered += report.GetProperty("received").GetInt32();
                                 sent += report.GetProperty("sent").GetInt32();
                                 known++;
@@ -172,14 +184,27 @@ internal sealed class ServerManagementWindow : Window
                             else if (reply) { known++; delivered++; sent++; }
                         }
                         tested++;
-                        udpReport.Text = $"{endpoint} · портов проверено {tested} из {last - first + 1}\n" +
+                        udpReport.Text = $"{endpoint} · портов проверено {tested} из {total}\n" +
                             (known == 0 ? "Доставка на сервер не подтверждена. Проверенный ответ не получен." :
                             $"Клиент → сервер · {delivered} из {known}\nСервер → клиент · {returned} из {sent}") +
                             (!serverSide && tested > known ? $"\nБез отчёта сервера · {tested - known}" : "");
                         await Task.Yield();
                     }
                 }
-                catch (OperationCanceledException) { udpReport.Text = $"Проверка прервана. Проверено портов · {tested}."; }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { udpReport.Text = $"Проверка отменена. Проверено портов · {tested}."; }
+                catch (Exception error) when (error is TimeoutException or OperationCanceledException or ServerAdminOutcomeUnknownException)
+                {
+                    udpReport.Text = "Истекло время ожидания. Нет подтверждённых данных о доставке.";
+                }
+                catch (SshCommandFailure error) when (error.ServerErrorCode is "probe_port_unavailable" or "probe_busy" or "probe_expired")
+                {
+                    udpReport.Text = error.ServerErrorCode switch
+                    {
+                        "probe_port_unavailable" => "Нет свободного порта сервера в этом диапазоне. Выберите другой диапазон.",
+                        "probe_busy" => "Сервер уже выполняет проверки UDP. Повторите через несколько секунд.",
+                        _ => "Время проверки истекло. Нет подтверждённых данных о доставке."
+                    };
+                }
                 catch (System.Net.Sockets.SocketException) { udpReport.Text = "Не удалось открыть UDP-порт. Проверьте, свободен ли он."; }
                 catch (ServerUdpProbe.ProbeException error) { udpReport.Text = error.Message; }
                 catch (Exception error) { udpReport.Text = SshCommandErrors.UserMessage(error, useSshFallback: serverSide); }
@@ -191,10 +216,12 @@ internal sealed class ServerManagementWindow : Window
                     foreach (Button b in probeButtons.Children) b.IsEnabled = true;
                 }
             };
+            return start;
         }
+        Probe("Проверить UDP", false, quick: true);
         Probe("Проверить из Windows", false);
-        if (sshDiagnostics != null) Probe("Проверить с сервера", true);
-        else explanation.Text += " Для выбора порта на самом сервере нужен SSH владельца.";
+        var serverProbe = Probe("Проверить с сервера", true);
+        serverProbe.Visibility = Visibility.Collapsed;
         probeButtons.Children.Add(cancel);
         var ports = Add(tools, "Управляющие порты…", () =>
         {
@@ -275,6 +302,13 @@ internal sealed class ServerManagementWindow : Window
                 if (section == ServerManagementSection.All && capabilities.TryGetProperty("control_ports", out var feature) && feature.GetInt32() == 1)
                     ports.Visibility = Visibility.Visible;
                 udpReports = sshDiagnostics == null && capabilities.TryGetProperty("udp_probe_report", out var report) && report.ValueKind == JsonValueKind.True;
+                bool serverPorts = capabilities.TryGetProperty("udp_probe_port", out var supported) && supported.ValueKind == JsonValueKind.True;
+                if (sshDiagnostics != null || serverPorts)
+                {
+                    serverProbe.Visibility = Visibility.Visible;
+                    if (sshDiagnostics == null) explanation.Text += " Сервер выберет один свободный порт из диапазона.";
+                }
+                else explanation.Text += " Для выбора порта сервера обновите MIGA на VPS или подключитесь по SSH.";
                 selfReported = capabilities.TryGetProperty("session_self", out var self) && self.ValueKind == JsonValueKind.True;
                 if (section == ServerManagementSection.Sessions) await ReadSessions();
                 else if (section != ServerManagementSection.Settings) await ShowDetails("status");

@@ -216,35 +216,67 @@ struct V2ServerTests
         const auto capabilities = call(key(), Json{{"operation", "capabilities"}});
         assert(capabilities.at("client_roles") && capabilities.at("vpn_control") && capabilities.at("session_self"));
         assert(capabilities.at("client_expiry") == true && capabilities.at("udp_probe_report") == true);
-        const auto ticket = call(key(), Json{{"scope", "udp_probe"}, {"operation", "prepare"}, {"report", true}});
-        const Json report{{"scope", "udp_probe"}, {"operation", "status"}, {"id", ticket.at("id")}};
-        const auto statusId = key();
-        assert(call(statusId, report).at("received") == 0);
-        Bytes ticketBytes, rawKey, echo(ProbeMinSize);
-        assert(Unbase64(ticket.at("id"), ticketBytes) && Unbase64(ticket.at("key"), rawKey));
-        Key auth{};
-        std::copy(rawKey.begin(), rawKey.end(), auth.begin());
-        std::copy(ticketBytes.begin(), ticketBytes.end(), echo.begin());
-        const auto tag = ProbeTag(auth, 0, echo.data(), echo.size() - ProbeTagSize);
-        std::copy(tag.begin(), tag.end(), echo.end() - ProbeTagSize);
-        const auto probeFd = BindPort(0, 256 * 1024, htonl(INADDR_LOOPBACK));
-        assert(probeFd >= 0);
-        endpoint.sin_port = htons(ticket.at("port").get<uint16_t>());
-        echo.back() ^= 1;
-        assert(Send(probeFd, endpoint, echo));
-        assert(call(key(), report).at("received") == 0);
-        echo.back() ^= 1;
-        assert(Send(probeFd, endpoint, echo));
-        pollfd ready{probeFd, POLLIN, 0};
-        assert(poll(&ready, 1, 1500) == 1);
-        Bytes response(echo.size());
-        assert(recv(probeFd, response.data(), response.size(), 0) == ssize_t(response.size()));
-        const auto check = ProbeTag(auth, 1, response.data(), response.size() - ProbeTagSize, &tag);
-        assert(std::equal(check.begin(), check.end(), response.end() - ProbeTagSize));
-        assert(Send(probeFd, endpoint, echo) && poll(&ready, 1, 100) == 0);
-        const auto stats = call(statusId, report);
-        assert(stats.at("received") == 1 && stats.at("sent") == 1);
-        close(probeFd);
+        assert(capabilities.at("udp_probe_port") == true);
+        const auto verifyProbe = [&](const Json &prepare) {
+            const auto ticket = call(key(), prepare);
+            const auto port = ticket.at("port").get<uint16_t>();
+            if (prepare.contains("server_low"))
+            {
+                assert(port >= 1024 && port != path->port);
+                if (prepare.at("server_low") != 0)
+                    assert(prepare.at("server_low") <= port && port <= prepare.at("server_high"));
+            }
+            const Json report{{"scope", "udp_probe"}, {"operation", "status"}, {"id", ticket.at("id")}};
+            const auto statusId = key();
+            assert(call(statusId, report).at("received") == 0);
+            Bytes ticketBytes, rawKey, echo(ProbeMinSize);
+            assert(Unbase64(ticket.at("id"), ticketBytes) && Unbase64(ticket.at("key"), rawKey));
+            Key auth{};
+            std::copy(rawKey.begin(), rawKey.end(), auth.begin());
+            std::copy(ticketBytes.begin(), ticketBytes.end(), echo.begin());
+            const auto tag = ProbeTag(auth, 0, echo.data(), echo.size() - ProbeTagSize);
+            std::copy(tag.begin(), tag.end(), echo.end() - ProbeTagSize);
+            const auto probeFd = BindPort(0, 256 * 1024, htonl(INADDR_LOOPBACK));
+            assert(probeFd >= 0);
+            endpoint.sin_port = htons(ticket.at("port").get<uint16_t>());
+            echo.back() ^= 1;
+            assert(Send(probeFd, endpoint, echo));
+            assert(call(key(), report).at("received") == 0);
+            echo.back() ^= 1;
+            assert(Send(probeFd, endpoint, echo));
+            pollfd ready{probeFd, POLLIN, 0};
+            assert(poll(&ready, 1, 1500) == 1);
+            Bytes response(echo.size());
+            assert(recv(probeFd, response.data(), response.size(), 0) == ssize_t(response.size()));
+            const auto check = ProbeTag(auth, 1, response.data(), response.size() - ProbeTagSize, &tag);
+            assert(std::equal(check.begin(), check.end(), response.end() - ProbeTagSize));
+            assert(Send(probeFd, endpoint, echo) && poll(&ready, 1, 100) == 0);
+            const auto stats = call(statusId, report);
+            assert(stats.at("received") == 1 && stats.at("sent") == 1);
+            close(probeFd);
+            if (prepare.contains("server_low"))
+            {
+                const int free = BindPort(port, 32768, htonl(INADDR_LOOPBACK));
+                assert(free >= 0);
+                close(free);
+            }
+            return port;
+        };
+        Json echoRequest{{"scope", "udp_probe"}, {"operation", "prepare"}, {"report", true}};
+        verifyProbe(echoRequest);
+        echoRequest["server_low"] = 0;
+        echoRequest["server_high"] = 0;
+        const auto chosen = verifyProbe(echoRequest);
+        echoRequest["server_low"] = chosen;
+        echoRequest["server_high"] = chosen;
+        assert(verifyProbe(echoRequest) == chosen);
+        const int held = BindPort(chosen, 32768, htonl(INADDR_LOOPBACK));
+        assert(held >= 0);
+        assert(call(key(), echoRequest).at("error") == "probe_port_unavailable");
+        echoRequest["server_high"] = std::min(65535, chosen + 32);
+        assert(verifyProbe(echoRequest) > chosen);
+        close(held);
+        std::cout << "UDP probe: original, automatic, fixed, occupied and range ports, HMAC and release passed" << std::endl;
         const auto current = capabilities.at("current_session_id");
         const auto rows = call(key(), Json{{"scope", "session"}, {"operation", "list"}}).at("sessions");
         assert(rows.size() == 1 && rows.at(0).at("self") && rows.at(0).at("id") == current);

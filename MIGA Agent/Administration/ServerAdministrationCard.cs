@@ -54,7 +54,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         ? $"{server.ServerSshUser}@{server.SshEndpointLabel} · {(server.IsSshConnected ? "подключён" : "нет сеанса")}"
         : $"{ServerIp}:22 · нет сеанса";
     public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
-    public string ChannelLabel => !ShowDashboard ? "Сеанс управления MIGA не открыт" : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
+    public string ChannelLabel => !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
     private string serviceStatus = "Состояние VPN не проверено";
     public string ServiceStatus
     {
@@ -177,7 +177,11 @@ internal sealed class ServerAdministrationCard : ObservableObject
         get => vpnStatus;
         internal set
         {
-            if (SetProperty(ref vpnStatus, value)) OnPropertyChanged(nameof(ListStatus));
+            if (SetProperty(ref vpnStatus, value))
+            {
+                OnPropertyChanged(nameof(ListStatus));
+                OnPropertyChanged(nameof(ChannelLabel));
+            }
         }
     }
     public string ListStatus => HasConfirmedSsh ? "SSH · права подтверждены" : profiles.Count > 0 ? VpnStatus :

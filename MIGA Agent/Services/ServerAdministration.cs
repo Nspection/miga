@@ -193,7 +193,7 @@ internal static class ServerAdministration
     }
 
     internal static async Task<bool> CheckUdpAsync(string host, JsonElement ticket, bool confirmControlEntry = false,
-        string? profileId = null, int localPort = 0, Action<int>? observePort = null)
+        string? profileId = null, int localPort = 0, Action<int>? observePort = null, CancellationToken cancellation = default)
     {
         var id = DecodeBase64Url(ticket.GetProperty("id").GetString() ?? "");
         var key = DecodeBase64Url(ticket.GetProperty("key").GetString() ?? "");
@@ -208,7 +208,8 @@ internal static class ServerAdministration
                 (scheduled.Length is < 1 or > 2 || scheduled.Any(port => port is < 1024 or > 65535 || port == entryPort) ||
                  scheduled.Distinct().Count() != scheduled.Length)))
                 throw new InvalidDataException();
-            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(confirmControlEntry ? 15 : 4));
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            cancel.CancelAfter(TimeSpan.FromSeconds(confirmControlEntry ? 15 : 4));
             var localService = confirmControlEntry ? new LocalServiceManager() : null;
             var addresses = localService == null
                 ? await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cancel.Token)
@@ -217,6 +218,7 @@ internal static class ServerAdministration
                     (name, token) => Dns.GetHostAddressesAsync(name, AddressFamily.InterNetwork, token), cancel.Token);
             foreach (var address in addresses.Take(4))
             {
+                cancel.Token.ThrowIfCancellationRequested();
                 using var udp = new UdpClient(AddressFamily.InterNetwork);
                 if (observePort != null)
                 {

@@ -91,6 +91,41 @@ class AdministrationUdpTest {
         assertEquals(true, measurement.report(entry, 4, 4).contains("потеряно · 1"))
     }
 
+    @Test fun selectedVpsRangeUsesAutomaticPhonePortAndRejectsOutsideTickets() {
+        val range = probeRange("12012", "12025")
+        val server = UdpMeasurement(serverPorts = range)
+        assertEquals(null, server.localPorts)
+        val args = server.prepare(true)
+        assertEquals(true, args.getBoolean("report"))
+        assertEquals(12012, args.getInt("server_low"))
+        assertEquals(12025, args.getInt("server_high"))
+        assertEquals(true, server.permits(12025, 12000))
+        assertEquals(false, server.permits(12000, 12000))
+        assertThrows(IllegalArgumentException::class.java) { server.prepare(false) }
+        val phone = UdpMeasurement(localPorts = range)
+        assertEquals(0, phone.prepare(false).length())
+        assertEquals(false, phone.permits(12025, 12000))
+        assertEquals(true, phone.permits(12000, 12000))
+        assertThrows(IllegalArgumentException::class.java) { UdpMeasurement(range, range) }
+        assertThrows(IllegalArgumentException::class.java) { UdpMeasurement(serverPorts = 0..0) }
+        assertEquals(1, UdpMeasurement().prepare(true).length())
+    }
+
+    @Test fun serverTicketChecksSelectedRangeBeforeSendingAndVerifiesResponse() {
+        val measurement = UdpMeasurement(serverPorts = 13000..13002)
+        val ticket = JSONObject(baseTicket.toString()).put("port", 13002)
+        val socket = RecordingSocket(false)
+        assertEquals(true, checkAdministrationUdp(InetAddress.getLoopbackAddress(), ticket, false,
+            expectedPort = entry, isCurrent = { true }, measurement = measurement, socketFactory = { socket }) {})
+        assertEquals(listOf(13002), socket.sentPorts)
+        assertEquals(1, measurement.confirmed)
+        assertThrows(IllegalArgumentException::class.java) {
+            checkAdministrationUdp(InetAddress.getLoopbackAddress(), ticket.put("port", entry), false,
+                expectedPort = entry, isCurrent = { true }, measurement = measurement,
+                socketFactory = { error("Unexpected socket for non-selected port") }) {}
+        }
+    }
+
     private inner class RecordingSocket(private val confirm: Boolean) : DatagramSocket(null as SocketAddress?) {
         val sentPorts = mutableListOf<Int>()
         private var destination = 0

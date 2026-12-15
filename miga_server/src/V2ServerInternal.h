@@ -417,6 +417,7 @@ class V2Server::Impl
     Bucket bootstrapBucket;
     struct ProbeTicket {
         bool report = false, received = false, sent = false;
+        std::shared_ptr<Socket> listener;
         Key key{};
         Clock::time_point expires;
         std::optional<ClientId> initiator;
@@ -810,8 +811,9 @@ class V2Server::Impl
     bool TrySessionControl(int fd, const sockaddr_in &peer, const Bytes &outer, Socket *binding = nullptr);
     void Data(Session &session, Socket &socket, const sockaddr_in &peer, const uint8_t *data, size_t length);
     void ExpireProbes(Clock::time_point now);
-    Json PrepareProbe(const ClientId *initiator = nullptr, const std::shared_ptr<Socket> &socket = {}, bool report = false);
-    bool HandleProbe(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size);
+    Json PrepareProbe(const ClientId *initiator = nullptr, const std::shared_ptr<Socket> &socket = {}, bool report = false,
+                      const std::shared_ptr<Socket> &listener = {});
+    bool HandleProbe(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size, bool dedicated = false);
     using AdminCacheLookup = std::function<std::optional<Json>()>;
     Json AdminCommand(const Json &command, uid_t peerUid);
     Json SessionAdminCommand(const Session &session, const Socket &socket, const Json &command,

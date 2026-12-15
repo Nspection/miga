@@ -289,7 +289,7 @@
               <StackPanel Visibility="{Binding ShowEditor, Converter={StaticResource ShowWhenAuthorized}}">
                 <Button Content="‹ К управлению VPS" Click="CloseOwner_Click" HorizontalAlignment="Left" Style="{StaticResource VpsButton}"
                         Visibility="{Binding EditingOwner, Converter={StaticResource ShowWhenAuthorized}}"/>
-              <DockPanel Margin="0,0,0,8">
+              <DockPanel Margin="0,0,0,8" Visibility="{Binding ShowEditorTitle, Converter={StaticResource ShowWhenAuthorized}}">
                 <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0">
                   <Button Content="Подключить это устройство" Click="ConnectCardDevice_Click" IsEnabled="{Binding IsAvailable}"
                           Padding="12,6" MinHeight="34" Margin="0,0,8,0">
@@ -322,6 +322,7 @@
                              Visibility="{Binding HasSsh, Converter={StaticResource ShowWhenAuthorized}}"/>
                 </StackPanel>
               </DockPanel>
+              <StackPanel Visibility="{Binding ShowEditorTitle, Converter={StaticResource ShowWhenAuthorized}}">
               <TextBlock Text="{Binding AccessNotice}" FontWeight="SemiBold" TextWrapping="Wrap">
                 <TextBlock.Style>
                   <Style TargetType="TextBlock">
@@ -333,6 +334,7 @@
               </TextBlock>
               <TextBlock Text="{Binding VpnStatus}" TextWrapping="Wrap" Margin="0,0,0,4"
                          Visibility="{Binding HasIdentity, Converter={StaticResource ShowWhenAuthorized}}"/>
+              </StackPanel>
               <StackPanel Visibility="{Binding HasIdentity, Converter={StaticResource ShowWhenAuthorized}}" Margin="0,8,0,0">
                 <StackPanel IsEnabled="{Binding IsAvailable}"
                             Visibility="{Binding ShowOperations, Converter={StaticResource ShowWhenAuthorized}}">
@@ -354,9 +356,14 @@
               </StackPanel>
               <TextBlock Text="На этом устройстве" FontSize="16" FontWeight="SemiBold" Margin="0,10,0,8"
                          Visibility="{Binding SavedCard, Converter={StaticResource ShowWhenAuthorized}}"/>
+              <TextBlock Text="При замене приглашения маршруты сохранятся." Style="{StaticResource VpsHint}"
+                         Visibility="{Binding ShowHeader, Converter={StaticResource ShowWhenAuthorized}}"/>
               <WrapPanel Margin="0,0,0,8" IsEnabled="{Binding IsAvailable}"
                          Visibility="{Binding SavedCard, Converter={StaticResource ShowWhenAuthorized}}">
-                <Button Content="Импорт приглашения" Click="ImportAdminInvitation_Click" Padding="12,6" Margin="0,0,8,0"/>
+                <Button Content="Заменить приглашение" Click="LocalProfile_Click" Tag="replace" Padding="12,6" Margin="0,0,8,0"
+                        Visibility="{Binding ShowHeader, Converter={StaticResource ShowWhenAuthorized}}"/>
+                <Button Content="Импорт приглашения" Click="ImportAdminInvitation_Click" Padding="12,6" Margin="0,0,8,0"
+                        Visibility="{Binding ShowEditorTitle, Converter={StaticResource ShowWhenAuthorized}}"/>
                 <Button Content="SSH владельца" Click="AddOwner_Click" Padding="12,6" Margin="0,0,8,0"
                         Visibility="{Binding HasNoSsh, Converter={StaticResource ShowWhenAuthorized}}"/>
                 <Button Content="Забыть на устройстве…" Click="ForgetCard_Click" Padding="12,6"/>
