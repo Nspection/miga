@@ -392,6 +392,9 @@ internal object VpsAccess {
         suspend fun updateSiteTool(context: Context, expected: VpnIdentity) {
             check(identity == expected)
             val result = installServerBundle(context, expected.host, expected, UUID.randomUUID(), mirrorOnly = true)
+            check(result.optString("state") != "candidate_failed") {
+                "Комплект MIGA не прошёл проверку на VPS. Проверьте совместимость с Linux x86-64."
+            }
             check(result.opt("state") == "installed")
         }
 
@@ -459,6 +462,16 @@ internal object VpsAccess {
                         payload=private + "/package.tar.gz"
                         with open(payload,"wb") as f: f.write(archive)
                         subprocess.run(["tar","-xzf",payload,"-C",private],check=True)
+                        try:
+                            subprocess.run(["sha256sum","-c","SHA256SUMS"],cwd=private,check=True,
+                                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                            with open(private + "/ServerVersion.inc") as f: expected=json.load(f)
+                            version=subprocess.check_output([private + "/miga_server","--version"],
+                                                            stderr=subprocess.DEVNULL,text=True,timeout=15)
+                            if version.strip() != expected: raise ValueError()
+                        except (OSError,ValueError,subprocess.SubprocessError):
+                            print(json.dumps(dict(state="candidate_failed")))
+                            raise SystemExit(0)
                 """.trimIndent() + "\n" + installer.prependIndent("    ") + "\nprint(json.dumps(result))"
                 val script = apply.replace("CLEAN_ADDRESS", address)
                     .replace("STAGE_EXPECTED", stage).replace("HASH_EXPECTED", actual)

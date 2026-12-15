@@ -342,7 +342,22 @@ def ready():
     raise RuntimeError('server_readiness_timeout')
 
 
+def verify_candidate(source):
+    expected_version = json.loads((source / 'ServerVersion.inc').read_text(encoding='utf-8'))
+    if not isinstance(expected_version, str) or re.fullmatch(r'[0-9]+(?:\.[0-9]+){2,3}', expected_version) is None:
+        raise ValueError('invalid_expected_server_version')
+    try:
+        result = run(str(source / 'miga_server'), '--version', timeout=15, check=False)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        raise RuntimeError('server_binary_execution_failed') from None
+    if result.returncode:
+        raise RuntimeError('server_binary_execution_failed')
+    if result.stdout.strip() != expected_version:
+        raise ValueError('unexpected_candidate_version')
+
+
 def update(source, host):
+    verify_candidate(source)
     preparation = run('bash', str(source / 'prepare-dependencies.sh'), check=False, timeout=330)
     if preparation.returncode:
         for line in preparation.stderr.splitlines():
@@ -369,11 +384,6 @@ def update(source, host):
             raise ValueError('invalid_existing_server_host')
     if legacy and run('/usr/local/miga_server', '--version').stdout.strip() != '1.2.5':
         raise ValueError('unsupported_legacy_version')
-    expected_version = json.loads((source / 'ServerVersion.inc').read_text(encoding='utf-8'))
-    if not isinstance(expected_version, str) or re.fullmatch(r'[0-9]+(?:\.[0-9]+){2,3}', expected_version) is None:
-        raise ValueError('invalid_expected_server_version')
-    if run(str(source / 'miga_server'), '--version').stdout.strip() != expected_version:
-        raise ValueError('unexpected_candidate_version')
     interface = outgoing_interface(config)
     state = service_state(SERVICE)
     if run('systemctl', 'show', '--property=FragmentPath', '--value', SERVICE).stdout.strip() != '/etc/systemd/system/miga_server.service':

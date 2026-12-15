@@ -34,7 +34,10 @@ internal static class ServerBundle
         await ssh.UploadFileAsync(archive, staging + "/" + Archive);
         await ssh.ExecuteCheckedAsync($"cd {staging} && echo '{hash}  {Archive}' | sha256sum -c - && " +
             $"tar -xzf {Archive} && sha256sum -c SHA256SUMS && echo '{binaryHash}  miga_server' | sha256sum -c - && " +
-            "chmod 755 miga_server && ./miga_server --version >/dev/null", TimeSpan.FromMinutes(3));
+            "chmod 755 miga_server || { echo server_binary_checksum_failed >&2; exit 1; }; " +
+            "version=$(timeout 15 ./miga_server --version 2>/dev/null) || { echo server_binary_execution_failed >&2; exit 1; }; " +
+            "[ \"\\\"$version\\\"\" = \"$(cat ServerVersion.inc)\" ] || { echo unexpected_candidate_version >&2; exit 1; }",
+            TimeSpan.FromMinutes(3));
     }
 
     internal static async Task InstallAdminAsync(ISshManager ssh, int port)

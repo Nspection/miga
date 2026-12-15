@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$ProductVersion = '1.4.6',
+    [string]$ProductVersion = '1.4.7',
     [string]$ServerBinary,
     [string]$ServerOpenSslLicense,
     [string]$VisualStudioPath,
@@ -106,6 +106,8 @@ try {
     & python -B (Join-Path $serverScripts 'build-vpn-install-bundle.py') --server $ServerBinary --server-sha256 $elfHash --assets-dir $assets
     if ($LASTEXITCODE -ne 0) { throw 'Linux installation archive build failed.' }
     Copy-Item -LiteralPath (Join-Path $assets 'vpn-server\server-bundle.dat') -Destination (Join-Path $payload 'miga-server-linux-x86_64.tar.gz')
+    & python -B (Join-Path $serverScripts 'verify_bundle.py') (Join-Path $payload 'miga-server-linux-x86_64.tar.gz') (Join-Path $assets 'vpn-server\SHA256SUMS') --server (Join-Path $payload 'miga_server')
+    if ($LASTEXITCODE -ne 0) { throw 'Linux MSI payload verification failed.' }
     foreach ($name in @('install.sh', 'install-v2.sh', 'update-v2.py', 'ServerVersion.inc', 'prepare-dependencies.sh')) {
         Copy-Item -LiteralPath (Join-Path $serverScripts $name) -Destination $payload
     }

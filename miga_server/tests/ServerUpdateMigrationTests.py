@@ -265,13 +265,31 @@ class MigrationTests(unittest.TestCase):
                     backup.restore()
             self.assertEqual((target / 'current').read_text(), 'retained-for-recovery')
 
+    def test_candidate_failure_precedes_all_changes(self):
+        for failure in (subprocess.CompletedProcess([], 1, '', 'GLIBCXX secret'),
+                        subprocess.CompletedProcess([], 127, '', 'libssl secret'),
+                        PermissionError('secret'), subprocess.TimeoutExpired('secret', 15),
+                        subprocess.CompletedProcess([], 0, '1.4.1', '')):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                env = Environment(Path(directory))
+                with patch.object(env, 'command', side_effect=[failure]) as command:
+                    with self.assertRaisesRegex((RuntimeError, ValueError),
+                                                '^(server_binary_execution_failed|unexpected_candidate_version)$'):
+                        env.execute()
+                    command.assert_called_once_with(str(source / 'miga_server'), '--version', timeout=15, check=False)
+                self.assertTrue(env.active)
+                self.assertEqual(env.stderr.getvalue(), '')
+                for name, data in env.initial_files.items():
+                    self.assertEqual(env.path(name).read_bytes(), data)
+
     def test_dependency_failure_preserves_service(self):
         with tempfile.TemporaryDirectory() as directory:
             env = Environment(Path(directory), failure='dependencies')
             with self.assertRaisesRegex(RuntimeError, 'dependency_preparation_failed'):
                 env.execute()
             self.assertTrue(env.active)
-            self.assertEqual(len(env.calls), 1)
+            self.assertEqual(env.calls, [(str(source / 'miga_server'), '--version'),
+                                         ('bash', str(source / 'prepare-dependencies.sh'))])
             self.assertIn('server_dependency_error manager=apt-get', env.stderr.getvalue())
             self.assertNotIn('secret_should_not_leak', env.stderr.getvalue())
             self.assertEqual(env.path('/usr/local/miga_server').read_text(), '1.2.5')
@@ -320,6 +338,25 @@ class MigrationTests(unittest.TestCase):
             self.assertIn(SHARED_NAT, env.rules['nat'])
             self.assertEqual(env.path('/etc/iptables/rules.v4').read_bytes(), expected)
             self.assertEqual(env.path('/etc/sysconfig/iptables').read_bytes(), expected)
+
+    def test_v2_failed_install_restores_140_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = Environment(Path(directory), failure='install')
+            config = {'protocol': 2, 'interface': 'eth0', 'host': 'original.example', 'virtual_subnet': '10.64.0.0/16'}
+            env.path('/etc/miga/config.json').write_text(json.dumps(config))
+            env.path('/usr/local/miga_server').write_text('1.4.0')
+            env.path('/etc/systemd/system/miga_server.service').write_text('[Service]\nExecStart=/usr/local/miga_server --config /etc/miga/config.json\n')
+            env.path('/proc/123/cmdline').write_bytes(b'/usr/local/miga_server\0--config\0/etc/miga/config.json\0')
+            with self.assertRaises(subprocess.CalledProcessError):
+                env.execute()
+            self.assertIn('rollback=complete', env.stderr.getvalue())
+            self.assertTrue(env.active)
+            self.assertEqual(env.path('/usr/local/miga_server').read_text(), '1.4.0')
+            self.assertEqual(json.loads(env.path('/etc/miga/config.json').read_text()), config)
+            self.assertEqual(env.path('/var/lib/miga/existing').read_text(), 'retained')
+            env.failure = None
+            env.execute()
+            self.assertIn('server_update_complete', env.stdout.getvalue())
 
     def test_v2_update_preserves_host_and_install_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:

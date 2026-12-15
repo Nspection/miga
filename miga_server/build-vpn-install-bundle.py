@@ -9,6 +9,8 @@ from pathlib import Path
 import tarfile
 import zipfile
 
+from verify_bundle import verify_elf, verify_archive
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "miga_server"
@@ -66,6 +68,7 @@ def portal_bundle():
 
 
 def build(server):
+    verify_elf(server)
     paths = {name: SERVER / name for name in SERVER_FILES}
     paths.update(EXTRA_FILES)
     paths.update({name: ROOT / "MIGA Agent" / "Administration" / name
@@ -103,9 +106,8 @@ def main():
     server = args.server.read_bytes()
     if digest(server) != args.server_sha256.lower():
         parser.error("Server ELF SHA-256 mismatch")
-    if server[:6] != b"\x7fELF\x02\x01" or server[18:20] != b"\x3e\x00":
-        parser.error("Expected a little-endian Linux x86-64 ELF")
     bundle = build(server)
+    verify_archive(bundle, digest(bundle), args.server_sha256.lower())
     output = args.assets_dir / "vpn-server"
     output.mkdir(parents=True, exist_ok=True)
     (output / "server-bundle.dat").write_bytes(bundle)

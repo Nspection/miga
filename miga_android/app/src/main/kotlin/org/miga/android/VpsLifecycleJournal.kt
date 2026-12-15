@@ -39,9 +39,11 @@ private fun JSONObject.installationIdentity(): VpnIdentity? = optJSONObject("vpn
     VpnIdentity(host, key)
 }
 
-internal data class VpsLifecycleResult(val receipt: VpsLifecycleReceipt, val installedIdentity: VpnIdentity? = null) {
+internal data class VpsLifecycleResult(val receipt: VpsLifecycleReceipt, val installedIdentity: VpnIdentity? = null,
+                                       val candidateFailed: Boolean = false) {
     companion object {
-        fun read(reply: JSONObject) = VpsLifecycleResult(VpsLifecycleReceipt.read(reply), reply.installationIdentity())
+        fun read(reply: JSONObject) = VpsLifecycleResult(VpsLifecycleReceipt.read(reply), reply.installationIdentity(),
+            reply.optString("state") == "candidate_failed")
     }
 }
 

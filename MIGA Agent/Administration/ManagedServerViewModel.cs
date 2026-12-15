@@ -616,7 +616,7 @@ namespace MIGA_Agent.ViewModels
             await _sshManager.ExecuteCheckedAsync(
                 $"{{ echo '{hash}  {target}' | sha256sum -c -; }} || {{ echo server_binary_checksum_failed >&2; exit 1; }}; " +
                 $"chmod 755 {target} && " +
-                $"{{ {target} --version >/dev/null || {{ echo server_binary_execution_failed >&2; exit 1; }}; }}");
+                $"{{ timeout 15 {target} --version >/dev/null 2>&1 || {{ echo server_binary_execution_failed >&2; exit 1; }}; }}");
         }
 
         private async Task UpdateServerInternalAsync(bool adoptAfterUpdate = false)

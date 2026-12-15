@@ -123,6 +123,8 @@ def lifecycle(mode, operation, payload, directory=Path("/var/lib/miga-android-li
             return {"receipt": "unknown"}
         succeeded = body.get("ok") is True or body.get("state") == "installed" or body.get("status") == "removed"
         result = {"receipt": "succeeded" if succeeded else "failed"}
+        if not succeeded and body.get("state") == "candidate_failed":
+            result["state"] = "candidate_failed"
         identity = body.get("vpn_identity")
         if succeeded and isinstance(identity, dict):
             host, key = identity.get("host"), identity.get("key")

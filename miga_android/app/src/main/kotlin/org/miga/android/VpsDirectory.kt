@@ -464,7 +464,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     "restart" -> "Перезапуск службы подтверждён"
                     else -> "Действие со службой подтверждено"
                 }
-                VpsLifecycleReceipt.FAILED -> "Сервер подтвердил ошибку действия. Состояние службы проверено."
+                VpsLifecycleReceipt.FAILED -> if (result.candidateFailed)
+                    "Комплект MIGA не прошёл проверку на VPS. Проверьте целостность пакета и совместимость с Linux x86-64. Службу не останавливали."
+                else "Сервер подтвердил ошибку действия. Состояние службы проверено."
                 VpsLifecycleReceipt.NOT_STARTED -> "Сервер подтвердил, что действие не запускалось."
                 else -> error("Неопределённый исход действия")
             }

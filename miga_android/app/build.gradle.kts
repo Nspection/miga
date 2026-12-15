@@ -11,7 +11,7 @@ val releaseStorePath = providers.environmentVariable("MIGA_RELEASE_STORE_FILE").
 val releaseStorePassword = providers.environmentVariable("MIGA_RELEASE_STORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("MIGA_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("MIGA_RELEASE_KEY_PASSWORD").orNull
-val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.6"
+val requestedVersion = providers.gradleProperty("migaVersionName").orNull ?: "1.4.7"
 val qaRelease = providers.gradleProperty("migaQaRelease").orNull?.toBooleanStrict()
     ?: requestedVersion.endsWith("-qa")
 check(qaRelease || !requestedVersion.endsWith("-qa")) { "A QA version requires the QA update channel" }
@@ -41,7 +41,7 @@ android {
         applicationId = "org.miga.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 38).also {
+        versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 39).also {
             require(it > 33) { "The merged Android client must upgrade versionCode 33." }
         }
         versionName = requestedVersion
@@ -189,7 +189,7 @@ if (!serverAssets.isPresent) {
         include("dependencies/manifest.json", "dependencies/libsodium-*.tar.gz", "dependencies/noise-c-*.tar.gz")
     }
     val generateServerAssets = tasks.register<GenerateServerAssets>("generateServerAssets") {
-        inputs.files(serverBinary, bundleBuilder, bundleInputs)
+        inputs.files(serverBinary, bundleBuilder, bundleInputs, repositoryDir.resolve("miga_server/verify_bundle.py"))
         doFirst {
             check(serverBinary.isFile) {
                 "Missing Linux server ELF at $serverBinary. Build the Linux server in Release configuration first."
@@ -209,10 +209,12 @@ if (!serverAssets.isPresent) {
     }
 }
 
-val verifyServerReleaseAssets = tasks.register("verifyServerReleaseAssets") {
+val verifyServerReleaseAssets = tasks.register<Exec>("verifyServerReleaseAssets") {
+    val verifier = repositoryDir.resolve("miga_server/verify_bundle.py")
+    inputs.files(verifier, repositoryDir.resolve("miga_server/ServerVersion.inc"))
     inputs.files(serverAssets.map { root -> listOf(root.resolve("vpn-server/server-bundle.dat"), root.resolve("vpn-server/SHA256SUMS")) }
         .orElse(emptyList()))
-    doLast {
+    doFirst {
         val directory = checkNotNull(serverAssets.orNull) { "Pass -PmigaServerAssets with the reviewed Linux VPN installation archive." }
         val bundle = directory.resolve("vpn-server/server-bundle.dat")
         val checksum = directory.resolve("vpn-server/SHA256SUMS")
@@ -221,6 +223,7 @@ val verifyServerReleaseAssets = tasks.register("verifyServerReleaseAssets") {
         check(expected != null && Regex("[0-9a-f]{64}").matches(expected) && nativeDigest(bundle) == expected) {
             "Linux VPN installation archive checksum mismatch."
         }
+        commandLine("python", "-B", verifier.absolutePath, bundle.absolutePath, checksum.absolutePath)
     }
 }
 tasks.matching {

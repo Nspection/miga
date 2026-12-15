@@ -9,6 +9,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VpsLifecycleJournalTest {
+    @Test fun candidateFailureIsTerminalAndOnlyRecognizesTheSafeMarker() {
+        val reply = JSONObject().put("receipt", "failed").put("state", "candidate_failed")
+        val result = VpsLifecycleResult.read(reply)
+        assertEquals(VpsLifecycleReceipt.FAILED, result.receipt)
+        assertTrue(result.receipt.terminal)
+        assertTrue(result.candidateFailed)
+        assertFalse(VpsLifecycleResult.read(reply.put("state", "unexpected stderr")).candidateFailed)
+        assertFalse(VpsLifecycleResult.read(JSONObject().put("receipt", "failed")).candidateFailed)
+    }
+
     @Test fun recoveredCleanInstallationNeverIssuesAdminForAReplacementOnTheSameSshHost() {
         val storage = mutableMapOf<String, String>()
         fun journal() = VpsLifecycleJournal(storage.values.map(VpsLifecycleAttempt::decode)) { endpoint, attempt ->

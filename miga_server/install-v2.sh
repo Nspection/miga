@@ -42,7 +42,7 @@ for tool in python3 ip iptables conntrack systemctl install sysctl ethtool awk; 
     command -v "$tool" >/dev/null || { printf 'missing_dependency name=%s\n' "$tool" >&2; exit 1; }
 done
 [ -x "$candidate" ] || { printf '%s\n' 'server_binary_missing' >&2; exit 1; }
-"$candidate" --version >/dev/null || { printf '%s\n' 'server_binary_execution_failed' >&2; exit 1; }
+"$candidate" --version >/dev/null 2>&1 || { printf '%s\n' 'server_binary_execution_failed' >&2; exit 1; }
 if [ -z "$interface" ]; then
     if ! interface=$(ip -o -4 route get 1.1.1.1 | awk 'NR == 1 { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i+1); break } }') ||
         [ -z "$interface" ] || [ "$interface" = lo ] || [[ "$interface" = tun* ]]; then
@@ -304,7 +304,7 @@ stage=rx_ring
 bash "$source_dir/install.sh" --configure-rx-ring
 stage=install_files
 install -m 0755 "$candidate" /usr/local/miga_server.v2.new
-/usr/local/miga_server.v2.new --version >/dev/null
+/usr/local/miga_server.v2.new --version >/dev/null 2>&1
 mv -f -- /usr/local/miga_server.v2.new /usr/local/miga_server
 mv -f -- "$prepared" /etc/miga/config.json
 install -d -m 0755 /usr/local/bin

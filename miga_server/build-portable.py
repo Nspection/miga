@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from verify_bundle import verify_elf
+
 root = Path(__file__).resolve().parent.parent
 args = argparse.ArgumentParser()
 args.add_argument("output", type=Path)
@@ -40,5 +42,9 @@ with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
     versions = subprocess.check_output(["readelf", "--version-info", binary], text=True)
     if any((int(major), int(minor)) > (2, 31) for major, minor in re.findall(r"GLIBC_(\d+)\.(\d+)", versions)):
         sys.exit("Release requires a newer glibc than Debian 11.")
-    subprocess.run([binary, "--version"], check=True)
+    verify_elf(binary.read_bytes())
+    version = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip()
+    if f'"{version}"' != (root / "miga_server/ServerVersion.inc").read_text().strip():
+        sys.exit("Unexpected miga_server version")
+    print(version)
     binary.replace(output)
