@@ -414,7 +414,13 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                 }
             }
             check(active3 != null || handle != 0L) { "Cannot initialize MIGA transport" }
-        } catch (error: Throwable) { close(); throw error }
+        } catch (error: Throwable) {
+            // Do not log the exception message. It can contain profile data.
+            Log.w(TAG, "Transport start failed: " + error.javaClass.simpleName +
+                " at " + error.stackTrace.firstOrNull()?.let { it.methodName + ":" + it.lineNumber })
+            close()
+            throw error
+        }
     }
     override val port: Int get() = synchronized(lock) { confirmedPort() }
     override fun encode(packet: ByteArray, port: Int): ByteArray? = synchronized(lock) {
