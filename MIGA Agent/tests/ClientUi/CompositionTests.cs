@@ -72,7 +72,6 @@ internal static class CompositionTests
         void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         dialog.ShowActivated = false;
         dialog.Opacity = 0;
-        await ExeAvatar.Load();
         var operation = dialog.Dispatcher.InvokeAsync(() =>
         {
             try
@@ -80,12 +79,17 @@ internal static class CompositionTests
                 dialog.ListName.Text = "Draft";
                 foreach (bool accept in new[] { false, true })
                 {
-                    var choose = dialog.Dispatcher.InvokeAsync(() =>
+                    var choose = dialog.Dispatcher.InvokeAsync(async () =>
                     {
                         var picker = dialog.OwnedWindows.OfType<RuleCompositionWindow>().Single();
                         try
                         {
-                            picker.Search.Text = System.Diagnostics.Process.GetCurrentProcess().ProcessName + ".exe";
+                            using var process = System.Diagnostics.Process.GetCurrentProcess();
+                            picker.Search.Text = process.ProcessName + ".exe";
+                            // ApplicationIdle does not imply that background process enumeration has completed.
+                            for (int i = 0; i < 600 && picker.Rows.Items.Count == 0; i++)
+                                await Task.Delay(50);
+                            Check(picker.Rows.Items.Count == 1);
                             picker.All.IsChecked = true;
                             picker.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                             Check(picker.Save.IsEnabled);
@@ -96,7 +100,7 @@ internal static class CompositionTests
                         finally { if (picker.IsVisible) picker.Close(); }
                     }, DispatcherPriority.ApplicationIdle);
                     Click(dialog.Choose);
-                    choose.Task.GetAwaiter().GetResult();
+                    choose.Task.Unwrap().GetAwaiter().GetResult();
                     Check(dialog.ListName.Text == "Draft" && dialog.Rows.Items.Count == (accept ? 3 : 2));
                 }
                 dialog.Tabs.SelectedIndex = 1;
