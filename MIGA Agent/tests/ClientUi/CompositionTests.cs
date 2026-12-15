@@ -133,6 +133,19 @@ internal static class CompositionTests
         {
             picker.UpdateLayout();
             var scroll = (ScrollViewer)System.Windows.Media.VisualTreeHelper.GetChild(picker.Rows, 0);
+            var first = (ContentPresenter)picker.Rows.ItemContainerGenerator.ContainerFromIndex(0);
+            var row = (Border)System.Windows.Media.VisualTreeHelper.GetChild(first, 0);
+            Rect Bounds() => new(row.TranslatePoint(new Point(), picker.Rows), row.RenderSize);
+            // Hover and keyboard focus both request Auto. Exercise the same layout
+            // transition without moving the user's pointer over an invisible window.
+            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            picker.UpdateLayout();
+            Rect before = Bounds();
+            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            picker.UpdateLayout();
+            Console.WriteLine($"WPF picker Hidden -> Auto: {before} -> {Bounds()}");
+            Check(scroll.ComputedVerticalScrollBarVisibility == Visibility.Visible && before == Bounds());
+            scroll.ClearValue(ScrollViewer.VerticalScrollBarVisibilityProperty);
             scroll.ScrollToEnd();
             picker.UpdateLayout();
             Check(scroll.VerticalOffset > 0 && picker.Rows.ItemContainerGenerator.ContainerFromIndex(names.Length - 1) != null);

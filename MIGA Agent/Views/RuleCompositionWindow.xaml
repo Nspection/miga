@@ -190,7 +190,7 @@
        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" x:Name="Actions">
         <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
          <TextBlock x:Name="Count" FontWeight="Bold"/>
-         <TextBlock x:Name="HiddenCount" Foreground="{DynamicResource sub}"/>
+         <TextBlock x:Name="HiddenCount" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource sub}"/>
         </StackPanel>
         <Button Style="{StaticResource Danger}" ToolTip="Снять выделение" Click="ResetClicked"><Viewbox Width="19" Height="19"><Path Width="24" Height="24" Data="M5 5l14 14M5 19L19 5"/></Viewbox></Button>
         <Button x:Name="Trash" Style="{StaticResource Danger}" ToolTip="Удалить выбранные" Click="DeleteSelected"><Viewbox Width="19" Height="19"><Path Style="{StaticResource {x:Type Path}}" Width="24" Height="24" Data="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></Viewbox></Button>
@@ -202,6 +202,20 @@
       <ItemsControl x:Name="Rows" Margin="20,0,0,0" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
        <ItemsControl.Template><ControlTemplate TargetType="ItemsControl">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled" CanContentScroll="True" Focusable="False">
+         <!-- Overlay the scrollbar on the reserved row gutter so the viewport never resizes. -->
+         <ScrollViewer.Template>
+          <ControlTemplate TargetType="ScrollViewer">
+           <Grid Background="Transparent">
+            <ScrollContentPresenter Name="PART_ScrollContentPresenter"
+                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                CanContentScroll="{TemplateBinding CanContentScroll}"/>
+            <ScrollBar Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Orientation="Vertical"
+                Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                Value="{Binding VerticalOffset,RelativeSource={RelativeSource TemplatedParent},Mode=OneWay}"/>
+           </Grid>
+          </ControlTemplate>
+         </ScrollViewer.Template>
          <ScrollViewer.Style>
           <Style TargetType="ScrollViewer">
            <Setter Property="VerticalScrollBarVisibility" Value="Hidden"/>
