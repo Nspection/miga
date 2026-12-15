@@ -289,7 +289,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 Page.TUNNEL -> CenteredTunnelPage(base, onSettings = {
                     settingsReturnPage = Page.TUNNEL.name; pageName = Page.SETTINGS.name
                 }) {
-                    if (status.servers.values.any { it.revision == -1 }) {
+                    val incompatible = status.phase in activePhases && status.servers.values.any { it.revision == -1 }
+                    val changedProtocol = incompatible && saved?.protocolLimit != ProtocolLimit.V30
+                    if (incompatible && !changedProtocol) {
                         Text("Сервер не поддерживает 3.0. В настройках выберите «Автоматически» и подключитесь снова.")
                         TextButton(onClick = {
                             settingsReturnPage = Page.TUNNEL.name
@@ -334,7 +336,11 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     Text(if (applying) "Применяем изменения…" else when (status.phase) {
                         Phase.REPLIED -> if (applied?.full?.enabled == false) "Подключено · Трафик по правилам"
                             else applied?.primaryVpnProfile?.name?.let { "Подключено · " + it } ?: phaseLabel(status.phase)
-                        Phase.RUNNING -> "Ожидаем ответа сервера"
+                        Phase.RUNNING -> when {
+                            changedProtocol -> "Настройка сохранена. Отключитесь и подключитесь снова."
+                            incompatible -> "Версия протокола не поддерживается"
+                            else -> "Ожидаем ответа сервера"
+                        }
                         else -> phaseLabel(status.phase)
                     },
                         Modifier.align(Alignment.CenterHorizontally), textAlign = TextAlign.Center,
