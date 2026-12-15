@@ -308,7 +308,7 @@ public partial class RoutingEditor : UserControl
     {
         var dialog = new OpenFileDialog { Title = "Выбрать приложения Windows", Filter = "Программы Windows (*.exe)|*.exe", Multiselect = true };
         if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-            AddRules(dialog.FileNames.Select(Path.GetFileName).OfType<string>(), string.Empty);
+            AddRules(ExeAvatar.Register(dialog.FileNames).ToArray(), string.Empty);
     }
 
     private void AddRules(IEnumerable<string> selected, string typed)

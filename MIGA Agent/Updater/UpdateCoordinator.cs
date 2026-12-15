@@ -106,6 +106,7 @@ namespace MIGA_Agent.Updater
 
         /// <summary>Effective source after the D3 priority (saved choice &gt; seed &gt; official).</summary>
         public UpdateSource CurrentSource { get; private set; }
+        internal string EffectiveOrigin => UpdateSourceResolver.Resolve(sourceStore, Options).Origin;
 
         public UpdateLastCheck? LastCheck => lastCheck.Read();
 

@@ -178,7 +178,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
                 Switch(hide, null)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ editor.draft = RuleListDraft(RuleList()) }, enabled = !locked) { Text("＋ Создать") }
+                OutlinedButton({ editor.draft = RuleListDraft(RuleList(), lib) }, enabled = !locked) { Text("＋ Создать") }
                 Button({ updatingId = null; browse = true }, enabled = !locked) { Text("Из каталога…") }
             }
             if (plan.conflicts.isNotEmpty()) {
@@ -216,7 +216,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
                         val target = if (id == FREE_LISTS) null else profiles.first { it.id == id }
                         change(if (adding) RoutingRow(list, null, false) else row, target)
                     },
-                    edit = { if (row.manual) manual(list.id) else editor.draft = RuleListDraft(list) },
+                    edit = { if (row.manual) manual(list.id) else editor.draft = RuleListDraft(list, lib) },
                     update = { updatingId = list.id; browse = true }, delete = { delete(list) })
                 lib.dormantIpv6[list.id]?.let {
                     Text("IPv6 из прежней версии сохранены без активации · " + it.joinToString(), Modifier.padding(12.dp))
@@ -225,7 +225,8 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
         }
     }
     editor.draft?.let { draft ->
-        EditRules(draft, catalog, { editor.draft = null }, { list ->
+        EditRules(draft, catalog, saved, { editor.draft = null }, { list ->
+            require(draft.original == lib) { "Списки изменились. Откройте редактор заново." }
             val updated = lib.store(list)
             updated.validate(saved)
             submit(updated, listOf(list), {

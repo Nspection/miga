@@ -104,7 +104,7 @@ public partial class RoutingEditor
             }
         }
         RulePlan.Validate(candidate);
-        RulePlan.Create(candidate).EnsureUnambiguous();
+        _ = RulePlan.Encode(candidate, new());
         ApplyBindings(candidate, servers);
         return true;
     }

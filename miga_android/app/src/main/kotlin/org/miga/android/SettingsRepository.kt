@@ -168,6 +168,8 @@ class SecretUnavailable : Exception("Saved keys are unavailable; enter them agai
 
 /** A single versioned binary document in DataStore. Secret bytes never enter this codec. */
 object SettingsCodec {
+    // Previously separate settings and routing documents plus migration metadata.
+    private const val MAX_SETTINGS_BYTES = 1_000_000 + RoutingListsCodec.MAX_BYTES + 64 * 1024
     fun encode(settings: SavedSettings): String {
         validate(settings)
         val bytes = ByteArrayOutputStream()
@@ -204,7 +206,7 @@ object SettingsCodec {
             }
             settings.library.write(out)
         }
-        require(bytes.size() <= 1_000_000) { "Настройки превышают допустимый размер" }
+        require(bytes.size() <= MAX_SETTINGS_BYTES) { "Настройки превышают допустимый размер" }
         return Base64.getEncoder().encodeToString(bytes.toByteArray())
     }
 
@@ -212,7 +214,7 @@ object SettingsCodec {
         if (raw == null) return SavedSettings()
         try {
             val bytes = Base64.getDecoder().decode(raw)
-            if (bytes.size > 1_000_000) throw SettingsCorrupt("Settings are too large")
+            if (bytes.size > MAX_SETTINGS_BYTES) throw SettingsCorrupt("Settings are too large")
             val input = DataInputStream(ByteArrayInputStream(bytes))
             val version = input.readInt()
             if (version !in 1..9) throw SettingsCorrupt("Unsupported settings version $version; settings were kept")

@@ -1,4 +1,4 @@
-<UserControl x:Class="MIGA_Agent.Views.RoutingEditor" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<UserControl xmlns:views="clr-namespace:MIGA_Agent.Views" x:Class="MIGA_Agent.Views.RoutingEditor" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              DataContextChanged="Editor_DataContextChanged" IsVisibleChanged="Editor_VisibilityChanged">
     <UserControl.Resources>
@@ -162,7 +162,10 @@
                             <DataTemplate>
                                 <CheckBox IsEnabled="{Binding Editable}" IsChecked="{Binding Selected}" Click="RuleSelected_Click" Margin="6,0"
                                           AutomationProperties.Name="{Binding Label}">
-                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
+                                    <DockPanel>
+                                        <views:ExeAvatar DataContext="{Binding Item.Value}"/>
+                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                    </DockPanel>
                                 </CheckBox>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

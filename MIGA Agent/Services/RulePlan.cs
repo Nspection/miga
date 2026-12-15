@@ -26,11 +26,11 @@ internal sealed class RulePlan
                 inactive.Any(value => value == null || RoutingRuleInput.NormalizeIpv6(value) != value)))
                 throw new InvalidDataException($"Некорректные сохранённые IPv6 в списке «{list.Name}».");
             if (list?.Apps != null && list.Domains != null && list.Ips != null &&
-                list.Count + (list.InactiveIpv6?.Length ?? 0) > Limit)
-                throw new InvalidDataException($"В списке «{list.Name}» больше {Limit} правил суммарно.");
+                (list.Apps.Length > Limit || list.Domains.Length > Limit || list.Ips.Length > Limit))
+                throw new InvalidDataException($"В списке «{list.Name}» больше {Limit} правил в категории.");
             if (list == null || !Guid.TryParseExact(list.Id, "D", out _) || !ids.Add(list.Id) ||
                 ids.Count > 1000 || string.IsNullOrWhiteSpace(list.Name) || list.Name.Length > 100 ||
-                list.Apps == null || list.Domains == null || list.Ips == null || list.Count > Limit ||
+                list.Apps == null || list.Domains == null || list.Ips == null ||
                 list.Source != null && (list.RemoteId <= 0 || list.Version <= 0 || !RuleCatalog.Valid(list.Source)) ||
                 !Valid(list.Apps, RedirectKind.Process) || !Valid(list.Domains, RedirectKind.Domain) ||
                 !Valid(list.Ips, RedirectKind.Ip)) throw new InvalidDataException("Некорректный список правил.");

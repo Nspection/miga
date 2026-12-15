@@ -250,51 +250,42 @@ public partial class RoutingEditor
 
     private void Edit(Rules? before)
     {
-        var dialog = Dialog(before == null ? "Создать список" : "Изменить список", out var panel, out var buttons);
-        var name = new TextBox { Text = before?.Name ?? "", MaxLength = 100, Margin = new Thickness(0, 0, 0, 10) };
-        var header = new StackPanel();
-        DockPanel.SetDock(header, Dock.Top);
-        panel.Children.Add(header);
-        header.Children.Add(LabelText("Название"));
-        header.Children.Add(name);
-        var error = LabelText("");
-        DockPanel.SetDock(error, Dock.Bottom);
-        panel.Children.Add(error);
-        var tabs = new TabControl();
-        panel.Children.Add(tabs);
-        TextBox Category(string title, string[]? values)
+        var model = _model!;
+        var snapshot = model.RoutingSnapshot();
+        var servers = model.SavedClientProfiles.ToArray();
+        var usage = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        string Describe(Rules list)
         {
-            var box = new TextBox { Text = string.Join(Environment.NewLine, values ?? []), AcceptsReturn = true,
-                VerticalContentAlignment = VerticalAlignment.Top, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, ToolTip = "По одному правилу в строке" };
-            tabs.Items.Add(new TabItem { Header = title, Content = box });
-            return box;
-        }
-        var apps = Category("Приложения", before?.Apps);
-        var domains = Category("Домены", before?.Domains);
-        var ips = Category("IP", before?.Ips);
-        if (before?.InactiveIpv6 is { Length: > 0 } inactive)
-            Category("IPv6 · выключены", inactive).IsReadOnly = true;
-        if (before != null) buttons.Children.Add(ActionButton("Удалить список…", () =>
-        {
-            if (DeleteList(before, dialog)) dialog.Close();
-        }));
-        buttons.Children.Add(ActionButton("Готово", () =>
-        {
-            try
+            List<string> links = [];
+            for (int i = 0; i < snapshot.Servers.Count; i++)
             {
-                static string[] Read(TextBox box, RedirectKind kind) => RuleCatalog.Normalize(kind,
-                    box.Text.Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-                var result = new Rules(before?.Id ?? Guid.NewGuid().ToString(), name.Text.Trim(), Read(apps, RedirectKind.Process),
-                    Read(domains, RedirectKind.Domain), Read(ips, RedirectKind.Ip), before?.Source, before?.RemoteId ?? 0, before?.Version ?? 0);
-                RulePlan.Validate(new() { RuleLists = [result] });
-                if (!Store(result, dialog)) return;
-                dialog.Close();
-                Changed();
+                var server = snapshot.Servers[i];
+                if (!server.Binding.Lists.TryGetValue(list.Id, out bool enabled)) continue;
+                bool active = enabled && Eligible(server) && snapshot.RoutingState?.Enabled != false && snapshot.RoutingMode != "full";
+                links.Add(model.RoutingServerLabel(servers[i]) + (active ? " · активно" : " · отключено"));
             }
-            catch (Exception ex) { error.Text = ex.Message; }
-        }));
-        dialog.ShowDialog();
+            return links.Count == 0 ? "Без назначения" : string.Join(", ", links);
+        }
+        foreach (var other in model.RuleLists.Where(x => x.Id != before?.Id))
+        {
+            string label = $"{other.Name} · {Describe(other)}";
+            foreach (string value in other.Apps)
+            {
+                if (!usage.TryGetValue(value, out var links)) usage[value] = links = [];
+                links.Add(label);
+            }
+        }
+        var owners = usage.ToDictionary(p => p.Key, p => string.Join("\n", p.Value), StringComparer.OrdinalIgnoreCase);
+        var parent = Window.GetWindow(this);
+        RuleCompositionWindow? dialog = null;
+        dialog = new(before ?? new(Guid.NewGuid().ToString(), "", [], [], []),
+            before == null ? "Без назначения" : Describe(before), owners, result =>
+            {
+                if (before != null && !model.RuleLists.Contains(before))
+                    throw new InvalidDataException("Список изменился. Откройте его заново.");
+                return Store(result, dialog!);
+            }, before == null ? null : () => DeleteList(before, dialog)) { Owner = parent, Icon = parent.Icon };
+        if (dialog.ShowDialog() == true) Changed();
     }
 
     private bool Store(Rules list, Window dialog)

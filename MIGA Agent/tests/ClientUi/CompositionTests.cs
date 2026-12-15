@@ -1,0 +1,182 @@
+using System.IO;
+using System.Windows.Input;
+using MIGA_Agent.Updater;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using MIGA_Agent.Models;
+using MIGA_Agent.Services;
+using MIGA_Agent.ViewModels;
+using MIGA_Agent.Views;
+
+internal static class CompositionTests
+{
+    private static void Check(bool condition)
+    {
+        if (!condition) throw new Exception("Composition check failed");
+    }
+
+    internal static void Limits()
+    {
+        var input = RuleCompositionWindow.Preview(["old.exe"], RedirectKind.Process, "Demo.exe\n\n!\ndemo.EXE", true);
+        Check(input.Errors.Single().StartsWith("Строка 3") && input.Added == 1 && input.Removed == 1);
+        var ids = Enumerable.Range(0, 10000);
+        string[] apps = ids.Select(i => $"app{i}.exe").ToArray();
+        string[] domains = ids.Select(i => $"d{i}.org").ToArray();
+        string[] ips = ids.Select(i => $"8.8.{i / 256}.{i % 256}").ToArray();
+        string[] v6 = ids.Select(i => $"2001:db8::{i+1:x}").ToArray();
+        var server = new ServerEntry { ProfileId = "a", ServerIp = "example.org", ConnectionName = "A", RedirectProcesses = ["manual.exe"] };
+        var old = new RouteList { Id = Guid.NewGuid().ToString(), Name = "Test", Server = "vpn:a",
+            Domains = [.. domains[..8000]], Ipv4 = [.. ips[..5000]] };
+        var config = new ClientConfig { Servers = [server], RoutingLists = new() { Lists = [old] } };
+        ClientConfigCodec.MigrateLibrary(config);
+        ClientConfig Read(byte[] bytes) => ClientConfigCodec.Decode(System.Text.Encoding.UTF8.GetString(bytes), out _);
+        var migrated = Read(RulePlan.Encode(config, new()));
+        Check(migrated.RuleLists.Single().Count == 13000 && !migrated.Servers.Single().Binding.Lists[old.Id]);
+        Check(migrated.Servers.Single().RedirectProcesses.SequenceEqual(["manual.exe"]));
+        foreach (int n in new[] { 9999, 10000 })
+        {
+            config.RuleLists[0] = new(old.Id, old.Name, apps[..n], domains[..n], ips[..n], "https://example.org", 1, 3)
+                { InactiveIpv6 = v6[..n] };
+            var list = Read(RulePlan.Encode(config, new())).RuleLists.Single();
+            Check(list.Count == n * 3 && list.InactiveIpv6?.Length == n && list.Version == 3);
+        }
+        var saved = RulePlan.Encode(config, new());
+        var full = config.RuleLists.Single();
+        foreach (var invalid in new[] { full with { Apps = [.. apps, "extra.exe"] },
+            full with { Domains = [.. domains, "extra.org"] }, full with { Ips = [.. ips, "8.9.0.1"] },
+            full with { InactiveIpv6 = [.. v6, "::1"] } })
+        {
+            try { RulePlan.Validate(new() { RuleLists = [invalid] }); throw new Exception("Overflow accepted"); }
+            catch (InvalidDataException) { }
+        }
+        Check(Read(saved).RuleLists.Single().Count == 30000);
+        Console.WriteLine("PASS composition preview, migration 8000+5000, 9999/10000/10001 x4, catalog and binding");
+    }
+
+    internal static async Task Run(bool demo)
+    {
+        var list = new RuleList(Guid.NewGuid().ToString(), "Работа", ["firefox.exe", "portable.exe"],
+            ["example.org", "*.example.net"], ["8.8.8.8"], "https://example.org", 1, 3);
+        var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string exe in new[] { "explorer.exe", "chrome.exe", "firefox.exe", "telegram.exe", "msedge.exe" })
+            owners[exe] = "Общение · Германия · активно\nМедиа · Франция · отключено";
+        RuleCompositionWindow Open() => new(list, "Финляндия · активно", owners,
+            candidate => { RulePlan.Validate(new() { RuleLists = [candidate] }); list = candidate; return true; }, () => false);
+        if (demo)
+        {
+            while (Open().ShowDialog() == true) Console.WriteLine($"Saved {list.Count} · reopening");
+            return;
+        }
+        var dialog = Open();
+        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        dialog.ShowActivated = false;
+        dialog.Opacity = 0;
+        await ExeAvatar.Load();
+        var operation = dialog.Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                dialog.ListName.Text = "Draft";
+                foreach (bool accept in new[] { false, true })
+                {
+                    var choose = dialog.Dispatcher.InvokeAsync(() =>
+                    {
+                        var picker = dialog.OwnedWindows.OfType<RuleCompositionWindow>().Single();
+                        try
+                        {
+                            picker.Search.Text = System.Diagnostics.Process.GetCurrentProcess().ProcessName + ".exe";
+                            picker.All.IsChecked = true;
+                            picker.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                            Check(picker.Save.IsEnabled);
+                            picker.Tabs.SelectedIndex = 1;
+                            Check(picker.Save.IsEnabled);
+                            if (accept) Click(picker.Save);
+                        }
+                        finally { if (picker.IsVisible) picker.Close(); }
+                    }, DispatcherPriority.ApplicationIdle);
+                    Click(dialog.Choose);
+                    choose.Task.GetAwaiter().GetResult();
+                    Check(dialog.ListName.Text == "Draft" && dialog.Rows.Items.Count == (accept ? 3 : 2));
+                }
+                dialog.Tabs.SelectedIndex = 1;
+                Click(dialog.Input);
+                dialog.Raw.Text = "a.org\n\n!";
+                Check(!dialog.Apply.IsEnabled && dialog.Issues.Text.Contains("Строка 3"));
+                dialog.Raw.Text = "A.org\na.org";
+                Click(dialog.Apply);
+                dialog.Search.Text = "example";
+                dialog.All.IsChecked = true;
+                dialog.All.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                dialog.Search.Text = "zzz";
+                Check(dialog.Count.Text.Contains("скрыто 2"));
+                Click(dialog.Trash);
+                Click(dialog.Save);
+            }
+            finally { if (dialog.IsVisible) dialog.Hide(); }
+        }, DispatcherPriority.ApplicationIdle);
+        var saved = dialog.ShowDialog();
+        await operation;
+        Check(saved == true);
+        Check(list.Name == "Draft" && list.Domains.SequenceEqual(["a.org"]) && list.Version == 3 && list.Apps.Length == 3);
+        var reopened = Open();
+        Check(reopened.Rows.Items.Count == 3);
+        reopened.Close();
+        Console.WriteLine("PASS WPF process picker, cancel, accept, filter, hidden selection, bulk, save and reopen");
+        var root = Directory.CreateTempSubdirectory("miga-composition-");
+        try { await SourceChecks(root.FullName); }
+        finally { root.Delete(true); }
+    }
+
+    private static async Task SourceChecks(string root)
+    {
+        var options = new UpdateOptions { InstalledVersionOverride = "1.4.5", UpdatesRoot = root,
+            BackupRoot = root, RecoveryRoot = root, InstallDirectory = root,
+            OfficialOrigin = UpdateOptions.DefaultOfficialOrigin };
+        var store = new InMemoryUpdateSourceStore();
+        using var coordinator = new UpdateCoordinator(options, new FileUpdateStateStore(options, false, false, false),
+            sourceStore: store, lastCheck: new UpdateLastCheckStore(Path.Combine(root, "last")));
+        int calls = 0;
+        async Task<SourcePreflightResult> Simulated(string origin, string channel,
+            IProgress<IReadOnlyList<SourcePreflightStep>> progress, CancellationToken token)
+        {
+            calls++;
+            var steps = UpdateSourcePreflight.InitialSteps();
+            if (calls == 1) await Task.Delay(5000, token);
+            if (calls == 2) return SourcePreflightResult.Failed(steps, "TLS", true);
+            return new(true, steps.Select(s => s with { Status = SourcePreflightStatus.Done }).ToArray(), null, false);
+        }
+        var dialog = new UpdateSourceWindow(coordinator, Simulated) { ShowActivated = false, Opacity = 0 };
+        dialog.Show();
+        var address = dialog.AddressBox;
+        void Click() => dialog.CheckSourceButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        address.Text = "https://45.90.16.221:443/";
+        Click();
+        Click();
+        for (int i = 0; i < 100 && address.IsReadOnly; i++) await Task.Delay(10);
+        Check(dialog.ResultText.Text == UpdateTexts.SourceCheckCancelled);
+        Click();
+        Check(dialog.ResultText.Text == "TLS" && !dialog.SaveSourceButton.IsEnabled && address.Text.EndsWith(":443/"));
+        address.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(address), 0, Key.Enter)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Check(calls == 3 && dialog.ResultText.Text == UpdateTexts.SourceAlreadySelected &&
+            !dialog.SaveSourceButton.IsEnabled && store.ReadSelection() == null);
+        address.Text = "https://mirror.example.org";
+        Click();
+        Check(dialog.SaveSourceButton.IsEnabled);
+        coordinator.SaveSiteSource(address.Text);
+        var choice = store.ReadSelection();
+        address.Text = "https://MIRROR.example.org:443/";
+        Click();
+        Check(dialog.ResultText.Text == UpdateTexts.SourceAlreadySelected && !dialog.SaveSourceButton.IsEnabled &&
+            choice == store.ReadSelection());
+        address.Text = options.OfficialOrigin;
+        Click();
+        Check(!dialog.SaveSourceButton.IsEnabled && dialog.ResultText.Text == UpdateTexts.SourceIsOfficial);
+        coordinator.SaveOfficialSource();
+        Click();
+        Check(dialog.ResultText.Text == UpdateTexts.SourceAlreadySelected && !dialog.SaveSourceButton.IsEnabled);
+        dialog.Close();
+        Console.WriteLine("PASS simulated preflight, cancellation, TLS error, retry Enter, default, custom, reset");
+    }
+}

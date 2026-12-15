@@ -117,6 +117,7 @@ internal static class RuleListTests
         Check(RulePlan.Create(config).Warnings.Count == 0);
         a.Binding = a.Binding with { Manual = false };
         Check(RulePlan.Create(config).Routes[0].RedirectProcesses.SequenceEqual(["one.exe"]));
+        CompositionTests.Limits();
         Console.WriteLine("Rule lists passed");
     }
 

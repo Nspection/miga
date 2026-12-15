@@ -28,7 +28,7 @@
                 <TextBox x:Name="AddressBox" MaxLength="320" MinHeight="30" VerticalContentAlignment="Center"
                          AutomationProperties.Name="Адрес сайта обновлений"
                          AutomationProperties.HelpText="Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443."
-                         TextChanged="AddressBox_TextChanged" KeyDown="AddressBox_KeyDown"/>
+                         TextChanged="AddressBox_TextChanged" PreviewKeyDown="AddressBox_KeyDown"/>
                 <TextBlock x:Name="HintText" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            Text="Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443."/>

@@ -35,11 +35,14 @@
                     <DataTemplate>
                         <CheckBox IsChecked="{Binding IsSelected}" Click="Choice_Changed"
                                   Margin="0,2">
-                            <StackPanel>
-                                <TextBlock Text="{Binding Value}"/>
-                                <TextBlock Text="{Binding Servers}" FontSize="11"
+                            <DockPanel>
+                                <views:ExeAvatar DataContext="{Binding Value}"/>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Value}"/>
+                                    <TextBlock Text="{Binding Servers}" FontSize="11"
                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
                         </CheckBox>
                     </DataTemplate>
                 </ListBox.ItemTemplate>

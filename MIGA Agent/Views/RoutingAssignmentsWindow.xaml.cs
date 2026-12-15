@@ -1,6 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -54,52 +51,15 @@ public partial class RoutingAssignmentsWindow : Window
     private async void LoadRunningProcesses(object sender, RoutedEventArgs e)
     {
         Loaded -= LoadRunningProcesses;
-        HashSet<string> names;
-        try { names = await Task.Run(ReadRunningProcessNames); }
-        catch (Win32Exception) { return; }
-        catch (InvalidOperationException) { return; }
-        if (!IsVisible) return;
-        AddProcessChoices(names, select: false);
-    }
-
-    private static HashSet<string> ReadRunningProcessNames()
-    {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var process in Process.GetProcesses())
-        {
-            using (process)
-            {
-                try
-                {
-                    if (process.Id is 0 or 4) continue;
-                    string name = process.ProcessName;
-                    if (name.Length != 0) names.Add(name + ".exe");
-                }
-                catch (InvalidOperationException) { }
-                catch (Win32Exception) { }
-            }
-        }
-        foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
-        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        {
-            try
-            {
-                using var root = RegistryKey.OpenBaseKey(hive, view);
-                using var paths = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths");
-                if (paths != null)
-                    foreach (string exe in paths.GetSubKeyNames().Where(name => name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
-                        names.Add(exe);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
-        }
-        return names;
+        var catalog = await ExeAvatar.Load();
+        if (IsVisible) AddProcessChoices(catalog.Running.Concat(catalog.Installed), select: false);
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Title = "Выбрать приложения", Filter = "Приложения Windows (*.exe)|*.exe", Multiselect = true };
         if (dialog.ShowDialog(this) == true)
-            AddProcessChoices(dialog.FileNames.Select(path => Path.GetFileName(path)), select: true);
+            AddProcessChoices(ExeAvatar.Register(dialog.FileNames), select: true);
     }
 
     private void AddProcessChoices(IEnumerable<string> names, bool select)

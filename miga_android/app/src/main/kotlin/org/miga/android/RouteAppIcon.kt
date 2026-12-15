@@ -1,6 +1,11 @@
 package org.miga.android
 
-import android.content.pm.PackageManager
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
 import androidx.compose.foundation.layout.size
@@ -25,12 +30,18 @@ internal fun RouteAppIcon(packageName: String, modifier: Modifier = Modifier.siz
         drawable = withContext(Dispatchers.IO) {
             try {
                 packages.getApplicationIcon(packageName)
-            } catch (_: PackageManager.NameNotFoundException) {
-                null
-            } catch (_: SecurityException) {
+            } catch (_: Exception) {
                 null
             }
         }
+    }
+    if (drawable == null) {
+        val letter = packageName.substringAfterLast('.').take(1).uppercase()
+        val hue = Math.floorMod(packageName.hashCode(), 360).toFloat()
+        Box(modifier.background(Color.hsv(hue, .68f, .58f), CircleShape), contentAlignment = Alignment.Center) {
+            Text(letter, color = Color.White)
+        }
+        return
     }
     AndroidView(
         factory = { context ->

@@ -29,7 +29,6 @@ internal fun StoredSettings.upgrade(): StoredSettings {
             require(it.serverId == null || it.serverId in profiles) { "Не найден сервер списка «"+it.name+"»" }
             require(it.id !in profiles) { "ID списка совпадает с ID сервера «"+it.name+"»" }
             with(it.entries) {
-                require(apps.size + domains.size + ipv4.size + ipv6.size <= 1000) { "В списке «"+it.name+"» больше 1000 правил" }
                 RuleList(it.id, it.name, apps, domains, ipv4).normalized()
             }
         }

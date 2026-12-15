@@ -47,6 +47,13 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--composition-demo" or "--composition-smoke", var theme])
+                {
+                    ThemePreference.Apply(app, theme);
+                    await CompositionTests.Run(args[0] == "--composition-demo");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--routing-editor"] or ["--configuration-exchange"] or ["--routing-migration"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-routing-test-");

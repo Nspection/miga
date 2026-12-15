@@ -178,7 +178,7 @@ namespace MIGA_Agent.Updater
         public const string ResetSourceButton = "Вернуть официальный";
         public const string CheckNowButton = "Проверить сейчас";
         public const string SourceTitle = "Источник обновлений";
-        public const string SourceAlreadySelected = "Этот источник уже выбран.";
+        public const string SourceAlreadySelected = "Этот источник уже используется. Изменения не требуются";
         public const string SourceIsOfficial = "Официальный источник выбирается кнопкой «Вернуть официальный».";
         public const string SourceSaved = "Источник обновлений сохранён.";
         public const string SourceChecked = "Источник проверен. Можно сохранить.";

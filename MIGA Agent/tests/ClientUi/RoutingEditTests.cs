@@ -133,9 +133,11 @@ internal static class RoutingEditTests
             var dialog = window.OwnedWindows.OfType<Window>().Single(w => w.Title == "Изменить список");
             try
             {
-                var field = Program.VisualDescendants(dialog).OfType<TextBox>().Single(t => t.Text == "edited.exe");
-                field.Text = draft;
-                var save = Program.VisualDescendants(dialog).OfType<Button>().Single(b => Equals(b.Content, "Готово"));
+                var composition = (RuleCompositionWindow)dialog;
+                Click(composition.Input);
+                composition.Raw.Text = draft;
+                Click(composition.Apply);
+                var save = composition.Save;
                 foreach (bool apply in new[] { false, true })
                 {
                     var response = dialog.Dispatcher.InvokeAsync(() =>
@@ -162,7 +164,7 @@ internal static class RoutingEditTests
                     Click(save);
                     Check(response.Task.IsCompleted, "Missing preflight dialog");
                     response.Task.GetAwaiter().GetResult();
-                    if (!apply) Check(dialog.IsVisible && field.Text == draft && model.RuleLists.Contains(current) &&
+                    if (!apply) Check(dialog.IsVisible && composition.Rows.Items.Count == 3 && model.RuleLists.Contains(current) &&
                         first.RuleBinding.Lists[current.Id] && second.RuleBinding.Lists[left.Id] && third.RuleBinding.Lists[right.Id],
                         "Cancel lost the draft or changed assignments");
                 }
@@ -588,7 +590,7 @@ internal static class RoutingEditTests
                 Check(list.ActualHeight > 200 && gap is >= 0 and <= 8, $"the first rule on {name} is {gap} DIPs below the header");
                 var ruleCheck = Program.VisualDescendants(firstRule).OfType<CheckBox>().Single();
                 double checkOffset = ruleCheck.TranslatePoint(new Point(), select).X;
-                double labelOffset = ((TextBlock)ruleCheck.Content).TranslatePoint(new Point(), (TextBlock)select.Content).X;
+                double labelOffset = ((FrameworkElement)ruleCheck.Content).TranslatePoint(new Point(), (TextBlock)select.Content).X;
                 Check(Math.Abs(checkOffset) <= 1 && Math.Abs(labelOffset) <= 1,
                     $"rule and header columns on {name} are offset by {checkOffset} and {labelOffset} DIPs");
             }

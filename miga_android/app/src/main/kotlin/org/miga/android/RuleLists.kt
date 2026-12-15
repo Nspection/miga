@@ -21,11 +21,12 @@ data class RuleList(
 
     fun normalized(): RuleList {
         require(name.isNotBlank() && name.length <= 100) { "Укажите название списка" }
-        require(count <= 1000) { "Допустимо до 1000 правил в списке" }
         require(apps.all { it.matches(packageName) && it.length <= 255 }) { "Проверьте имена пакетов Android" }
         require(source.isEmpty() || validSource(source) && remoteId > 0 && version > 0) { "Некорректный источник" }
         return copy(name = name.trim(), apps = apps.distinct(), domains = domains.map(DomainNames::pattern).distinct(),
-            ips = ips.map(Ipv4Interval::normalize).distinct())
+            ips = ips.map(Ipv4Interval::normalize).distinct()).also {
+            require(maxOf(it.apps.size, it.domains.size, it.ips.size) <= 1000) { "Допустимо до 1000 правил в категории" }
+        }
     }
 
     fun overlap(other: RuleList): String? {
@@ -121,8 +122,7 @@ data class RuleLibrary(
         require(ids.size == lists.size && ids.size <= 1000 && ids.containsAll(dormantIpv6.keys + unboundEnabled))
         require(settings.profiles.none { it.id in ids }) { "ID списка совпадает с ID сервера" }
         require(mode != null || (!seeded && dormantIpv6.isEmpty() && unboundEnabled.isEmpty()))
-        require(lists.sumOf { it.count + dormantIpv6[it.id].orEmpty().size } <= 10000) { "В библиотеке больше 10 000 правил" }
-        lists.forEach { require(it.count + dormantIpv6[it.id].orEmpty().size <= 1000) { "В списке «"+it.name+"» больше 1000 правил" } }
+        require(dormantIpv6.values.all { it.size <= 1000 }) { "Допустимо до 1000 IPv6 в категории" }
         require(lists.all { UUID.fromString(it.id).toString() == it.id && it.normalized() == it })
         require(lists.map { it.name.lowercase() }.distinct().size == lists.size) { "Такое название уже занято" }
         val profiles = settings.profiles.associateBy { it.id }

@@ -16,18 +16,23 @@ namespace MIGA_Agent.Views
     public partial class UpdateSourceWindow : Window
     {
         private readonly UpdateCoordinator coordinator;
-        private readonly UpdateSourcePreflight preflight;
+        internal delegate Task<SourcePreflightResult> CheckSource(string origin, string channel,
+            IProgress<System.Collections.Generic.IReadOnlyList<SourcePreflightStep>> progress, CancellationToken token);
+        private readonly CheckSource checkSource;
         private CancellationTokenSource? cancellation;
         private string? normalizedOrigin;
         private bool checking;
 
         public UpdateSourceWindow(UpdateCoordinator coordinator)
+            : this(coordinator, new UpdateSourcePreflight(coordinator.Options, coordinator.Verifier).CheckAsync) { }
+
+        internal UpdateSourceWindow(UpdateCoordinator coordinator, CheckSource checkSource)
         {
             // D2: the fixed footer keeps Close visible when the height reaches the 320 DIP minimum.
             MaxHeight = UpdateWindowLayout.MaxHeight(SystemParameters.WorkArea.Height);
             InitializeComponent();
             this.coordinator = coordinator;
-            preflight = new UpdateSourcePreflight(coordinator.Options, coordinator.Verifier);
+            this.checkSource = checkSource;
             var source = coordinator.ReloadSource();
             if (!source.IsOfficial)
             {
@@ -56,7 +61,7 @@ namespace MIGA_Agent.Views
         private bool ValidateInput()
         {
             normalizedOrigin = null;
-            SaveSourceButton.IsEnabled = false;
+            SaveSourceButton.IsEnabled = SaveSourceButton.IsDefault = false;
             RenderSteps(UpdateSourcePreflight.InitialSteps());
             ResultText.Visibility = Visibility.Collapsed;
             var text = AddressBox.Text;
@@ -68,17 +73,6 @@ namespace MIGA_Agent.Views
             if (!UpdateOrigin.TryNormalize(text, out var origin, out var error))
             {
                 ShowInputError(error, allowEmpty: false);
-                return false;
-            }
-            var current = coordinator.CurrentSource;
-            if (current.Kind == UpdateSourceKind.Site && string.Equals(current.Origin, origin, StringComparison.Ordinal))
-            {
-                ShowInputError(UpdateTexts.SourceAlreadySelected, allowEmpty: false);
-                return false;
-            }
-            if (UpdateOrigin.SameOrigin(origin, coordinator.Options.OfficialOrigin))
-            {
-                ShowInputError(UpdateTexts.SourceIsOfficial, allowEmpty: false);
                 return false;
             }
             InputErrorText.Visibility = Visibility.Collapsed;
@@ -124,16 +118,20 @@ namespace MIGA_Agent.Views
             var progress = new Progress<System.Collections.Generic.IReadOnlyList<SourcePreflightStep>>(RenderSteps);
             try
             {
-                var result = await preflight.CheckAsync(origin, coordinator.Options.Channel, progress,
+                var result = await checkSource(origin, coordinator.Options.Channel, progress,
                     cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
                 RenderSteps(result.Steps);
                 if (result.Success)
                 {
-                    ResultText.Text = UpdateTexts.SourceChecked;
+                    var same = UpdateOrigin.SameOrigin(origin, coordinator.EffectiveOrigin);
+                    var official = UpdateOrigin.SameOrigin(origin, coordinator.Options.OfficialOrigin);
+                    ResultText.Text = same ? UpdateTexts.SourceAlreadySelected :
+                        official ? UpdateTexts.SourceIsOfficial : UpdateTexts.SourceChecked;
                     ResultText.Foreground = (System.Windows.Media.Brush)FindResource("TextFillColorSecondaryBrush");
                     ResultText.Visibility = Visibility.Visible;
-                    SaveSourceButton.IsEnabled = true;
-                    SaveSourceButton.IsDefault = true;
+                    SaveSourceButton.IsEnabled = !same && !official;
+                    SaveSourceButton.IsDefault = SaveSourceButton.IsEnabled;
                 }
                 else
                 {
@@ -192,6 +190,7 @@ namespace MIGA_Agent.Views
             if (!SaveSourceButton.IsEnabled || normalizedOrigin is not { } origin) return;
             try
             {
+                if (UpdateOrigin.SameOrigin(origin, coordinator.EffectiveOrigin)) return;
                 coordinator.SaveSiteSource(origin);
                 DialogResult = true;
             }
