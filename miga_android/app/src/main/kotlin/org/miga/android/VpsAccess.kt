@@ -79,6 +79,15 @@ internal fun installInterface(value: String, choices: List<String>): String {
     return value
 }
 
+internal fun postUploadVersionCheck(updateFrom: String?): String {
+    if (updateFrom == null) return ""
+    require(serviceVersionParts(updateFrom) != null)
+    return """
+        current = subprocess.check_output(["/usr/local/miga_server", "--version"], text=True, timeout=15).strip()
+        if current != "$updateFrom": raise ValueError("service_version_changed")
+    """.trimIndent() + "\n"
+}
+
 internal object VpsAccess {
     class UnknownHostKey(val fingerprint: String) : IllegalStateException()
     class HostKeyChanged(val fingerprint: String) : IllegalStateException("Отпечаток SSH-хоста не совпал")
@@ -445,8 +454,8 @@ internal object VpsAccess {
             }
 
         suspend fun installVpn(context: Context, host: String, update: VpnIdentity? = null,
-                               id: UUID = UUID.randomUUID(), outgoingName: String = ""): JSONObject =
-            installServerBundle(context, host, update, id, mirrorOnly = false,
+                               id: UUID = UUID.randomUUID(), outgoingName: String = "", updateFrom: String? = null): JSONObject =
+            installServerBundle(context, host, update, id, mirrorOnly = false, updateFrom = updateFrom,
                 outgoingName = installInterface(outgoingName, interfaces))
 
         override suspend fun updateSiteTool(context: Context, expected: VpnIdentity, revision: String?) {
@@ -460,7 +469,7 @@ internal object VpsAccess {
         }
 
         private suspend fun installServerBundle(context: Context, host: String, update: VpnIdentity?,
-                                                id: UUID, mirrorOnly: Boolean, revision: String? = null, outgoingName: String = ""): JSONObject = withContext(Dispatchers.IO) {
+                                                id: UUID, mirrorOnly: Boolean, revision: String? = null, outgoingName: String = "", updateFrom: String? = null): JSONObject = withContext(Dispatchers.IO) {
             require(!mirrorOnly || update != null)
             val prefix = "vpn-server/"
             val filename = "server-bundle.dat"
@@ -499,7 +508,7 @@ internal object VpsAccess {
                     subprocess.run(["bash", private + "/install-admin.sh", "--mirror-only"${revision?.let { ", \"$it\"" }.orEmpty()}], check=True,
                                    stdout=subprocess.DEVNULL)
                     result = dict(state="installed")
-                """.trimIndent() else if (update != null) """
+                """.trimIndent() else if (update != null) postUploadVersionCheck(updateFrom) + """
                     subprocess.run(["bash", private + "/install.sh", "--update", clean], check=True,
                                    stdout=subprocess.DEVNULL)
                     result = dict(state="installed")

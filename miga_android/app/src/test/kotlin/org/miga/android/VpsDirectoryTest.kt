@@ -9,6 +9,15 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun postUploadGuardPinsInspectedVersionForUpdatesOnly() {
+        assertEquals("", postUploadVersionCheck(null))
+        assertThrows(IllegalArgumentException::class.java) { postUploadVersionCheck("1.3.0.8-unknown") }
+        val guard = postUploadVersionCheck("1.3.0.8")
+        assertEquals(true, guard.contains("/usr/local/miga_server"))
+        assertEquals(true, guard.contains("""if current != "1.3.0.8": raise ValueError"""))
+    }
+
+
     @Test fun confirmedInstallationSurvivesDirectoryReopenAndFullRemovalClearsTheBinding() {
         val endpoint = Vps("ssh", "VPS", "192.0.2.1", 22, "root", pin = "accepted")
         val identity = VpnIdentity(endpoint.host, "key")

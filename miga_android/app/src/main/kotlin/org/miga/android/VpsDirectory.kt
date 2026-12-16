@@ -976,6 +976,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     serviceAction = null
                     scope.launch {
                         try {
+                            var updateFrom: String? = null
                             if (action == "remove-full") {
                                 val current = session.lifecycle(context, expected, "preview-full")
                                 check(validFullRemovalPlan(current) && current.getString("token") == plan?.getString("token") &&
@@ -986,7 +987,8 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                                 val state = session.lifecycle(context, expected, "inspect")
                                 check(state.optString("status") == "installed") { lifecycleMessage(state) }
                                 if (action == "update") {
-                                    check(newerService(state.optString("version"), kitVersion)) {
+                                    updateFrom = state.optString("version")
+                                    check(newerService(updateFrom, kitVersion)) {
                                         "Более новая версия службы недоступна. Повторите проверку."
                                     }
                                 }
@@ -1003,7 +1005,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                             val attempt = lifecycleJournal.begin(card.id, row, action)
                             val reply = when (action) {
                                 "remove-full" -> session.lifecycle(context, expected, "remove-full", checkNotNull(plan).getString("token"), attempt.id)
-                                "update", "reinstall" -> session.installVpn(context, expected.host, update = expected, id = attempt.id)
+                                "update", "reinstall" -> session.installVpn(context, expected.host, update = expected, id = attempt.id, updateFrom = updateFrom)
                                 else -> session.controlService(context, expected, action, attempt.id)
                             }
                             finishLifecycle(row, session, attempt, VpsLifecycleResult.read(reply))
