@@ -6,6 +6,28 @@ namespace MIGA_Agent.ViewModels;
 
 public partial class ManagedServerViewModel
 {
+    // Keep the live transport and its verified identity intact until disconnect.
+    private string? nextLogin;
+    internal string SavedLogin => nextLogin ?? ServerSshUser;
+
+    internal void AcceptLocalCredentials(ManagedServerEntry entry)
+    {
+        CancelSshPasswordEdit();
+        nextLogin = IsSshConnected && entry.User != ServerSshUser ? entry.User : null;
+        if (!IsSshConnected) ServerSshUser = entry.User;
+        SshCredentialId = entry.SshCredentialId;
+        AcceptSavedSshPassword();
+    }
+
+    private void ApplyNextLogin()
+    {
+        if (nextLogin == null) return;
+        bool dirty = IsDirty;
+        ServerSshUser = nextLogin;
+        nextLogin = null;
+        if (!dirty) MarkClean();
+    }
+
     private SshPasswordStore? sshPasswords;
     private Guid? previousSshCredentialId;
     internal SshPasswordStore.Credential? PendingSshPassword { get; private set; }
@@ -60,7 +82,8 @@ public partial class ManagedServerViewModel
             ? sshPasswords?.Matches(password, ServerIp, DefaultSshPort, ServerSshUser) == true ? password : null
             : sshPasswords?.Read(SshCredentialId, ServerIp, DefaultSshPort, ServerSshUser);
 
-    private void RefreshSavedSshPassword() => HasSavedSshPassword = ReadSavedSshPassword() != null;
+    private void RefreshSavedSshPassword() => HasSavedSshPassword = nextLogin == null ? ReadSavedSshPassword() != null :
+        sshPasswords?.Read(SshCredentialId, ServerIp, DefaultSshPort, nextLogin) != null;
 
     [RelayCommand]
     private void EditSshPassword()

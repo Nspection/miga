@@ -11,6 +11,19 @@ internal static class BoundVpsSshTests
     private static readonly VerifiedVpsManagement Binding = new("vpn.test", new string('A', 64),
         "ssh.test", 2222, "owner", new string('B', 64));
 
+    public class CancelStop : UnifiedServersTests.TestDialogs
+    {
+        public int Prompts { get; private set; }
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method?.Name != nameof(IDialogService.ConfirmServiceStop)) return base.Invoke(method, args);
+            Check(args![0] is string warning && warning.Contains("SSH") && warning.Contains("приглашению"),
+                "stop confirmation omitted the access warning");
+            Prompts++;
+            return false;
+        }
+    }
+
     public static async Task RunAsync()
     {
         var ssh = DispatchProxy.Create<ISshManager, FakeSsh>();
@@ -72,7 +85,8 @@ internal static class BoundVpsSshTests
             var transport = (FakeSsh)(object)ssh;
             transport.ExpectedPort = 22;
             var accepted = Binding with { SshPort = 22 };
-            var server = new ManagedServerViewModel(DispatchProxy.Create<IDialogService, UnifiedServersTests.TestDialogs>(),
+            var dialogs = DispatchProxy.Create<IDialogService, CancelStop>();
+            var server = new ManagedServerViewModel(dialogs,
                 ssh, _ => Task.FromResult(false))
             {
                 ServerIp = accepted.SshHost,
@@ -99,16 +113,20 @@ internal static class BoundVpsSshTests
 
             string installedDigest = Digest(Convert.ToHexString(SHA256.HashData(fixture)));
             transport.ReadDigest = () => Task.FromResult(installedDigest);
-            Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Остановить" &&
+            Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Остановить службу" &&
                 transport.Connections == 1 && server.CardStatus == "Управление доступно\nСлужба 1.3.0.1 работает",
                 "after the installed build changed, refresh did not show the running state");
+
+            await server.DynamicDemoCommand.ExecuteAsync(null);
+            Check(((CancelStop)(object)dialogs).Prompts == 1 && server.DynamicDemoButtonText == "Остановить службу",
+                "cancelling stop must keep the service running");
 
             transport.Inspection = JsonSerializer.Serialize(new
             {
                 status = "installed", active = false, version = "1.3.0.1",
                 server_fingerprint = accepted.VpnFingerprint
             });
-            Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Запустить" &&
+            Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Запустить службу" &&
                 server.CardStatus == "Управление доступно\nСлужба 1.3.0.1 остановлена",
                 "a stopped service did not show its status");
 
@@ -125,7 +143,7 @@ internal static class BoundVpsSshTests
             current = false;
             digest.SetResult(installedDigest);
             Check(await refresh == Result.BindingChanged && commands == 4 && server.AcceptedManagement == accepted &&
-                server.DynamicDemoButtonText != "Остановить", "an old digest check applied after leaving the VPS");
+                server.DynamicDemoButtonText != "Остановить службу", "an old digest check applied after leaving the VPS");
         }
         finally { File.Delete(binary); }
         Console.WriteLine("Bound VPS build: mismatch, matched build, failed checksum and stale result checked");

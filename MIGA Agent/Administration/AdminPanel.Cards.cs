@@ -48,12 +48,12 @@ public partial class AdminPanel
         var opened = VpsDetails.Content as ServerAdministrationCard;
         var openedSsh = opened?.Ssh;
         var entries = servers.Select(server => (Server: server, Card: GetSshCard(server))).ToArray();
-        var next = entries.Select(item => item.Card).Concat(cardProfiles.Where(item => !removedProfileIds.Contains(item.Id))
+        var next = entries.Select(item => item.Card).Concat(AdministrativeProfiles
                 .Select(item => GetIdentityCard(item.Fingerprint)))
             .Distinct().ToArray();
         foreach (var card in next)
             card.Update(entries.Where(item => ReferenceEquals(item.Card, card)).Select(item => item.Server).ToArray(),
-                cardProfiles.Where(row => string.Equals(row.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray());
+                AdministrativeProfiles.Where(row => string.Equals(row.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray());
         foreach (var removed in cards.Except(next))
         {
             removed.VpnAtSameHost = null;
@@ -123,7 +123,7 @@ public partial class AdminPanel
         if (!ready) return false;
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var item = cardProfiles.FirstOrDefault(row => ReferenceEquals(row.Profile, profile) && row.Id == profile.ProfileId);
+            var item = AdministrativeProfiles.FirstOrDefault(row => ReferenceEquals(row.Profile, profile) && row.Id == profile.ProfileId);
             if (item != null && identityCards.TryGetValue(item.Fingerprint, out var card) && cards.Contains(card))
             {
                 ShowDetails(card, autoConnect: false);
@@ -359,7 +359,7 @@ public partial class AdminPanel
     private async Task RefreshCardStatusAsync(ServerAdministrationCard card, bool vpnOnly = false)
     {
         long selection = cardSelection;
-        bool IsCurrent() => cardSelection == selection && VpsDetails.IsVisible &&
+        bool IsCurrent() => cardSelection == selection && (VpsDetails.IsVisible || SectionHost.IsVisible) &&
             ReferenceEquals(VpsDetails.Content, card) && card.IsAvailable;
         if (!IsCurrent() || card.BlockedByKeyChange) return;
         if (accessCheck is { } active)
@@ -418,6 +418,8 @@ public partial class AdminPanel
             var invitation = ProtocolInvitation.Parse(source.Invitation!);
             if (!dialogs.ShowYesNo($"Добавить «{source.Name}» ({invitation.Host}) в администрирование? VPN и маршруты не изменятся." +
                 (invitation.RequiresClaim ? " Одноразовый доступ администратора привяжется к этому устройству." : ""), "Импорт приглашения")) return;
+            if (!invitation.RequiresClaim && !await VerifyLegacyInvitationAsync(source.Invitation!, invitation))
+                throw new InvalidDataException("Сервер не подтвердил права администратора. Для обычного VPN используйте «Мои серверы».");
             if (!await model.SaveHiddenAdminInvitationAsync(source.Invitation!, source.Name, replaceObsolete: false))
             {
                 dialogs.ShowWarning("Дождитесь завершения изменений конфигурации.", "Импорт приглашения");
@@ -476,21 +478,15 @@ public partial class AdminPanel
     private async void LocalProfile_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card, Tag: string task } button ||
-            AdminModel is not { } model || !ReferenceEquals(VpsDetails.Content, card)) return;
-        if (task == "rename" && card.Ssh is { } server)
+            AdminModel == null || !ReferenceEquals(VpsDetails.Content, card)) return;
+        if (task is not ("ports" or "replace")) return;
+        var choices = task == "replace" ? card.Profiles.ToArray() :
+            cardProfiles.Where(p => string.Equals(p.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (choices.Length == 0)
         {
-            string? value = dialogs.ShowInputDialog("Название сервера", "Переименовать", server.DisplayName, "Сохранить")?.Trim();
-            if (string.IsNullOrEmpty(value) || value == server.DisplayName) return;
-            server.ConnectionName = value;
-            if (await SaveRecordAsync(server)) card.Notify();
+            dialogs.ShowInfo("Для импорта обновления портов нужен сохранённый профиль этого сервера.");
             return;
         }
-        var choices = card.Profiles.Where(entry => task switch
-        {
-            "tunnel" => !entry.Profile.HiddenFromRoutes,
-            "share" => !entry.Profile.LocalAdminOnly,
-            _ => true
-        }).ToArray();
         if (choices.Length == 1) await SelectAsync(choices[0]);
         else if (choices.Length > 1)
         {
@@ -507,25 +503,8 @@ public partial class AdminPanel
 
         Task SelectAsync(AdminCardProfile target) => WithCardAsync(card, async () =>
         {
-            if (Window.GetWindow(this) is not MainWindow main || !card.Profiles.Contains(target) ||
-                target.Id != target.Profile.ProfileId) return;
-            if (task == "rename")
-            {
-                var value = dialogs.ShowInputDialog("Название профиля", "Переименовать", target.Profile.DisplayName, "Применить")?.Trim();
-                if (string.IsNullOrEmpty(value)) return;
-                target.Profile.ConnectionName = value;
-                card.Notify();
-                dialogs.ShowInfo("Для сохранения названия нажмите «Применить изменения».");
-                return;
-            }
-            if (task == "share")
-            {
-                if (!target.Profile.LocalAdminOnly)
-                    PackageExchangeWindow.ShareAccess(main, model, target.Profile.ToServerEntry(),
-                        () => dialogs.ShowInfo("Приглашение сохранено.", "Экспорт .miga"),
-                        () => target.Profile.HiddenFromRoutes ? model.ReadHiddenAdminInvitationAsync(target) : model.ReadExchangeAccessAsync(target.Id)).ShowDialog();
-                return;
-            }
+            if (Window.GetWindow(this) is not MainWindow main || !cardProfiles.Contains(target) ||
+                target.Id != target.Profile.ProfileId || !ReferenceEquals(VpsDetails.Content, card)) return;
             if (task == "replace")
             {
                 if (new MigaAddServerWindow(main, PickAdministrativeInvitationFile, administration: true).Read()
@@ -534,8 +513,11 @@ public partial class AdminPanel
                 var parsed = ProtocolInvitation.Parse(source.Invitation!);
                 if (parsed.ServerKeyFingerprint != card.Fingerprint)
                     throw new InvalidDataException("Ключ сервера отличается. Добавьте это приглашение отдельно.");
+                if (!card.Profiles.Contains(target)) return;
+                if (!parsed.RequiresClaim && !await VerifyLegacyInvitationAsync(source.Invitation!, parsed))
+                    throw new InvalidDataException("Требуется приглашение администратора этого сервера.");
                 if (!parsed.RequiresClaim && !dialogs.ShowYesNo($"Заменить доступ для «{target.Profile.DisplayName}» на {parsed.Host}? Маршруты сохранятся.",
-                    "Заменить приглашение")) return;
+                    "Заменить приглашение администратора")) return;
                 if (card.Profiles.Contains(target) && target.Profile.ProfileId == target.Id)
                 {
                     await target.Profile.ApplyInvitationAsync(source.Invitation!);
@@ -543,23 +525,54 @@ public partial class AdminPanel
                 }
                 return;
             }
-            if (task == "tunnel")
-            {
-                if (!target.Profile.HiddenFromRoutes)
-                    main.OpenInTunnel(model, MainViewModel.RuleProfileKey(target.Profile.ToServerEntry()));
-                return;
-            }
+            await ImportPortsAsync(main, target);
+        }, viaMiga: true);
+    }
+
+    private async void ImportPortUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || !ready || Window.GetWindow(this) is not { } owner) return;
+        if (cardProfiles.Count == 0)
+        {
+            dialogs.ShowInfo("Для импорта обновления портов нужен сохранённый профиль.");
+            return;
+        }
+        if (cardProfiles.Count == 1)
+        {
+            await ImportPortsAsync(owner, cardProfiles[0]);
+            return;
+        }
+        var menu = new ContextMenu { PlacementTarget = button };
+        foreach (var target in cardProfiles)
+        {
+            var item = new MenuItem { Header = $"{target.Profile.DisplayName} · {target.Host} · {target.Id[^6..]}" };
+            item.Click += async (_, _) => await ImportPortsAsync(owner, target);
+            menu.Items.Add(item);
+        }
+        button.ContextMenu = menu;
+        menu.IsOpen = true;
+    }
+
+    private async Task ImportPortsAsync(Window owner, AdminCardProfile target)
+    {
+        try
+        {
             var picker = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "Импорт обновления портов", Filter = "Обновление портов MIGA (*.miga-ports)|*.miga-ports"
             };
-            if (picker.ShowDialog(main) != true) return;
+            if (picker.ShowDialog(owner) != true) return;
             if (new FileInfo(picker.FileName).Length > 16384)
                 throw new InvalidDataException("Файл обновления портов слишком большой.");
             var portPackage = await File.ReadAllTextAsync(picker.FileName);
-            if (card.Profiles.Contains(target) && target.Id == target.Profile.ProfileId)
+            if (cardProfiles.Contains(target) && target.Id == target.Profile.ProfileId)
                 await target.Profile.StageControlPortUpdateAsync(portPackage.Trim());
-        }, viaMiga: true);
+        }
+        catch (Exception error) when (IsChannelUnavailable(error) || error is InvalidOperationException or ControlPortsProfileException)
+        {
+            dialogs.ShowWarning(error is InvalidDataException or ControlPortsProfileException ? error.Message :
+                "Не удалось прочитать обновление портов.", "Импорт обновления портов");
+        }
     }
 
     private async void ConnectCardDevice_Click(object sender, RoutedEventArgs e)
@@ -614,9 +627,9 @@ public partial class AdminPanel
         }
     }
 
-    private async Task ReadServiceStatusAsync(ServerAdministrationCard card)
+    private async Task<bool?> ReadServiceStatusAsync(ServerAdministrationCard card)
     {
-        if (!card.ShowDashboard) return;
+        if (!card.ShowDashboard) return null;
         try
         {
             var channel = await FindChannelAsync(card, candidate => candidate.Supports("management"));
@@ -624,10 +637,13 @@ public partial class AdminPanel
             var state = status.TryGetProperty("vpn_paused", out var paused) && paused.ValueKind == JsonValueKind.True
                 ? "VPN остановлен" : status.GetProperty("running").GetBoolean() ? "VPN работает" : "Служба остановлена";
             card.ServiceStatus = $"{state} · версия {status.GetProperty("version")} · сеансов {status.GetProperty("sessions")}";
+            return channel.Supports("vpn_control") && paused.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? paused.GetBoolean() : null;
         }
         catch (Exception)
         {
             card.ServiceStatus = "Состояние VPN не подтверждено. Повторите проверку.";
+            return null;
         }
     }
 
@@ -637,25 +653,24 @@ public partial class AdminPanel
             await WithCardAsync(card, () => ReadServiceStatusAsync(card));
     }
 
-    private void EditOwner_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
-        if (card.HasNoSsh) AddOwner_Click(sender, e);
-        else
-        {
-            card.EditingOwner = true;
-            card.Notify();
-        }
-    }
-
     private void CloseOwner_Click(object sender, RoutedEventArgs e) => NavigateBack();
 
     private async void OwnerSession_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
+        if (card.HasNoSsh && RowFor(card) is { HasSsh: true } paired)
+        {
+            ShowDetails(paired);
+            return;
+        }
         if (card.SshActionServer is not { } server || !server.IsSshConnected && !server.CanAutoConnect)
         {
-            EditOwner_Click(sender, e);
+            if (card.HasNoSsh) AddOwner_Click(sender, e);
+            else
+            {
+                card.EditingOwner = true;
+                card.Notify();
+            }
             return;
         }
         if (!server.IsSshConnected)
@@ -684,48 +699,74 @@ public partial class AdminPanel
 
     private async void OpenVpn_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: ServerAdministrationCard card } button) return;
-        await WithCardAsync(card, () => ReadServiceStatusAsync(card));
-        if (!ReferenceEquals(VpsDetails.Content, card) || !card.ShowDashboard) return;
-        var window = new Window
+        if (sender is not Button { DataContext: ServerAdministrationCard card } button || card.Busy) return;
+        bool? paused = null;
+        await WithCardAsync(card, async () => { paused = await ReadServiceStatusAsync(card); });
+        if (!ReferenceEquals(VpsDetails.Content, card) || !card.ShowDashboard || sectionEditor != null) return;
+        var editor = new Window();
+        var page = new DockPanel { Margin = new Thickness(16), LastChildFill = true };
+        var header = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+        DockPanel.SetDock(header, Dock.Top);
+        page.Children.Add(header);
+        var back = new Button { Content = "‹ Назад", Style = (Style)FindResource("VpsButton") };
+        back.Click += (_, _) => editor.Close();
+        header.Children.Add(back);
+        header.Children.Add(new TextBlock { Text = "Управление VPN", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        var panels = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top };
+        page.Children.Add(new ScrollViewer { Content = panels, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        page.SizeChanged += (_, _) => panels.Columns = page.ActualWidth >= 660 ? 2 : 1;
+        page.PreviewKeyDown += (_, key) =>
         {
-            Title = "Управление VPN", Owner = Window.GetWindow(this), Width = 560,
-            SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false
+            if (key.Key == System.Windows.Input.Key.Escape) { key.Handled = true; editor.Close(); }
         };
-        var panel = new StackPanel { Margin = new Thickness(20) };
-        window.Content = panel;
-        panel.Children.Add(new TextBlock { Text = card.DisplayName, FontSize = 20, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = card.ServiceStatus, Margin = new Thickness(0, 8, 0, 12), TextWrapping = TextWrapping.Wrap });
-        var actions = new WrapPanel();
-        panel.Children.Add(actions);
-        void Add(string label, Action action)
+        Action? pending = null;
+        WrapPanel Group(string heading, string hint)
+        {
+            var body = new StackPanel();
+            body.Children.Add(new TextBlock { Text = heading, Style = (Style)FindResource("VpsTitle") });
+            body.Children.Add(new TextBlock { Text = hint, Style = (Style)FindResource("VpsHint") });
+            var buttons = new WrapPanel();
+            body.Children.Add(buttons);
+            panels.Children.Add(new Border { Child = body, Style = (Style)FindResource("VpsCard") });
+            return buttons;
+        }
+        void Add(WrapPanel group, string label, Action action)
         {
             var choose = new Button { Content = label, Style = (Style)FindResource("VpsButton") };
-            choose.Click += (_, _) => { window.Close(); action(); };
-            actions.Children.Add(choose);
+            choose.Click += (_, _) => { pending = action; editor.Close(); };
+            group.Children.Add(choose);
         }
-        Add("Проверить состояние", () => CheckStatus_Click(button, e));
-        Add("Запуск и остановка VPN…", () => ControlVpn_Click(button, e));
-        if (card.ShowRestart) Add("Перезапустить MIGA…", () => RestartServer_Click(button, e));
+        var controls = Group(card.ServiceStatus, card.DisplayName + " · " + card.ChannelLabel);
+        if (card.ShowRestart) Add(controls, "Перезапустить MIGA", () => RestartServer_Click(button, e));
+        if (paused is bool wasPaused)
+            Add(controls, wasPaused ? "Возобновить VPN" : "Остановить VPN", () => ControlVpn_Click(card, wasPaused));
+        var maintenance = Group("Обслуживание", "При аварии или после полного удаления нужен SSH владельца.");
         if (card.SshActionServer is { IsSshConnected: true } server)
         {
-            if (server.ShowServerLifecycleAction) Add(server.DynamicDemoButtonText + " · SSH", () => server.DynamicDemoCommand.Execute(null));
-            if (server.CanReinstallFound) Add("Переустановить службу…", () => server.ReinstallFoundCommand.Execute(null));
+            if (server.ShowServerLifecycleAction)
+            {
+                var label = server.DynamicDemoButtonText;
+                Add(maintenance, label, () =>
+                {
+                    if (server.IsSshConnected && server.DynamicDemoButtonText == label)
+                        server.DynamicDemoCommand.Execute(null);
+                });
+            }
+            if (server.CanReinstallFound) Add(maintenance, "Переустановить службу…", () => server.ReinstallFoundCommand.Execute(null));
         }
         if (card.CanUpdateViaInvitation)
         {
-            if (card.VpnUpdate.Pending) Add("Проверить исход обновления", () => UpdateVpnAsync(card, false));
+            if (card.VpnUpdate.Pending) Add(maintenance, "Проверить исход обновления", () => UpdateVpnAsync(card, false));
             else
             {
-                Add("Обновить VPN…", () => UpdateVpnAsync(card, false));
-                Add("Переустановить VPN…", () => UpdateVpnAsync(card, true));
+                Add(maintenance, "Обновить VPN…", () => UpdateVpnAsync(card, false));
+                Add(maintenance, "Переустановить VPN…", () => UpdateVpnAsync(card, true));
             }
         }
-        Add("Настройки", () => OpenAdminSection_Click(new Button { DataContext = card, Tag = "settings" }, e));
-        Add("Назад", () => { });
-        window.KeyDown += (_, key) => { if (key.Key == System.Windows.Input.Key.Escape) window.Close(); };
-        window.ShowDialog();
+        editor.Content = page;
+        await HostSectionAsync(editor);
+        LeaveSection();
+        if (ReferenceEquals(VpsDetails.Content, card) && card.IsAvailable) pending?.Invoke();
     }
 
     private async void UpdateVpnAsync(ServerAdministrationCard card, bool reinstall)
@@ -860,12 +901,12 @@ public partial class AdminPanel
             if (!ReferenceEquals(VpsDetails.Content, card) || card.Operations.HasSeveralPending) return;
             channel = await FindChannelAsync(card, candidate => candidate.Supports("server_restart"));
             card.AccessNotice = (await card.Operations.CheckAsync(channel, false)).Message;
+            await ReadServiceStatusAsync(card);
         });
     }
 
-    private async void ControlVpn_Click(object sender, RoutedEventArgs e)
+    private async void ControlVpn_Click(ServerAdministrationCard card, bool expectedPaused)
     {
-        if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
         await WithCardAsync(card, async () =>
         {
             var channel = await FindChannelAsync(card, candidate => candidate.Supports("management"));
@@ -877,7 +918,13 @@ public partial class AdminPanel
                 return;
             }
             bool paused = state.GetBoolean();
-            var question = paused ? "VPN остановлен. Запустить VPN?" :
+            if (paused != expectedPaused)
+            {
+                await ReadServiceStatusAsync(card);
+                dialogs.ShowInfo("Состояние VPN изменилось. Откройте управление VPN повторно.");
+                return;
+            }
+            var question = paused ? "VPN остановлен. Возобновить VPN?" :
                 "Остановить VPN? Сеансы прервутся. Управление останется доступно.";
             if (!dialogs.ShowYesNo(summary + "\n" + question, "Управление VPN")) return;
             channel = await FindChannelAsync(card, candidate => candidate.Supports("vpn_control"), channel.Initiator);
@@ -902,28 +949,42 @@ public partial class AdminPanel
         editor.Closed += (_, _) =>
         {
             sectionEditor = null;
-            ServerBody.Visibility = Visibility.Visible;
-            SectionHost.Content = null;
-            SectionHost.Visibility = Visibility.Collapsed;
             closed.TrySetResult();
         };
         var content = (FrameworkElement)editor.Content;
         editor.Content = null;
         SectionHost.Content = content;
+        SectionHost.IsEnabled = true;
         SectionHost.Visibility = Visibility.Visible;
         ServerBody.Visibility = Visibility.Collapsed;
         await closed.Task;
+    }
+
+    private void LeaveSection()
+    {
+        SectionHost.Content = null;
+        SectionHost.Visibility = Visibility.Collapsed;
+        SectionHost.IsEnabled = true;
+        ServerBody.Visibility = Visibility.Visible;
     }
 
     private async void OpenAdminSection_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card, Tag: string section }) return;
         string? nextSection = section;
-        while (nextSection != null && ReferenceEquals(VpsDetails.Content, card) && card.IsAvailable)
+        if (card.Busy || sectionEditor != null) return;
+        try
         {
-            section = nextSection;
-            nextSection = null;
-            await WithCardAsync(card, OpenAsync);
+            while (nextSection != null && ReferenceEquals(VpsDetails.Content, card) && card.IsAvailable)
+            {
+                section = nextSection;
+                nextSection = null;
+                await WithCardAsync(card, OpenAsync);
+            }
+        }
+        finally
+        {
+            LeaveSection();
         }
 
         async Task OpenAsync()
@@ -1019,6 +1080,13 @@ public partial class AdminPanel
                 {
                     AddSectionNavigation(window, card.DisplayName, section, channel, target => nextSection = target);
                     await HostSectionAsync(window);
+                    // Keep the shell mounted until the next section replaces it.
+                    if (nextSection != null && SectionHost.Content is DockPanel frame)
+                    {
+                        SectionHost.IsEnabled = false;
+                        frame.Children.RemoveAt(frame.Children.Count - 1);
+                        frame.Children.Add(new TextBlock { Text = "Загрузка…", Margin = new Thickness(16) });
+                    }
                     return;
                 }
                 window.Owner = owner;
@@ -1047,6 +1115,7 @@ public partial class AdminPanel
         var page = (UIElement)window.Content;
         window.Content = null;
         var frame = new DockPanel();
+        TextBlock.SetFontSize(frame, 14);
         var header = new StackPanel { Margin = new Thickness(16, 12, 16, 0) };
         DockPanel.SetDock(header, Dock.Top);
         frame.Children.Add(header);
@@ -1162,7 +1231,7 @@ public partial class AdminPanel
         try
         {
             if (accessCheck is { } check) await check;
-            if (VpsDetails.IsVisible && ReferenceEquals(VpsDetails.Content, card)) await action();
+            if ((VpsDetails.IsVisible || SectionHost.IsVisible) && ReferenceEquals(VpsDetails.Content, card)) await action();
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { dialogs.ShowWarning(SshCommandErrors.UserMessage(error, useSshFallback: !viaMiga && card.HasSsh)); }

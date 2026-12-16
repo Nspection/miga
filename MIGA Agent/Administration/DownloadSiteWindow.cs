@@ -151,7 +151,7 @@ internal sealed partial class DownloadSiteWindow : Window
         var content = new StackPanel { Margin = new Thickness(18, 6, 18, 0) };
         BuildResult(content);
         BuildSimple(content);
-        BuildAdvanced(content);
+        BuildAdvanced();
         var footer = new StackPanel { Margin = new Thickness(18, 0, 18, 17) };
         _operation.FontSize = 12;
         _operation.Margin = new Thickness(0, 14, 0, 0);
@@ -191,12 +191,20 @@ internal sealed partial class DownloadSiteWindow : Window
         AddHeader(layout);
         DockPanel.SetDock(footer, Dock.Bottom);
         layout.Children.Add(footer);
-        layout.Children.Add(new ScrollViewer
+        var summary = new ScrollViewer
         {
             Content = content,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        });
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        // Keep generated owner credentials accessible above the settings when present.
+        DockPanel.SetDock(summary, Dock.Top);
+        layout.Children.Add(summary);
+        layout.Children.Add(_advanced);
+        layout.SizeChanged += (_, _) =>
+            summary.MaxHeight = _advanced.IsVisible ? layout.ActualHeight / 3 : double.PositiveInfinity;
+        _advanced.IsVisibleChanged += (_, _) =>
+            summary.MaxHeight = _advanced.IsVisible ? layout.ActualHeight / 3 : double.PositiveInfinity;
         // Keep the summary/settings accessible and focusable; UpdateControls reflects the state.
         AutomationProperties.SetName(layout, "Сайт загрузок");
         var frame = new Border { Child = layout, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9) };

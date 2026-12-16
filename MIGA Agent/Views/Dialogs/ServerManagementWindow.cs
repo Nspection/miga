@@ -229,6 +229,13 @@ internal sealed class ServerManagementWindow : Window
             return Task.CompletedTask;
         });
         ports.Visibility = Visibility.Collapsed;
+        var detailStyle = new Style(typeof(TextBlock));
+        detailStyle.Triggers.Add(new Trigger
+        {
+            Property = TextBlock.TextProperty, Value = "",
+            Setters = { new Setter(VisibilityProperty, Visibility.Collapsed) }
+        });
+        details.Style = detailStyle;
         body.Children.Add(details);
 
         var sessionHeading = new TextBlock { Text = "Сеансы", FontWeight = FontWeights.SemiBold };
@@ -260,7 +267,7 @@ internal sealed class ServerManagementWindow : Window
         bool CanDisconnect(SessionRow row) => !row.Self && (selfReported || canDisconnectClient?.Invoke(row.ClientKey) != false);
 
         int settingsStart = body.Children.Count;
-        body.Children.Add(new TextBlock { Text = "Настройки службы", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0) });
+        body.Children.Add(new TextBlock { Text = "Настройки службы", FontSize = 17, FontWeight = FontWeights.SemiBold });
         Field("Сервер DNS (IPv4)", dns);
         Field("Уровень журналирования", log);
         Field("Максимум сеансов", limit);
@@ -337,7 +344,7 @@ internal sealed class ServerManagementWindow : Window
 
     private void Field(string label, Control input)
     {
-        body.Children.Add(new Label { Content = label, Target = input });
+        body.Children.Add(new Label { Content = label, Target = input, Margin = new Thickness(0, 10, 0, 4) });
         body.Children.Add(input);
     }
 

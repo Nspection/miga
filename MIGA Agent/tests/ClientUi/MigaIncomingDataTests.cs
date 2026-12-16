@@ -231,7 +231,11 @@ internal static class MigaIncomingDataTests
             var panel = (AdminPanel)((ContentControl)window.FindName("ManagedServersPane")).Content;
             var table = (ListView)panel.FindName("VpsTable");
             var button = (Button)panel.FindName("ImportAdminInvitation");
-            await WaitAsync(() => panel.RecordsLoaded && table.Items.Count == 1);
+            await WaitAsync(() => panel.RecordsLoaded && table.Items.Count == 0);
+            panel.VerifyLegacyAccess = _ => Task.FromResult(false);
+            await ImportAsync("vpn.miga", confirmed: true, invalid: true);
+            Check(table.Items.Count == 0 && access.Imports == 0, "ordinary invitation created an administrative record");
+            panel.VerifyLegacyAccess = _ => Task.FromResult(true);
 
             await ImportAsync("vpn.miga", confirmed: false);
             Check((await config.LoadAsync()).Servers.Count == 1 && access.Imports == 0,

@@ -243,6 +243,35 @@ public partial class MainViewModel
 
     internal bool DirectAdminAllowed => _savedMaxProtocolVersion != "2.0";
 
+    internal Task<DirectServerAdminSession> OpenLegacyInvitationAsync(string value, string fingerprint, string clientId) =>
+        DirectServerAdminSession.OpenAsync(_configService.ConfigFilePath, "", fingerprint, clientId, value);
+
+    internal async Task RenameAdministrativeProfileAsync(AdminCardProfile profile, string name)
+    {
+        if (!CanInteractWithConfiguration || _serviceTransitionInProgress || !Servers.Contains(profile.Profile) ||
+            profile.Profile.ProfileId != profile.Id || _pendingInvitations.ContainsKey(profile.Id))
+            throw new IOException();
+        _exchangeBusy = true;
+        try
+        {
+            var previous = await _configService.ReadSnapshotAsync();
+            RebaseExternalOptions(previous.Config);
+            var desired = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(previous.Config))!;
+            var entry = desired.Servers.SingleOrDefault(row => row.ProfileId == profile.Id);
+            if (entry == null || entry.StoredCredentialId != profile.Profile.StoredCredentialId) throw new IOException();
+            entry.ConnectionName = name;
+            if (await _configService.TrySaveWithRevisionAsync(desired, previous) == null) throw new IOException();
+            profile.Profile.ConnectionName = name;
+            AcceptActiveConfig(desired);
+            UpdatePendingEdits();
+        }
+        finally
+        {
+            _exchangeBusy = false;
+            NotifyHomeStatus();
+        }
+    }
+
     internal Task<DirectServerAdminSession> OpenDirectAdminSessionAsync(AdminCardProfile profile)
     {
         if (!DirectAdminAllowed)

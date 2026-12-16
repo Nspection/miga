@@ -38,6 +38,9 @@ namespace MIGA_Agent.Services
         public bool ShowYesNo(string message, string title = "Подтверждение") =>
             MessageDialog.Confirm(Application.Current.MainWindow, message, title);
 
+        public bool ConfirmServiceStop(string message, string title) =>
+            Views.UpdateDialog.Confirm(Application.Current.MainWindow, title, message, "Остановить службу", "Отмена", defaultAccept: false);
+
         public UnsavedChangesDecision ShowUnsavedChangesDialog(string message, string title = "Несохранённые изменения")
         {
             var dialog = new UnsavedChangesDialog(message, title);

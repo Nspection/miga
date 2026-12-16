@@ -28,6 +28,12 @@ namespace MIGA_Agent.Services
             return Path.Combine(folder, Fingerprint(System.Text.Encoding.UTF8.GetBytes($"{host}:{port}")));
         }
 
+        internal static string? PinnedFingerprint(string host, int port)
+        {
+            try { return Fingerprint(File.ReadAllBytes(PinPath(host, port))); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+        }
+
         internal static bool MatchesPinnedIdentity(string host, int port, string expected)
         {
             try { return string.Equals(Fingerprint(File.ReadAllBytes(PinPath(host, port))), expected, StringComparison.OrdinalIgnoreCase); }

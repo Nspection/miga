@@ -1,0 +1,260 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using MIGA_Agent.Services;
+using MIGA_Agent.ViewModels;
+
+namespace MIGA_Agent;
+
+public partial class AdminPanel
+{
+    private const string RemoveLabel = "Удалить из администрирования";
+    internal Func<ServerAdministrationCard, HashSet<ManagedServerViewModel>, HashSet<AdminCardProfile>, bool>? ChooseRemoval { get; set; }
+
+    private Window LocalDialog(string title, StackPanel content)
+    {
+        var owner = Window.GetWindow(this);
+        return new Window
+        {
+            Title = title, Owner = owner, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            SizeToContent = SizeToContent.Height, Width = Math.Min(475, SystemParameters.WorkArea.Width),
+            MaxHeight = Math.Min(owner?.ActualHeight ?? 600, SystemParameters.WorkArea.Height),
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            Content = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = content
+            }
+        };
+    }
+
+    private Button LocalButton(string text) => new() { Content = text, Style = (Style)Resources["VpsButton"] };
+
+    private bool ConfirmRemoval(ServerAdministrationCard card, HashSet<ManagedServerViewModel> records, HashSet<AdminCardProfile> profiles)
+    {
+        if (ChooseRemoval != null) return ChooseRemoval(card, records, profiles);
+        var body = new StackPanel { Margin = new Thickness(20) };
+        var dialog = LocalDialog(RemoveLabel, body);
+        body.Children.Add(new TextBlock { Text = card.DisplayName, Style = (Style)Resources["VpsTitle"] });
+        body.Children.Add(new TextBlock { Text = card.ServerIp, Style = (Style)Resources["VpsHint"] });
+        body.Children.Add(new TextBlock { Text = "Удалить с этого устройства", FontWeight = FontWeights.SemiBold });
+        var cancel = LocalButton("Отмена");
+        cancel.IsCancel = true;
+        var confirm = LocalButton("Удалить");
+        confirm.SetResourceReference(ForegroundProperty, "SiteBadIcon");
+        var checks = new List<CheckBox>();
+        foreach (var server in records.ToArray())
+        {
+            var entry = savedEntries[server];
+            Add($"SSH · {entry.User}@{entry.Host}:22" + (entry.SshCredentialId != null ? " и сохранённый пароль" : ""),
+                records, server);
+        }
+        foreach (var grant in profiles.ToArray())
+        {
+            var choice = grant.Profile.HiddenFromRoutes && !grant.Profile.Enabled && grant.Profile.RedirectDomains.Count == 0 &&
+                grant.Profile.RedirectIps.Count == 0 && grant.Profile.RedirectProcesses.Count == 0 ?
+                "Приглашение администратора" : "Только запись администрирования";
+            Add($"{choice} · {grant.Profile.DisplayName} · {grant.Host} · {grant.Id[^6..]}", profiles, grant);
+        }
+        body.Children.Add(new TextBlock { Text = "VPN-профили и маршруты сохранятся. Служба на VPS и доступ других устройств не изменятся.",
+            Style = (Style)Resources["VpsHint"], Margin = new Thickness(0, 12, 0, 12) });
+        body.Children.Add(new WrapPanel { Children = { cancel, confirm } });
+        dialog.Loaded += (_, _) => cancel.Focus();
+        confirm.Click += (_, _) => dialog.DialogResult = true;
+        return dialog.ShowDialog() == true && records.Count + profiles.Count > 0;
+
+        void Add<T>(string text, HashSet<T> selection, T item)
+        {
+            var check = new CheckBox { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+                IsChecked = true, Margin = new Thickness(0, 7, 0, 0) };
+            checks.Add(check);
+            check.Checked += (_, _) => { selection.Add(item); confirm.IsEnabled = true; };
+            check.Unchecked += (_, _) => { selection.Remove(item); confirm.IsEnabled = checks.Any(c => c.IsChecked == true); };
+            body.Children.Add(check);
+        }
+    }
+
+    private async void RenameCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ServerAdministrationCard card } && ReferenceEquals(card, VpsDetails.Content))
+            await RenameCardAsync(card);
+    }
+
+    internal async Task RenameCardAsync(ServerAdministrationCard card)
+    {
+        if (!cards.Contains(card) || !card.IsAvailable) return;
+        var server = card.Ssh;
+        var profile = card.Profiles.FirstOrDefault();
+        var name = dialogs.ShowInputDialog("Название", "Переименовать", card.DisplayName, "Сохранить")?.Trim();
+        if (string.IsNullOrEmpty(name) || name == card.DisplayName || !cards.Contains(card) || !card.IsAvailable) return;
+        if (name.Length > 40)
+        {
+            dialogs.ShowWarning("Введите от 1 до 40 символов.");
+            return;
+        }
+        if (server != null && savedEntries.TryGetValue(server, out var entry))
+        {
+            await SaveLocalRecordAsync(server, entry with { Name = name }, null);
+            return;
+        }
+        if (profile == null || !card.Profiles.Contains(profile) || AdminModel is not { } model) return;
+        try
+        {
+            await model.RenameAdministrativeProfileAsync(profile, name);
+            card.Notify();
+        }
+        catch (Exception error) when (IsChannelUnavailable(error) || error is InvalidOperationException)
+        {
+            dialogs.ShowError("Не удалось сохранить название. Проверьте несохранённые изменения профиля.");
+        }
+    }
+
+    private void EditOwner_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ServerAdministrationCard card } || !card.IsAvailable ||
+            !ReferenceEquals(card, VpsDetails.Content)) return;
+        var existing = card.SshActionServer ?? RowFor(card).SshActionServer;
+        var user = new TextBox { Text = existing?.SavedLogin ?? "root", Margin = new Thickness(0, 4, 0, 12) };
+        var password = new PasswordBox { Margin = new Thickness(0, 4, 0, 12) };
+        var save = new CheckBox { Content = "Сохранять пароль", IsChecked = existing?.HasSavedSshPassword == true,
+            Margin = new Thickness(0, 0, 0, 14) };
+        var apply = LocalButton("Изменить");
+        var cancel = LocalButton("Отмена");
+        cancel.IsCancel = true;
+        var body = new StackPanel { Margin = new Thickness(20) };
+        var dialog = LocalDialog("Реквизиты SSH", body);
+        var mask = new TextBlock { Text = "••••••••", Margin = new Thickness(10, 0, 0, 8),
+            VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+            Visibility = save.IsChecked == true ? Visibility.Visible : Visibility.Collapsed };
+        password.PasswordChanged += (_, _) => mask.Visibility = Visibility.Collapsed;
+        body.Children.Add(new TextBlock { Text = "Логин SSH" });
+        body.Children.Add(user);
+        body.Children.Add(new TextBlock { Text = "Пароль SSH" });
+        body.Children.Add(new Grid { Children = { password, mask } });
+        body.Children.Add(save);
+        body.Children.Add(new WrapPanel { Children = { apply, cancel } });
+        dialog.Closing += (_, args) => args.Cancel = !body.IsEnabled;
+        apply.Click += async (_, _) =>
+        {
+            if (!body.IsEnabled) return;
+            body.IsEnabled = false;
+            bool success;
+            try { success = await SaveOwnerAsync(card, existing, user.Text.Trim(), password.Password, save.IsChecked == true); }
+            finally { body.IsEnabled = true; }
+            if (success) dialog.DialogResult = true;
+        };
+        dialog.ShowDialog();
+        password.Clear();
+    }
+
+    internal async Task<bool> SaveOwnerAsync(ServerAdministrationCard card, ManagedServerViewModel? existing,
+        string user, string password, bool save)
+    {
+        if (!cards.Contains(card) || !card.IsAvailable || existing != (card.SshActionServer ?? RowFor(card).SshActionServer)) return false;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(user, @"^[\w-]{1,32}$"))
+        {
+            dialogs.ShowWarning("Проверьте логин SSH.");
+            return false;
+        }
+        var previous = existing == null ? new ManagedServerEntry(card.DisplayName, card.ServerIp, user) : savedEntries[existing];
+        if (savedEntries.Any(pair => pair.Key != existing && pair.Value.User == user && ManagedServerEntry.SameHost(pair.Value.Host, previous.Host)))
+        {
+            dialogs.ShowWarning("Сервер с таким адресом и пользователем SSH уже есть в списке.");
+            return false;
+        }
+        var next = user == previous.User ? previous : new ManagedServerEntry(previous.Name, previous.Host, user);
+        SshPasswordStore.Credential? credential = null;
+        if (!save) next = next with { SshCredentialId = null };
+        else if (password.Length > 0)
+        {
+            var pin = SshManager.PinnedFingerprint(previous.Host, 22);
+            if (pin == null && !SshManager.RequiresVerification(previous.Host, 22))
+            {
+                if (!dialogs.ShowYesNo($"Для первого сохранения пароля требуется проверка ключа. Подключиться по SSH к {previous.Host}?", "Реквизиты SSH"))
+                    return false;
+                using var check = new SshManager
+                {
+                    ConfirmHostKey = (address, old, fingerprint) => old == null && Dispatcher.Invoke(() =>
+                        dialogs.ShowYesNo($"Сверьте SHA-256 для {address} с данными консоли VPS.\n{fingerprint}\nОтпечаток совпадает?", "Проверка ключа SSH"))
+                };
+                try
+                {
+                    await check.ConnectAsync(previous.Host, 22, user, password);
+                    pin = check.ConnectedHostFingerprint;
+                }
+                catch (Exception error) when (IsChannelUnavailable(error) || error is System.Net.Sockets.SocketException or InvalidOperationException)
+                {
+                    dialogs.ShowWarning("Не удалось проверить подключение по SSH. Реквизиты не изменены.");
+                    return false;
+                }
+            }
+            if (pin == null || SshManager.RequiresVerification(previous.Host, 22))
+            {
+                dialogs.ShowWarning("Для сохранения пароля сначала войдите по SSH и сверьте ключ сервера.");
+                return false;
+            }
+            credential = new(previous.Host, 22, user, pin, password);
+            next = next with { SshCredentialId = Guid.NewGuid() };
+        }
+        else if (next.SshCredentialId == null || existing?.HasSavedSshPassword != true)
+        {
+            dialogs.ShowWarning("Введите пароль SSH.");
+            return false;
+        }
+        if (!cards.Contains(card) || !card.IsAvailable || existing != (card.SshActionServer ?? RowFor(card).SshActionServer) ||
+            existing != null && savedEntries.GetValueOrDefault(existing) != previous) return false;
+        var server = existing ?? CreateServer();
+        if (existing == null) server.IsDraft = true;
+        return await SaveLocalRecordAsync(server, next, credential);
+    }
+
+    private async Task<bool> SaveLocalRecordAsync(ManagedServerViewModel server, ManagedServerEntry entry,
+        SshPasswordStore.Credential? password)
+    {
+        var previous = savedEntries.GetValueOrDefault(server);
+        pendingWrites++;
+        IsEnabled = false;
+        await saveLock.WaitAsync();
+        Guid? created = null;
+        try
+        {
+            if (previous != savedEntries.GetValueOrDefault(server) || !server.IsNotBusy) return false;
+            if (entry.SshCredentialId is { } id && password != null)
+            {
+                sshPasswords.Save(id, password);
+                created = id;
+            }
+            var entries = servers.Select(s => s == server ? entry : savedEntries[s]).ToList();
+            if (previous == null) entries.Add(entry);
+            await config.SaveAsync(entries, removedProfileIds);
+            created = null;
+            savedEntries[server] = entry;
+            bool dirty = server.IsDirty;
+            server.ConnectionName = entry.Name;
+            if (previous == null) server.ServerIp = entry.Host;
+            if (previous == null || previous.User != entry.User || previous.SshCredentialId != entry.SshCredentialId)
+                server.AcceptLocalCredentials(entry);
+            if (!dirty || previous == null) server.MarkClean();
+            if (previous == null)
+            {
+                server.IsDraft = false;
+                TrackServer(server);
+            }
+            if (previous?.SshCredentialId is { } old && old != entry.SshCredentialId) RemoveUnusedPassword(old);
+            RefreshCards();
+            return true;
+        }
+        catch (Exception error) when (IsChannelUnavailable(error) || error is System.Security.Cryptography.CryptographicException)
+        {
+            dialogs.ShowError("Не удалось сохранить список серверов.");
+            return false;
+        }
+        finally
+        {
+            if (created is { } id) RemoveUnusedPassword(id);
+            saveLock.Release();
+            if (--pendingWrites == 0) IsEnabled = true;
+        }
+    }
+}

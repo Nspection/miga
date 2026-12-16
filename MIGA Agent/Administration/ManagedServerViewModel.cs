@@ -221,7 +221,7 @@ namespace MIGA_Agent.ViewModels
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(CardSshButtonText))]
         private string _sshButtonText = "Подключиться по SSH";
-        public string CardSshButtonText => IsDraft ? "Добавить и подключиться по SSH" :
+        public string CardSshButtonText => IsDraft ? "Добавить" :
             IsDirty && !IsSshConnected ? "Сохранить и подключиться по SSH" : SshButtonText;
         public bool ShowSaveServer => !IsDraft && IsDirty;
         [ObservableProperty]
@@ -570,8 +570,8 @@ namespace MIGA_Agent.ViewModels
                 ServerState.DifferentBuild => ($"Версия службы {installation?.Version}. В комплекте другая сборка.", "Обновить службу"),
                 ServerState.BuildCheckFailed => ("Не удалось проверить сборку", "Повторить проверку"),
                 ServerState.ServiceCheckFailed => ("Не удалось проверить службу", "Повторить проверку"),
-                ServerState.Stopped => ($"Служба {installation?.Version} остановлена", "Запустить"),
-                ServerState.Running => ($"Служба {installation?.Version} работает", "Остановить"),
+                ServerState.Stopped => ($"Служба {installation?.Version} остановлена", "Запустить службу"),
+                ServerState.Running => ($"Служба {installation?.Version} работает", "Остановить службу"),
                 _ => ("Состояние установки неизвестно", "Повторить проверку")
             };
             NotifyLifecycle();
@@ -866,6 +866,10 @@ namespace MIGA_Agent.ViewModels
         private async Task StopServerDemoInternalAsync()
         {
             if (!CheckConnectedIdentity()) return;
+            if (!_dialogService.ConfirmServiceStop(
+                "Все VPN-сеансы прервутся. Управление по приглашению станет недоступно. Чтобы снова запустить службу, потребуется вход по SSH.",
+                $"Остановить службу MIGA на сервере „{ConnectionName}“?")) return;
+            if (serverState != ServerState.Running || !CheckConnectedIdentity()) return;
             const string title = "Остановка службы";
             var notification = _dialogService.ShowPersistent(title);
             try
@@ -1010,6 +1014,7 @@ namespace MIGA_Agent.ViewModels
             {
             }
             IsSshConnected = false;
+            ApplyNextLogin();
             SshButtonText = "Подключиться по SSH";
             ResetRowStatus();
             ResetLifecycle();

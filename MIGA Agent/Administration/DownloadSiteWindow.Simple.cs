@@ -56,7 +56,7 @@ internal sealed partial class DownloadSiteWindow
     private SiteOwner? _pending;
     private sealed record SiteOwner(string Login, string Password, string RequestId);
     private readonly StackPanel _simple = new();
-    private readonly StackPanel _advanced = new() { Visibility = Visibility.Collapsed };
+    private readonly DockPanel _advanced = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(18, 0, 18, 0) };
     private readonly StackPanel _ownerInfo = new() { Visibility = Visibility.Collapsed };
     private readonly WrapPanel _links = new();
     private readonly TextBlock _summary = Paragraph("");
@@ -228,9 +228,13 @@ internal sealed partial class DownloadSiteWindow
             banner.Action.Click += async (_, _) => await RunAsync("Проверяем файлы сайта…", UpdateComponentsAsync);
     }
 
-    private void BuildAdvanced(StackPanel content)
+    private void BuildAdvanced()
     {
-        content.Children.Add(_advanced);
+        static ScrollViewer PageScroll(UIElement page) => new()
+        {
+            Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
         _back.Padding = new Thickness(12, 6, 12, 6);
         _back.Click += (_, _) => SwitchMode(false);
@@ -258,12 +262,14 @@ internal sealed partial class DownloadSiteWindow
         _tabs.Items.Add(_tabUpdates);
         _tabs.Items.Add(_tabOwner);
         _tabs.Items.Add(_tabAdvanced);
-        _tabSite.Content = BuildSitePage();
-        _tabUpdates.Content = BuildUpdatesPage();
-        _tabOwner.Content = BuildOwnerPage();
-        _tabAdvanced.Content = BuildAdvancedPage();
-        _tabs.SelectionChanged += async (_, _) =>
+        foreach (UIElement child in _advanced.Children) DockPanel.SetDock(child, Dock.Top);
+        _tabSite.Content = PageScroll(BuildSitePage());
+        _tabUpdates.Content = PageScroll(BuildUpdatesPage());
+        _tabOwner.Content = PageScroll(BuildOwnerPage());
+        _tabAdvanced.Content = PageScroll(BuildAdvancedPage());
+        _tabs.SelectionChanged += async (_, args) =>
         {
+            if (args.OriginalSource != _tabs) return;
             if (_tabs.SelectedItem == _tabOwner && _portal) await LoadOwnerLoginAsync();
             UpdateControls();
         };
@@ -403,6 +409,8 @@ internal sealed partial class DownloadSiteWindow
         if (!advanced) _baseline?.Restore(this);
         _simple.Visibility = Show(!advanced);
         _advanced.Visibility = Show(advanced);
+        SizeToContent = advanced ? SizeToContent.Manual : SizeToContent.Height;
+        Height = advanced ? Math.Min(MaxHeight, 820) : double.NaN;
         Width = advanced ? 746 : 628;
         if (advanced) _tabs.SelectedIndex = tab ?? 0;
         _operation.Text = "";
@@ -494,7 +502,7 @@ internal sealed partial class DownloadSiteWindow
         var live = _configured && !_legacySite;
         var advanced = _advanced.Visibility == Visibility.Visible;
         _simple.IsEnabled = _advanced.IsEnabled = !_busy;
-        _dirty.Visibility = Show(Dirty);
+        _dirty.Visibility = Dirty ? Visibility.Visible : Visibility.Hidden;
         _progress.Visibility = Show(_busy);
         _publicPage.Text = _siteUrl;
         _planTitle.Text = _legacySite ? "Обнаружен прежний сайт MIGA" :

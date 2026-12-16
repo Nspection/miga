@@ -53,6 +53,9 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public string OwnerSummary => SshActionServer is { } server
         ? $"{server.ServerSshUser}@{server.SshEndpointLabel} · {(server.IsSshConnected ? "подключён" : "нет сеанса")}"
         : $"{ServerIp}:22 · нет сеанса";
+    public string OwnerHint => SshActionServer?.IsSshConnected == true
+        ? "Доступны установка и аварийное восстановление."
+        : "Для управления по приглашению вводить пароль SSH не нужно.";
     public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
     public string ChannelLabel => !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
     private string serviceStatus = "Состояние VPN не проверено";
@@ -79,6 +82,8 @@ internal sealed class ServerAdministrationCard : ObservableObject
         OnPropertyChanged(nameof(RemovalHint));
         OnPropertyChanged(nameof(OwnerSummary));
         OnPropertyChanged(nameof(OwnerAction));
+        OnPropertyChanged(nameof(OwnerHint));
+        OnPropertyChanged(nameof(RowSummary));
         OnPropertyChanged(nameof(ChannelLabel));
         OnPropertyChanged(nameof(ShowSiteStatus));
         OnPropertyChanged(nameof(CanRemoveByInvitation));
@@ -127,6 +132,20 @@ internal sealed class ServerAdministrationCard : ObservableObject
     }
     public string DisplayName => Ssh?.DisplayName ?? profiles.FirstOrDefault()?.Profile.DisplayName ?? "";
     public string ServerIp => Ssh?.ServerIp ?? profiles.FirstOrDefault()?.Profile.ServerIp ?? "";
+    public string Initial => DisplayName.Length == 0 ? "·" : System.Globalization.StringInfo.GetNextTextElement(DisplayName);
+    public string RowSummary
+    {
+        get
+        {
+            string status = BlockedByKeyChange ? "Ключ SSH изменился" :
+                HasConfirmedSsh ? "SSH владельца" :
+                IsDirectConnected || HasConfirmedVpn ? "Администратор" :
+                SshActionServer is { } server && (server.IsSshConnected || server.SshRowStatus != "SSH отключён")
+                    ? $"{server.SshRowStatus} · {server.ManagementCheckStatus}" : "Нет подключения";
+            return $"{ServerIp} · {status}";
+        }
+    }
+
     public bool HasSeveralSshRecords => sshRecords.Count > 1;
     public bool HasIdentity => Fingerprint != null;
     public bool LegacyActions => !HasIdentity;
@@ -254,6 +273,8 @@ internal sealed class ServerAdministrationCard : ObservableObject
         NotifyFeatures();
         OnPropertyChanged(nameof(AccessNotice));
         OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(Initial));
+        OnPropertyChanged(nameof(RowSummary));
         OnPropertyChanged(nameof(HasHiddenRouteProfiles));
         OnPropertyChanged(nameof(IsDirectConnected));
         OnPropertyChanged(nameof(SshActionServer));

@@ -22,6 +22,7 @@ internal static class AdministrationCardTests
 {
     internal static async Task RunAsync(string directory)
     {
+        await VerifyLocalAdministrationAsync(directory);
         await VerifyAddressRowsAsync(directory);
         await VerifyAutomaticSshAsync(directory);
         const string host = "server.example";
@@ -63,8 +64,8 @@ internal static class AdministrationCardTests
                 new() { ProfileId = alternate, ServerIp = alias, Enabled = false, HiddenFromRoutes = true },
                 new() { ProfileId = hiddenWithRules, ServerIp = alias, Enabled = false, HiddenFromRoutes = true,
                     RedirectDomains = ["retained.example.org"] },
-                new() { ProfileId = distinct, ServerIp = host },
-                new() { ProfileId = profileOnly, ServerIp = alias }
+                new() { LocalAdminOnly = true, ProfileId = distinct, ServerIp = host },
+                new() { LocalAdminOnly = true, ProfileId = profileOnly, ServerIp = alias }
             ]
         });
         var dialogs = DispatchProxy.Create<IDialogService, UnifiedServersTests.TestDialogs>();
@@ -76,6 +77,7 @@ internal static class AdministrationCardTests
             AdminModel = model,
             CardPinCheck = (_, _, fingerprint) => fingerprint == pin
         };
+        await SeedLegacyAccessAsync(panel, access, primary, alternate, hiddenWithRules);
         await panel.ActivateAsync();
         var list = (ListView)panel.FindName("VpsTable");
         var details = (ContentControl)panel.FindName("VpsDetails");
@@ -96,11 +98,12 @@ internal static class AdministrationCardTests
         Require(ReferenceEquals(details.Content, grouped) && ReferenceEquals(list.SelectedItem, grouped) &&
             ReferenceEquals(grouped.Ssh, grouped.SshRecords[1]), "refresh changed the card or SSH selection");
         var beforeCopy = JsonSerializer.Serialize((await tunnel.ReadSnapshotAsync()).Config);
-        foreach (var hidden in grouped.Profiles.Where(row => row.Profile.HiddenFromRoutes))
+        foreach (var hidden in grouped.Profiles.Where(row => row.Profile.HiddenFromRoutes && !row.Profile.LocalAdminOnly))
             Require(await model.ReadHiddenAdminInvitationAsync(hidden) == access.Values[hidden.Id],
                 "copying one of multiple hidden invitations must return that saved invitation");
         Require(beforeCopy == JsonSerializer.Serialize((await tunnel.ReadSnapshotAsync()).Config) &&
             profile.HiddenFromRoutes && access.StatusReads == 0, "copying changed routing or opened a session");
+
         VerifySharingForm(model, grouped.Profiles[0], grouped.Profiles.Single(row => row.Id == alternate));
         var vpnOnly = model.SavedClientProfiles.Single(tab => tab.ProfileId == profileOnly);
         bool openedVpnOnly = await panel.OpenProfileCardAsync(vpnOnly);
@@ -140,6 +143,15 @@ internal static class AdministrationCardTests
         Console.WriteLine("Administration cards: live access refresh, SSH pagination, compatible settings and ports, client restrictions, time sync, invitation rebase and late issuance passed");
     }
 
+    private static async Task SeedLegacyAccessAsync(AdminPanel panel, LocalInvitations access, params string[] ids)
+    {
+        panel.VerifyLegacyAccess = _ => Task.FromResult(true);
+        foreach (string id in ids)
+            Require(await panel.VerifyLegacyInvitationAsync(access.Values[id], ProtocolInvitation.Parse(access.Values[id])),
+                "failed to remember a legacy grant");
+        panel.VerifyLegacyAccess = null;
+    }
+
     private static async Task VerifyAutomaticSshAsync(string directory)
     {
         const string host = "fixture.example";
@@ -148,7 +160,7 @@ internal static class AdministrationCardTests
         ssh.Outcome = "auth";
         var config = new AdminConfigService(Path.Combine(directory, "auto-ssh.json"));
         var id = Guid.NewGuid();
-        var store = new SshPasswordStore(Path.Combine(directory, "auto-ssh-secrets"),
+        var store = new SshPasswordStore(config.FilePath + ".ssh-passwords",
             (address, port, key) => address == host && port == 22 && key == ssh.Fingerprint);
         store.Save(id, new(host, 22, "root", ssh.Fingerprint!, "fixture-only"));
         await config.SaveAsync([new("Auto", host, "root", SshCredentialId: id)]);
@@ -166,7 +178,7 @@ internal static class AdministrationCardTests
         {
             await RenderAsync(window);
             void Open() => Click(Buttons(list).Single(button => button.DataContext == card &&
-                Equals(button.Content, "Подключиться по SSH")));
+                Equals(button.Content, card.DisplayName)));
             Open();
             await RenderAsync(window);
             Require(ssh.ConnectCalls == 1 && !card.Ssh.IsSshConnected && card.AccessNotice.Length > 0,
@@ -178,12 +190,67 @@ internal static class AdministrationCardTests
             await RenderAsync(window);
             Require(ssh.ConnectCalls == 2 && card.Ssh.IsSshConnected && ssh.ExpectedFingerprint == ssh.Fingerprint &&
                 ssh.RecoverCalls == 0 && ssh.InterfaceRequests == 0, "opening did not use exactly one pinned SSH login");
+            Require(await panel.SaveOwnerAsync(card, card.Ssh, "root", "", false) && card.Ssh.IsSshConnected &&
+                !card.Ssh.HasSavedSshPassword && store.Read(id, host, 22, "root") == null &&
+                (await config.LoadAsync()).Single().SshCredentialId == null, "unchecking save retained the SSH secret or disrupted the live login");
+            Require(await panel.SaveOwnerAsync(card, card.Ssh, "operator", "", false) && card.Ssh.IsSshConnected &&
+                card.Ssh.SavedLogin == "operator" && card.Ssh.ServerSshUser == "root" &&
+                (await config.LoadAsync()).Single().User == "operator", "changing the saved login replaced the connected SSH user");
             Click(Buttons(details).Single(button => button.IsVisible && Equals(button.Content, "Отключить SSH")));
             await RenderAsync(window);
             await panel.RefreshSelectedAdminAccessAsync();
-            Require(ssh.ConnectCalls == 2 && !card.Ssh.IsSshConnected, "manual disconnect reconnected on status refresh");
+            Require(card.Ssh.ServerSshUser == "operator" && !card.Ssh.CanAutoConnect && ssh.ConnectCalls == 2 && !card.Ssh.IsSshConnected, "manual disconnect reconnected on status refresh");
         }
         finally { window.Close(); }
+    }
+
+    private static async Task VerifyLocalAdministrationAsync(string directory)
+    {
+        const string first = "north.example";
+        const string second = "east.example";
+        string id = new('f', 32);
+        var access = new LocalInvitations(new() { [id] = QuickVpsTests.MakeInvitation(first, 3, 7) });
+        var key = ProtocolInvitation.Parse(access.Values[id]).ServerKeyFingerprint!;
+        var binding = new VerifiedVpsManagement(first, key, first, 22, "root", new string('D', 64));
+        var admin = new AdminConfigService(Path.Combine(directory, "local-admin.json"));
+        var vpn = new ClientConfigService(Path.Combine(directory, "local-vpn.json"));
+        await vpn.SaveAsync(new ClientConfig { PrimaryProfileId = id,
+            Servers = [new() { ConnectionName = "VPN", ServerIp = first, ProfileId = id, RedirectDomains = ["keep.example"] }] });
+        var before = await File.ReadAllBytesAsync(vpn.ConfigFilePath);
+        var dialogs = DispatchProxy.Create<IDialogService, ConnectionDialogs>();
+        var model = new MainViewModel(new TestLocalService(), vpn, dialogs, access);
+        await model.Initialization;
+        AdminPanel Open() => new(dialogs, _ => Task.FromResult(false), admin)
+            { AdminModel = model, CardPinCheck = (_, _, _) => true };
+        ServerAdministrationCard[] Rows(AdminPanel panel) =>
+            ((ListView)panel.FindName("VpsTable")).Items.Cast<ServerAdministrationCard>().ToArray();
+        using (var empty = Open())
+        {
+            await empty.ActivateAsync();
+            Require(Rows(empty).Length == 0 && !await empty.OpenProfileCardAsync(model.SavedClientProfiles.Single()),
+                "ordinary VPN created a VPS or offered management");
+        }
+        await admin.SaveAsync([new("A", first, "root", binding, AcceptedManagement: binding), new("B", second, "root")]);
+        using (var panel = Open())
+        {
+            await panel.ActivateAsync();
+            var rows = Rows(panel);
+            Require(rows.Length == 2 && rows.All(row => !row.HasProfile && !row.HasSeparateVpn),
+                "ordinary VPN was treated as an administrative grant for an SSH server");
+            var prompts = (ConnectionDialogs)dialogs;
+            await panel.RenameCardAsync(rows[0]);
+            Require(rows[0].DisplayName == "A", "cancel renamed the selected server");
+            prompts.Input = "New name";
+            await panel.RenameCardAsync(rows[1]);
+            Require(rows[0].DisplayName == "A" && rows[1].DisplayName == "New name", "renamed the wrong server");
+            panel.ChooseRemoval = (_, records, grants) => records.Count == 1 && grants.Count == 0;
+            await panel.RemoveCardAsync(rows[0]);
+            Require(Rows(panel).Length == 1, "ordinary VPN restored an SSH record after local deletion");
+        }
+        using var reopened = Open();
+        await reopened.ActivateAsync();
+        Require(Rows(reopened) is [{ DisplayName: "New name", ServerIp: second }] &&
+            before.SequenceEqual(File.ReadAllBytes(vpn.ConfigFilePath)), "restart lost rename or altered VPN routing");
     }
 
     private static async Task VerifyAddressRowsAsync(string directory)
@@ -201,8 +268,8 @@ internal static class AdministrationCardTests
         var tunnel = new ClientConfigService(Path.Combine(directory, "vpn-address-rows.json"));
         await tunnel.SaveAsync(new ClientConfig
         {
-            Servers = [new() { ProfileId = ids[0], ServerIp = hosts[0], Enabled = false, HiddenFromRoutes = true },
-                new() { ProfileId = ids[1], ServerIp = hosts[1] }, new() { ProfileId = ids[2], ServerIp = hosts[2] }]
+            Servers = [new() { LocalAdminOnly = true, ProfileId = ids[0], ServerIp = hosts[0], Enabled = false, HiddenFromRoutes = true },
+                new() { LocalAdminOnly = true, ProfileId = ids[1], ServerIp = hosts[1] }, new() { LocalAdminOnly = true, ProfileId = ids[2], ServerIp = hosts[2] }]
         });
         var dialogs = DispatchProxy.Create<IDialogService, ConnectionDialogs>();
         var model = new MainViewModel(new TestLocalService(), tunnel, dialogs, access);
@@ -242,7 +309,7 @@ internal static class AdministrationCardTests
             ((Hyperlink)panel.FindName("BackToVps")).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await RenderAsync(window);
             Click(Walk(list).OfType<Button>().Single(button => button.DataContext == rows[0] &&
-                Equals(button.Content, "Подключиться по SSH")));
+                Equals(button.Content, rows[0].DisplayName)));
             await RenderAsync(window);
             Require(details.Content == rows[0] && Walk(details).OfType<PasswordBox>().Single().IsVisible &&
                 Walk(details).OfType<TextBox>().Any(box => box.IsVisible && !box.IsReadOnly && box.Text == "First"),
@@ -254,12 +321,18 @@ internal static class AdministrationCardTests
             rows[1].Ssh!.ServerIp = "VPN.EXAMPLE.";
             Require(list.Items.Count == 3, "restoring an address did not restore the row");
             var firstVpn = rows[0].VpnAtSameHost!;
+            panel.ChooseRemoval = (_, records, grants) => false;
+            await panel.RemoveCardAsync(rows[0]);
+            Require(list.Items.Contains(rows[0]) && rows[0].HasSeparateVpn && (await config.LoadAsync()).Count == 3,
+                "cancel changed a local record");
+            panel.ChooseRemoval = (_, records, grants) => { grants.Clear(); return true; };
             await panel.RemoveCardAsync(rows[0]);
             Require(list.Items.Contains(firstVpn) && !list.Items.Contains(rows[0]) && (await config.LoadAsync()).Count == 2,
                 "removing the SSH record removed the VPN card");
             Require(await panel.OpenProfileCardAsync(firstVpn.Profiles.Single().Profile), "could not reopen VPN profile");
             await RenderAsync(window);
             VerifyVpnView(details);
+            panel.ChooseRemoval = (_, records, grants) => { records.Clear(); return true; };
             await panel.RemoveCardAsync(rows[1].VpnAtSameHost!);
             Require(list.Items.Contains(rows[1]) && !rows[1].HasSeparateVpn && (await config.LoadAsync()).Count == 2 &&
                 (await tunnel.LoadAsync()).Servers.Count == 3, "removing the VPN card changed SSH or routing");
@@ -270,8 +343,10 @@ internal static class AdministrationCardTests
     public class ConnectionDialogs : UnifiedServersTests.TestDialogs
     {
         internal string Warning { get; private set; } = "";
+        internal string? Input { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
+            if (method?.Name == nameof(IDialogService.ShowInputDialog)) return Input;
             if (method?.Name == nameof(IDialogService.ShowWarning)) Warning = (string)args![0]!;
             return base.Invoke(method, args);
         }
@@ -309,13 +384,13 @@ internal static class AdministrationCardTests
     {
         var card = (ServerAdministrationCard)details.Content;
         var labels = Walk(details).OfType<TextBlock>().Where(text => text.IsVisible).Select(text => text.Text).ToArray();
-        Require(labels.Contains(card.DisplayName) && labels.Contains(card.ServerIp) && labels.Contains(card.VpnStatus) &&
-            !labels.Contains("••••••••") && labels.Where(label => label.Contains("SSH")).All(label => label == "SSH владельца") &&
+        Require(labels.Contains(card.DisplayName) && labels.Contains(card.ServerIp) && labels.Contains(card.ShowDashboard ? card.ServiceStatus : card.VpnStatus) &&
+            !labels.Contains("••••••••") &&
             !Walk(details).OfType<TextBox>().Any(box => box.IsVisible) &&
             !Walk(details).OfType<PasswordBox>().Any(box => box.IsVisible) &&
             !Walk(details).OfType<Button>().Any(button => button.IsVisible &&
                 button.Content is "Сохранить сервер" or "Переустановить службу…" or "Изменить"),
-            "VPN view omitted its status or displayed unbound SSH controls");
+            "VPN view omitted its status or displayed unbound SSH controls: " + string.Join(" / ", labels));
     }
 
     private static void VerifySharingForm(MainViewModel model, AdminCardProfile route, AdminCardProfile hidden)
@@ -393,12 +468,14 @@ internal static class AdministrationCardTests
 
         using (var panel = OpenPanel())
         {
+            await SeedLegacyAccessAsync(panel, access, primary, adminOnly, new string('e', 32));
             await panel.ActivateAsync();
             var list = (ListView)panel.FindName("VpsTable");
             var details = (ContentControl)panel.FindName("VpsDetails");
             Require(await panel.OpenProfileCardAsync(primaryProfile), "could not open the grouped VPS before removal");
             var grouped = (ServerAdministrationCard)details.Content;
             Require(grouped.SshRecords.Count == 2, "removal fixture did not have both SSH records");
+            panel.ChooseRemoval = (_, _, _) => true;
             await panel.RemoveCardAsync(grouped);
             Require(!list.Items.Contains(grouped) && details.Content == null && (await config.LoadAsync()).Count == 4,
                 "grouped card or its SSH records survived removal");
@@ -642,14 +719,15 @@ internal static class AdministrationCardTests
 
     private static async Task CaptureAdminViewsAsync(Window window, AdminPanel panel, LocalInvitations access)
     {
-        var capabilities = Json("""{"management":1,"control_ports":1,"client_expiry":true,"client_roles":true}""");
+        bool paused = false;
+        var capabilities = Json("""{"management":1,"control_ports":1,"client_expiry":true,"client_roles":true,"vpn_control":true}""");
         ServerAdminRequest request = (_, scope, operation, _) => Task.FromResult((scope, operation) switch
         {
             ("client", "capabilities") => capabilities,
             ("server", "network") => Json("""{"interface":"tun0","udp_receive_errors":1,"udp_send_errors":0,"tun_read_errors":0,"tun_write_errors":2,"udp_sent":245,"tun_written":196}"""),
             ("server", "time") => Json("""{"unix_time":1800000000,"ntp_synchronized":true,"sync_request":"requested"}"""),
             ("session", "list") => Json("""{"sessions":[{"client_id":"AAAAAAAAAAAAAAAAAAAAAA","id":"fixture","protocol":"2.1","state":"active","self":true}],"next":null}"""),
-            ("server", "status") => Json("""{"running":true,"version":"1.4.2","sessions":1,"max_sessions":64}"""),
+            ("server", "status") => Json(JsonSerializer.Serialize(new { running = true, vpn_paused = paused, version = "1.4.2", sessions = 1, max_sessions = 64 })),
             ("control_ports", "get") => Json("""{"control_ports":[2048,4096],"revision":1}"""),
             ("settings", "get") => Json("""{"dns_server":"192.0.2.1","log_level":"info","max_sessions":64,"revision":1}"""),
             ("client", "list") => Json("""
@@ -671,6 +749,22 @@ internal static class AdministrationCardTests
             ThemePreference.Apply(Application.Current, theme);
             await RenderAsync(window);
             UnifiedServersTests.Capture(window, $"miga16-card-{theme}.png");
+            foreach (var state in new[] { false, true })
+            {
+                paused = state;
+                Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Управление VPN")));
+                await RenderAsync(window);
+                await RenderAsync(window);
+                var labels = Buttons(editor).Where(b => b.IsVisible).Select(b => b.Content).OfType<string>().ToArray();
+                Require(editor.IsVisible && labels.Contains(state ? "Возобновить VPN" : "Остановить VPN") &&
+                    !labels.Contains(state ? "Остановить VPN" : "Возобновить VPN") &&
+                    !labels.Contains("Проверить состояние") && !labels.Contains("Настройки") && !labels.Contains("Остановить службу"),
+                    "incorrect VPN commands for invitation: " + string.Join(", ", labels));
+                UnifiedServersTests.Capture(window, $"miga18-vpn-{state}-{theme}.png");
+                Require(panel.NavigateBack(), "VPN back");
+                await RenderAsync(window);
+            }
+            paused = false;
             var viewport = Walk(details).OfType<ScrollViewer>().First();
             viewport.ScrollToEnd();
             await RenderAsync(window);
@@ -729,9 +823,17 @@ internal static class AdministrationCardTests
             foreach (string tab in new[] { "sessions", "diagnostics", "settings", "ports" })
             {
                 var choice = Walk(editor).OfType<RadioButton>().Single(b => Equals(b.Tag, tab));
-                choice.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                await RenderAsync(window);
-                await RenderAsync(window);
+                bool menuShown = false;
+                void Observe(object sender, DependencyPropertyChangedEventArgs args) => menuShown |= details.IsVisible;
+                details.IsVisibleChanged += Observe;
+                try
+                {
+                    choice.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    await RenderAsync(window);
+                    await RenderAsync(window);
+                    Require(!menuShown && editor.IsVisible, "VPS menu flashed entering " + tab);
+                }
+                finally { details.IsVisibleChanged -= Observe; }
                 Require(Walk(editor).OfType<RadioButton>().Any(b => Equals(b.Tag, tab) && b.IsChecked == true), "missing " + tab);
                 if (tab == "diagnostics")
                 {
@@ -775,7 +877,7 @@ internal static class AdministrationCardTests
                     $"expected one visible action {caption}");
             if (Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY") != null)
             {
-                access.Reply = () => Json("""{"management":1,"control_ports":1,"udp_probe_report":true,"udp_probe_port":true,"client_expiry":true,"client_roles":true,"admin_claim":true,"site_status":true,"removal_preview":true,"removal_receipt":true,"server_restart":true}""");
+                access.Reply = () => Json("""{"management":1,"control_ports":1,"udp_probe_report":true,"udp_probe_port":true,"client_expiry":true,"client_roles":true,"admin_claim":true,"site_status":true,"removal_preview":true,"removal_receipt":true,"server_restart":true,"vpn_control":true}""");
                 await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
                 card.ServiceStatus = "VPN работает · версия 1.4.2 · сеансов 2";
                 await CaptureAdminViewsAsync(window, panel, access);
@@ -814,7 +916,7 @@ internal static class AdministrationCardTests
                             if (!connect)
                             {
                                 var commands = Buttons(details).Where(b => b.IsVisible).Select(b => b.Content as string).ToArray();
-                                Require(commands.Contains("Заменить приглашение") && !commands.Contains("Поделиться") &&
+                                Require(commands.Contains("Заменить приглашение администратора") && !commands.Contains("Поделиться") &&
                                     !commands.Contains("Подключить это устройство"), "offline actions");
                                 Require(Walk(details).OfType<TextBlock>().Count(t => t.IsVisible && t.Text.Contains("Сеанс управления MIGA не открыт")) == 1,
                                     "duplicate status after disconnect");

@@ -657,10 +657,8 @@ internal static class Program
             rowMenuButton.ContextMenu.IsOpen = false;
             if (!actions.Select(action => action.Header).SequenceEqual(
                 ["Переименовать…", "Изменить приглашение…", "Посмотреть правила маршрутизации",
-                    "Открыть управление сервером", "Удалить подключение с этого устройства"]))
+                    "Удалить подключение с этого устройства"]))
                 throw new Exception("the server row has the wrong actions");
-            if (actions[3].IsEnabled != (!editableServer.RequiresInvitation && editableServer.ProfileId is { Length: 32 }))
-                throw new Exception("the administration card action must target a profile with a saved invitation reference");
             string originalName = editableServer.ConnectionName;
             messages.OnInput = args => Equals(args[2], originalName) && Equals(args[3], "Переименовать")
                 ? "  Новое имя  " : throw new Exception("the rename dialog must select the current name");

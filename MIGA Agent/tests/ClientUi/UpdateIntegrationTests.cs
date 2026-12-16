@@ -142,7 +142,7 @@ internal static class UpdateIntegrationTests
         var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
         var site = new DownloadSiteWindow(ssh, "Test", "example.org", null);
         T F<T>(string name) => (T)typeof(DownloadSiteWindow).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(site)!;
-        if (F<StackPanel>("_advanced").Visibility != Visibility.Collapsed ||
+        if (F<DockPanel>("_advanced").Visibility != Visibility.Collapsed ||
             F<TextBox>("_siteOrigin").Text != "https://example.org")
             throw new Exception("simple mode or inferred address is missing");
         if (DownloadSiteWindow.SuggestedOrigin(null, "127.0.0.1") != "" ||
@@ -505,7 +505,17 @@ internal static class UpdateIntegrationTests
             if (scenario == "release")
             {
                 Click(F<Button>("_toggle"));
-                F<TabControl>("_tabs").SelectedIndex = 1;
+                var tabs = F<TabControl>("_tabs");
+                site.UpdateLayout();
+                var bounds = site.RenderSize;
+                var origin = tabs.TranslatePoint(new Point(), site);
+                foreach (int index in new[] { 1, 2, 3, 2, 1, 0, 1 })
+                {
+                    tabs.SelectedIndex = index;
+                    site.UpdateLayout();
+                    Check(tabs.SelectedIndex == index && site.RenderSize == bounds &&
+                        tabs.TranslatePoint(new Point(), site) == origin, "site tab changed layout");
+                }
                 F<RadioButton>("_local").IsChecked = true;
                 F<ComboBox>("_channel").SelectedIndex = 1;
                 ConfirmNext(site,"Сохранить");

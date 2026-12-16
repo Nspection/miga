@@ -251,7 +251,7 @@ namespace MIGA_Agent.Views
             menu.Items.Add(invitation);
             menu.Items.Add(new Separator());
             menu.Items.Add(routing);
-            menu.Items.Add(management);
+            if (server.LocalAdminOnly || _adminPanel?.HasAdministrativeProfile(server) == true) menu.Items.Add(management);
             menu.Items.Add(remove);
             button.ContextMenu = menu;
             menu.IsOpen = true;

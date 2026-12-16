@@ -83,10 +83,7 @@
   </UserControl.Resources>
   <Grid>
   <DockPanel x:Name="ServerBody" Margin="16">
-    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-      <Button x:Name="AddVps" Content="Добавить сервер" Click="Add_Click" Padding="12,6" Margin="0,0,8,0"/>
-      <Button x:Name="ImportAdminInvitation" Content="Импорт приглашения" Click="ImportAdminInvitation_Click"
-              Visibility="{Binding Visibility, ElementName=AddVps}" Padding="12,6" Margin="0,0,8,0"/>
+    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12" Visibility="{Binding Visibility, ElementName=BackToVpsHost}">
       <TextBlock x:Name="BackToVpsHost" Margin="0,4" VerticalAlignment="Center" Visibility="Collapsed">
         <Hyperlink x:Name="BackToVps" Click="BackToVps_Click">‹ Назад</Hyperlink>
         <Run Text="    Управление VPS" FontWeight="SemiBold" FontSize="22" BaselineAlignment="Center"/>
@@ -97,97 +94,59 @@
       <Hyperlink NavigateUri="https://github.com/exzod-ik/miga" RequestNavigate="ProjectLink_RequestNavigate">GitHub</Hyperlink>
     </TextBlock>
     <Grid>
-      <ListView x:Name="VpsTable" AutomationProperties.Name="Управляемые серверы" SizeChanged="VpsTable_SizeChanged" MouseDoubleClick="VpsTable_DoubleClick"
-                ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-        <ListView.View>
-          <GridView AllowsColumnReorder="False">
-            <GridView.ColumnHeaderContainerStyle>
-              <Style TargetType="GridViewColumnHeader">
-                <Setter Property="IsHitTestVisible" Value="False"/>
-                <Setter Property="Focusable" Value="False"/>
-                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-                <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"/>
-                <Setter Property="BorderBrush" Value="{DynamicResource DividerStrokeColorDefaultBrush}"/>
-                <Setter Property="Padding" Value="8,6"/>
-                <Setter Property="Template">
-                  <Setter.Value>
-                    <ControlTemplate TargetType="GridViewColumnHeader">
-                      <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                              BorderThickness="0,0,0,1" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
-                      </Border>
-                    </ControlTemplate>
-                  </Setter.Value>
-                </Setter>
-              </Style>
-            </GridView.ColumnHeaderContainerStyle>
-            <GridView.ColumnHeaderTemplate>
-              <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
-            </GridView.ColumnHeaderTemplate>
-            <GridViewColumn x:Name="VpsServerColumn" Header="Сервер и адрес" Width="145">
-              <GridViewColumn.CellTemplate><DataTemplate>
-                <StackPanel Margin="0,5">
-                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}"/>
-                  <TextBlock Text="{Binding ServerIp}" TextTrimming="CharacterEllipsis" FontSize="12" ToolTip="{Binding ServerIp}"/>
-                </StackPanel>
-              </DataTemplate></GridViewColumn.CellTemplate>
-            </GridViewColumn>
-            <GridViewColumn x:Name="VpsUserColumn" Header="Пользователь" Width="108">
-              <GridViewColumn.CellTemplate><DataTemplate>
-                <TextBlock Text="{Binding Ssh.ServerSshUser}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Ssh.ServerSshUser}"/>
-              </DataTemplate></GridViewColumn.CellTemplate>
-            </GridViewColumn>
-            <GridViewColumn x:Name="VpsSshColumn" Header="SSH" Width="127">
-              <GridViewColumn.CellTemplate><DataTemplate>
-                <StackPanel>
-                  <TextBlock Text="{Binding SshStatus}" TextWrapping="Wrap"/>
-                  <TextBlock Text="{Binding Ssh.SavedSshPasswordLabel}" FontSize="12" TextWrapping="Wrap"
-                             Visibility="{Binding Ssh.HasSavedSshPassword, Converter={StaticResource ShowWhenAuthorized}}"/>
-                </StackPanel>
-              </DataTemplate></GridViewColumn.CellTemplate>
-            </GridViewColumn>
-            <GridViewColumn x:Name="VpsManagementColumn" Header="Управление службой" Width="156">
-              <GridViewColumn.CellTemplate><DataTemplate>
-                <StackPanel>
-                  <TextBlock Text="{Binding ListStatus}" TextWrapping="Wrap"/>
-                  <TextBlock TextWrapping="Wrap" Visibility="{Binding HasSeparateVpn, Converter={StaticResource ShowWhenAuthorized}}">
-                    <Hyperlink Click="OpenSeparateVpn_Click" ToolTip="Открыть управление по приглашению MIGA">Управление по MIGA</Hyperlink>
-                  </TextBlock>
-                </StackPanel>
-              </DataTemplate></GridViewColumn.CellTemplate>
-            </GridViewColumn>
-            <GridViewColumn x:Name="VpsActionsColumn" Header="Действия" Width="200">
-              <GridViewColumn.CellTemplate><DataTemplate>
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="40"/>
-                  </Grid.ColumnDefinitions>
-                  <Button Click="VpsRowSsh_Click" IsEnabled="{Binding IsAvailable}" MinWidth="0" MinHeight="32"
-                          Padding="6,5" Margin="0,0,4,0" ToolTip="{Binding Content, RelativeSource={RelativeSource Self}}">
-                    <Button.ContentTemplate>
-                      <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center"/></DataTemplate>
-                    </Button.ContentTemplate>
-                    <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                      <Setter Property="Content" Value="Подключиться по SSH"/>
-                      <Style.Triggers><DataTrigger Binding="{Binding HasIdentity}" Value="True">
-                        <Setter Property="Content" Value="Открыть управление"/>
-                      </DataTrigger><DataTrigger Binding="{Binding Ssh.IsSshConnected}" Value="True">
-                        <Setter Property="Content" Value="Открыть управление"/>
-                      </DataTrigger><DataTrigger Binding="{Binding Ssh.CanInstallFromSsh}" Value="True">
-                        <Setter Property="Content" Value="Установить службу"/>
-                      </DataTrigger></Style.Triggers>
-                    </Style></Button.Style>
-                  </Button>
-                  <Button Grid.Column="1" Content="⋯" Click="VpsRowMenu_Click" Width="36" MinHeight="32" Padding="0"
-                          HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="Действия сервера"
-                          AutomationProperties.Name="Действия сервера"/>
-                </Grid>
-              </DataTemplate></GridViewColumn.CellTemplate>
-            </GridViewColumn>
-          </GridView>
-        </ListView.View>
-      </ListView>
+      <Border Style="{StaticResource VpsCard}" VerticalAlignment="Top" Visibility="{Binding Visibility, ElementName=AddVps}">
+        <DockPanel>
+          <WrapPanel DockPanel.Dock="Top">
+            <Button x:Name="AddVps" Content="Новый сервер" Click="Add_Click" Style="{StaticResource VpsButton}"/>
+            <Button x:Name="ImportAdminInvitation" Content="Импорт приглашения" Click="ImportAdminInvitation_Click"
+                    Style="{StaticResource VpsButton}" Background="{DynamicResource SiteAccent}" Foreground="White"/>
+          </WrapPanel>
+          <Button DockPanel.Dock="Bottom" Style="{StaticResource VpsLink}" Content="Импорт обновления портов"
+                  CommandParameter="↓" ToolTip="Подписанный пакет .miga-ports" Click="ImportPortUpdate_Click"/>
+          <Grid>
+            <ListView x:Name="VpsTable" AutomationProperties.Name="Управляемые серверы" MouseDoubleClick="VpsTable_DoubleClick"
+                      HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False">
+              <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                  <Setter Property="Padding" Value="0"/>
+                  <Setter Property="Margin" Value="0"/>
+                </Style>
+              </ListView.ItemContainerStyle>
+              <ListView.ItemTemplate>
+                <DataTemplate>
+                  <Grid Margin="0,0,16,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                    <StackPanel>
+                      <Button Style="{StaticResource VpsLink}" Click="VpsRowSsh_Click" Content="{Binding DisplayName}"
+                              CommandParameter="{Binding Initial}" ToolTip="{Binding RowSummary}" IsEnabled="{Binding IsAvailable}"/>
+                      <TextBlock Margin="58,0,0,8" Visibility="{Binding HasSeparateVpn, Converter={StaticResource ShowWhenAuthorized}}">
+                        <Hyperlink Click="OpenSeparateVpn_Click">Управление по MIGA</Hyperlink>
+                      </TextBlock>
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="⋯" Click="VpsRowMenu_Click" Width="48" MinHeight="36" FontSize="20"
+                            Style="{StaticResource VpsButton}" Padding="0" Margin="0" VerticalAlignment="Center"
+                            ToolTip="Действия сервера" AutomationProperties.Name="Действия сервера"/>
+                  </Grid>
+                </DataTemplate>
+              </ListView.ItemTemplate>
+            </ListView>
+            <TextBlock Text="Нет сохранённых серверов" Margin="0,10" Foreground="{DynamicResource VpsSecondaryBrush}">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                  <Setter Property="Visibility" Value="Collapsed"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasItems, ElementName=VpsTable}" Value="False">
+                      <Setter Property="Visibility" Value="Visible"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
+          </Grid>
+        </DockPanel>
+      </Border>
       <ContentControl x:Name="VpsDetails" Visibility="Collapsed"
                       HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
           <ContentControl.ContentTemplate><DataTemplate>
@@ -209,10 +168,11 @@
                         </Style.Triggers></Style>
                       </TextBlock.Style>
                     </TextBlock>
-                    <WrapPanel IsEnabled="{Binding IsAvailable}">
+                    <WrapPanel IsEnabled="{Binding IsAvailable}" Margin="0,6,0,0">
                       <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click" Style="{StaticResource VpsButton}"
                               Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"/>
-                      <Button Content="Проверить состояние" Click="CheckStatus_Click" Style="{StaticResource VpsButton}"/>
+                      <Button Content="Проверить состояние" Click="CheckStatus_Click" Style="{StaticResource VpsButton}" IsEnabled="{Binding ShowOperations}"/>
+                      <Button Content="Удалить из администрирования" Click="ForgetCard_Click" Style="{StaticResource VpsButton}" Foreground="{DynamicResource SiteBadIcon}"/>
                     </WrapPanel>
                     <StackPanel Visibility="{Binding HasPending, Converter={StaticResource ShowWhenAuthorized}}">
                       <TextBlock Text="{Binding PendingStatus}" Style="{StaticResource VpsHint}"/>
@@ -245,28 +205,22 @@
                         <Button Content="{Binding OwnerAction}" Click="OwnerSession_Click" Style="{StaticResource VpsButton}"/>
                         <Button Content="Реквизиты SSH" Click="EditOwner_Click" Style="{StaticResource VpsButton}"/>
                       </WrapPanel>
-                      <TextBlock Text="Для управления по приглашению вводить пароль SSH не нужно." Style="{StaticResource VpsHint}"/>
+                      <TextBlock Style="{StaticResource VpsHint}" Text="{Binding OwnerHint}"/>
                     </StackPanel>
                   </Border>
                   <Border Grid.Row="1" Style="{StaticResource VpsCard}">
                     <StackPanel>
                       <TextBlock Text="На этом устройстве" Style="{StaticResource VpsTitle}"/>
-                      <TextBlock Text="При замене приглашения маршруты сохранятся." Style="{StaticResource VpsHint}"/>
                       <WrapPanel>
                         <Button Content="Подключить это устройство" Click="ConnectCardDevice_Click" Style="{StaticResource VpsButton}"
                                 Visibility="{Binding CanConnectDevice, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Поделиться приглашением VPN" Click="LocalProfile_Click" Tag="share" Style="{StaticResource VpsButton}"
-                                Visibility="{Binding CanShareVpn, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Открыть в Туннеле" Click="LocalProfile_Click" Tag="tunnel" Style="{StaticResource VpsButton}"
-                                Visibility="{Binding HasRouteProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Импорт обновления портов" Click="LocalProfile_Click" Tag="ports" Style="{StaticResource VpsButton}"
+                        <Button Content="Импорт обновления портов" Click="LocalProfile_Click" Tag="ports" Style="{StaticResource VpsButton}"/>
+                        <Button Content="Переименовать" Click="RenameCard_Click" Style="{StaticResource VpsButton}"/>
+                        <Button Content="Заменить приглашение администратора" Click="LocalProfile_Click" Tag="replace" Style="{StaticResource VpsButton}"
                                 Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Заменить приглашение" Click="LocalProfile_Click" Tag="replace" Style="{StaticResource VpsButton}"
-                                Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
-                        <Button Content="Переименовать" Click="LocalProfile_Click" Tag="rename" Style="{StaticResource VpsButton}"/>
-                        <Button Content="Забыть на устройстве…" Click="ForgetCard_Click" Style="{StaticResource VpsButton}"/>
                       </WrapPanel>
-
+                      <TextBlock Text="При замене приглашения администратора VPN и маршруты сохранятся." Style="{StaticResource VpsHint}"
+                                 Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
                     </StackPanel>
                   </Border>
                   <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource VpsCard}">
@@ -323,6 +277,10 @@
                 </StackPanel>
               </DockPanel>
               <StackPanel Visibility="{Binding ShowEditorTitle, Converter={StaticResource ShowWhenAuthorized}}">
+              <WrapPanel Visibility="{Binding SavedCard, Converter={StaticResource ShowWhenAuthorized}}">
+                <Button Content="Реквизиты SSH" Click="EditOwner_Click" Style="{StaticResource VpsButton}" Visibility="{Binding HasSsh, Converter={StaticResource ShowWhenAuthorized}}"/>
+                <Button Content="Удалить из администрирования" Click="ForgetCard_Click" Style="{StaticResource VpsButton}" Foreground="{DynamicResource SiteBadIcon}"/>
+              </WrapPanel>
               <TextBlock Text="{Binding AccessNotice}" FontWeight="SemiBold" TextWrapping="Wrap">
                 <TextBlock.Style>
                   <Style TargetType="TextBlock">
@@ -356,17 +314,17 @@
               </StackPanel>
               <TextBlock Text="На этом устройстве" FontSize="16" FontWeight="SemiBold" Margin="0,10,0,8"
                          Visibility="{Binding SavedCard, Converter={StaticResource ShowWhenAuthorized}}"/>
-              <TextBlock Text="При замене приглашения маршруты сохранятся." Style="{StaticResource VpsHint}"
-                         Visibility="{Binding ShowHeader, Converter={StaticResource ShowWhenAuthorized}}"/>
-              <WrapPanel Margin="0,0,0,8" IsEnabled="{Binding IsAvailable}"
-                         Visibility="{Binding SavedCard, Converter={StaticResource ShowWhenAuthorized}}">
-                <Button Content="Заменить приглашение" Click="LocalProfile_Click" Tag="replace" Padding="12,6" Margin="0,0,8,0"
-                        Visibility="{Binding ShowHeader, Converter={StaticResource ShowWhenAuthorized}}"/>
-                <Button Content="Импорт приглашения" Click="ImportAdminInvitation_Click" Padding="12,6" Margin="0,0,8,0"
-                        Visibility="{Binding ShowEditorTitle, Converter={StaticResource ShowWhenAuthorized}}"/>
-                <Button Content="SSH владельца" Click="AddOwner_Click" Padding="12,6" Margin="0,0,8,0"
-                        Visibility="{Binding HasNoSsh, Converter={StaticResource ShowWhenAuthorized}}"/>
-                <Button Content="Забыть на устройстве…" Click="ForgetCard_Click" Padding="12,6"/>
+              <WrapPanel IsEnabled="{Binding IsAvailable}" Visibility="{Binding SavedCard, Converter={StaticResource ShowWhenAuthorized}}">
+                <Button Content="Импорт обновления портов" Click="LocalProfile_Click" Tag="ports" Style="{StaticResource VpsButton}"/>
+                <Button Content="Переименовать" Click="RenameCard_Click" Style="{StaticResource VpsButton}"/>
+                <Button Content="Заменить приглашение администратора" Click="LocalProfile_Click" Tag="replace" Style="{StaticResource VpsButton}"
+                        Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
+              </WrapPanel>
+              <TextBlock Text="При замене приглашения администратора VPN и маршруты сохранятся." Style="{StaticResource VpsHint}"
+                         Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
+              <WrapPanel Visibility="{Binding HasNoSsh, Converter={StaticResource ShowWhenAuthorized}}">
+                <Button Content="SSH владельца" Click="AddOwner_Click" Style="{StaticResource VpsButton}"/>
+                <Button Content="Реквизиты SSH" Click="EditOwner_Click" Style="{StaticResource VpsButton}"/>
               </WrapPanel>
               <TextBlock Text="SSH владельца" FontSize="16" FontWeight="SemiBold" Margin="0,4,0,8"
                          Visibility="{Binding HasSsh, Converter={StaticResource ShowWhenAuthorized}}"/>
@@ -524,22 +482,6 @@
           </ScrollViewer>
           </DataTemplate></ContentControl.ContentTemplate>
       </ContentControl>
-      <TextBlock Text="Добавьте сервер для подключения по SSH." Margin="10,42,0,0" IsHitTestVisible="False" TextWrapping="Wrap">
-        <TextBlock.Style>
-          <Style TargetType="TextBlock">
-            <Setter Property="Visibility" Value="Collapsed"/>
-            <Style.Triggers>
-              <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                  <Condition Binding="{Binding IsVisible, ElementName=VpsTable}" Value="True"/>
-                  <Condition Binding="{Binding HasItems, ElementName=VpsTable}" Value="False"/>
-                </MultiDataTrigger.Conditions>
-                <Setter Property="Visibility" Value="Visible"/>
-              </MultiDataTrigger>
-            </Style.Triggers>
-          </Style>
-        </TextBlock.Style>
-      </TextBlock>
     </Grid>
   </DockPanel>
   <ContentControl x:Name="SectionHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"

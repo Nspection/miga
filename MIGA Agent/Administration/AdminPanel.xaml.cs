@@ -57,7 +57,9 @@ public partial class AdminPanel : UserControl, IDisposable
         return await AdminConfigService.MatchesManagementAsync(savedEntries.Values, endpoint, readVpnFingerprint, SshManager.MatchesPinnedIdentity);
     }
     private static ManagedServerEntry Entry(ManagedServerViewModel server) =>
-        new(server.ConnectionName, server.ServerIp, server.ServerSshUser, server.VerifiedManagement, server.SshCredentialId, server.AcceptedManagement, server.ManagementInspectionOnly);
+        server.SavedLogin == server.ServerSshUser
+            ? new(server.ConnectionName, server.ServerIp, server.ServerSshUser, server.VerifiedManagement, server.SshCredentialId, server.AcceptedManagement, server.ManagementInspectionOnly)
+            : new(server.ConnectionName, server.ServerIp, server.SavedLogin, SshCredentialId: server.SshCredentialId);
 
     public AdminPanel(IDialogService dialogs, Func<string, Task<bool>> importInvitation,
         AdminConfigService? config = null,
@@ -195,6 +197,8 @@ public partial class AdminPanel : UserControl, IDisposable
             var profiles = AdminModel is { } model && model.Initialization.IsCompletedSuccessfully
                 ? await model.ReadAdminCardProfilesAsync() : [];
             if (profileRefreshPending) continue;
+            await DiscoverAdministrativeProfilesAsync(profiles);
+            if (profileRefreshPending) continue;
             cardProfiles = profiles;
             RefreshCards();
             if (VpsDetails.Content is ServerAdministrationCard card && VpsDetails.IsVisible && !card.Busy)
@@ -216,17 +220,6 @@ public partial class AdminPanel : UserControl, IDisposable
         {
             dialogs.ShowError("Не удалось открыть ссылку в браузере.", "GitHub");
         }
-    }
-
-    private void VpsTable_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (!e.WidthChanged) return;
-        double available = Math.Max(0, e.NewSize.Width - SystemParameters.VerticalScrollBarWidth - 12 - VpsActionsColumn.Width);
-        VpsUserColumn.Width = Math.Min(available, Math.Clamp(Math.Floor(available * 0.20), 96, 108));
-        double flexible = available - VpsUserColumn.Width;
-        VpsServerColumn.Width = Math.Floor(flexible * 0.34);
-        VpsSshColumn.Width = Math.Floor(flexible * 0.30);
-        VpsManagementColumn.Width = flexible - VpsServerColumn.Width - VpsSshColumn.Width;
     }
 
     private void ShowDetails(ServerAdministrationCard card, bool autoConnect = true)
@@ -348,15 +341,9 @@ public partial class AdminPanel : UserControl, IDisposable
     private async void VpsRowSsh_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
-        bool installRequested = card.Ssh?.CanInstallFromSsh == true;
         bool automatic = card.SshActionServer?.CanAutoConnect == true;
         ShowDetails(card);
         if (card.Ssh is not { } server || automatic) return;
-        if (installRequested && server.CanInstallFromSsh)
-        {
-            await server.DynamicDemoCommand.ExecuteAsync(null);
-            return;
-        }
         if (server.IsSshConnected || card.HasIdentity || !server.IsNotBusy || server.NeedsSshVerification) return;
         if (server.ShowSavedSshPassword || !string.IsNullOrEmpty(server.ServerSshPassword))
         {
@@ -398,43 +385,17 @@ public partial class AdminPanel : UserControl, IDisposable
             openVpn.Click += (_, _) => { if (card.VpnAtSameHost == vpn) ShowDetails(vpn); };
             menu.Items.Add(openVpn);
         }
-        if (server?.ShowConnectThisDevice == true && !card.HasIdentity)
-            menu.Items.Add(new MenuItem { Header = "Подключить это устройство", Command = server.ConnectThisDeviceCommand,
-                IsEnabled = server.IsNotBusy });
-        AddOpenInTunnel();
-        AddRemove(card, vpn == null ? "Удалить сервер" : "Удалить запись SSH");
-        if (vpn != null) AddRemove(vpn, "Убрать из администрирования MIGA");
+        var rename = new MenuItem { Header = "Переименовать", IsEnabled = card.IsAvailable };
+        rename.Click += async (_, _) => await RenameCardAsync(card);
+        menu.Items.Add(rename);
+        var remove = new MenuItem { Header = RemoveLabel, IsEnabled = CanRemoveCard(card) };
+        remove.Click += async (_, _) =>
+        {
+            if (card.VpnAtSameHost == vpn) await RemoveCardAsync(card);
+        };
+        menu.Items.Add(remove);
         row.ContextMenu = menu;
         menu.IsOpen = true;
-
-        void AddRemove(ServerAdministrationCard target, string label)
-        {
-            var remove = new MenuItem { Header = label, IsEnabled = CanRemoveCard(target) };
-            remove.Click += async (_, _) =>
-            {
-                if (card.VpnAtSameHost == vpn) await RemoveCardAsync(target);
-            };
-            menu.Items.Add(remove);
-        }
-
-        void AddOpenInTunnel()
-        {
-            var profiles = server?.QuickProfiles ?? [];
-            if (profiles.Count == 0) return;
-            var item = new MenuItem { Header = "Открыть в Туннеле" };
-            menu.Items.Add(item);
-            if (profiles.Count == 1)
-            {
-                item.Click += (_, _) => profiles[0].Open();
-                return;
-            }
-            foreach (var profile in profiles)
-            {
-                var pick = new MenuItem { Header = profile.Label };
-                pick.Click += (_, _) => profile.Open();
-                item.Items.Add(pick);
-            }
-        }
     }
 
     private async void ForgetCard_Click(object sender, RoutedEventArgs e)
@@ -591,30 +552,33 @@ public partial class AdminPanel : UserControl, IDisposable
     internal async Task RemoveCardAsync(ServerAdministrationCard card)
     {
         if (!CanRemoveCard(card)) return;
-        var message = card.HasSeparateVpn
-            ? $"Удалить запись SSH «{card.DisplayName}»? VPN-профили сохранятся."
-            : RowFor(card) != card
-                ? $"Убрать «{card.DisplayName}» из администрирования MIGA? Приглашения только для администрирования будут удалены. Запись SSH и профили маршрутизации сохранятся."
-                : $"Удалить сервер «{card.DisplayName}»?\n\nЗаписи SSH и приглашения только для администрирования будут удалены с устройства. Приглашения для маршрутизации и правила сохранятся.";
-        if (!dialogs.ShowYesNo(message, "Удалить сервер")) return;
+        var row = RowFor(card);
+        var related = row.VpnAtSameHost;
+        if (!CanRemoveCard(row) || related != null && !CanRemoveCard(related)) return;
+        var targets = related == null ? new[] { row } : new[] { row, related };
+        var records = row.SshRecords.ToHashSet();
+        var profiles = targets.SelectMany(item => item.Profiles).ToHashSet();
+        if (!ConfirmRemoval(card, records, profiles)) return;
         pendingWrites++;
         IsEnabled = false;
         await saveLock.WaitAsync();
         try
         {
-            if (!CanRemoveCard(card)) return;
-            var records = card.SshRecords.ToHashSet();
+            if (targets.Any(item => !CanRemoveCard(item)) || row.VpnAtSameHost != related ||
+                !records.IsSubsetOf(row.SshRecords) || !profiles.IsSubsetOf(targets.SelectMany(item => item.Profiles)) ||
+                profiles.Any(p => p.Profile.ProfileId != p.Id)) return;
             var remaining = servers.Where(server => !records.Contains(server)).Select(server => savedEntries[server]);
             var removed = new HashSet<string>(removedProfileIds, StringComparer.OrdinalIgnoreCase);
-            removed.UnionWith(card.Profiles.Select(profile => profile.Id));
+            removed.UnionWith(profiles.Select(profile => profile.Id));
             if (AdminModel is { } model)
             {
-                var deleted = await model.RemoveAdministrationInvitationsAsync(card.Profiles);
+                var deleted = await model.RemoveAdministrationInvitationsAsync(profiles.ToArray());
                 removed.ExceptWith(deleted);
                 cardProfiles = cardProfiles.Where(profile => !deleted.Contains(profile.Id)).ToArray();
             }
             await config.SaveAsync(remaining, removed);
             removedProfileIds = removed;
+            if (VpsDetails.Content is ServerAdministrationCard open && targets.Contains(open)) ShowVpsList();
             foreach (var server in records)
             {
                 server.PropertyChanged -= ServerChanged;

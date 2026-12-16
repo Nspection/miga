@@ -27,6 +27,11 @@ namespace MIGA_Agent.Views
             acceptButton.Click += (_, _) => { accepted = true; window.Close(); };
             var cancelButton = MakeButton(cancel, 100);
             cancelButton.IsCancel = true;
+            if (!defaultAccept)
+            {
+                cancelButton.IsDefault = true;
+                window.Loaded += (_, _) => cancelButton.Focus();
+            }
             cancelButton.Click += (_, _) => window.Close();
             panel.Children.Add(acceptButton);
             panel.Children.Add(cancelButton);

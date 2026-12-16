@@ -24,6 +24,7 @@ namespace MIGA_Agent.Services
         /// Показать диалог подтверждения (Yes/No)
         /// </summary>
         bool ShowYesNo(string message, string title = "Подтверждение");
+        bool ConfirmServiceStop(string message, string title) => ShowYesNo(message, title);
 
         /// <summary>
         /// Показать диалог с выбором действия при несохранённых изменениях

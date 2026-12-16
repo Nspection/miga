@@ -106,16 +106,11 @@ internal static class UnifiedServersTests
                     {
                         window.Width = width;
                         await LayoutAsync(window);
-                        var headers = Descendants(table).OfType<GridViewColumnHeader>().Where(item => item.Content is string).ToArray();
-                        Check(headers.Length == ((GridView)table.View).Columns.Count, $"VPS headers missing at {width} in {theme}");
-                        foreach (var header in headers)
-                        {
-                            var surface = Descendants(header).OfType<Border>().First();
-                            var title = Descendants(header).OfType<TextBlock>().Single();
-                            Check(Equals(surface.Background, header.FindResource("SolidBackgroundFillColorSecondaryBrush")) &&
-                                Equals(title.Foreground, header.FindResource("TextFillColorPrimaryBrush")),
-                                $"VPS header colors did not use Fluent resources at {width} in {theme}");
-                        }
+                        var links = Descendants(table).OfType<Button>().Where(item =>
+                            item.DataContext is ServerAdministrationCard card && Equals(item.Content, card.DisplayName)).ToArray();
+                        Check(links.Length == table.Items.Count && links.All(link => link.ActualWidth >= 150 &&
+                            Descendants(link).OfType<TextBlock>().Any(text => text.Text == ((ServerAdministrationCard)link.DataContext).RowSummary)),
+                            $"VPS rows missing at {width} in {theme}");
                     }
                 }
             }
@@ -135,7 +130,7 @@ internal static class UnifiedServersTests
             await CheckInvitationLimitsAsync(window);
             await CheckVpsMenuLayoutAsync(window, table, secondCard);
             Check(Descendants(table).OfType<Button>().Any(button => ReferenceEquals(button.DataContext, secondCard) &&
-                Equals(button.Content, "Подключиться по SSH")), "VPS row does not expose SSH entry");
+                Equals(button.Content, secondCard.DisplayName)), "VPS row does not expose SSH entry");
             var actions = Descendants(table).OfType<Button>().Single(button => ReferenceEquals(button.DataContext, secondCard) && Equals(button.Content, "⋯"));
             var row = table.ItemContainerGenerator.ContainerFromItem(secondCard) as ListViewItem
                 ?? throw new InvalidOperationException("VPS row container missing");
@@ -176,7 +171,7 @@ internal static class UnifiedServersTests
             Check(table.IsVisible && add.IsVisible && !backHost.IsVisible && ReferenceEquals(table.SelectedItem, secondCard),
                 "К списку did not restore the exact VPS list row");
             var ssh = Descendants(table).OfType<Button>().Single(button =>
-                ReferenceEquals(button.DataContext, firstCard) && Equals(button.Content, "Подключиться по SSH"));
+                ReferenceEquals(button.DataContext, firstCard) && Equals(button.Content, firstCard.DisplayName));
             ssh.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await LayoutAsync(window);
             Check(ReferenceEquals(details.Content, firstCard) &&
@@ -206,7 +201,7 @@ internal static class UnifiedServersTests
             await LayoutAsync(window);
             var newServer = ((ServerAdministrationCard)details.Content).Ssh ?? throw new InvalidOperationException("new server card missing");
             var addAndConnect = Descendants(details).OfType<Button>().Single(button =>
-                button.IsVisible && Equals(button.Content, "Добавить и подключиться по SSH"));
+                button.IsVisible && Equals(button.Content, "Добавить"));
             Check(!Descendants(details).OfType<Button>().Any(button => button.IsVisible && Equals(button.Content, "Сохранить сервер")),
                 "the draft exposes a separate save action");
             addAndConnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -242,7 +237,7 @@ internal static class UnifiedServersTests
             duplicate.ServerSshUser = newServer.ServerSshUser;
             duplicate.ServerSshPassword = "synthetic";
             Descendants(details).OfType<Button>().Single(button => button.IsVisible &&
-                Equals(button.Content, "Добавить и подключиться по SSH")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Equals(button.Content, "Добавить")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Check(duplicate.IsDraft && table.Items.Count == 3 && (await admin.LoadAsync()).Count == 3 && rejectedLogin.ConnectCalls == 1,
                 "a duplicate SSH endpoint was saved or used for authentication");
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
@@ -607,20 +602,22 @@ internal static class UnifiedServersTests
     private static async Task CheckVpsMenuLayoutAsync(Window window, ListView table, ServerAdministrationCard row)
     {
         var rowButtons = Descendants(table).OfType<Button>().Where(button => ReferenceEquals(button.DataContext, row)).ToArray();
-        var primary = rowButtons.Single(button => Equals(button.Content, "Подключиться по SSH"));
+        var primary = rowButtons.Single(button => Equals(button.Content, row.DisplayName));
         var menu = rowButtons.Single(button => Equals(button.Content, "⋯"));
-        const string longLabel = "Подключиться по SSH и открыть управление выбранным сервером";
-        primary.Content = longLabel;
-        primary.FontSize = 17;
+        var longLabel = string.Concat(Enumerable.Repeat("Длинное локальное название сервера ", 8));
+
         try
         {
             foreach (double width in new[] { 1000d, window.MinWidth })
             {
                 window.Width = width;
                 await LayoutAsync(window);
+                primary.SetCurrentValue(ContentControl.ContentProperty, longLabel);
+                primary.FontSize = 17;
+                window.UpdateLayout();
                 Capture(window, $"servers-vps-long-action-{width:0}.png");
                 var label = Descendants(primary).OfType<TextBlock>().Single(block => Equals(block.Text, longLabel));
-                Check(label.ActualHeight > label.FontSize * 1.5 && Equals(primary.ToolTip, longLabel),
+                Check(label.ActualHeight > label.FontSize * 1.5 && Equals(primary.ToolTip, row.RowSummary),
                     "long action did not wrap or provide its full tooltip");
                 Check(menu.ActualWidth >= 36 && menu.ActualHeight >= 32, "VPS menu hit area shrank with long caption");
                 foreach (double x in new[] { 2d, menu.ActualWidth / 2, menu.ActualWidth - 2 })
@@ -636,7 +633,7 @@ internal static class UnifiedServersTests
                 invoke.Invoke();
                 await LayoutAsync(window);
                 Check(menu.ContextMenu is { IsOpen: true } opened && ReferenceEquals(opened.PlacementTarget, menu) &&
-                    opened.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Открыть управление")),
+                    opened.Items.OfType<MenuItem>().Select(item => item.Header).TakeLast(3).SequenceEqual(new object[] { "Открыть управление", "Переименовать", "Удалить из администрирования" }),
                     "VPS menu invocation opened no menu or selected the wrong row");
                 menu.ContextMenu.IsOpen = false;
                 await LayoutAsync(window);
@@ -644,7 +641,7 @@ internal static class UnifiedServersTests
         }
         finally
         {
-            primary.ClearValue(ContentControl.ContentProperty);
+            primary.GetBindingExpression(ContentControl.ContentProperty)?.UpdateTarget();
             primary.ClearValue(Control.FontSizeProperty);
             window.Width = 1000;
             await LayoutAsync(window);
@@ -693,13 +690,13 @@ internal static class UnifiedServersTests
             foreach (var server in rows)
             {
                 var labels = Descendants(table).OfType<TextBlock>().Where(text => text.IsVisible && ReferenceEquals(text.DataContext, cards[server])).ToArray();
-                Check(labels.Any(text => text.Text == server.SshRowStatus) && labels.Any(text => text.Text == server.ManagementCheckStatus),
+                Check(labels.Any(text => text.Text.Contains(server.SshRowStatus) && text.Text.Contains(server.ManagementCheckStatus)),
                     "an outcome was shown outside its VPS row");
             }
             Capture(window, "servers-vps-ssh-outcomes.png");
             var connected = rows[2];
             var open = Descendants(table).OfType<Button>().Single(button =>
-                ReferenceEquals(button.DataContext, cards[connected]) && Equals(button.Content, "Открыть управление"));
+                ReferenceEquals(button.DataContext, cards[connected]) && Equals(button.Content, cards[connected].DisplayName));
             open.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await LayoutAsync(window);
             Check(ReferenceEquals(details.Content, cards[connected]) && connected.IsSshConnected &&

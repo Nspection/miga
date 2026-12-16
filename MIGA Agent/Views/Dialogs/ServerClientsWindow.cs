@@ -323,13 +323,14 @@ public sealed class ServerClientsWindow : Window
         var line = new FrameworkElementFactory(typeof(Border));
         line.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
         line.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 0, 1));
-        line.SetValue(Border.PaddingProperty, new Thickness(8, 10, 8, 10));
+        line.SetValue(Border.PaddingProperty, new Thickness(10, 12, 10, 12));
         var row = new FrameworkElementFactory(typeof(DockPanel));
         line.AppendChild(row);
         static FrameworkElementFactory Text(string field, bool bold = false)
         {
             var label = new FrameworkElementFactory(typeof(TextBlock));
             label.SetBinding(TextBlock.TextProperty, new Binding(field));
+            label.SetValue(TextBlock.FontSizeProperty, bold ? 15d : 13d);
             label.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
             label.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
             if (bold) label.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
@@ -353,6 +354,7 @@ public sealed class ServerClientsWindow : Window
         var info = new FrameworkElementFactory(typeof(StackPanel));
         info.AppendChild(Text(nameof(ClientRow.Name), true));
         var roleLabel = Text(nameof(ClientRow.Access));
+        roleLabel.SetValue(MarginProperty, new Thickness(0, 3, 0, 0));
         roleLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
         info.AppendChild(roleLabel);
         row.AppendChild(info);
