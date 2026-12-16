@@ -35,6 +35,14 @@
                                 <Setter Property="Foreground" Value="{DynamicResource MigaNavigationSelectionTextBrush}"/>
                                 <Setter Property="FontWeight" Value="Bold"/>
                             </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="Tag" Value="Servers"/>
+                                    <Condition Property="IsChecked" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="PageSurface" Property="Background" Value="{DynamicResource VpsSelectionBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource VpsSelectionTextBrush}"/>
+                            </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
                             </Trigger>
@@ -393,18 +401,51 @@
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>
-                    <Grid x:Name="ServersPanel" Visibility="Collapsed" Margin="24,24" IsEnabled="{Binding CanInteractWithConfiguration}">
+                    <Grid x:Name="ServersPanel" Visibility="Collapsed" IsEnabled="{Binding CanInteractWithConfiguration}">
+                        <Grid.Style>
+                            <Style TargetType="Grid">
+                                <Setter Property="Margin" Value="24"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Visibility, ElementName=ManagedServersPane}" Value="Visible">
+                                        <Setter Property="Margin" Value="0,12,0,0"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Grid.Style>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <TextBlock x:Name="ServersHeading" Text="Серверы" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
+                        <StackPanel x:Name="ServersHeading" Orientation="Horizontal" Margin="0,0,0,16">
+                            <Button x:Name="BackToMyServers" Content="‹ Назад" Click="ShowVpnServers_Click"
+                                    Visibility="{Binding Visibility, ElementName=ManagedServersPane}" Margin="20,0,12,0"
+                                    Background="Transparent" BorderThickness="0" Foreground="{DynamicResource SiteAccent}"/>
+                            <TextBlock Text="Серверы" FontSize="22" FontWeight="Bold" VerticalAlignment="Center"/>
+                        </StackPanel>
                         <WrapPanel x:Name="ServersTabs" Grid.Row="1">
+                            <WrapPanel.Style>
+                                <Style TargetType="WrapPanel">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Visibility, ElementName=ManagedServersPane}" Value="Visible">
+                                            <Setter Property="Margin" Value="20,0,0,0"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </WrapPanel.Style>
                             <RadioButton x:Name="VpnServersTab" Style="{StaticResource MigaPageChoice}" Content="Мои серверы" IsChecked="True" GroupName="ServerViews" Click="ShowVpnServers_Click" Margin="0,0,18,0"/>
                             <RadioButton x:Name="ManagedServersTab" Style="{StaticResource MigaPageChoice}" Content="Администрирование" GroupName="ServerViews" Click="ShowManagedServers_Click"/>
                         </WrapPanel>
-                        <Border Grid.Row="2" Style="{StaticResource TabPageFrame}">
+                        <Border Grid.Row="2" x:Name="ServersFrame">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource TabPageFrame}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Visibility, ElementName=ManagedServersPane}" Value="Visible">
+                                            <Setter Property="BorderThickness" Value="0"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
                             <Grid>
                                 <Grid x:Name="VpnServersPane" Margin="16">
                                     <Grid.RowDefinitions>

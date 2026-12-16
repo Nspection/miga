@@ -56,7 +56,6 @@ namespace MIGA_Agent.Views
                 if (ManagedServersPane.IsVisible)
                 {
                     if (_adminPanel?.NavigateBack() == true) return;
-                    VpnServersTab.IsChecked = true;
                     ShowVpnServers_Click(VpnServersTab, args);
                 }
                 else SetSection("Tunnel");
@@ -328,6 +327,7 @@ namespace MIGA_Agent.Views
 
         private void ShowVpnServers_Click(object sender, RoutedEventArgs e)
         {
+            VpnServersTab.IsChecked = true;
             ManagedServersPane.Visibility = Visibility.Collapsed;
             VpnServersPane.Visibility = Visibility.Visible;
         }

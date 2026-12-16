@@ -324,7 +324,13 @@ internal static class UnifiedServersTests
                 "a duplicate SSH endpoint was saved or used for authentication");
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await LayoutAsync(window);
-            Click((RadioButton)window.FindName("VpnServersTab"));
+            var backToMyServers = (Button)window.FindName("BackToMyServers");
+            var frame = (Border)window.FindName("ServersFrame");
+            Check(backToMyServers.IsVisible && frame.BorderThickness == new Thickness(0), "unexpected administration list frame or navigation");
+            backToMyServers.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await LayoutAsync(window);
+            Check(!backToMyServers.IsVisible && ((RadioButton)window.FindName("VpnServersTab")).IsChecked == true &&
+                frame.BorderThickness == new Thickness(1), "back did not restore the VPN tab and frame");
             Check(!host.IsVisible && ((FrameworkElement)window.FindName("VpnServersPane")).IsVisible, "VPN view could not be reopened");
             await CheckStalledInstallTransferAsync(window, notifications);
         }
