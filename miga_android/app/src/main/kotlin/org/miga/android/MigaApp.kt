@@ -237,7 +237,11 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                     row.forEach { item ->
                                         val selected = section == item
-                                        val text = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+                                        val text = when {
+                                            selected -> colors.onSecondaryContainer
+                                            dark -> colors.onSurfaceVariant
+                                            else -> Color(0xFF15253B)
+                                        }
                                         Column(Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(10.dp))
                                             .background(if (selected) colors.secondaryContainer else Color.Transparent)
                                             .selectable(selected = selected, role = Role.Tab, onClick = { pageName = item.name })

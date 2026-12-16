@@ -248,11 +248,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         card.copy(alias = aliases["name:" + card.id] as? String)
     }
     var serviceDetails by rememberSaveable(selectedId) { mutableStateOf(false) }
-    var invitationLogin by remember(selectedId) { mutableStateOf<Vps?>(null) }
+    var invitationLogin by remember(selectedId) { mutableStateOf<InvitationSshForm?>(null) }
     val credentials = rows.find { it.id == edit }
     var savingCredentials by remember(edit) { mutableStateOf(false) }
     val editingCredentials = credentials != null || invitationLogin != null
-    val scroll = key(selectedId, serviceDetails, credentials?.id, invitationLogin?.id) { rememberScrollState() }
+    val scroll = key(selectedId, serviceDetails, credentials?.id, invitationLogin) { rememberScrollState() }
     fun onNavigate() { scope.launch { scroll.scrollTo(0) } }
     fun back() {
         when {
@@ -265,6 +265,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     if (selectedId != null && !administration) {
         BackHandler { back() }
         VpsHeader(when {
+            invitationLogin == InvitationSshForm.CONNECT -> "Вход по SSH"
             editingCredentials -> "Реквизиты SSH"
             serviceDetails -> "Управление VPN"
             else -> "Управление VPS"
@@ -575,10 +576,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VpsTitle("SSH владельца")
                     VpsHint(card.address)
                     val enabled = opening == null && verifying == null && !directConnecting
-                    val open = { invitationLogin = card.newOwnerLogin() }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        VpsButton(open, enabled = enabled) { Text("Подключиться по SSH") }
-                        VpsButton(open, enabled = enabled) { Text("Реквизиты SSH") }
+                        VpsButton({ invitationLogin = InvitationSshForm.CONNECT }, enabled = enabled) { Text("Подключиться по SSH") }
+                        VpsButton({ invitationLogin = InvitationSshForm.EDIT }, enabled = enabled) { Text("Реквизиты SSH") }
                     }
                     VpsHint("Для управления по приглашению вводить пароль SSH не нужно.")
                 }
@@ -887,10 +887,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
     } } }
     if (message.isNotEmpty() && !editingCredentials) Text(message)
-    invitationLogin?.let { draft ->
+    if (selected != null) invitationLogin?.let { form ->
+        val draft = remember(selected.id, form) { selected.newOwnerLogin() }
         SshLogin(draft, false, model, passwords, adding = true, dismiss = { invitationLogin = null },
-            invitation = selected, saving = { savingCredentials = it }, validate = { candidate, identity ->
-                check(selected != null && selected.identity == draft.identity) { "Сервер изменился" }
+            invitation = form, saving = { savingCredentials = it }, validate = { candidate, identity ->
+                check(selected.identity == draft.identity) { "Сервер изменился" }
                 selected.validateOwnerLogin(candidate, identity, rows)
             }) { row, session, pin ->
             save(rows.withNewSshEndpoint(row, session.identity, pin))
@@ -1028,6 +1029,14 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
 }
 
+internal enum class InvitationSshField { SERVER, LOGIN, PORT, MASKED_PASSWORD, KEEP_PASSWORD }
+
+internal enum class InvitationSshForm(val fields: List<InvitationSshField>, val action: String) {
+    EDIT(listOf(InvitationSshField.LOGIN, InvitationSshField.MASKED_PASSWORD, InvitationSshField.KEEP_PASSWORD), "Изменить"),
+    CONNECT(listOf(InvitationSshField.SERVER, InvitationSshField.LOGIN, InvitationSshField.PORT,
+        InvitationSshField.MASKED_PASSWORD, InvitationSshField.KEEP_PASSWORD), "Подключиться")
+}
+
 internal fun AdministrationCard.newOwnerLogin() =
     Vps(UUID.randomUUID().toString(), name, address, 22, "root", identity, verified = false)
 
@@ -1101,7 +1110,7 @@ internal fun validFullRemovalPlan(plan: JSONObject) =
 
 @Composable
 private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles, adding: Boolean,
-                     dismiss: () -> Unit, invitation: AdministrationCard? = null, saving: (Boolean) -> Unit = {},
+                     dismiss: () -> Unit, invitation: InvitationSshForm? = null, saving: (Boolean) -> Unit = {},
                      validate: (Vps, VpnIdentity?) -> Unit = { _, _ -> },
                      connected: (Vps, VpsAccess.Connection, String) -> Unit) {
     var login by remember(initial) { mutableStateOf(initial.user) }
@@ -1191,25 +1200,38 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
     }
     if (invitation != null) {
         VpsPanel {
-            VpsHint("${invitation.name} · ${initial.host}")
-            val fingerprint = firstFingerprint
-            if (fingerprint == null) {
-                VpsInput("Логин SSH", login, !busy) { login = it }
-                VpsInput("Порт SSH", port, !busy) { port = it }
-                VpsInput("Пароль SSH", password, !busy, password = true) { password = it }
-                VpsPasswordToggle(rememberPassword, !busy) { rememberPassword = it }
-                VpsHint("Реквизиты сохранятся на устройстве после успешного входа.")
-            } else {
-                Text("Сверьте отпечаток SSH для ${row.uri().rawAuthority} с владельцем.")
-                Text(fingerprint)
+            invitation.fields.forEach { field ->
+                when (field) {
+                    InvitationSshField.SERVER -> VpsHint("${initial.name} · ${initial.host}")
+                    InvitationSshField.LOGIN -> VpsInput("Логин SSH", login, !busy) { login = it }
+                    InvitationSshField.PORT -> VpsInput("Порт SSH", port, !busy) { port = it }
+                    InvitationSshField.MASKED_PASSWORD ->
+                        VpsInput("Пароль SSH", password, !busy, password = true) { password = it }
+                    InvitationSshField.KEEP_PASSWORD -> VpsPasswordToggle(rememberPassword, !busy) { rememberPassword = it }
+                }
             }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 VpsButton(::submit, primary = true, enabled = canSubmit) {
-                    Text(if (fingerprint != null) "Доверять и подключиться" else if (error.isEmpty()) "Подключиться" else "Повторить")
+                    Text(if (invitation == InvitationSshForm.CONNECT && error.isNotEmpty()) "Повторить" else invitation.action)
                 }
                 VpsButton(dismiss, enabled = !busy) { Text("Отмена") }
             }
+        }
+        firstFingerprint?.let { fingerprint ->
+            AlertDialog(
+                onDismissRequest = { if (!busy) firstFingerprint = null },
+                title = { Text("Проверка отпечатка SSH") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Сверьте отпечаток SSH для ${row.uri().rawAuthority} с владельцем.")
+                    Text(fingerprint)
+                } },
+                confirmButton = {
+                    TextButton(onClick = ::submit, enabled = canSubmit) { Text("Доверять и подключиться") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { firstFingerprint = null }, enabled = !busy) { Text("Отмена") }
+                })
         }
         return
     }

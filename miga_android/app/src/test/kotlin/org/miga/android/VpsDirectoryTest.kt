@@ -8,6 +8,15 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun invitationCredentialsAreSeparateFromTheConnectionForm() {
+        assertEquals(listOf(InvitationSshField.LOGIN, InvitationSshField.MASKED_PASSWORD,
+            InvitationSshField.KEEP_PASSWORD), InvitationSshForm.EDIT.fields)
+        assertEquals("Изменить", InvitationSshForm.EDIT.action)
+        assertEquals(listOf(InvitationSshField.SERVER, InvitationSshField.LOGIN, InvitationSshField.PORT,
+            InvitationSshField.MASKED_PASSWORD, InvitationSshField.KEEP_PASSWORD), InvitationSshForm.CONNECT.fields)
+        assertEquals("Подключиться", InvitationSshForm.CONNECT.action)
+    }
+
     @Test fun invitedOwnerUsesSeparateSshPortAndOnlyBindsAfterMatchingHostAndKey() {
         val profile = ServerProfile("vpn", "VPS", "192.0.2.1", 1024, 1027, "secret")
         val identity = VpnIdentity(profile.address, "key")
