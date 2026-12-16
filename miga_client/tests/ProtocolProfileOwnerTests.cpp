@@ -1,4 +1,17 @@
+#include "ProtocolV2Session.h"
+#include <windows.h>
+#include <shlobj.h>
+#include <filesystem>
+namespace {
+std::filesystem::path sandbox;
+HRESULT TestProgramData(HWND, int folder, HANDLE, DWORD, LPWSTR path) {
+    if (folder != CSIDL_COMMON_APPDATA || sandbox.empty()) return E_FAIL;
+    return wcscpy_s(path, MAX_PATH, sandbox.c_str()) == 0 ? S_OK : E_FAIL;
+}
+}
+#define SHGetFolderPathW TestProgramData
 #include "../src/ProtocolProfiles.cpp"
+#undef SHGetFolderPathW
 #include <cassert>
 #include <iostream>
 
@@ -62,6 +75,36 @@ int main() {
         assert(SetNamedSecurityInfoW(const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS);
     }
+    sandbox = directory;
+    const auto primary = sandbox / L"MIGA";
+    const auto isolated = sandbox / L"MIGA-Service";
+    assert(StorageParent(sandbox) == primary);
+    assert(CreateDirectoryW(primary.c_str(), &security));
+    assert(StorageParent(sandbox) == isolated);
+    assert(CreateDirectoryW(isolated.c_str(), &security));
+    const char* reason = nullptr;
+    std::string id;
+    assert(!ProtocolProfiles::Save("invalid", id, &reason) && std::string(reason) == "invalid_invitation");
+    assert(!ProtocolProfiles::Save(text, id, &reason) && std::string(reason) == "storage_owner");
+    assert(id.empty() && std::filesystem::is_empty(primary) && std::filesystem::is_empty(isolated));
+    assert(!TrustedOwner(primary) && !TrustedOwner(isolated));
+    assert(RemoveDirectoryW(isolated.c_str()));
+    BOOL elevated = FALSE;
+    assert(CheckTokenMembership(nullptr, administrators.data(), &elevated));
+    if (elevated) {
+        assert(ProtocolProfiles::Save(text, id, &reason));
+        assert(RootFor(id) == isolated / L"profiles");
+        assert(ProtocolProfiles::Load(id, restored));
+        assert(RemoveDirectoryW(primary.c_str()));
+        assert(EnsureDirectory(primary, &reason));
+        assert(ProtocolProfiles::Load(id, restored) && restored.serverSecret == invitation.serverSecret);
+        assert(DeleteFileW((RootFor(id) / (id + ".dpapi")).c_str()));
+        assert(RemoveDirectoryW((isolated / L"profiles").c_str()));
+        assert(RemoveDirectoryW(isolated.c_str()));
+    } else {
+        std::cout << "Protected save/reload requires elevated test process" << std::endl;
+    }
+    assert(RemoveDirectoryW(primary.c_str()));
     LocalFree(acl);
     assert(DeleteFileW(file.c_str()));
     assert(RemoveDirectoryW(directory.c_str()));

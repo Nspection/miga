@@ -52,9 +52,39 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
         {
             operation = "import", invitation, existing = existingProfiles.Where(IsProfileId).Take(1000)
         }), TimeSpan.FromSeconds(15), CancellationToken.None, storage: true);
-        if (reply.RootElement.GetProperty("ok").GetBoolean() &&
-            reply.RootElement.GetProperty("profile_id").GetString() is string id && IsProfileId(id)) return id;
-        throw new IOException("Не удалось сохранить VPN-профиль в локальной службе.");
+        return ReadImportReply(reply.RootElement);
+    }
+
+    internal static string ReadImportReply(JsonElement reply)
+    {
+        if (reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("ok", out var ok))
+        {
+            if (ok.ValueKind == JsonValueKind.True && reply.TryGetProperty("profile_id", out var profile) &&
+                profile.ValueKind == JsonValueKind.String && profile.GetString() is string id && IsProfileId(id))
+                return id;
+            if (ok.ValueKind == JsonValueKind.False)
+            {
+                var code = reply.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+                    ? error.GetString() : null;
+                // Only predefined messages may reach dialogs and logs, including for older services.
+                var reason = code switch
+                {
+                    "invalid_invitation" => "Служба не распознала приглашение. Проверьте файл и версию службы MigaClient.",
+                    "storage_path" => "Путь к хранилищу профилей недоступен или небезопасен.",
+                    "storage_owner" => "Небезопасный владелец папки хранилища. Обратитесь к администратору Windows.",
+                    "storage_acl" => "Службе не удалось защитить папку хранилища.",
+                    "storage_create_directory" => "Службе не удалось создать папку хранилища.",
+                    "storage_encrypt" => "Windows не удалось зашифровать профиль.",
+                    "storage_create_file" => "Службе не удалось создать временный файл профиля.",
+                    "storage_write" => "Ошибка записи профиля. Проверьте свободное место на диске.",
+                    "storage_protect_file" => "Службе не удалось защитить файл профиля.",
+                    "storage_commit" => "Службе не удалось переместить файл профиля в хранилище.",
+                    _ => "Служба не сообщила причину. Проверьте, что агент и служба MigaClient обновлены вместе."
+                };
+                throw new IOException("Не удалось сохранить VPN-профиль в локальной службе. " + reason);
+            }
+        }
+        throw new IOException("Локальная служба вернула неверный ответ при сохранении VPN-профиля.");
     }
 
     public Task<string> ExportAccessAsync(string profileId) => new ProfileService().ExportAsync(profileId);

@@ -14,11 +14,11 @@
 #include <sodium.h>
 
 namespace {
-std::filesystem::path Root() {
+std::filesystem::path ProgramData() {
     wchar_t value[MAX_PATH]{};
     if (SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, SHGFP_TYPE_CURRENT, value) != S_OK)
         return {};
-    return std::filesystem::path(value) / L"MIGA" / L"profiles";
+    return value;
 }
 bool RegularPath(const std::filesystem::path &path) {
     const auto attributes = GetFileAttributesW(path.c_str());
@@ -27,13 +27,14 @@ bool RegularPath(const std::filesystem::path &path) {
 bool TrustedOwnerSid(PSID owner) {
     return owner && (IsWellKnownSid(owner, WinLocalSystemSid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
 }
-bool TrustedOwner(const std::filesystem::path &path) {
+bool TrustedOwner(const std::filesystem::path &path, bool* foreign = nullptr) {
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
                               &descriptor) != ERROR_SUCCESS)
         return false;
     const bool trusted = TrustedOwnerSid(owner);
+    if (foreign) *foreign = owner && !trusted;
     LocalFree(descriptor);
     return trusted;
 }
@@ -61,34 +62,93 @@ bool Secure(const std::filesystem::path &path, bool directory) {
     return result;
 }
 
+bool Fail(const char** error, const char* reason) {
+    if (error) *error = reason;
+    return false;
+}
+
+bool EnsureDirectory(const std::filesystem::path& path, const char** error) {
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            return Fail(error, "storage_path");
+        if (!TrustedOwner(path)) return Fail(error, "storage_owner");
+        return Secure(path, true) || Fail(error, "storage_acl");
+    }
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)",
+            SDDL_REVISION_1, &descriptor, nullptr))
+        return Fail(error, "storage_acl");
+    SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
+    const bool created = CreateDirectoryW(path.c_str(), &security) != FALSE;
+    LocalFree(descriptor);
+    if (!created) return Fail(error, "storage_create_directory");
+    return (RegularPath(path) && TrustNewProfilePath(path)) || Fail(error, "storage_owner");
+}
+
+// MIGA may have been created by a regular user before the service first ran.
+// Never take ownership or even descend into that tree. Only use a separate,
+// equally protected sibling when the existing MIGA directory has a foreign owner.
+std::filesystem::path StorageParent(const std::filesystem::path& data) {
+    const auto parent = data / L"MIGA";
+    const auto attributes = GetFileAttributesW(parent.c_str());
+    bool foreign = false;
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) && !TrustedOwner(parent, &foreign) && foreign)
+        return data / L"MIGA-Service";
+    return parent;
+}
+
+std::filesystem::path RootFor(const std::string& id) {
+    if (!ValidId(id)) return {};
+    const auto data = ProgramData();
+    if (data.empty() || !RegularPath(data)) return {};
+    // Resolve each credential independently, even after repair of the original directory.
+    for (const auto* name : {L"MIGA", L"MIGA-Service"}) {
+        const auto parent = data / name;
+        const auto root = parent / L"profiles";
+        if (RegularPath(parent) && TrustedOwner(parent) && RegularPath(root) && TrustedOwner(root) &&
+            RegularPath(root / (id + ".dpapi"))) return root;
+    }
+    return {};
+}
+
 bool WriteProfile(const std::filesystem::path& root, const std::string& text, const std::string& id, bool replace,
-                  const char* suffix = ".dpapi")
+                  const char* suffix = ".dpapi", const char** error = nullptr)
 {
+    if (root.empty()) return Fail(error, "storage_path");
     DATA_BLOB input{static_cast<DWORD>(text.size()), reinterpret_cast<BYTE *>(const_cast<char *>(text.data()))}, output{};
     if (!CryptProtectData(&input, L"MIGA protocol profile v2", nullptr, nullptr, nullptr,
                           CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN, &output))
-        return false;
+        return Fail(error, "storage_encrypt");
     miga::runtime::OperationId random{};
     miga::v2::Random(random.data(), random.size());
     const auto temporary = root / (miga::v2::Base64(random.data(), random.size()) + ".tmp");
     const auto path = root / (id + suffix);
     HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const char* reason = "storage_create_file";
     bool success = false;
     if (file != INVALID_HANDLE_VALUE) {
+        reason = "storage_write";
         DWORD written = 0;
         success = WriteFile(file, output.pbData, output.cbData, &written, nullptr) && written == output.cbData && FlushFileBuffers(file);
         if (!CloseHandle(file)) success = false;
     }
     SecureZeroMemory(output.pbData, output.cbData);
     LocalFree(output.pbData);
-    if (success)
-        success = TrustNewProfilePath(temporary) && Secure(temporary, false) &&
-            MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0));
-    if (!success && file != INVALID_HANDLE_VALUE) {
-        std::error_code error;
-        std::filesystem::remove(temporary, error);
+    if (success) {
+        reason = "storage_protect_file";
+        success = TrustNewProfilePath(temporary) && Secure(temporary, false);
     }
-    return success;
+    if (success) {
+        reason = "storage_commit";
+        success = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0));
+    }
+    if (!success && file != INVALID_HANDLE_VALUE) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+    }
+    return success || Fail(error, reason);
 }
 }
 ProtocolProfiles::~ProtocolProfiles() {
@@ -111,6 +171,10 @@ void ProtocolProfiles::Start(Status status, Diagnostic diagnostic, Compatibility
 }
 void ProtocolProfiles::StartStorage() {
     Stop();
+    // Reserve the shared parent before reporting service readiness on clean installs.
+    const auto data = ProgramData();
+    if (!data.empty() && RegularPath(data) && GetFileAttributesW((data / L"MIGA").c_str()) == INVALID_FILE_ATTRIBUTES)
+        EnsureDirectory(data / L"MIGA", nullptr);
     stopping_.store(false);
     thread_ = std::thread([this] { Serve(true); });
 }
@@ -122,29 +186,15 @@ void ProtocolProfiles::Stop() {
         thread_.join();
     }
 }
-bool ProtocolProfiles::Save(const std::string &text, std::string &id) {
+bool ProtocolProfiles::Save(const std::string &text, std::string &id, const char** error) {
     miga::runtime::ProfileInfo invitation;
     if (!miga::runtime::protocols.Parse(text, invitation))
-        return false;
-    auto root = Root();
-    if (root.empty())
-        return false;
-    const auto parent = root.parent_path();
-    const auto create = [](const std::filesystem::path &path) {
-        const auto attributes = GetFileAttributesW(path.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES)
-            return (attributes & FILE_ATTRIBUTE_DIRECTORY) && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) && TrustedOwner(path) && Secure(path, true);
-        PSECURITY_DESCRIPTOR descriptor = nullptr;
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)", SDDL_REVISION_1, &descriptor,
-                                                                  nullptr))
-            return false;
-        SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
-        const bool created = CreateDirectoryW(path.c_str(), &security) != FALSE;
-        LocalFree(descriptor);
-        return created && RegularPath(path) && TrustNewProfilePath(path);
-    };
-    if (!RegularPath(parent.parent_path()) || !create(parent) || !create(root))
-        return false;
+        return Fail(error, "invalid_invitation");
+    const auto data = ProgramData();
+    if (data.empty() || !RegularPath(data)) return Fail(error, "storage_path");
+    const auto parent = StorageParent(data);
+    const auto root = parent / L"profiles";
+    if (!EnsureDirectory(parent, error) || !EnsureDirectory(root, error)) return false;
     miga::runtime::OperationId random;
     miga::v2::Random(random.data(), random.size());
     const char *hex = "0123456789abcdef";
@@ -152,7 +202,7 @@ bool ProtocolProfiles::Save(const std::string &text, std::string &id) {
         id += hex[byte >> 4];
         id += hex[byte & 15];
     }
-    return WriteProfile(root, text, id, false);
+    return WriteProfile(root, text, id, false, ".dpapi", error);
 }
 bool ProtocolProfiles::RemoveUnreferenced(const std::string& id) {
     if (!ValidId(id)) return false;
@@ -172,7 +222,7 @@ bool ProtocolProfiles::RemoveUnreferenced(const std::string& id) {
         }
     }
 
-    const auto root = Root();
+    const auto root = RootFor(id);
     if (root.empty() || !RegularPath(root.parent_path()) || !TrustedOwner(root.parent_path()) ||
         !RegularPath(root) || !TrustedOwner(root)) return false;
     const auto path = root / (id + ".dpapi");
@@ -190,7 +240,7 @@ namespace {
 bool ReadProfile(const std::string& id, const char* suffix, std::string& plaintext) {
     if (!ValidId(id))
         return false;
-    const auto root = Root();
+    const auto root = RootFor(id);
     if (root.empty())
         return false;
     const auto path = root / (id + suffix);
@@ -222,7 +272,7 @@ std::string LoginIdentity(const miga::v2::Invitation& invitation) {
         miga::v2::Base64(invitation.clientId.data(), invitation.clientId.size()) + ":";
 }
 Confirmation ReadConfirmation(const std::string& id, const miga::v2::Invitation& invitation) {
-    const auto root = Root();
+    const auto root = RootFor(id);
     if (!ValidId(id) || root.empty() || !RegularPath(root.parent_path()) || !TrustedOwner(root.parent_path()) ||
         !RegularPath(root) || !TrustedOwner(root)) return Confirmation::Blocked;
     if (GetFileAttributesW((root / (id + ".login")).c_str()) == INVALID_FILE_ATTRIBUTES)
@@ -248,7 +298,7 @@ bool ProtocolProfiles::SaveLoginConfirmation(const std::string& id, const miga::
     if (current == mode) return true;
     if (mode == Confirmation::LegacyUtc && current != Confirmation::None) return false;
     const auto value = mode == Confirmation::Challenge ? "challenge" : "legacy";
-    return WriteProfile(Root(), LoginIdentity(stored) + value, id, true, ".login");
+    return WriteProfile(RootFor(id), LoginIdentity(stored) + value, id, true, ".login");
 }
 bool ProtocolProfiles::HasNegotiatedV21(const std::string& id, const miga::v2::Invitation& invitation) {
     std::string record;
@@ -264,13 +314,13 @@ bool ProtocolProfiles::RememberNegotiatedV3(const std::string& id, const miga::v
     miga::v2::Invitation stored;
     if (!Load(id, stored) || LoginIdentity(stored) != LoginIdentity(invitation)) return false;
     if (HasNegotiatedV3(id, stored) == enabled) return true;
-    return WriteProfile(Root(), LoginIdentity(stored) + (enabled ? "3.0" : "2"), id, true, ".version");
+    return WriteProfile(RootFor(id), LoginIdentity(stored) + (enabled ? "3.0" : "2"), id, true, ".version");
 }
 
 bool ProtocolProfiles::RememberNegotiatedV21(const std::string& id) {
     miga::v2::Invitation invitation;
     return Load(id, invitation) && (HasNegotiatedV21(id, invitation) ||
-        WriteProfile(Root(), LoginIdentity(invitation) + "2.1", id, true, ".version"));
+        WriteProfile(RootFor(id), LoginIdentity(invitation) + "2.1", id, true, ".version"));
 }
 
 const miga::runtime::ProtocolProvider* miga::runtime::LoadProfile(const std::string& id, ProfileInfo& result, std::string* canonical) {
@@ -409,8 +459,11 @@ void ProtocolProfiles::Serve(bool storage) {
                             }
                         }
                     }
-                    if (!id.empty() || Save(invitation, id))
+                    const char* reason = "profile_import_failed";
+                    if (!id.empty() || Save(invitation, id, &reason))
                         response = {{"ok", true}, {"profile_id", id}};
+                    else
+                        response["error"] = reason;
                     SecureZeroMemory(invitation.data(), invitation.size());
                 } else if (operation == "update_ports" || operation == "control_ports_target") {
                     const auto credential = request.value("profile_id", "");
@@ -427,7 +480,7 @@ void ProtocolProfiles::Serve(bool storage) {
                         miga::runtime::ProfileEndpoint endpoint;
                         if (provider && provider->updatePorts &&
                             provider->updatePorts(credential, request.at("update"), bound, endpoint, text) &&
-                            WriteProfile(Root(), text, credential, true)) {
+                            WriteProfile(RootFor(credential), text, credential, true)) {
                             if (portsUpdated_) portsUpdated_(credential, endpoint.portStart, endpoint.portEnd);
                             response = {{"ok", true}};
                         }

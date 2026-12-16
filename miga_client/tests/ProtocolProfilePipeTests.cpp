@@ -105,6 +105,15 @@ int main() {
         assert(fingerprint.front() == 0xbb && fingerprint.back() == 0xbb && initiator.front() == 0xcc);
         return std::string(R"({"client_roles":true})");
     });
+    {
+        const auto pipe = Connect();
+        Send(pipe, R"({"operation":"import","invitation":"secret-invalid"})" "\n");
+        char data[512]{};
+        const auto count = Receive(pipe, data);
+        const nlohmann::json expected{{"ok", false}, {"error", "invalid_invitation"}};
+        assert(nlohmann::json::parse(data, data + count) == expected);
+        CloseHandle(pipe);
+    }
     for (int attempt = 0; attempt < 30; ++attempt) {
         HANDLE pipe = Connect();
         Send(pipe, "{\"operation\":\"status\",\"profile_id\":\"00000000000000000000000000000000\"}\n");

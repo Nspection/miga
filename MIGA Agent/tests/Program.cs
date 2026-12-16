@@ -16,6 +16,30 @@ if (args is ["--admin-directory"])
     await AdminConfigTests.RunAsync();
     return;
 }
+if (args is [] or ["--profile-import"])
+{
+    using var valid = System.Text.Json.JsonDocument.Parse("""{"ok":true,"profile_id":"0123456789abcdef0123456789abcdef"}""");
+    if (ClientProfileAccess.ReadImportReply(valid.RootElement) != "0123456789abcdef0123456789abcdef")
+        throw new Exception("profile import id");
+    foreach (var (payload, expected) in new[]
+    {
+        ("""{"ok":false,"error":"storage_owner"}""", "владелец"),
+        ("""{"ok":false,"error":"invalid_invitation"}""", "не распознала"),
+        ("""{"ok":false,"error":"storage_encrypt"}""", "зашифровать"),
+        ("""{"ok":false,"error":"profile_import_failed"}""", "обновлены"),
+        ("""{"ok":false,"error":"secret"}""", "обновлены"),
+        ("""{"ok":true,"profile_id":"secret"}""", "неверный ответ"),
+        ("""{"ok":true}""", "неверный ответ"),
+        ("null", "неверный ответ")
+    })
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(payload);
+        try { ClientProfileAccess.ReadImportReply(document.RootElement); throw new Exception("accepted invalid import response"); }
+        catch (IOException error) when (error.Message.Contains(expected) && !error.Message.Contains("secret")) { }
+    }
+    Console.WriteLine("Profile import responses passed");
+    if (args.Length != 0) return;
+}
 if (args is [] or ["--updater-only"])
 {
     await MIGA_Agent.Tests.UpdaterTests.RunAsync();
