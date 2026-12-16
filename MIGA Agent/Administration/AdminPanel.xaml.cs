@@ -436,6 +436,24 @@ public partial class AdminPanel : UserControl, IDisposable
         if (sender is Button { DataContext: ManagedServerViewModel server }) await ConfirmServerAsync(server);
     }
 
+    private async void InstallMiga_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ServerAdministrationCard { ShowInstallation: true, IsAvailable: true,
+            SshActionServer: { CanInstallFromSsh: true } server } card } || !ReferenceEquals(VpsDetails.Content, card)) return;
+        await server.DynamicDemoCommand.ExecuteAsync(null);
+        await RefreshInstalledCardAsync(server);
+    }
+
+    internal async Task RefreshInstalledCardAsync(ManagedServerViewModel server)
+    {
+        // Installation replaces the temporary SSH card with the verified server identity.
+        if (VpsDetails.Content is not ServerAdministrationCard { Fingerprint: { } key } current ||
+            !ReferenceEquals(current.SshActionServer, server) || !server.HasLiveCardBinding(key)) return;
+        await RefreshCardStatusAsync(current);
+        if (ReferenceEquals(VpsDetails.Content, current) && current.IsAvailable && current.ShowDashboard &&
+            server.HasLiveCardBinding(key)) await ReadServiceStatusAsync(current);
+    }
+
     private async void CardSsh_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: ServerAdministrationCard { SshActionServer: { } server } })

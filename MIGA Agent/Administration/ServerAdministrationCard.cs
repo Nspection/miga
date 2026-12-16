@@ -34,7 +34,8 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public bool ShowDashboard => !EditingOwner && ShowOperations && ActiveFeatures?.Supports("management") == true;
     public bool ShowDisconnected => SavedCard && !EditingOwner && !ShowDashboard &&
         SshActionServer?.IsSshConnected != true && !ShowOperations;
-    public bool ShowHeader => ShowDashboard || ShowDisconnected;
+    public bool ShowInstallation => SavedCard && !EditingOwner && !ShowDashboard && SshActionServer?.CanInstallFromSsh == true;
+    public bool ShowHeader => ShowDashboard || ShowDisconnected || ShowInstallation;
     public bool OfferImport => ShowDisconnected && !HasProfile && !BlockedByKeyChange;
     public string AccessHint => BlockedByKeyChange ? "Сначала проверьте ключ SSH владельца." :
         CanStartDirectSession ? "Подключитесь по MIGA выше." : "Подключите VPN с правами администратора.";
@@ -64,7 +65,8 @@ internal sealed class ServerAdministrationCard : ObservableObject
         ? "Доступны установка и аварийное восстановление."
         : "Для управления по приглашению вводить пароль SSH не нужно.";
     public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
-    public string ChannelLabel => ShowDisconnected ? "Управление не подключено" : !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
+    public string ChannelLabel => ShowInstallation ? "SSH подключён · MIGA не установлена · Есть права на установку" :
+        ShowDisconnected ? "Управление не подключено" : !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
     private string serviceStatus = "Состояние VPN не проверено";
     public string ServiceStatus
     {
@@ -77,6 +79,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         OnPropertyChanged(nameof(ShowDashboard));
         OnPropertyChanged(nameof(ShowHeader));
         OnPropertyChanged(nameof(ShowDisconnected));
+        OnPropertyChanged(nameof(ShowInstallation));
         OnPropertyChanged(nameof(OfferImport));
         OnPropertyChanged(nameof(AccessHint));
         OnPropertyChanged(nameof(ConnectionHint));

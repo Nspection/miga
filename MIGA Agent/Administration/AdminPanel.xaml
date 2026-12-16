@@ -191,7 +191,17 @@
                     <WrapPanel IsEnabled="{Binding IsAvailable}" Margin="0,6,0,-8">
                       <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click" Style="{StaticResource VpsButton}"
                               Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"/>
-                      <Button Content="Проверить состояние" Click="CheckStatus_Click" Style="{StaticResource VpsButton}" IsEnabled="{Binding ShowOperations}"/>
+                      <Button Content="Проверить состояние" Click="CheckStatus_Click" IsEnabled="{Binding ShowOperations}">
+                        <Button.Style>
+                          <Style TargetType="Button" BasedOn="{StaticResource VpsButton}">
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding ShowInstallation}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </Button.Style>
+                      </Button>
+                      <Button Content="Проверить состояние" Command="{Binding SshActionServer.CheckCardStatusCommand}"
+                              Style="{StaticResource VpsButton}" Visibility="{Binding ShowInstallation, Converter={StaticResource ShowWhenAuthorized}}"/>
                       <Button Content="Удалить из администрирования" Click="ForgetCard_Click" Style="{StaticResource VpsButton}" Foreground="{DynamicResource SiteBadIcon}"/>
                     </WrapPanel>
                     <StackPanel Visibility="{Binding HasPending, Converter={StaticResource ShowWhenAuthorized}}">
@@ -209,6 +219,9 @@
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <Border Style="{StaticResource VpsCard}">
                     <StackPanel>
+                      <Button Content="Установить MIGA" Click="InstallMiga_Click"
+                              Style="{StaticResource VpsLink}" CommandParameter="↓" ToolTip="Установка на VPS по SSH"
+                              Visibility="{Binding ShowInstallation, Converter={StaticResource ShowWhenAuthorized}}"/>
                       <StackPanel Visibility="{Binding ShowDisconnected, Converter={StaticResource ShowWhenAuthorized}}">
                         <TextBlock Text="Доступ к управлению" Style="{StaticResource VpsTitle}"/>
                         <Button Content="Импорт приглашения" Click="ImportAdminInvitation_Click" Style="{StaticResource VpsButton}"

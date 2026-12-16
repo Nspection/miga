@@ -291,10 +291,21 @@ internal static class UnifiedServersTests
                 confirmedEntries[2].Host == "confirmed.example.org", "confirmation did not persist only the selected server");
             first.ConnectionName = confirmedEntries[0].Name;
             first.MarkClean();
-            newServer.ConnectionName = "Новое имя";
             await LayoutAsync(window);
-            var save = Descendants(details).OfType<Button>().Single(button => button.IsVisible && Equals(button.Content, "Сохранить сервер"));
-            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var setupButtons = Descendants(details).OfType<Button>().Where(b => b.IsVisible).ToArray();
+            Check(setupButtons.Single(b => Equals(b.Content, "Установить MIGA")).IsEnabled &&
+                setupButtons.Single(b => Equals(b.Content, "Проверить состояние")).Command == newServer.CheckCardStatusCommand &&
+                new[] { "Отключить SSH", "Реквизиты SSH", "Удалить из администрирования" }.All(label =>
+                    setupButtons.Any(b => Equals(b.Content, label) && b.IsEnabled)) &&
+                !Descendants(details).OfType<Control>().Any(c => c.IsVisible && c is TextBox or PasswordBox) &&
+                !setupButtons.Any(b => b.Content is "Управление VPN" or "Сайт загрузок" or "Установить службу"),
+                "clean VPS did not open the installation card after first SSH login");
+            window.Width = 1050;
+            window.Height = 800;
+            await LayoutAsync(window);
+            Capture(window, "servers-vps-not-installed.png");
+            ((TestDialogs)dialogs).Rename = "Новое имя";
+            setupButtons.Single(b => Equals(b.Content, "Переименовать")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await WaitForAdminIdleAsync("save name");
             Check((await admin.LoadAsync())[2].Name == "Новое имя" && !newServer.IsDirty,
                 "saving the card did not immediately persist the changed name");
@@ -381,6 +392,19 @@ internal static class UnifiedServersTests
                 Check(simulated.ConnectCalls == 2 && row.IsSshConnected && row.HasSavedSshPassword && !row.IsDraft &&
                     table.Items.Count == 1 && (await admin.LoadAsync()).Single().SshCredentialId != null,
                     "first successful login with opt-in was not persisted exactly once");
+                simulated.Outcome = "installed";
+                simulated.Capabilities = """{"management":1}""";
+                var proof = new VerifiedVpsManagement("owned.example.org", new string('A', 64),
+                    "fixture.example", 22, "root", simulated.Fingerprint!);
+                row.LoadManagementBinding(new("Fixture", "fixture.example", "root", proof, AcceptedManagement: proof));
+                await row.CheckCardStatusCommand.ExecuteAsync(null);
+                await panel.RefreshInstalledCardAsync(row);
+                await LayoutAsync(window);
+                Check(details.Content is ServerAdministrationCard { ShowDashboard: true, ShowEditor: false, HasProfile: false } installed &&
+                    installed.Ssh == row && installed.ServiceStatus.Contains("VPN работает") && simulated.ConnectCalls == 2 &&
+                    Descendants(details).OfType<Button>().Any(b => b.IsVisible && Equals(b.Content, "Управление сервером")),
+                    "verified SSH installation did not open the dashboard without a local VPN");
+                Capture(window, "servers-vps-installed-ssh-only.png");
                 row.DisconnectSsh();
                 Check(table.Items.Count == 1 && row.CanAutoConnect, "disconnect discarded saved access");
             }
@@ -855,6 +879,12 @@ internal static class UnifiedServersTests
                     Check(labels.Any(label => label.Text == "Управление не подключено"), "disconnected status missing");
                     continue;
                 }
+                if (server.CanInstallFromSsh)
+                {
+                    Check(labels.Any(label => label.Text == "SSH подключён · MIGA не установлена · Есть права на установку"),
+                        "clean VPS did not show confirmed installation rights");
+                    continue;
+                }
                 var status = labels.Single(block => block.Inlines.OfType<Run>().Any(run =>
                     run.GetBindingExpression(Run.TextProperty)?.ParentBinding.Path?.Path == nameof(ManagedServerViewModel.CardStatus)));
                 Check(labels.Any(block => block.Text == server.SshRowStatus) &&
@@ -862,7 +892,7 @@ internal static class UnifiedServersTests
                     $"unexpected statuses in the card for {server.ServerIp}");
                 if (server.ShowVpsActions)
                 {
-                    var refresh = Descendants(details).OfType<Button>().Single(button => button.Command == server.CheckCardStatusCommand);
+                    var refresh = Descendants(details).OfType<Button>().Single(button => button.IsVisible && button.Command == server.CheckCardStatusCommand);
                     var inline = status.Inlines.OfType<InlineUIContainer>().Single();
                     var icon = Descendants(refresh).OfType<Viewbox>().Single(frame => frame.Name == "RefreshIconFrame");
                     double centerY = refresh.TranslatePoint(new Point(0, refresh.ActualHeight / 2), status).Y;
@@ -1140,7 +1170,10 @@ internal static class UnifiedServersTests
 
     public class TestDialogs : DispatchProxy
     {
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => method?.Name == nameof(IDialogService.ShowUnsavedChangesDialog)
+        internal string? Rename { get; set; }
+        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
+            method?.Name == nameof(IDialogService.ShowInputDialog) ? Rename :
+            method?.Name == nameof(IDialogService.ShowUnsavedChangesDialog)
             ? UnsavedChangesDecision.Discard : method?.ReturnType == typeof(bool) ? true : null;
     }
 
@@ -1209,7 +1242,7 @@ internal static class UnifiedServersTests
                     args is [string command, ..] && command == "miga-server client capabilities --json":
                     return Task.FromResult(Capabilities);
                 case nameof(ISshManager.ExecuteCheckedAsync) when args is [string command, ..] && command == "miga-server server status --json":
-                    return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { running = ServerRunning }));
+                    return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { running = ServerRunning, version = "1.3.0.1", sessions = 0 }));
                 case nameof(ISshManager.ExecuteCommandAsync) when LegacyConfig != null &&
                     args is [string command, ..] && command.Contains("cat /etc/miga/config.json", StringComparison.Ordinal):
                     return Task.FromResult(LegacyConfig + "\nMIGA_CONFIG_EXIT=0\n");
