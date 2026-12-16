@@ -61,7 +61,7 @@ class EndToEndInstrumentation : Instrumentation() {
         val result = Bundle()
         val status = try {
             check(targetContext.packageName == "org.miga.android.e2e")
-            val localFixture = suite == "remove-admin-invitation" || suite == "copy-admin-invitation"
+            val localFixture = suite == "screenshot20" || suite == "remove-admin-invitation" || suite == "copy-admin-invitation"
             val config = if (localFixture || suite == "import-admin-invitation" || suite in listOf("dualstack", "socket")) JSONObject() else
                 JSONObject(targetContext.filesDir.resolve("e2e.json").readText())
             val fixture = runBlocking {
@@ -80,6 +80,7 @@ class EndToEndInstrumentation : Instrumentation() {
                     "transport" -> transport(config)
                     "socket" -> DualStackTunnel(this@EndToEndInstrumentation, relayPort).socketCheck(transportMode, resumePath) { stage = it }
                     "dualstack" -> DualStackTunnel(this@EndToEndInstrumentation, relayPort).run(directServer, maximum) { stage = it }
+                    "screenshot20" -> captureServerTabs(checkNotNull(fixture))
                     "remove-admin-invitation" -> verifyAdministrationRemoval(checkNotNull(fixture))
                     "copy-admin-invitation" -> verifyAdministrationCopy(checkNotNull(fixture))
                     "import-admin-invitation" -> verifyAdministrationImport(checkNotNull(fixture))
@@ -106,12 +107,12 @@ class EndToEndInstrumentation : Instrumentation() {
         val repository = SettingsRepository(store, secrets) { false }
         val host = "192.0.2.87"
         fun encode(bytes: ByteArray) = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-        fun invitation(client: Int): InvitationSecret {
+        fun invitation(client: Int, address: String = host): InvitationSecret {
             val key = encode(ByteArray(32) { (it + 1).toByte() })
             val bytes = ByteArray(16) { (it + client).toByte() }
             if (client > 1) "MIGA17".encodeToByteArray().copyInto(bytes)
             val id = encode(bytes)
-            val json = JSONObject().put("v", 2).put("host", host).put("ports", JSONArray(listOf(12000, 12000)))
+            val json = JSONObject().put("v", 2).put("host", address).put("ports", JSONArray(listOf(12000, 12000)))
                 .put("server_key", key).put("server_secret", key).put("client_id", id).put("client_secret", key)
             return InvitationSecret("miga2:" + encode(json.toString().toByteArray(Charsets.UTF_8)))
         }
@@ -122,6 +123,22 @@ class EndToEndInstrumentation : Instrumentation() {
             deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true).profiles.single { it.hiddenFromRoutes }
         if (multipleInvitations) repository.saveProfile(null, "VPS Admin Alternate", host, "12000", "12000", invitation(3),
             deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true)
+        if (suite == "screenshot20") {
+            for (index in 1..12) {
+                val address = "192.0.2.${87 + index}"
+                val title = when (index) {
+                    1 -> "Восток"
+                    2 -> "Мой рабочий сервер для удалённых подключений"
+                    3 -> address
+                    else -> "Сервер $index"
+                }
+                val saved = repository.saveProfile(null, title, address, "12000", "12000", invitation(1, address))
+                val id = saved.routeProfiles.single { it.address == address }.id
+                if (index % 2 == 1) repository.setServerEnabled(id, false)
+                repository.saveProfile(null, title, address, "12000", "12000", invitation(2, address),
+                    deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true)
+            }
+        }
         stage = "seed the routing rules"
         repository.configureRouting(route.id, full = false)
         repository.editRules(route.id, RouteTab.APPS, setOf("org.example.route"), true)
@@ -129,6 +146,33 @@ class EndToEndInstrumentation : Instrumentation() {
         return repository.editRules(route.id, RouteTab.DOMAINS, setOf("route.example"), true).also {
             check(it.profiles.contains(admin))
         }
+    }
+
+    private fun captureServerTabs(before: SavedSettings) {
+        fun capture(name: String) {
+            stage = "capture $name"
+            waitForIdleSync()
+            SystemClock.sleep(600)
+            val image = checkNotNull(uiAutomation.takeScreenshot())
+            try {
+                targetContext.filesDir.resolve("$name.png").outputStream().use {
+                    check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { image.recycle() }
+        }
+        stage = "open VPN profiles"
+        tap("Серверы")
+        val route = before.routeProfiles.first { it.name == "VPS Route Test" }
+        waitForText(route.name)
+        waitForText("Восток")
+        capture("servers20")
+        tap("Действия · ${route.name}")
+        waitForText("Поделиться")
+        capture("menu20")
+        tap("Администрирование")
+        waitForText("Новый сервер")
+        waitForText("VPS Admin Test")
+        capture("admin20")
     }
 
     private suspend fun verifyAdministrationRemoval(before: SavedSettings) {
@@ -396,7 +440,7 @@ class EndToEndInstrumentation : Instrumentation() {
             click(name)
             waitForText("Установить MIGA")
             repeat(2) {
-                click("Проверить состояние")
+                click("Повторить")
                 waitForIdleSync()
                 waitForText("SSH подключён · MIGA не установлена · Есть права на установку")
                 check(findText("Подключиться по SSH · $name") == null)

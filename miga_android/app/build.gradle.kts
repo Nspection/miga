@@ -25,6 +25,11 @@ val mirrorScript = serverAssets.orNull?.let { assets ->
 val mirrorRevision = Regex("""(?m)^MODULE_REVISION = "([0-9]+\.[0-9]+\.[0-9]+)"\s*$""")
     .find(providers.fileContents(layout.projectDirectory.file(mirrorScript.absolutePath)).asText.get())
     ?.groupValues?.get(1).orEmpty()
+val bundledServiceVersion = serverAssets.orNull?.let { assets ->
+    tarTree(resources.gzip(assets.resolve("vpn-server/server-bundle.dat")))
+        .matching { include("**/ServerVersion.inc") }.singleFile.readText().trim().trim('"')
+        .also { require(it.matches(Regex("""[0-9]+(\.[0-9]+){2,3}"""))) }
+}.orEmpty()
 val prepareLifecycle = tasks.register<Sync>("prepareLifecycle") {
     from(rootProject.file("../MIGA Agent/Administration/server-lifecycle.py"))
     into(layout.buildDirectory.dir("generated/lifecycleAssets"))
@@ -48,6 +53,7 @@ android {
     defaultConfig {
         applicationId = "org.miga.android"
         minSdk = 29
+        buildConfigField("String", "BUNDLED_SERVICE_VERSION", "\"$bundledServiceVersion\"")
         buildConfigField("String", "SITE_REVISION", "\"$mirrorRevision\"")
         targetSdk = 37
         versionCode = (providers.gradleProperty("migaVersionCode").orNull?.toInt() ?: 41).also {

@@ -179,11 +179,31 @@ internal sealed interface AdministrationRoute {
     }
 }
 
+internal fun serviceVersionParts(value: String?): List<Int>? {
+    if (value == null || !value.matches(Regex("""[0-9]+(\.[0-9]+){2,3}"""))) return null
+    val numbers = value.split('.').map { it.toIntOrNull() ?: return null }
+    return if (numbers.size == 3) numbers + 0 else numbers
+}
+
+internal fun newerService(installed: String?, bundled: String): Boolean {
+    val from = serviceVersionParts(installed) ?: return false
+    val to = serviceVersionParts(bundled) ?: return false
+    val index = from.indices.firstOrNull { from[it] != to[it] } ?: return false
+    return to[index] > from[index]
+}
+
+internal fun legacyCapabilities(reply: JSONObject): Boolean =
+    !reply.has("error") && reply.opt("add_request_id") == true &&
+        (!reply.has("management") || reply.opt("management") == 0)
+
 internal data class AdministrationAccess(
     val route: AdministrationRoute? = null,
     val channel: String = "Недоступен",
     val role: String = "Не подтверждена",
     val reason: String = "",
+    val checking: Boolean = false,
+    val legacy: Boolean = false,
+    val stopped: Boolean = false,
     val ports: Boolean = false,
     val udpPort: Boolean = false,
     val udpReport: Boolean = false,
@@ -222,21 +242,19 @@ internal fun rememberAdministrationAccess(card: AdministrationCard, ssh: Adminis
             delay(5000)
         }
     }
-    return cached?.forSource(source) ?: if (ssh.checking || ssh.connection != null)
-        AdministrationAccess(channel = "SSH", reason = "Проверяем права управления")
-    else AdministrationAccess()
+    return cached?.forSource(source) ?: AdministrationAccess(checking = true, reason = "Проверяем права управления")
 }
 
 private suspend fun resolveAdministrationAccess(card: AdministrationCard,
                                                 selectedSsh: AdministrationSsh<VpsAccess.Connection>,
                                                 direct: AdministrationRoute.Direct?,
                                                 isCurrent: (AdministrationRoute) -> Boolean): AdministrationAccess {
-    if (selectedSsh.checking) return AdministrationAccess(channel = "SSH", reason = "Проверяем права управления")
+    if (selectedSsh.checking) return AdministrationAccess(checking = true, channel = "SSH", reason = "Проверяем права управления")
     val endpoint = selectedSsh.endpoint
     val connection = selectedSsh.connection
     val identity = card.identity
     val sshActive = endpoint != null && connection?.connected == true
-    val ssh = if (sshActive && identity != null && endpoint.confirmedIdentity == identity)
+    val ssh = if (endpoint != null && connection?.connected == true && identity != null && connection.identity == identity && endpoint.confirmedIdentity == identity)
         AdministrationRoute.Ssh(endpoint, checkNotNull(connection), identity) else null
     if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status)
     val service = MigaVpnService.current
@@ -250,7 +268,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: AdministrationError) { JSONObject().put("error", error.code) }
         catch (_: Exception) { JSONObject().put("error", "admin_connection_unavailable") }
-        if (reply.optInt("management") == 1)
+        if (!reply.has("error") && reply.optInt("management") == 1)
             return AdministrationAccess(route, route.label,
                 if (route is AdministrationRoute.Ssh) "Администратор по SSH" else "Администратор",
                 ports = reply.optInt("control_ports") == 1,
@@ -267,6 +285,9 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
                 removalReceipt = reply.optBoolean("removal_receipt"),
                 sessionId = reply.optString("current_session_id").takeIf { !reply.isNull("current_session_id") && it.isNotBlank() },
                 sessionSelf = reply.optBoolean("session_self"))
+        if (route is AdministrationRoute.Ssh && legacyCapabilities(reply))
+            return AdministrationAccess(channel = route.label, legacy = true,
+                reason = "Установленная служба не поддерживает управление сервером.")
         val code = reply.optString("error")
         val reason = when (code) {
             "permission_denied" -> if (route is AdministrationRoute.Ssh) "Для управления нужны права root через SSH"
@@ -274,14 +295,16 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
             "identity_unavailable" -> "Невозможно подтвердить ключ сервера через SSH"
             "identity_changed" -> "Ключ сервера изменился. Проверьте VPS"
             "admin_timeout", "operation_outcome_unknown", "session_changed", "session_not_ready" -> "Сеанс управления не ответил"
-            "admin_connection_unavailable", "admin_response_unavailable", "admin_send_failed" ->
-                "Служба недоступна по текущему каналу"
+            "admin_socket_unavailable" -> "Служба не открыла канал управления. Повторите проверку."
+            "admin_response_unavailable" -> "Служба вернула непонятный ответ. Повторите проверку."
+            "admin_send_failed" -> "Не удалось отправить запрос управления."
+            "admin_connection_unavailable" -> "Не удалось связаться со службой. Проверьте подключение."
             "admin_path_mtu_too_small", "admin_payload_too_large" -> "Текущий MTU слишком мал для запроса управления"
             "admin_route_changed" -> "Проверяем права управления после смены канала"
             "server_not_running" -> "Служба MIGA остановлена"
-            else -> "Сервер не поддерживает каталог управления MIGA"
+            else -> "Не удалось подтвердить возможности управления. Повторите проверку."
         }
-        val failure = AdministrationAccess(channel = route.label,
+        val failure = AdministrationAccess(channel = route.label, stopped = code == "server_not_running",
             role = if (code == "permission_denied" && route !is AdministrationRoute.Ssh) "Пользователь" else "Не подтверждена",
             reason = reason)
         if (rejected == null || failure.role == "Пользователь") rejected = failure

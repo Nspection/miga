@@ -123,7 +123,7 @@ internal fun VpsWarning(text: String) {
 }
 
 @Composable
-internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolean = true, green: Boolean = false,
+internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolean = true, green: Boolean = false, chevron: Boolean = true,
                      onClick: () -> Unit) {
     Column {
         Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = onClick)
@@ -138,7 +138,7 @@ internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolea
                 Text(name, style = actionStyle, color = if (enabled) palette.onSurface else palette.onSurfaceVariant)
                 VpsHint(info)
             }
-            Text("›", fontSize = 21.sp, color = palette.onSurfaceVariant)
+            if (chevron) Text("›", fontSize = 21.sp, color = palette.onSurfaceVariant)
         }
         HorizontalDivider(color = palette.outlineVariant)
     }

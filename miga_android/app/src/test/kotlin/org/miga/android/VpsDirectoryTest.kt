@@ -8,6 +8,29 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun capabilitiesKeepTheLinux1308ReadOnlySyntax() {
+        val probe = JSONObject().put("operation", "capabilities")
+        assertEquals(listOf("client", "capabilities", "--json"), adminCliArguments(UUID.randomUUID(), probe))
+        val old = JSONObject().put("add_request_id", true)
+        assertEquals(true, legacyCapabilities(old))
+        assertEquals(false, legacyCapabilities(old.put("management", 1)))
+        assertEquals(false, legacyCapabilities(JSONObject()))
+        for (code in listOf("permission_denied", "server_not_running", "admin_connection_unavailable",
+            "admin_response_unavailable", "admin_socket_unavailable", "admin_timeout", "identity_changed")) {
+            assertEquals(false, legacyCapabilities(JSONObject().put("error", code).put("add_request_id", true)))
+        }
+    }
+
+    @Test fun onlyOfferAnIdentifiedNewerServiceBundle() {
+        assertEquals(true, newerService("1.3.0.8", "1.4.4"))
+        assertEquals(true, newerService("1.4.9", "1.4.10"))
+        assertEquals(false, newerService("1.4.4.0", "1.4.4"))
+        assertEquals(false, newerService("1.4.4", "1.3.0.8"))
+        assertEquals(false, newerService("1.3.0.8", ""))
+        assertEquals(false, newerService(null, "1.4.4"))
+        assertEquals(false, newerService("1.3.0.8-unknown", "1.4.4"))
+    }
+
     @Test fun invitationCredentialsAreSeparateFromTheConnectionForm() {
         assertEquals(listOf(InvitationSshField.LOGIN, InvitationSshField.MASKED_PASSWORD,
             InvitationSshField.KEEP_PASSWORD), InvitationSshForm.EDIT.fields)

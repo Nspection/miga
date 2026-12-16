@@ -51,8 +51,11 @@ internal fun adminCliArguments(id: UUID, command: JSONObject): List<String> {
         add(operation)
         if (scope == "client" && operation == "list") add("--page")
         add("--json")
-        add("--request-id")
-        add(id.toString().replace("-", ""))
+        // Linux 1.3.0.8 accepts request IDs only for client add. The probe is read-only.
+        if (scope != "client" || operation != "capabilities") {
+            add("--request-id")
+            add(id.toString().replace("-", ""))
+        }
         command.keys().asSequence().sorted().forEach { key ->
             if (key == "one_time") {
                 require(scope == "client" && operation == "add" && command.getString("role") == "admin" && command.get(key) == true)
@@ -107,7 +110,9 @@ internal object VpsAccess {
     class Connection internal constructor(private val session: Session, val identity: VpnIdentity?, val ready: Boolean, val status: String,
                                           val serviceActive: Boolean? = null,
                                           val interfaces: List<String> = emptyList(),
-                                          val outgoing: String? = null) : SiteConnection {
+                                          val outgoing: String? = null,
+                                          val serviceVersion: String? = null,
+                                          val supportsBundle: Boolean = false) : SiteConnection {
         val connected get() = session.isConnected
         fun close() = session.disconnect()
 
@@ -145,9 +150,9 @@ internal object VpsAccess {
                 else:
                     socket = os.path.join(config.get("state_directory", "/var/lib/miga"), "admin.sock")
                     if not os.path.exists(socket) or not stat.S_ISSOCK(os.lstat(socket).st_mode):
-                        print(json.dumps(dict(preflight="admin_connection_unavailable")))
+                        print(json.dumps(dict(preflight="admin_socket_unavailable")))
                     else:
-                        result = subprocess.run(["/usr/local/bin/miga-server"] + json.loads(base64.b64decode("$arguments")),
+                        result = subprocess.run(["/usr/local/miga_server"] + json.loads(base64.b64decode("$arguments")),
                                                 stdout=subprocess.PIPE)
                         try:
                             print(json.dumps(dict(result=json.loads(result.stdout))))
@@ -630,10 +635,19 @@ internal object VpsAccess {
                 state = subprocess.run(["systemctl", "is-active", "--quiet", "miga_server.service"]).returncode
                 if state not in (0, 3): raise ValueError()
                 ready = False
+                import platform
+                version = None
                 if state == 0:
-                    probe = subprocess.run([cli, "client", "capabilities", "--json"], stdout=subprocess.PIPE)
-                    ready = probe.returncode == 0 and json.loads(probe.stdout).get("add_request_id") is True
-                print(json.dumps(dict(state="managed", host=config["host"], public=public, ready=ready, active=state == 0, outgoing=config.get("interface"))))
+                    try:
+                        pid = int(subprocess.check_output(["systemctl", "show", "-p", "MainPID", "--value", "miga_server.service"]))
+                        if pid > 0 and os.path.samefile("/proc/%d/exe" % pid, cli):
+                            version = subprocess.check_output([cli, "--version"], timeout=2).decode().strip()
+                    except (ValueError, OSError, subprocess.SubprocessError): pass
+                    try:
+                        probe = subprocess.run([cli, "client", "capabilities", "--json"], stdout=subprocess.PIPE, timeout=4)
+                        ready = probe.returncode == 0 and json.loads(probe.stdout).get("add_request_id") is True
+                    except (ValueError, AttributeError, OSError, subprocess.SubprocessError): pass
+                print(json.dumps(dict(state="managed", version=version, supports_bundle=platform.system()=="Linux" and platform.machine()=="x86_64", host=config["host"], public=public, ready=ready, active=state == 0, outgoing=config.get("interface"))))
             """.trimIndent()
             val obj = execute(session, script, probeRights = true)
             when (obj.getString("state")) {
@@ -648,7 +662,9 @@ internal object VpsAccess {
                     val key = obj.getString("public")
                     require(key.matches(Regex("[A-Za-z0-9_-]{43}")))
                     Connection(session, VpnIdentity(address, key), obj.getBoolean("ready"),
-                        "SSH подключён · Управление доступно", obj.getBoolean("active"),
+                        "SSH подключён · Служба обнаружена", obj.getBoolean("active"),
+                        supportsBundle = obj.optBoolean("supports_bundle"),
+                        serviceVersion = (obj.opt("version") as? String)?.takeIf { serviceVersionParts(it) != null },
                         outgoing = (obj.opt("outgoing") as? String)?.takeIf { it.isNotBlank() })
                 }
                 else -> error("Неизвестный ответ VPS")

@@ -403,15 +403,22 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     VpsTabs(false) { administration ->
                         if (administration) { sshVpsId = null; pageName = Page.VPS.name }
                     }
-                    PageColumn(Modifier.weight(1f), serverScroll) {
+                    Column(Modifier.weight(1f).verticalScroll(serverScroll).padding(12.dp)) {
                         val settings = saved
                         if (settings == null) Text(stringResource(R.string.settings_unavailable))
-                        else ServersScreen(settings, status) { id ->
+                        else ServersScreen(settings, status, model, applying, ::addConnection,
+                            onEdit = { editingId = it; editorName = Editor.SERVER.name },
+                            onAdmin = { sshVpsId = "profile:$it"; pageName = Page.VPS.name },
+                            onRoutes = {
+                                routeProfile = it
+                                manualOpen = false
+                                listsFilter = it
+                                routeProfileChosen = true
+                                advanced = false
+                                pageName = Page.ROUTES.name
+                            }, onDelete = onDeleteConnection) { id ->
                             serverDetailsId = id
                             pageName = Page.SERVER_DETAILS.name
-                        }
-                        OutlinedButton(::addConnection, Modifier.fillMaxWidth(), enabled = settings != null && !applying) {
-                            Text("Добавить сервер")
                         }
                     }
                 }
@@ -791,14 +798,18 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
         dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
 }
 
-@Composable private fun ServersScreen(saved: SavedSettings, status: VpnStatus, onOpen: (String) -> Unit) {
-    if (saved.routeProfiles.isEmpty()) {
-        Text(stringResource(R.string.no_servers))
-        return
-    }
-    VariantPanel {
-        saved.routeProfiles.forEachIndexed { index, profile -> key(profile.id) {
-            if (index != 0) HorizontalDivider()
+@Composable private fun ServersScreen(saved: SavedSettings, status: VpnStatus, model: MigaViewModel,
+    applying: Boolean, add: () -> Unit, onEdit: (String) -> Unit, onAdmin: (String) -> Unit,
+    onRoutes: (String) -> Unit, onDelete: (String, Boolean) -> Unit, onOpen: (String) -> Unit) {
+    var expanded by remember { mutableStateOf<String?>(null) }
+    BackHandler(expanded != null) { expanded = null }
+    VpsPanel {
+        VpsButton(add, enabled = !applying) { Text("Добавить сервер") }
+        if (saved.routeProfiles.isEmpty()) VpsHint("Нет VPN-профилей. Добавьте сервер по приглашению.")
+        saved.routeProfiles.forEach { profile -> key(profile.id) {
+            var sharing by remember { mutableStateOf(false) }
+            var renaming by remember { mutableStateOf(false) }
+            var confirmRemoval by remember { mutableStateOf(false) }
             val server = status.servers[profile.id]
             val state = when {
                 !profile.enabled -> "Отключён"
@@ -808,8 +819,50 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
                 server != null -> connectionLabel(server.state)
                 else -> "Активный"
             }
-            VariantRow(profile.name, "${profile.address} · $state", leadingIcon = R.drawable.ic_nav_servers,
-                onClick = { onOpen(profile.id) })
+            val id = profile.id
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    VpsItem(profile.name, if (profile.name == profile.address) state else "${profile.address} · $state",
+                        profile.name.take(1).uppercase(), chevron = false) { onOpen(id) }
+                }
+                Checkbox(profile.enabled, { model.setServerEnabled(id, it) }, enabled = !applying,
+                    modifier = Modifier.semantics { contentDescription = "Активен · ${profile.name}" })
+                VpsButton({ expanded = if (expanded == id) null else id }, modifier = Modifier.size(48.dp)
+                    .semantics { contentDescription = "Действия · ${profile.name}" }, compact = true) {
+                    Text("…", fontSize = 20.sp)
+                }
+            }
+            if (expanded == id) VpsMenu {
+                val directory by model.vpnDirectoryProfiles.collectAsState()
+                val canManage by produceState(false, profile, directory) {
+                    value = !profile.requiresInvitation && model.administers(id)
+                }
+                VpsMenuAction("Переименовать", !applying) { expanded = null; renaming = true }
+                VpsMenuAction("Поделиться", !applying && !profile.requiresInvitation) { expanded = null; sharing = true }
+                VpsMenuAction(if (profile.requiresInvitation) "Добавить приглашение" else "Изменить приглашение",
+                    !applying) { expanded = null; onEdit(id) }
+                VpsMenuAction("Правила маршрутизации") { expanded = null; onRoutes(id) }
+                if (canManage) VpsMenuAction("Администрирование", !applying) { expanded = null; onAdmin(id) }
+                VpsMenuAction("Удалить подключение с этого устройства", !applying, destructive = true, last = true) {
+                    expanded = null
+                    confirmRemoval = true
+                }
+            }
+            if (renaming) {
+                var name by remember { mutableStateOf(profile.name) }
+                var error by remember { mutableStateOf("") }
+                AlertDialog({ renaming = false }, title = { Text("Переименовать") },
+                    text = { Column {
+                        OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Название сервера") })
+                        if (error.isNotEmpty()) VpsWarning(error)
+                    } },
+                    confirmButton = { TextButton(enabled = !applying && name.trim().length in 1..80, onClick = {
+                        model.renameProfile(id, name.trim(), profile.address, { renaming = false }, { error = it })
+                    }) { Text("Сохранить") } },
+                    dismissButton = { TextButton({ renaming = false }) { Text("Отмена") } })
+            }
+            if (sharing) PackageActions(saved, applying, model, sharing = profile, onFinish = { sharing = false })
+            if (confirmRemoval) ConfirmProfileRemoval(profile, model, onDelete) { confirmRemoval = false }
         } }
     }
 }
@@ -868,15 +921,18 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
         }
     }
     if (sharing) PackageActions(saved, applying, model, sharing = profile, onFinish = { sharing = false })
-    if (confirmRemoval) {
+    if (confirmRemoval) ConfirmProfileRemoval(profile, model, onDeleteConnection) { confirmRemoval = false }
+}
+
+@Composable private fun ConfirmProfileRemoval(profile: ServerProfile, model: MigaViewModel,
+    onDeleteConnection: (String, Boolean) -> Unit, close: () -> Unit) {
         val hide by produceState<Boolean?>(null, profile.id) {
             try { value = model.administers(profile.id) }
             catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (error: Exception) { model.report(error); confirmRemoval = false }
+            catch (error: Exception) { model.report(error); close() }
         }
         hide?.let { LocalDeleteDialog(profile, MigaVpnService.current?.usesProfile(profile.id) == true,
-            it, { confirmRemoval = false }, onDeleteConnection) }
-    }
+            it, close, onDeleteConnection) }
 }
 
 @Composable private fun RoutesScreen(saved: SavedSettings, catalog: AppCatalogState, locked: Boolean,
