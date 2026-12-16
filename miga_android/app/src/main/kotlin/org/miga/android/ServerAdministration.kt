@@ -98,7 +98,7 @@ internal class AdminOperationIds(
     }
 }
 
-private class ProfileAdministration(private val pending: AdminOperationIds, private val access: () -> AdministrationAccess,
+internal class ProfileAdministration(private val pending: AdminOperationIds, private val access: () -> AdministrationAccess,
                                     private val isCurrent: (AdministrationRoute) -> Boolean) {
     private fun activeRoute(): AdministrationRoute {
         val route = access().route ?: throw AdministrationPreflightError("admin_route_unavailable")
@@ -406,7 +406,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     BackHandler { leave(onClose) }
-    Header("Управление сервером", onBack = { leave(onClose) })
+    Header("Управление сервером", onBack = { leave(onClose) }, compact = true)
     Text(card.name + " · " + access.description, style = MaterialTheme.typography.bodySmall)
     access.sessionId?.let { Text("Ваш сеанс · $it") }
     discard?.let { action ->
@@ -448,11 +448,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-    Column(Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(key(visibleTab) { rememberScrollState() }),
+        verticalArrangement = Arrangement.spacedBy(if (visibleTab == 3) 16.dp else 10.dp)) {
         if (access.route != null) when (visibleTab) {
             0 -> {
                 OutlinedButton({ run { loadClients() } }, enabled = !busy) { Text("Обновить приглашения") }
+                if (clients?.isEmpty() == true && !busy) Text("Нет приглашений")
                 clients.orEmpty().forEach { row ->
                     TextButton({ edit(row) }, enabled = !busy && !row.has("name_unavailable") && row.optString("id") != access.clientId) {
                         val role = when (row.optString("role")) {
@@ -463,7 +464,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         val until = row.optLong("expires_at").takeIf { it > 0 }?.let { " · до ${Instant.ofEpochSecond(it)}" }.orEmpty()
                         val limit = row.metric("limit").let { if (it == "0") "общий" else it }
                         val pending = if (row.optBoolean("one_time")) " · ожидает активации" else ""
-                        Text("${clientName(row)} · $role$pending\nID ${row.optString("id")}\nСеансов ${row.metric("sessions")} / $limit$until")
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(clientName(row), style = MaterialTheme.typography.titleMedium)
+                            Text("$role$pending · сеансов ${row.metric("sessions")} / $limit$until",
+                                style = MaterialTheme.typography.bodyMedium)
+                            Text("ID ${row.optString("id")}", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
                 HorizontalDivider()
@@ -739,60 +745,52 @@ internal fun networkDiagnostics(network: JSONObject): String {
         "\nОшибки TUN (чтение / запись) · " + network.metric("tun_read_errors") + " / " + network.metric("tun_write_errors")
 }
 
-@Composable
-internal fun ServerActions(card: AdministrationCard, access: AdministrationAccess, model: MigaViewModel,
-                         isCurrent: (AdministrationRoute) -> Boolean) {
-    val latest by rememberUpdatedState(access)
-    val current by rememberUpdatedState(isCurrent)
-    val scope = rememberCoroutineScope()
-    val controller = remember(card.id) {
-        ProfileAdministration(model.adminOperations(card.id), { latest }) { current(it) }
-    }
-    var paused by remember(access.route) { mutableStateOf<Boolean?>(null) }
-    var confirm by remember(access.route) { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    suspend fun request(action: String) {
+internal data class VpnOverview(val paused: Boolean, val version: String, val sessions: Int) {
+    val command get() = if (paused) "Возобновить VPN" else "Остановить VPN"
+    val description get() = (if (paused) "VPN приостановлен" else "VPN работает") +
+        " · MIGA $version · сеансов $sessions"
+}
+
+internal fun vpnOverview(reply: JSONObject) = VpnOverview(reply.getBoolean("vpn_paused"),
+    reply.optString("version", "—"), reply.getInt("sessions"))
+
+internal class VpsStatus(private val controller: ProfileAdministration) {
+    var value by mutableStateOf<VpnOverview?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var message by mutableStateOf("")
+        private set
+    suspend fun refresh(action: String? = null) {
+        if (busy) return
         busy = true
         message = ""
         try {
-            paused = controller.request("server", action, mutation = action != "status").getBoolean("vpn_paused")
+            if (action != null) controller.request("server", action, mutation = true)
+            value = vpnOverview(controller.request("server", "status"))
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { paused = null; message = adminMessage(e) }
+        catch (e: Exception) { value = null; message = adminMessage(e) }
         finally { busy = false }
     }
-    if (access.vpnControl) LaunchedEffect(access.route) { request("status") }
-    if (access.vpnControl) VariantPanel {
-        VariantRow("Управление VPN", when (paused) {
-            true -> "VPN остановлен"
-            false -> "VPN работает"
-            null -> message.ifBlank { "Проверяем состояние…" }
-        })
-        VariantRow(when (paused) {
-            true -> "Запустить VPN"
-            false -> "Остановить VPN"
-            null -> "Проверить состояние"
-        }, enabled = !busy) {
-            if (paused == null) scope.launch { request("status") } else confirm = true
-        }
-    }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text(if (paused == true) "Запустить VPN?" else "Остановить VPN?") },
-        text = { Text("Управление сервером и сайт останутся доступны.") },
-        confirmButton = { TextButton({
-            confirm = false
-            scope.launch { request(if (paused == true) "start" else "pause") }
-        }) { Text("Подтвердить") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("Отмена") } })
-    if (access.route is AdministrationRoute.Ssh) return
-    if (access.vpnUpdate) VpnUpdate(card.id, controller)
-    if (access.siteTransfer && card.identity != null && access.route != null) {
-        val route = access.route
+}
+
+internal enum class VpsSection { VPN, SITE, REMOVE }
+
+@Composable
+internal fun ServerActions(card: AdministrationCard, access: AdministrationAccess, model: MigaViewModel,
+                           controller: ProfileAdministration, status: VpsStatus, section: VpsSection,
+                           isCurrent: (AdministrationRoute) -> Boolean) {
+    val current by rememberUpdatedState(isCurrent)
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val route = access.route ?: return
+    if (section == VpsSection.SITE && access.siteTransfer && card.identity != null) {
         val context = LocalContext.current.applicationContext
         val connection = remember(route, card.identity) {
             SessionSite(context, card.identity, route) { current(route) }
         }
         key(route) { MirrorPanel(connection, card.identity) }
+        return
     }
     var summary by remember(access.route) { mutableStateOf<String?>(null) }
     var title by remember(access.route) { mutableStateOf("") }
@@ -811,19 +809,43 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
             finally { busy = false }
         }
     }
-    VariantPanel {
-        if (previous != null) VariantRow("Проверить результат перезапуска", enabled = !busy) {
-            inspect("Перезапуск MIGA") {
-                val reply = controller.request("server", "status")
-                if (reply.optBoolean("running") && reply.getString("instance_id").isNotBlank() &&
-                    reply.getString("instance_id") != previous) {
-                    journal.edit().remove(card.id).apply()
-                    previous = null
-                    "MIGA запущена с новым идентификатором процесса."
-                } else "Перезапуск не подтверждён. Проверьте состояние через SSH."
+    if (section == VpsSection.VPN) {
+        val overview = status.value
+        var confirm by remember(access.route) { mutableStateOf<VpnOverview?>(null) }
+        VariantPanel {
+            if (access.vpnControl && overview != null) VariantRow(overview.command, enabled = !busy && !status.busy,
+                destructive = !overview.paused) { confirm = overview }
+            confirm?.let { original ->
+                AlertDialog(onDismissRequest = { confirm = null },
+                    title = { Text(original.command + "?") },
+                    text = { Text(if (original.paused) "VPN снова начнёт принимать подключения."
+                        else "Трафик VPN приостановится, сеансы прервутся. Управление останется доступно.") },
+                    confirmButton = { TextButton(enabled = !status.busy && status.value?.paused == original.paused,
+                        onClick = {
+                            confirm = null
+                            scope.launch { status.refresh(if (original.paused) "start" else "pause") }
+                        }) { Text("Подтвердить") } },
+                    dismissButton = { TextButton({ confirm = null }, modifier = safeDialogFocus()) { Text("Отмена") } })
             }
-        } else if (access.restart) VariantRow("Перезапустить MIGA", enabled = !busy) { restart = true }
-        if (!access.siteTransfer) VariantRow("Сайт загрузок", if (access.siteStatus) "Состояние сайта" else "Для управления сайтом подключитесь по SSH",
+            if (route !is AdministrationRoute.Ssh) {
+                if (previous != null) VariantRow("Проверить результат перезапуска", enabled = !busy) {
+                    inspect("Перезапуск MIGA") {
+                        val reply = controller.request("server", "status")
+                        if (reply.optBoolean("running") && reply.getString("instance_id").isNotBlank() &&
+                            reply.getString("instance_id") != previous) {
+                            journal.edit().remove(card.id).apply()
+                            previous = null
+                            status.refresh()
+                            "MIGA запущена с новым идентификатором процесса."
+                        } else "Перезапуск не подтверждён. Проверьте состояние через SSH."
+                    }
+                } else if (access.restart) VariantRow("Перезапустить MIGA", enabled = !busy) { restart = true }
+            }
+        }
+        if (route !is AdministrationRoute.Ssh && access.vpnUpdate) VpnUpdate(card.id, controller) { status.refresh() }
+    }
+    if (section == VpsSection.SITE) {
+        VariantRow("Сайт загрузок", if (access.siteStatus) "Состояние сайта" else "Для управления сайтом подключитесь по SSH",
             enabled = access.siteStatus && !busy) {
             inspect("Сайт загрузок") {
                 val site = controller.request("site", "status")
@@ -831,6 +853,9 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
                 "$status · ${site.optString("origin")}\nРежим ${site.optString("mode")} · канал ${site.optString("channel")}\nВерсия ${site.optString("revision")}\nДля настройки и публикации подключитесь по SSH."
             }
         }
+    }
+    if (section == VpsSection.REMOVE && route !is AdministrationRoute.Ssh) VariantPanel {
+        VariantRow("Удаление с VPS", "Требуется подтверждение плана удаления")
         var plan by remember(access.route) { mutableStateOf<FullRemovalPlan?>(null) }
         VariantRow("Полностью удалить MIGA с VPS",
             if (access.removalPreview) "Показать план" else "Сервер не поддерживает план по приглашению. Подключитесь по SSH.",
@@ -912,7 +937,7 @@ internal fun vpnUpdateCommand(id: String, checksum: String? = null, channel: Str
 }
 
 @Composable
-private fun VpnUpdate(cardId: String, controller: ProfileAdministration) {
+private fun VpnUpdate(cardId: String, controller: ProfileAdministration, refresh: suspend () -> Unit) {
     val context = LocalContext.current
     val journal = remember { context.getSharedPreferences("vpn_updates", 0) }
     var pending by remember(cardId) { mutableStateOf(journal.getString(cardId, null)) }
@@ -948,6 +973,7 @@ private fun VpnUpdate(cardId: String, controller: ProfileAdministration) {
                             else "Ошибка установки. Проверьте состояние MIGA."
                             check(journal.edit().remove(cardId).commit())
                             pending = null
+                            refresh()
                             return@launch
                         }
                         "accepted", "running" -> {
@@ -969,7 +995,7 @@ private fun VpnUpdate(cardId: String, controller: ProfileAdministration) {
     }
     VariantPanel {
         if (pending != null) VariantRow("Проверить результат установки", pending, enabled = !busy) { checkUpdate(false) }
-        else listOf("Обновить MIGA", "Переустановить MIGA").forEach { label ->
+        else listOf("Обновить MIGA", "Переустановить с сохранением данных").forEach { label ->
             VariantRow(label, enabled = !busy) { action = label }
         }
         if (note.isNotEmpty()) Text(note, Modifier.padding(12.dp))

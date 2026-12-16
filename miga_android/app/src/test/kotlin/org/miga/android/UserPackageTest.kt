@@ -348,6 +348,23 @@ class UserPackageTest {
         assertFalse(editor.hasChanges)
     }
 
+    @Test fun ordinaryInvitationAtSameEndpointDoesNotOverwriteHiddenAdministrator() = runBlocking {
+        val dest = Fixture()
+        val raw = testInvitation()
+        val fields = invitationFields(raw)
+        fun encode(data: ByteArray) = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(data)
+        fields.put("client_id", encode("MIGA17".encodeToByteArray() + ByteArray(10)))
+        val admin = InvitationSecret("miga2:" + encode(fields.toString().encodeToByteArray()))
+        val previous = dest.repo.saveProfile(null, "Admin", "8.8.8.8", "12000", "12000",
+            admin, deviceRequest = java.util.UUID.randomUUID().toString(), hiddenAdmin = true).profiles.single()
+        val pack = decode(raw.encodeToByteArray())
+        val after = dest.repo.applyPackage(dest.repo.previewPackage(pack, false, false))
+        assertEquals(previous, after.profiles.single { it.hiddenFromRoutes })
+        assertEquals(admin.invitation, dest.secrets.get(previous.secretRef).invitation)
+        assertEquals(raw, dest.secrets.get(after.routeProfiles.single().secretRef).invitation)
+        assertEquals(after, dest.repo.applyPackage(dest.repo.previewPackage(pack, false, false)))
+    }
+
     @Test fun legacyAccessOnlyStalePreviewAndAtomicCommit() = runBlocking {
         val dest = Fixture()
         val legacy = decode(testInvitation("8.8.8.8",12000,12000).toByteArray())

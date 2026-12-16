@@ -27,8 +27,13 @@ internal fun ConnectivityManager.availableNetworks(): Array<Network> = allNetwor
 
 internal data class VpnAdminTarget(val profileId: String, val identity: VpnIdentity, val clientId: String)
 
+internal val VpnAdminTarget.grantKey get() = "grant:" + UUID.nameUUIDFromBytes(
+    "${identity.cardId}/$clientId".encodeToByteArray())
+
 internal data class VpnDirectoryProfiles(val profiles: List<ServerProfile> = emptyList(),
-                                         val identities: Map<String, VpnIdentity> = emptyMap()) {
+                                         val identities: Map<String, VpnIdentity> = emptyMap(),
+                                         val grants: Set<String> = emptySet(),
+                                         val targets: Map<String, VpnAdminTarget> = emptyMap()) {
     suspend fun refresh(next: List<ServerProfile>, resolve: suspend (String) -> VpnIdentity?): VpnDirectoryProfiles {
         if (next == profiles) return this
         val previous = profiles.associateBy { it.id }
@@ -82,29 +87,26 @@ internal fun <T : Any> administrationSsh(endpoints: List<Vps>, preferredId: Stri
 
 internal data class AdministrationCard(
     val id: String, val identity: VpnIdentity?, val ssh: List<Vps>, val profiles: List<ServerProfile>,
+    val grantIds: Set<String> = emptySet(), val alias: String? = null,
 ) {
+    val grants: List<ServerProfile> get() = profiles.filter { it.id in grantIds }
     val profile get() = profiles.firstOrNull()
-    val name get() = ssh.firstOrNull()?.name ?: checkNotNull(profile).name
+    val name get() = alias ?: ssh.firstOrNull()?.name ?: grants.firstOrNull()?.name ?: checkNotNull(profile).name
     val address get() = identity?.host ?: ssh.firstOrNull()?.host ?: checkNotNull(profile).address
 }
 
 internal fun administrationCards(rows: List<Vps>, profiles: List<ServerProfile>,
                                  identities: Map<String, VpnIdentity>,
-                                 removedProfileIds: Set<String> = emptySet()): List<AdministrationCard> {
+                                 removedProfileIds: Set<String> = emptySet(), grantIds: Set<String> = emptySet()): List<AdministrationCard> {
     val ssh = rows.groupBy { it.confirmedIdentity?.cardId ?: it.id }
     val vpn = profiles.mapNotNull { profile -> identities[profile.id]?.let { it to profile } }.groupBy { it.first.cardId }
     val confirmed = (ssh.keys + vpn.keys).map { id ->
         val endpoints = ssh[id].orEmpty()
         val matches = vpn[id].orEmpty()
         AdministrationCard(id, endpoints.firstOrNull()?.confirmedIdentity ?: matches.firstOrNull()?.first,
-            endpoints, matches.map { it.second })
+            endpoints, matches.map { it.second }, grantIds - removedProfileIds)
     }
-    val unconfirmed = profiles.filter { it.id !in identities }.map {
-        AdministrationCard("profile:${it.id}", null, emptyList(), listOf(it))
-    }
-    return (confirmed + unconfirmed).filter { card ->
-        card.ssh.isNotEmpty() || card.profiles.any { it.id !in removedProfileIds }
-    }
+    return confirmed.filter { it.ssh.isNotEmpty() || it.grants.isNotEmpty() }
 }
 
 internal fun requireAdministrationRoute(isCurrent: () -> Boolean) {
@@ -209,8 +211,8 @@ internal data class AdministrationProbe<K, T>(private val source: K, private val
 internal fun rememberAdministrationAccess(card: AdministrationCard, ssh: AdministrationSsh<VpsAccess.Connection>,
                                           status: VpnStatus, direct: AdministrationRoute.Direct?,
                                           isCurrent: (AdministrationRoute) -> Boolean): AdministrationAccess {
-    val source = Triple(ssh, status.phase to status.servers.keys, direct)
-    val cached by produceState<AdministrationProbe<Triple<AdministrationSsh<VpsAccess.Connection>, Pair<Phase, Set<String>>, AdministrationRoute.Direct?>,
+    val source = Triple(ssh, status.phase to status.servers.keys, direct) to card.grants
+    val cached by produceState<AdministrationProbe<Pair<Triple<AdministrationSsh<VpsAccess.Connection>, Pair<Phase, Set<String>>, AdministrationRoute.Direct?>, List<ServerProfile>>,
         AdministrationAccess>?>(null, source, card) {
         while (true) {
             value = AdministrationProbe(source, resolveAdministrationAccess(card, ssh, direct, isCurrent))
@@ -235,7 +237,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         AdministrationRoute.Ssh(endpoint, checkNotNull(connection), identity) else null
     if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status)
     val service = MigaVpnService.current
-    val vpn = if (identity == null || service == null) emptyList() else card.profiles.mapNotNull {
+    val vpn = if (identity == null || service == null) emptyList() else card.grants.mapNotNull {
         service.adminTarget(it.id, identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
     }
     var rejected: AdministrationAccess? = null

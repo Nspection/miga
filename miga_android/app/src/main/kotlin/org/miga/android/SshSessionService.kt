@@ -137,6 +137,10 @@ internal class SshSessionService : Service() {
             requested[id] = Target(reconnect)
         }
 
+        // Forget the reconnect closure too. It holds the previous login in memory.
+        // The authenticated transport remains usable until it closes.
+        internal fun forgetReconnect(id: String) { requested.remove(id) }
+
         internal fun isRequested(id: String): Boolean = requested.containsKey(id)
 
         internal fun retryOnResume() {

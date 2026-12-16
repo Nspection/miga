@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun PortUpdateImport(model: MigaViewModel) {
+internal fun PortUpdateImport(model: MigaViewModel, directory: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -45,7 +45,9 @@ internal fun PortUpdateImport(model: MigaViewModel) {
             catch (_: Exception) { message = "Файл портов не подходит ни одному VPN-профилю" }
         }
     }
-    TextButton(enabled = !busy, onClick = { choose.launch(arrayOf("*/*")) }) { Text("Загрузить обновление портов .miga-ports") }
+    if (directory) VariantRow("Импорт обновления портов", "Подписанный пакет .miga-ports", "↓", avatar = true, enabled = !busy) {
+        choose.launch(arrayOf("*/*"))
+    } else TextButton(enabled = !busy, onClick = { choose.launch(arrayOf("*/*")) }) { Text("Импорт обновления портов") }
     if (message.isNotEmpty()) Text(message)
     portsImport?.let { (update, targets) ->
         AlertDialog(onDismissRequest = { portsImport = null }, title = { Text("Подписанное обновление портов") },

@@ -131,7 +131,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             message = "Выберите файл с одним приглашением MIGA."
             return
         }
-        if (replacing == null) pack = incoming else {
+        if (replacing == null || importingAdmin) pack = incoming else {
             val invitation = requireNotNull(incoming.servers.singleOrNull()?.invitation)
             model.importInvitation(replacing.id, replacing.name, invitation, onFinish, { message = it })
         }
@@ -235,7 +235,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy, modifier = action) {
             Text(if (replacing == null && !importingAdmin) "Приглашение" else "Открыть файл…")
         }
-        if (replacing != null || importingAdmin) OutlinedButton(onClick = { pastedInput = ""; pasteError = "" }, enabled = !busy,
+        OutlinedButton(onClick = { pastedInput = ""; pasteError = "" }, enabled = !busy,
             modifier = action) { Text("Вставить или ввести текст") }
         if (importingAdmin || replacing != null) {
             OutlinedButton(onClick = ::scanFromCamera, enabled = !busy, modifier = action) { Text("Сканировать QR камерой") }
@@ -379,7 +379,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                     busy = true
                     scope.launch {
                         try {
-                            model.importAdministrativeInvitation(source.name, checkNotNull(source.invitation))
+                            model.importAdministrativeInvitation(source.name, checkNotNull(source.invitation), replacing)
                             pack = null
                             onFinish()
                         } catch (ex: CancellationException) { throw ex }

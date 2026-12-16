@@ -108,7 +108,9 @@ class EndToEndInstrumentation : Instrumentation() {
         fun encode(bytes: ByteArray) = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         fun invitation(client: Int): InvitationSecret {
             val key = encode(ByteArray(32) { (it + 1).toByte() })
-            val id = encode(ByteArray(16) { (it + client).toByte() })
+            val bytes = ByteArray(16) { (it + client).toByte() }
+            if (client > 1) "MIGA17".encodeToByteArray().copyInto(bytes)
+            val id = encode(bytes)
             val json = JSONObject().put("v", 2).put("host", host).put("ports", JSONArray(listOf(12000, 12000)))
                 .put("server_key", key).put("server_secret", key).put("client_id", id).put("client_secret", key)
             return InvitationSecret("miga2:" + encode(json.toString().toByteArray(Charsets.UTF_8)))
@@ -135,17 +137,19 @@ class EndToEndInstrumentation : Instrumentation() {
         val admin = before.profiles.single { it.hiddenFromRoutes }
         val route = before.profiles.single { !it.hiddenFromRoutes }
         val routeInvitation = secrets.get(route.secretRef)
-        stage = "open the invitation-backed VPS"
+        stage = "open the invitation-backed VPS menu"
         tap("Серверы")
         tap("Администрирование")
-        waitForText("Добавить сервер")
-        tap(route.name)
-        stage = "confirm removal through the VPS card"
-        tap("Удалить сервер")
-        waitForText("Удалить сервер «${route.name}»?")
-        tap("Удалить")
-        waitForText("Добавить сервер")
+        waitForText("Новый сервер")
         check(findText(route.name) == null)
+        tap("Действия · ${admin.name}")
+        check(findText("Открыть в Туннеле") == null)
+        stage = "confirm removal through the VPS menu"
+        tap("Удалить из администрирования")
+        waitForText("Удалить с этого устройства")
+        tap("Удалить")
+        waitForText("Нет сохранённых серверов")
+        check(findText(route.name) == null && findText(admin.name) == null)
         stage = "verify saved profile, secret and routing rules"
         check(store.read().decode() == before.copy(profiles = listOf(route)))
         check(runCatching { secrets.get(admin.secretRef) }.exceptionOrNull() is SecretUnavailable)
@@ -153,18 +157,13 @@ class EndToEndInstrumentation : Instrumentation() {
     }
 
     private suspend fun verifyAdministrationCopy(before: SavedSettings) {
-        val hidden = before.profiles.filter { it.hiddenFromRoutes }
-        val profile = hidden.single { it.name == "VPS Admin Alternate" }
         val route = before.profiles.single { !it.hiddenFromRoutes }
-        val expected = KeystoreSecretStore(targetContext).get(profile.secretRef).invitation
-        stage = "open administration card without connecting"
+        val expected = KeystoreSecretStore(targetContext).get(route.secretRef).invitation
+        stage = "copy the regular invitation from the VPN profile"
         tap("Серверы")
-        tap("Администрирование")
         tap(route.name)
-        stage = "copy one of two hidden invitations"
+        check(findText("Управление VPS") == null)
         tap("Поделиться приглашением")
-        waitForText("Каким приглашением поделиться?")
-        tap(profile.name + " · " + profile.address + " · " + profile.id.take(8))
         waitForText("Поделиться доступом")
         waitForText("Сохранить файл .miga")
         waitForText("Сохранить изображение")
@@ -216,21 +215,35 @@ class EndToEndInstrumentation : Instrumentation() {
 
     private suspend fun verifyAdministrationImport(before: SavedSettings) {
         val store = DataStoreSettings(targetContext)
-        val host = "192.0.2.89"
-        val invitation = administrationImportInvitation(host, 2)
+        val live = targetContext.filesDir.resolve("e2e.json").takeIf { it.isFile }?.let {
+            JSONObject(it.readText()).optString("adminInvitation").takeIf(String::isNotBlank)
+        }
+        val invitation = live ?: administrationImportInvitation("192.0.2.89", 2)
+        val host = parseServerQr(invitation).address
+        fun finishImport() {
+            waitForText("Импортировать")
+            if (live != null) {
+                tap("Импортировать")
+                waitForText(host)
+            } else {
+                tap("Отмена")
+                tap(targetContext.getString(R.string.back))
+                waitForText("Нет сохранённых серверов")
+            }
+        }
         val clipboard = checkNotNull(targetContext.getSystemService(ClipboardManager::class.java))
         stage = "open administration import"
         tap("Серверы")
         tap("Администрирование")
         fun openImport() {
             tap("Импорт приглашения")
-            waitForText("Импорт административного приглашения")
+            waitForText("Вставить или ввести текст")
         }
         stage = "cancel administrative import"
         openImport()
         runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("MIGA test", invitation)) }
         try {
-            tap("Вставить текст…")
+            tap("Вставить или ввести текст")
             tap("Вставить из буфера")
             tap("Продолжить")
             waitForText("Импорт приглашения")
@@ -239,12 +252,10 @@ class EndToEndInstrumentation : Instrumentation() {
         check(store.read().decode() == before) { "Cancelling import changed saved settings" }
         tap(targetContext.getString(R.string.back))
 
-        stage = "import administrative invitation file"
+        stage = "an unverified invitation file must not create a VPS"
         openImport()
         importAdministrationDocument("application/octet-stream", "miga") { it.write(invitation.toByteArray()) }
-        waitForText("Импортировать")
-        tap("Импортировать")
-        waitForText(host)
+        finishImport()
 
         stage = "repeat import from an image of the same QR code"
         openImport()
@@ -257,17 +268,18 @@ class EndToEndInstrumentation : Instrumentation() {
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
             } finally { bitmap.recycle() }
         }
-        waitForText("Импортировать")
-        tap("Импортировать")
-        waitForText(host)
+        finishImport()
 
-        stage = "verify hidden profile and unchanged routing"
+        stage = "verify grants and routing"
         val settings = store.read().decode()
-        val profile = settings.profiles.single { it.hiddenFromRoutes }
-        check(!profile.enabled && settings.copy(profiles = settings.profiles - profile) == before) {
-            "Administrative import changed the existing profile or routing"
+        if (live == null) check(settings == before)
+        else {
+            val profile = settings.profiles.single { it.hiddenFromRoutes }
+            check(!profile.enabled && settings.copy(profiles = settings.profiles - profile) == before)
+            val stored = parseServerQr(KeystoreSecretStore(targetContext).get(profile.secretRef).invitation)
+            check(stored.publicKey == parseServerQr(live).publicKey && stored.address == host)
+            if (parseServerQr(live).needsClaim) check(stored.deviceBound) else check(stored.invitation == live)
         }
-        check(KeystoreSecretStore(targetContext).get(profile.secretRef).invitation == invitation) { "Stored invitation changed" }
         tap("Мои серверы")
         waitForText("Existing route")
         check(findText(host) == null) { "Administration card appeared in My Servers" }
@@ -287,7 +299,7 @@ class EndToEndInstrumentation : Instrumentation() {
             }
             val monitor = addMonitor(filter, ActivityResult(Activity.RESULT_OK, Intent().setData(uri)), true)
             try {
-                tap("Приглашение")
+                tap("Открыть файл…")
                 waitForText("Импортировать")
                 check(monitor.hits == 1) { "The import did not use the document picker" }
             } finally { removeMonitor(monitor) }
@@ -382,9 +394,9 @@ class EndToEndInstrumentation : Instrumentation() {
             click("Серверы")
             click("Администрирование")
             click(name)
-            click("Действия службы")
+            waitForText("Установить MIGA")
             repeat(2) {
-                click("Проверить состояние службы")
+                click("Проверить состояние")
                 waitForIdleSync()
                 waitForText("SSH подключён · MIGA не установлена · Есть права на установку")
                 check(findText("Подключиться по SSH · $name") == null)

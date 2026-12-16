@@ -317,14 +317,11 @@ private fun Updates(c: MirrorController, pick: () -> Unit) {
 }
 
 @Composable
-private fun Settings(c: MirrorController, pick: () -> Unit, open: (String?) -> Unit) {
+private fun ColumnScope.Settings(c: MirrorController, pick: () -> Unit, open: (String?) -> Unit) {
     Actions {
         SiteAction("← Сайт загрузок", { c.leave(true) }, modifier = Modifier.align(Alignment.CenterVertically))
         Label("Полная настройка", 18, true, Modifier.align(Alignment.CenterVertically).semantics { heading() })
     }
-    Small("Изменения применяются после подтверждения. VPN и служба MIGA не перезапускаются.")
-    if (c.dirty) Label("Есть несохранённые изменения", 14, true,
-        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, if (dark) Color(0xFFFFCE70) else Color(0xFF844900))
     val names = listOf("Сайт", "Обновления", "Доступ владельца", "Дополнительно")
     val focus = remember { List(4) { FocusRequester() } }
     Column(Modifier.padding(top = 10.dp, bottom = 4.dp).selectableGroup()
@@ -335,7 +332,7 @@ private fun Settings(c: MirrorController, pick: () -> Unit, open: (String?) -> U
                     val i = row * 2 + column
                     val selected = c.tab.ordinal == i
                     val shape = RoundedCornerShape(4.dp)
-                    Box(Modifier.weight(1f).heightIn(min = 46.dp)
+                    Box(Modifier.weight(1f).heightIn(min = 48.dp)
                         .background(if (selected) cs.surfaceVariant else Color.Transparent, shape)
                         .border(1.dp, if (selected) cs.outline else Color.Transparent, shape)
                         .focusRequester(focus[i]).onPreviewKeyEvent {
@@ -361,9 +358,16 @@ private fun Settings(c: MirrorController, pick: () -> Unit, open: (String?) -> U
         }
     }
     val shape = RoundedCornerShape(6.dp)
-    Column(Modifier.fillMaxWidth().background(if (dark) cs.surface else Color(0xFFF3F5F7), shape)
+    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(key(c.tab) { rememberScrollState() })
+        .background(if (dark) cs.surface else Color(0xFFF3F5F7), shape)
         .border(1.dp, cs.outlineVariant, shape).padding(11.dp)
         .semantics { paneTitle = names[c.tab.ordinal] }) {
+        Small("Изменения применяются после подтверждения. VPN и служба MIGA не перезапускаются.")
+        if (c.dirty) Label("Есть несохранённые изменения", 14, true,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }, if (dark) Color(0xFFFFCE70) else Color(0xFF844900))
+        RuntimeErrorNote(c)
+        SiteBusy(c)
+        SiteNotice(c)
         when (c.tab) {
             MirrorTab.SITE -> CardBlock { MirrorSiteTab(c) }
             MirrorTab.UPDATES -> Updates(c, pick)
@@ -429,11 +433,11 @@ internal fun MirrorWindow(c: MirrorController, pick: () -> Unit, open: (String?)
         Dialog({ c.leave(settings) }, DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize(), color = cs.background) {
                 val scroll = key(c.page) { rememberScrollState() }
-                Box(Modifier.fillMaxSize().verticalScroll(scroll).padding(6.dp), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.fillMaxSize().then(if (settings) Modifier else Modifier.verticalScroll(scroll)).padding(6.dp), contentAlignment = Alignment.TopCenter) {
                     CompositionLocalProvider(active provides (c.task == null)) {
                         Surface(Modifier.widthIn(max = 390.dp).fillMaxWidth(), shape = RoundedCornerShape(9.dp),
                             border = BorderStroke(1.dp, cs.outlineVariant)) {
-                            Column(Modifier.padding(horizontal = 11.dp).padding(bottom = 13.dp)) {
+                            Column(Modifier.then(if (settings) Modifier.fillMaxHeight() else Modifier).padding(horizontal = 11.dp).padding(bottom = 13.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Label("M", 12, true, Modifier.size(17.dp).background(cs.primary, RoundedCornerShape(4.dp)), cs.onPrimary, true)
                                     Label("MIGA", 12, modifier = Modifier.weight(1f).padding(start = 8.dp))
@@ -442,10 +446,12 @@ internal fun MirrorWindow(c: MirrorController, pick: () -> Unit, open: (String?)
                                         contentAlignment = Alignment.Center) { Label("×", 17) }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                if (settings) Settings(c, pick, open) else Summary(c, pick, open)
-                                RuntimeErrorNote(c)
-                                SiteBusy(c)
-                                SiteNotice(c)
+                                if (settings) Settings(c, pick, open) else {
+                                    Summary(c, pick, open)
+                                    RuntimeErrorNote(c)
+                                    SiteBusy(c)
+                                    SiteNotice(c)
+                                }
                                 Spacer(Modifier.height(12.dp))
                                 Actions {
                                     if (!settings && (c.configured || c.ready)) SiteAction(

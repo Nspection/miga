@@ -40,7 +40,10 @@ private fun autoTargets(old: SavedSettings, pack: UserPackage, invitations: Map<
         val byEndpoint = old.profiles.filter { endpoint(it, row) }
         val byIp = old.profiles.filter { it.address == row.host }
         val strong = (byId + byAccess).distinct()
-        val buckets = if (pack.legacy) listOf(strong.filter { endpoint(it, row) }, byEndpoint)
+        // A bare invitation has an endpoint-derived id. It must never be merged into
+        // a different administration-only invitation just because their ports match.
+        val buckets = if (pack.legacy) listOf(byAccess.filter { endpoint(it, row) },
+            byId.filter { !it.hiddenFromRoutes && endpoint(it, row) }, byEndpoint.filterNot { it.hiddenFromRoutes })
             else listOf(strong, byEndpoint, byIp)
         val candidates = buckets.firstOrNull { it.isNotEmpty() }.orEmpty()
         val candidate = candidates.singleOrNull()

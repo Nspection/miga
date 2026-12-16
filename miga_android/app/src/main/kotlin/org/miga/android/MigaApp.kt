@@ -89,7 +89,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         ThemeChoice.LIGHT -> false
     }
     SideEffect { onThemeApplied(dark) }
-    val colors = when {
+    val appColors = when {
         android.os.Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)
         android.os.Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(context)
         dark -> darkColorScheme()
@@ -146,6 +146,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val startFailed = stringResource(R.string.state_unavailable)
     val githubOpenFailed = stringResource(R.string.github_open_failed)
     val page = Page.valueOf(pageName)
+    var managing by rememberSaveable(sshVpsId) { mutableStateOf(false) }
+    val colors = if (page == Page.VPS) appColors.administrationColors(dark) else appColors
     val editor = Editor.entries.firstOrNull { it.name == editorName } ?: Editor.NONE
     val locked = editsLocked(status.phase)
     val selectedServer = saved?.routeProfiles?.firstOrNull { it.id == serverDetailsId }
@@ -259,12 +261,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         ) { padding ->
             val base = Modifier.fillMaxSize().padding(padding)
             if (editor in setOf(Editor.ADD, Editor.ADD_ADMIN, Editor.SERVER) && saved != null) {
-                fun leave() { onFileConsumed(); editorName = Editor.NONE.name }
+                fun leave() { editingId = null; onFileConsumed(); editorName = Editor.NONE.name }
                 BackHandler { leave() }
                 PageColumn(base) {
-                    val target = saved!!.profiles.firstOrNull { it.id == editingId }.takeIf { editor == Editor.SERVER }
+                    val target = saved!!.profiles.firstOrNull { it.id == editingId }.takeIf { editor == Editor.SERVER || editor == Editor.ADD_ADMIN }
                     val administration = editor == Editor.ADD_ADMIN
                     Header(when {
+                        administration && target != null -> "Заменить приглашение администратора"
                         administration -> "Импорт приглашения"
                         target != null -> "Изменить приглашение"
                         else -> "Добавить сервер"
@@ -428,9 +431,10 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             onDeleteConnection = onDeleteConnection)
                     } else Text(stringResource(R.string.settings_unavailable))
                 }
-                Page.VPS -> PageColumn(base, vpsScroll) {
+                Page.VPS -> Column(base.imePadding().then(if (managing) Modifier else Modifier.verticalScroll(vpsScroll))
+                    .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (sshVpsId == null) {
-                        Header(pageTitle(Page.SERVERS), onSettings = {
+                        Header(pageTitle(Page.SERVERS), compact = true, onSettings = {
                             settingsReturnPage = Page.VPS.name; pageName = Page.SETTINGS.name
                         })
                         ServerPages(true) { pageName = if (it) Page.VPS.name else Page.SERVERS.name }
@@ -438,14 +442,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     val settings = saved
                     if (settings == null) Text(stringResource(R.string.settings_unavailable))
                     else {
-                        VpsDirectory(settings, model, selectedId = sshVpsId, onSelect = { sshVpsId = it },
+                        VpsDirectory(settings, model, managing, { managing = it }, selectedId = sshVpsId, onSelect = { sshVpsId = it },
                             createRequested = newSshServer, onCreateShown = { newSshServer = false },
-                            onImportInvitation = { editorName = Editor.ADD_ADMIN.name },
-                            onReplaceInvitation = { editingId = it; editorName = Editor.SERVER.name },
+                            onImportInvitation = { editingId = null; editorName = Editor.ADD_ADMIN.name },
+                            onReplaceInvitation = { editingId = it; editorName = Editor.ADD_ADMIN.name },
                             onNavigate = { scope.launch { vpsScroll.scrollTo(0) } },
-                            onOpen = { id -> openedProfile = id; sshVpsId = null; pageName = Page.TUNNEL.name },
                             canEditProfiles = !applying)
-                        if (sshVpsId == null) PortUpdateImport(model)
                     }
                 }
                 Page.ROUTES -> Column(base.imePadding().padding(horizontal = 15.dp, vertical = 12.dp)) {
@@ -673,6 +675,20 @@ private fun pageIcon(page: Page) = when (page) {
     Page.SERVER_DETAILS -> "Настройки сервера"
 }
 
+private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
+    val panel = if (dark) Color(0xFF192230) else Color.White
+    val ink = if (dark) Color(0xFFEDF4FE) else Color(0xFF15253B)
+    val line = if (dark) Color(0xFF35455A) else Color(0xFFDAE3EC)
+    return copy(surface = panel, background = panel, surfaceVariant = panel, surfaceContainerHigh = panel,
+        onSurface = ink, onBackground = ink, outline = line, outlineVariant = line,
+        onSurfaceVariant = if (dark) Color(0xFFB2C2D8) else Color(0xFF55687D),
+        primary = if (dark) Color(0xFF008CFF) else Color(0xFF1674C5),
+        onPrimary = if (dark) Color(0xFF031629) else Color.White,
+        error = if (dark) Color(0xFFFF9EAA) else Color(0xFFB12C39),
+        secondaryContainer = if (dark) Color(0xFF183959) else Color(0xFFE6F3FF),
+        onSecondaryContainer = if (dark) Color(0xFF83CAFF) else Color(0xFF1167AF))
+}
+
 @Composable private fun themeLabel(theme: ThemeChoice) = stringResource(when (theme) {
     ThemeChoice.SYSTEM -> R.string.theme_system
     ThemeChoice.DARK -> R.string.theme_dark
@@ -698,8 +714,9 @@ private fun pageIcon(page: Page) = when (page) {
     }
 }
 
-@Composable internal fun Header(title: String, onBack: (() -> Unit)? = null, onSettings: (() -> Unit)? = null) {
-    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+@Composable internal fun Header(title: String, onBack: (() -> Unit)? = null, onSettings: (() -> Unit)? = null, compact: Boolean = false) {
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold,
+        fontSize = if (compact) 17.sp else 22.sp)
     Column {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) BackArrow(onClick = onBack)
@@ -711,7 +728,7 @@ private fun pageIcon(page: Page) = when (page) {
                 Icon(painterResource(R.drawable.ic_settings), contentDescription = stringResource(R.string.settings))
             }
         }
-        HorizontalDivider()
+        if (!compact) HorizontalDivider()
     }
 }
 
@@ -848,7 +865,11 @@ private fun pageIcon(page: Page) = when (page) {
         HorizontalDivider()
         VariantRow(if (profile.requiresInvitation) "Добавить приглашение" else "Изменить приглашение",
             enabled = !applying, onClick = onEditInvitation)
-        if (!profile.requiresInvitation) {
+        val directory by model.vpnDirectoryProfiles.collectAsState()
+        val canManage by produceState(false, profile, directory) {
+            value = !profile.requiresInvitation && model.administers(profile.id)
+        }
+        if (canManage) {
             HorizontalDivider()
             VariantRow("Управление VPS", enabled = !applying, onClick = onAdministration)
         }

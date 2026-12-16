@@ -78,7 +78,9 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey,
 }
 
 internal fun administrationImportNotice(qr: ServerQr): String {
-    val type = if (qr.needsClaim) "Одноразовое приглашение администратора" else "Приглашение MIGA · роль проверяется при подключении"
+    if (!qr.needsClaim) return "Сервер " + qr.address + "\nПроверим права при подключении. " +
+        "Приглашение администратора откроет управление, обычное приглашение добавит VPN в «Мои серверы». Маршруты сохранятся."
+    val type = "Одноразовое приглашение администратора"
     return "Сервер " + qr.address + "\n" + type + "\n\n" +
         "Сервер добавится в администрирование. VPN не включится. Маршруты и текущие подключения не изменятся." +
         if (qr.needsClaim) "\n\nУправление будет доступно сразу после успешного импорта и только на этом устройстве. Для другого понадобится новое приглашение." else ""

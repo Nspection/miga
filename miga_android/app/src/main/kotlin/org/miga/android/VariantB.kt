@@ -1,5 +1,7 @@
 package org.miga.android
 
+import androidx.compose.foundation.background
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -60,13 +62,19 @@ internal fun VariantRow(
     destructive: Boolean = false,
     labelStyle: TextStyle? = null,
     leadingIcon: Int? = null,
+    avatar: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val click = if (onClick == null) Modifier else Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
     Row(Modifier.fillMaxWidth().then(click).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (symbol != null && LocalDensity.current.fontScale < 1.75f) Text(symbol, color = colors.primary, style = MaterialTheme.typography.titleLarge)
+        if (symbol != null && LocalDensity.current.fontScale < 1.75f) {
+            if (avatar) Box(Modifier.size(38.dp).background(colors.secondaryContainer, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Text(symbol, color = colors.onSecondaryContainer, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            } else Text(symbol, color = colors.primary, style = MaterialTheme.typography.titleLarge)
+        }
         if (leadingIcon != null) Icon(painterResource(leadingIcon), contentDescription = null,
             tint = if (enabled) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -75,7 +83,7 @@ internal fun VariantRow(
                 destructive -> colors.error
                 else -> colors.onSurface
             }
-            Text(label, color = tint, style = labelStyle ?: MaterialTheme.typography.bodyLarge)
+            Text(label, color = tint, style = labelStyle ?: if (avatar) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
         if (onClick != null) Text("›", color = colors.primary, style = MaterialTheme.typography.titleLarge)

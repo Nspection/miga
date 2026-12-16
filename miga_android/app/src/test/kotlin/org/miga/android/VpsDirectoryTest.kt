@@ -27,7 +27,7 @@ class VpsDirectoryTest {
         val primaryProfile = ServerProfile("profile-1", "VPS", host, 1024, 1027, "local-1")
         val otherProfile = primaryProfile.copy(id = "profile-2", secretRef = "local-2")
         val cards = administrationCards(listOf(endpoint, extra, unverified), listOf(primaryProfile, otherProfile),
-            mapOf(primaryProfile.id to primary, otherProfile.id to other))
+            mapOf(primaryProfile.id to primary, otherProfile.id to other), grantIds = setOf(otherProfile.id))
 
         assertEquals(3, cards.size)
         assertEquals(listOf(endpoint, extra), cards.single { it.identity == primary }.ssh)
@@ -60,8 +60,8 @@ class VpsDirectoryTest {
         val card = administrationCards(listOf(endpoint), profiles, identities).first()
         val removed = card.profiles.map { it.id }.toSet()
 
-        assertEquals(listOf(other), administrationCards(emptyList(), profiles, identities, removed).flatMap { it.profiles })
-        assertEquals(listOf(other), administrationCards(emptyList(), profiles, emptyMap(), removed).flatMap { it.profiles })
+        assertEquals(listOf(other), administrationCards(emptyList(), profiles, identities, removed, setOf(invitation.id, other.id)).flatMap { it.profiles })
+        assertEquals(emptyList<AdministrationCard>(), administrationCards(emptyList(), profiles, emptyMap(), removed, setOf(other.id)))
         assertEquals(listOf(invitation, tunnel),
             administrationCards(listOf(endpoint), profiles, identities, removed).first().profiles)
     }
@@ -110,22 +110,68 @@ class VpsDirectoryTest {
         assertEquals(null, ssh.observeIdentity(null, "changed").confirmedIdentity)
     }
 
-    @Test fun portUpdateKeepsVpnOnlyCardButNewKeyChangesIt() = runBlocking {
+    @Test fun portUpdateKeepsAdminCardButNewKeyChangesIt() = runBlocking {
         val identity = VpnIdentity("192.0.2.1", "key")
         val vpn = ServerProfile("vpn", "VPS", identity.host, 1024, 1027, "local")
         val original = VpnDirectoryProfiles().refresh(listOf(vpn)) { identity }
-        val before = administrationCards(emptyList(), original.profiles, original.identities).single()
+        val before = administrationCards(emptyList(), original.profiles, original.identities, grantIds = setOf(vpn.id)).single()
 
         val update = original.refresh(listOf(vpn.copy(firstPort = 1028, lastPort = 1031, secretRef = "ports"))) {
-            assertEquals(before.id, administrationCards(emptyList(), original.profiles, original.identities).single().id)
+            assertEquals(before.id, administrationCards(emptyList(), original.profiles, original.identities, grantIds = setOf(vpn.id)).single().id)
             identity
         }
-        val after = administrationCards(emptyList(), update.profiles, update.identities).single()
+        val after = administrationCards(emptyList(), update.profiles, update.identities, grantIds = setOf(vpn.id)).single()
         assertEquals(before.id, after.id)
         assertEquals(1028, after.profile?.firstPort)
 
         val renewed = update.refresh(listOf(vpn.copy(secretRef = "new key"))) { identity.copy(publicKey = "new") }
         assertEquals(identity.copy(publicKey = "new").cardId,
-            administrationCards(emptyList(), renewed.profiles, renewed.identities).single().id)
+            administrationCards(emptyList(), renewed.profiles, renewed.identities, grantIds = setOf(vpn.id)).single().id)
+    }
+
+    @Test fun ordinaryProfileNeverCreatesManagementAndCannotReplaceADeletedGrant() {
+        val identity = VpnIdentity("192.0.2.1", "key")
+        val vpn = ServerProfile("vpn", "VPN", identity.host, 1024, 1027, "ordinary")
+        val grant = vpn.copy(id = "grant", secretRef = "admin", hiddenFromRoutes = true)
+        val ssh = Vps("ssh", "VPS", identity.host, 22, "root", identity, "pinned")
+        val keys = mapOf(vpn.id to identity, grant.id to identity)
+        for (ordinary in listOf(vpn, vpn.copy(hiddenFromRoutes = true))) {
+            assertEquals(emptyList<AdministrationCard>(), administrationCards(emptyList(), listOf(ordinary), keys))
+            val owner = administrationCards(listOf(ssh), listOf(ordinary), keys).single()
+            assertEquals(emptyList<ServerProfile>(), owner.grants)
+            assertEquals(listOf(ordinary), owner.profiles)
+            val both = listOf(ordinary, grant)
+            val grants = setOf(grant.id)
+            val mixed = administrationCards(listOf(ssh), both, keys, grantIds = grants).single()
+            assertEquals(listOf(grant), mixed.grants)
+            assertEquals(listOf(ssh), mixed.ssh)
+            assertEquals(emptyList<ServerProfile>(), administrationCards(listOf(ssh), both, keys, grants, grants).single().grants)
+            assertEquals(emptyList<AdministrationCard>(), administrationCards(emptyList(), both, keys, grants, grants))
+        }
+    }
+
+    @Test fun grantProofIsBoundToPublicKeyHostAndClientButSurvivesPortChanges() {
+        val target = VpnAdminTarget("profile", VpnIdentity("192.0.2.1", "key"), "client")
+        assertEquals(false, target.grantKey == target.copy(clientId = "ordinary").grantKey)
+        assertEquals(false, target.grantKey == target.copy(identity = target.identity.copy(publicKey = "new")).grantKey)
+        assertEquals(false, target.grantKey == target.copy(identity = target.identity.copy(host = "192.0.2.2")).grantKey)
+    }
+
+    @Test fun credentialEditCanForgetPasswordWithoutTypingAndNeedsPasswordToStoreAgain() {
+        val row = Vps("ssh", "VPS", "192.0.2.1", 22, "root")
+        assertEquals(true, validSshEdit(row, "root", "", true, false))
+        assertEquals(false, validSshEdit(row, "root", "", false, true))
+        assertEquals(false, validSshEdit(row, "new", "", true, true))
+        assertEquals(true, validSshEdit(row, "new", "DEMO", false, true))
+        assertEquals(false, validSshEdit(row, "", "DEMO", false, true))
+        assertEquals(true, validSshEdit(row, "root", "DEMO", true, true))
+    }
+
+    @Test fun vpnActionDependsOnServerStatusAndKeepsSessionCount() {
+        val reply = JSONObject().put("version", "1.4.3").put("sessions", 4).put("vpn_paused", false)
+        val running = vpnOverview(reply)
+        assertEquals("Остановить VPN", running.command)
+        assertEquals("VPN работает · MIGA 1.4.3 · сеансов 4", running.description)
+        assertEquals("Возобновить VPN", vpnOverview(reply.put("vpn_paused", true)).command)
     }
 }

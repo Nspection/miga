@@ -474,7 +474,7 @@ class SettingsRepository(
 
     internal suspend fun hiddenAdministrationSession(id: String): ServerSession = mutex.withLock {
         val saved = settingsStore.read().decode()
-        val profile = saved.profiles.single { it.id == id && it.hiddenFromRoutes }
+        val profile = saved.profiles.single { it.id == id && !it.requiresInvitation }
         SessionValidator.server(profile, secretStore.get(profile.secretRef), saved.protocolLimit.transport)
     }
 
