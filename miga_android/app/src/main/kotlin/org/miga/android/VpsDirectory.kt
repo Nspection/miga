@@ -484,9 +484,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         access.route != null -> "MIGA · администратор"
                         else -> "Управление не подключено"
                 })
-                if (access.route == null && !sshConnected && changedHost == null && card.grants.isEmpty())
-                    VpsWarning("Подключитесь по SSH или импортируйте приглашение.")
-                else if (statusLine.isNotBlank()) {
+                if (statusLine.isNotBlank() && (access.route != null || sshConnected || changedHost != null || card.grants.isNotEmpty())) {
                     if (changedHost != null) VpsWarning(statusLine) else VpsHint(statusLine)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
