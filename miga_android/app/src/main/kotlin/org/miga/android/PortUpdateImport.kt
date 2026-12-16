@@ -18,7 +18,7 @@ internal fun portImportTargets(targets: List<ServerProfile>, card: Administratio
 
 @Composable
 internal fun PortUpdateImport(model: MigaViewModel, directory: Boolean = false, local: Boolean = false,
-                              card: AdministrationCard? = null) {
+                              card: AdministrationCard? = null, menuOpen: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -60,7 +60,7 @@ internal fun PortUpdateImport(model: MigaViewModel, directory: Boolean = false, 
         message = ""
         choose.launch(arrayOf("*/*"))
     }
-    if (directory) VpsItem("Импорт обновления портов", "Подписанный пакет .miga-ports", "↓", green = true, enabled = !busy) {
+    if (directory) VpsItem("Импорт обновления портов", "Подписанный пакет .miga-ports", "↓", green = !menuOpen, enabled = !busy) {
         chooseUpdate()
     } else if (local) VpsButton(::chooseUpdate, enabled = !busy) {
         Text("Импорт обновления портов")

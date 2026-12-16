@@ -5,6 +5,15 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -240,7 +249,44 @@ private fun clientName(row: JSONObject): String = when {
     else -> "Имя недоступно"
 }
 
+@Composable
+private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val label = clientName(row)
+    val role = when (row.optString("role")) {
+        "admin" -> "Администратор"
+        "user" -> "VPN"
+        else -> "Роль недоступна"
+    }
+    val limit = row.metric("limit").let { if (it == "0") "общий" else it }
+    Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = open)
+        .padding(horizontal = 2.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Box(Modifier.size(38.dp).background(if (green) Color(0xFFDCF7ED) else colors.secondaryContainer,
+            RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+            val initial = if (label.isEmpty()) "" else String(Character.toChars(label.codePointAt(0)))
+            Text(initial, fontWeight = FontWeight.Bold,
+                fontSize = 18.sp, color = if (green) Color(0xFF11694A) else colors.onSecondaryContainer)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(label, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 22.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.background(colors.surfaceContainer, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)) { VpsHint(role) }
+                VpsHint(" · " + row.optString("id"))
+            }
+            if (row.optBoolean("one_time")) VpsHint("Ожидает активации")
+            row.optLong("expires_at").takeIf { it > 0 }?.let { VpsHint("До " + Instant.ofEpochSecond(it)) }
+        }
+        Box(Modifier.widthIn(max = 114.dp)) { VpsHint("Сеансов ${row.metric("sessions")} / $limit") }
+        if (enabled) Text("›", fontSize = 21.sp, color = colors.onSurfaceVariant)
+    }
+    HorizontalDivider(color = colors.outlineVariant)
+}
+
 internal class AdministrationScreenState {
+    val invitationEditor = mutableStateOf(false)
+    val resultPanel = mutableIntStateOf(0)
     val busy = mutableStateOf(false)
     val error = mutableStateOf("")
     val details = mutableStateOf("")
@@ -286,6 +332,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     var clients by state.clients
     var sessions by state.sessions
     var selected by state.selected
+    var invitationEditor by state.invitationEditor
     var name by state.name
     var clientLimit by state.clientLimit
     var days by state.days
@@ -405,9 +452,17 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             if (dirty) discard = action else action()
         }
     }
-    BackHandler { leave(onClose) }
-    VpsHeader("Управление сервером", back = { leave(onClose) }, detail = card.name + " · " + access.description)
-    access.sessionId?.let { Text("Ваш сеанс · $it") }
+    fun back() = leave {
+        if (invitationEditor) {
+            invitationEditor = false
+            edit(null)
+            error = ""
+        } else onClose()
+    }
+    BackHandler { back() }
+    if (invitationEditor) VpsHeader(if (selected == null) "Приглашение" else "Параметры доступа", back = ::back)
+    else VpsHeader("Управление сервером", back = ::back, detail = card.name + " · " +
+        if (access.route is AdministrationRoute.Ssh) "SSH · владелец" else access.description)
     discard?.let { action ->
         AlertDialog(onDismissRequest = { discard = null }, title = { Text("Отменить изменения настроек?") },
             confirmButton = { TextButton({
@@ -418,13 +473,20 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             dismissButton = { TextButton({ discard = null }) { Text("Продолжить редактирование") } })
     }
     val visibleTab = if (!access.ports && tab == 4) 0 else tab
-    if (access.route != null) {
+    if (access.route != null && !invitationEditor) {
         val tabs = listOf("Приглашения", "Сеансы", "Проверка", "Настройки") +
             if (access.ports) listOf("Порты") else emptyList()
         var expanded by remember { mutableStateOf(false) }
         Box(Modifier.padding(horizontal = 12.dp)) {
-            VpsButton({ expanded = !expanded }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text(tabs[visibleTab] + if (expanded) " ▴" else " ▾")
+            val colors = MaterialTheme.colorScheme
+            Surface(onClick = { expanded = !expanded }, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(9.dp), color = colors.surfaceContainer,
+                border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tabs[visibleTab], Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(if (expanded) "⌃" else "⌄", fontSize = 22.sp, color = colors.onSecondaryContainer)
+                }
             }
             DropdownMenu(expanded, { expanded = false }) {
                 tabs.forEachIndexed { index, label ->
@@ -446,277 +508,311 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-    Column(Modifier.fillMaxWidth().verticalScroll(key(visibleTab) { rememberScrollState() }).padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (visibleTab == 3) 16.dp else 10.dp)) {
+    if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error)
+    if (access.route == null) VpsWarning(access.reason.ifBlank { "Нет подключения к серверу" })
+    val list = visibleTab == 0 && !invitationEditor
+    val listScroll = rememberScrollState()
+    val scroll = if (list) listScroll else key(visibleTab, selected?.optString("id")) { rememberScrollState() }
+    if (list && access.route != null) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            VpsButton({ edit(null); error = ""; invitationEditor = true }, enabled = !busy,
+                primary = true, modifier = Modifier.fillMaxWidth()) { Text("Новое приглашение") }
+            VpsButton({ run { loadClients() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Обновить приглашения")
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = if (list) 0.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (list) 0.dp else 12.dp)) {
         if (access.route != null) when (visibleTab) {
             0 -> {
-                OutlinedButton({ run { loadClients() } }, enabled = !busy) { Text("Обновить приглашения") }
-                if (clients?.isEmpty() == true && !busy) Text("Нет приглашений")
-                clients.orEmpty().forEach { row ->
-                    TextButton({ edit(row) }, enabled = !busy && !row.has("name_unavailable") && row.optString("id") != access.clientId) {
-                        val role = when (row.optString("role")) {
-                            "admin" -> "администратор"
-                            "user" -> "пользователь"
-                            else -> "роль недоступна"
-                        }
-                        val until = row.optLong("expires_at").takeIf { it > 0 }?.let { " · до ${Instant.ofEpochSecond(it)}" }.orEmpty()
-                        val limit = row.metric("limit").let { if (it == "0") "общий" else it }
-                        val pending = if (row.optBoolean("one_time")) " · ожидает активации" else ""
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(clientName(row), style = MaterialTheme.typography.titleMedium)
-                            Text("$role$pending · сеансов ${row.metric("sessions")} / $limit$until",
-                                style = MaterialTheme.typography.bodyMedium)
-                            Text("ID ${row.optString("id")}", style = MaterialTheme.typography.bodyMedium)
+                if (!invitationEditor) {
+                    if (clients?.isEmpty() == true && !busy) VpsHint("Пока нет приглашений")
+                    clients.orEmpty().forEachIndexed { index, row ->
+                        InvitationRow(row, green = index % 2 == 0,
+                            enabled = !busy && !row.has("name_unavailable") && row.optString("id") != access.clientId) {
+                            edit(row)
+                            error = ""
+                            invitationEditor = true
                         }
                     }
-                }
-                HorizontalDivider()
-                Text(if (selected == null) "Новое приглашение" else "Изменение приглашения")
-                OutlinedTextField(name, { name = it }, enabled = !busy, singleLine = true, label = { Text("Имя") })
-                OutlinedTextField(clientLimit, { clientLimit = it }, enabled = !busy, singleLine = true,
-                    label = { Text("Лимит (0 — общий)") })
-                if (access.expiry) OutlinedTextField(days, {
-                    days = it
-                    state.expiryBase = Instant.now().epochSecond
-                }, enabled = !busy, singleLine = true,
-                    label = { Text(if (selected == null) "Срок в днях" else "Новый срок в днях (пусто — без изменений)") })
-                val pendingClaim = selected?.optBoolean("one_time") == true
-                val ordinary = selected?.optString("role") == "user"
-                if (ordinary) {
-                    Text("Права этого VPN-приглашения не изменятся. Для управления выдайте отдельное приглашение на одно устройство.")
-                    OutlinedButton({
-                        val originalName = name
-                        edit(null)
-                        name = originalName
-                        admin = true
-                    }, enabled = !busy && access.adminClaim) { Text("Новое приглашение администратора") }
-                    if (!access.adminClaim) Text("Обновите сервер MIGA для выдачи одноразовых приглашений.")
-                } else if (pendingClaim) {
-                    Text("Приглашение ещё не активировано. Чтобы отменить выдачу, отзовите его. Для VPN выдайте новое.")
-                } else Row {
-                    Checkbox(admin, { admin = it }, enabled = !busy)
-                    Text("Администратор", Modifier.padding(top = 12.dp))
-                }
-                Text(when {
-                    admin && selected == null && access.adminClaim -> "Доступ к VPN и управлению MIGA для одного устройства."
-                    admin && selected == null -> "Сервер не поддерживает привязку к устройству. Обновите MIGA перед передачей доступа."
-                    admin -> "Доступ к VPN и управлению установленной MIGA."
-                    else -> "Доступ только к VPN."
-                },
-                    style = MaterialTheme.typography.bodySmall)
-                Button(onClick = { run {
-                    val row = selected
-                    val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
-                        ?: throw AdministrationError("invalid_limit")
-                    if (name.isBlank() || name.toByteArray().size > 256 || '\u0000' in name)
-                        throw AdministrationError("invalid_invitation_name")
-                    val fields = JSONObject()
-                    applyInvitationRole(row, admin, access.adminClaim, fields)
-                    if (access.expiry && (row == null || days.isNotEmpty()))
-                        fields.put("expires_at", invitationExpiry(days, state.expiryBase))
-                    if (row == null || name != clientName(row)) fields.put("name", name)
-                    if (row == null || count != row.getLong("limit")) fields.put("limit", count)
-                    if (fields.length() == 0) return@run
-                    if (row != null) {
-                        fields.put("id", row.getString("id"))
-                        if (row.has("revision")) fields.put("revision", row.getLong("revision"))
+                } else VpsPanel {
+                    VpsTitle(if (selected == null) "Новое приглашение" else "Изменить приглашение")
+                    selected?.let { VpsHint("ID " + it.optString("id")) }
+                    VpsInput("Имя", name, !busy) { name = it }
+                    VpsHint("Устройство или получатель")
+                    VpsInput("Лимит сеансов", clientLimit, !busy) { clientLimit = it }
+                    VpsHint("0 — общий лимит сервера")
+                    if (access.expiry) VpsInput(if (selected == null) "Срок в днях" else "Новый срок в днях (пусто — без изменений)",
+                        days, !busy) {
+                        days = it
+                        state.expiryBase = Instant.now().epochSecond
                     }
-                    val reply = controller.request("client", if (row == null) "add" else "update", fields, true)
-                    if (row == null) {
-                        val invitation = reply.getString("versioned_invitation")
-                        val qr = parseServerQr(invitation)
-                        if (admin && !qr.needsClaim) throw AdministrationError("admin_claim_required")
-                        qr.requireShareable()
-                        issued = invitation
-                        issuedForAdmin = admin
-                        edit(null)
-                    }
-                    loadClients()
-                } }, enabled = !busy && (!admin || selected != null || access.adminClaim)) { Text(if (selected == null) "Выдать приглашение" else "Сохранить") }
-                val row = selected
-                if (row != null && row.optString("id") != access.clientId) {
-                    OutlinedButton({ edit(null) }, enabled = !busy) { Text("Новое приглашение") }
-                    OutlinedButton({
-                        confirmation = "Отключить сеансы для выбранного приглашения?" to suspend {
-                            controller.request("client", "disconnect", JSONObject().put("id", row.getString("id")), true)
-                            loadClients()
-                        }
-                    }, enabled = !busy) { Text("Отключить сеансы") }
-                    OutlinedButton({
-                        confirmation = (if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
-                        else "Отозвать выбранное приглашение?") to suspend {
-                            val fields = JSONObject().put("id", row.getString("id"))
-                            if (row.has("revision")) fields.put("revision", row.getLong("revision"))
-                            controller.request("client", "revoke", fields, true)
+                    val pendingClaim = selected?.optBoolean("one_time") == true
+                    val ordinary = selected?.optString("role") == "user"
+                    if (ordinary) {
+                        Text("Права этого VPN-приглашения не изменятся. Для управления выдайте отдельное приглашение на одно устройство.")
+                        VpsButton({
+                            val originalName = name
                             edit(null)
-                            loadClients()
+                            name = originalName
+                            admin = true
+                        }, enabled = !busy && access.adminClaim) { Text("Новое приглашение администратора") }
+                        if (!access.adminClaim) Text("Обновите сервер MIGA для выдачи одноразовых приглашений.")
+                    } else if (pendingClaim) {
+                        Text("Приглашение ещё не активировано. Чтобы отменить выдачу, отзовите его. Для VPN выдайте новое.")
+                    } else Row {
+                        Checkbox(admin, { admin = it }, enabled = !busy)
+                        Text("Администратор", Modifier.padding(top = 12.dp))
+                    }
+                    Text(when {
+                        admin && selected == null && access.adminClaim -> "Доступ к VPN и управлению MIGA для одного устройства."
+                        admin && selected == null -> "Сервер не поддерживает привязку к устройству. Обновите MIGA перед передачей доступа."
+                        admin -> "Доступ к VPN и управлению установленной MIGA."
+                        else -> "Доступ только к VPN."
+                    },
+                        style = MaterialTheme.typography.bodySmall)
+                    VpsButton(onClick = { run {
+                        val row = selected
+                        val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
+                            ?: throw AdministrationError("invalid_limit")
+                        if (name.isBlank() || name.toByteArray().size > 256 || '\u0000' in name)
+                            throw AdministrationError("invalid_invitation_name")
+                        val fields = JSONObject()
+                        applyInvitationRole(row, admin, access.adminClaim, fields)
+                        if (access.expiry && (row == null || days.isNotEmpty()))
+                            fields.put("expires_at", invitationExpiry(days, state.expiryBase))
+                        if (row == null || name != clientName(row)) fields.put("name", name)
+                        if (row == null || count != row.getLong("limit")) fields.put("limit", count)
+                        if (fields.length() == 0) return@run
+                        if (row != null) {
+                            fields.put("id", row.getString("id"))
+                            if (row.has("revision")) fields.put("revision", row.getLong("revision"))
                         }
-                    }, enabled = !busy) { Text(if (pendingClaim) "Отозвать до активации" else "Отозвать") }
+                        val reply = controller.request("client", if (row == null) "add" else "update", fields, true)
+                        if (row == null) {
+                            val invitation = reply.getString("versioned_invitation")
+                            val qr = parseServerQr(invitation)
+                            if (admin && !qr.needsClaim) throw AdministrationError("admin_claim_required")
+                            qr.requireShareable()
+                            issued = invitation
+                            issuedForAdmin = admin
+                            edit(null)
+                        }
+                        invitationEditor = false
+                        selected = null
+                        loadClients()
+                    } }, primary = true, modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy && (!admin || selected != null || access.adminClaim)) { Text(if (selected == null) "Выдать приглашение" else "Сохранить") }
+                    val row = selected
+                    if (row != null && row.optString("id") != access.clientId) {
+                        VpsButton({ edit(null) }, enabled = !busy) { Text("Новое приглашение") }
+                        VpsButton({
+                            confirmation = "Отключить сеансы для выбранного приглашения?" to suspend {
+                                controller.request("client", "disconnect", JSONObject().put("id", row.getString("id")), true)
+                                loadClients()
+                            }
+                        }, enabled = !busy) { Text("Отключить сеансы") }
+                        VpsButton({
+                            confirmation = (if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
+                            else "Отозвать выбранное приглашение?") to suspend {
+                                val fields = JSONObject().put("id", row.getString("id"))
+                                if (row.has("revision")) fields.put("revision", row.getLong("revision"))
+                                controller.request("client", "revoke", fields, true)
+                                edit(null)
+                                invitationEditor = false
+                                loadClients()
+                            }
+                        }, enabled = !busy) { Text(if (pendingClaim) "Отозвать до активации" else "Отозвать") }
+                    }
                 }
             }
             1 -> {
-                OutlinedButton({ run { sessions = controller.rows("session", "sessions") } }, enabled = !busy) {
+                VpsTitle("Сеансы · " + sessions.size)
+                access.sessionId?.let { VpsHint("Ваш сеанс · $it") }
+                VpsButton({ run { sessions = controller.rows("session", "sessions") } }, enabled = !busy) {
                     Text("Обновить сеансы")
                 }
                 if (sessions.isEmpty() && !busy) Text("Открытых сеансов нет.")
-                sessions.forEach { row ->
+                sessions.forEach { row -> VpsPanel {
                     val client = clients.orEmpty().firstOrNull { it.optString("id") == row.getString("client_id") }
-                    Text((client?.let(::clientName) ?: row.getString("client_id")) + " · " + row.getString("id"))
-                    if (access.ownSession(row)) Text("Ваш сеанс", color = MaterialTheme.colorScheme.primary)
-                    Text("${row.getString("protocol")} · " +
-                        if (row.optString("state") == "active") "активен" else "ожидает подключения")
-                    if (access.canDisconnect(row)) OutlinedButton({
+                    Text(client?.let(::clientName) ?: row.getString("client_id"), fontWeight = FontWeight.Bold)
+                    if (access.ownSession(row)) VpsHint("Ваш сеанс")
+                    val status = if (row.optString("state") == "active") "Активен" else "Ожидает подключения"
+                    VpsHint("$status · client_id ${row.getString("client_id")} · ${row.getString("protocol")}")
+                    VpsHint("ID " + row.getString("id"))
+                    if (access.canDisconnect(row)) VpsButton({
                         confirmation = "Отключить выбранный сеанс?" to suspend {
                             controller.request("session", "disconnect", JSONObject().put("id", row.getString("id")), true)
                             sessions = controller.rows("session", "sessions")
                         }
-                    }, enabled = !busy && access.canDisconnect(row)) { Text("Отключить") }
-                }
+                    }, enabled = !busy && access.canDisconnect(row)) { Text("Отключить", color = MaterialTheme.colorScheme.error) }
+                } }
             }
             2 -> {
-                Text("Состояние сервера", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton({ run {
-                    val state = controller.request("server", "status")
-                    val version = state.getString("version")
-                    details = "Версия $version. Сеансов ${state.metric("sessions")} из ${state.metric("max_sessions")}."
-                } }, enabled = !busy) { Text("Состояние и версия") }
-                OutlinedButton({ run {
-                    val network = controller.request("server", "network")
-                    details = networkDiagnostics(network)
-                } }, enabled = !busy) { Text("Проверить сеть") }
-                Text("Время сервера", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton({ run {
-                    val time = controller.request("server", "time")
-                    val ntp = if (time.isNull("ntp_synchronized")) "недоступна"
-                        else if (time.getBoolean("ntp_synchronized")) "подтверждена" else "не подтверждена"
-                    val request = when (time.optString("sync_request")) {
-                        "running" -> " Синхронизация запущена."
-                        "failed" -> " Команда синхронизации завершилась с ошибкой."
-                        "requested" -> " Команда синхронизации выполнена."
-                        else -> ""
-                    }
-                    details = "${Instant.ofEpochSecond(time.getLong("unix_time"))}\nРасхождение ${time.getLong("unix_time") - Instant.now().epochSecond} с. Синхронизация NTP $ntp.$request"
-                } }, enabled = !busy) { Text("Проверить время") }
-                OutlinedButton({
-                    confirmation = "Запустить синхронизацию часов на сервере?" to suspend {
-                        controller.request("server", "sync_time", mutation = true)
-                        details = "Запрос принят. Для проверки обновите состояние часов."
-                    }
-                }, enabled = !busy) { Text("Синхронизировать время") }
-                var low by remember(card.id) { mutableStateOf(card.profile?.firstPort?.toString().orEmpty()) }
-                var high by remember(card.id) { mutableStateOf("") }
-                fun checkUdp(custom: Boolean, server: Boolean = false) {
-                    probe = scope.launch {
-                        try {
-                            perform {
-                                details = ""
-                                val ports = if (custom) probeRange(low, high) else null
-                                details = controller.verifyUdp(context, ports, server)
-                            }
-                        } finally { probe = null }
-                    }
+                var resultPanel by state.resultPanel
+                VpsPanel {
+                    VpsTitle("Состояние сервера")
+                    VpsButton({ run {
+                        resultPanel = 0
+                        val state = controller.request("server", "status")
+                        val version = state.getString("version")
+                        details = "Версия $version. Сеансов ${state.metric("sessions")} из ${state.metric("max_sessions")}."
+                    } }, enabled = !busy) { Text("Состояние и версия") }
+                    VpsButton({ run {
+                        resultPanel = 0
+                        val network = controller.request("server", "network")
+                        details = networkDiagnostics(network)
+                    } }, enabled = !busy) { Text("Проверить сеть") }
+                    if (resultPanel == 0 && details.isNotEmpty()) VpsHint(details)
                 }
-                Text("Диагностика UDP", style = MaterialTheme.typography.titleMedium)
-                Text("Проверка связи в обоих направлениях не меняет порты службы.")
-                OutlinedButton({ checkUdp(false) }, enabled = !busy) { Text("Проверить UDP") }
-                OutlinedTextField(low, { low = it }, enabled = !busy, singleLine = true,
-                    label = { Text("Порт или начало диапазона") }, supportingText = { Text("UDP · от 1024 до 65535") })
-                OutlinedTextField(high, { high = it }, enabled = !busy, singleLine = true,
-                    label = { Text("Конец диапазона") }, supportingText = { Text("Для одного порта оставьте пустым") })
-                Text(if (access.route is AdministrationRoute.Ssh || access.udpPort) "Проверка использует свободный порт на выбранной стороне."
-                    else "Диапазон задаёт порт телефона. Порт сервера выбирает MIGA." )
-                if (probe != null) {
-                    OutlinedButton({
-                        probe?.cancel()
-                        details = "Проверка UDP отменена."
-                    }) { Text("Отменить проверку UDP") }
-                } else {
-                    OutlinedButton({ checkUdp(true) }, enabled = !busy) { Text("Проверить с телефона") }
-                    OutlinedButton({ checkUdp(true, server = true) }, enabled = !busy && (access.route is AdministrationRoute.Ssh || access.udpPort)) {
-                        Text("Проверить с сервера")
-                    }
-                    if (access.route !is AdministrationRoute.Ssh && !access.udpPort)
-                        Text("Для выбора порта на VPS обновите MIGA или подключитесь по SSH.")
+                VpsPanel {
+                    VpsTitle("Время сервера")
+                    VpsButton({ run {
+                        resultPanel = 1
+                        val time = controller.request("server", "time")
+                        val ntp = if (time.isNull("ntp_synchronized")) "недоступна"
+                            else if (time.getBoolean("ntp_synchronized")) "подтверждена" else "не подтверждена"
+                        val request = when (time.optString("sync_request")) {
+                            "running" -> " Синхронизация запущена."
+                            "failed" -> " Команда синхронизации завершилась с ошибкой."
+                            "requested" -> " Команда синхронизации выполнена."
+                            else -> ""
+                        }
+                        details = "${Instant.ofEpochSecond(time.getLong("unix_time"))}\nРасхождение ${time.getLong("unix_time") - Instant.now().epochSecond} с. Синхронизация NTP $ntp.$request"
+                    } }, enabled = !busy) { Text("Проверить время") }
+                    VpsButton({
+                        confirmation = "Запустить синхронизацию часов на сервере?" to suspend {
+                            resultPanel = 1
+                            controller.request("server", "sync_time", mutation = true)
+                            details = "Запрос принят. Для проверки обновите состояние часов."
+                        }
+                    }, enabled = !busy) { Text("Синхронизировать время") }
+                    if (resultPanel == 1 && details.isNotEmpty()) VpsHint(details)
                 }
-                if (details.isNotEmpty()) Text(details)
+                VpsPanel {
+                    var low by remember(card.id) { mutableStateOf(card.profile?.firstPort?.toString().orEmpty()) }
+                    var high by remember(card.id) { mutableStateOf("") }
+                    fun checkUdp(custom: Boolean, server: Boolean = false) {
+                        resultPanel = 2
+                        probe = scope.launch {
+                            try {
+                                perform {
+                                    details = ""
+                                    val ports = if (custom) probeRange(low, high) else null
+                                    details = controller.verifyUdp(context, ports, server)
+                                }
+                            } finally { probe = null }
+                        }
+                    }
+                    VpsTitle("Диагностика UDP")
+                    Text("Проверка связи в обоих направлениях не меняет порты службы.")
+                    VpsButton({ checkUdp(false) }, enabled = !busy) { Text("Проверить UDP") }
+                    VpsInput("Порт или начало диапазона", low, !busy) { low = it }
+                    VpsHint("UDP · от 1024 до 65535")
+                    VpsInput("Конец диапазона", high, !busy) { high = it }
+                    VpsHint("Для одного порта оставьте пустым")
+                    Text(if (access.route is AdministrationRoute.Ssh || access.udpPort) "Проверка использует свободный порт на выбранной стороне."
+                        else "Диапазон задаёт порт телефона. Порт сервера выбирает MIGA." )
+                    if (probe != null) {
+                        VpsButton({
+                            probe?.cancel()
+                            details = "Проверка UDP отменена."
+                        }) { Text("Отменить проверку UDP") }
+                    } else {
+                        VpsButton({ checkUdp(true) }, enabled = !busy) { Text("Проверить с телефона") }
+                        VpsButton({ checkUdp(true, server = true) }, enabled = !busy && (access.route is AdministrationRoute.Ssh || access.udpPort)) {
+                            Text("Проверить с сервера")
+                        }
+                        if (access.route !is AdministrationRoute.Ssh && !access.udpPort)
+                            Text("Для выбора порта на VPS обновите MIGA или подключитесь по SSH.")
+                    }
+                    if (resultPanel == 2 && details.isNotEmpty()) VpsHint(details)
+                }
             }
             4 -> {
-                PortUpdateImport(model, card = card)
-                OutlinedButton({ run { readPorts() } }, enabled = !busy) { Text("Обновить диапазон") }
-                val original = controlPorts
-                if (original != null) {
-                    var checkedRange by remember(original, firstPort, lastPort, access.route) { mutableStateOf(false) }
-                    val range = original.getJSONArray("control_ports")
-                    Text("Действующий диапазон ${range.getInt(0)}–${range.getInt(1)}")
-                    OutlinedTextField(firstPort, { firstPort = it.take(5) }, enabled = !busy,
-                        singleLine = true, label = { Text("Первый порт") })
-                    OutlinedTextField(lastPort, { lastPort = it.take(5) }, enabled = !busy,
-                        singleLine = true, label = { Text("Последний порт") })
-                    OutlinedButton({ run {
-                        val checked = controller.request("control_ports", "check", portFields())
-                        details = "Диапазон доступен. Резерв для сеансов ${checked.getInt("available")}."
-                        checkedRange = true
-                    } }, enabled = !busy) { Text("Проверить диапазон") }
-                    OutlinedButton({
-                        confirmation = "Сменить управляющие порты после проверки нового входа?" to suspend {
-                            val fields = portFields().put("revision", original.getLong("revision"))
-                            val id = controller.beginControlPorts(context, fields) { pendingPorts = it }
-                            waitForPorts(id)
+                VpsPanel {
+                    VpsTitle("Управляющие порты UDP")
+                    val original = controlPorts
+                    if (original != null) {
+                        var checkedRange by remember(original, firstPort, lastPort, access.route) { mutableStateOf(false) }
+                        val range = original.getJSONArray("control_ports")
+                        VpsHint("Сейчас ${range.getInt(0)}–${range.getInt(1)} · для сеансов используются свободные порты вне этого диапазона.")
+                        VpsInput("Первый порт", firstPort, !busy) { firstPort = it.take(5) }
+                        VpsHint("От 1024")
+                        VpsInput("Последний порт", lastPort, !busy) { lastPort = it.take(5) }
+                        VpsHint("До 65535 · минимум три порта")
+                        VpsButton({ run {
+                            val checked = controller.request("control_ports", "check", portFields())
+                            details = "Диапазон доступен. Резерв для сеансов ${checked.getInt("available")}."
+                            checkedRange = true
+                        } }, enabled = !busy, primary = true) { Text("Проверить диапазон") }
+                        VpsButton({
+                            confirmation = "Сменить управляющие порты после проверки нового входа?" to suspend {
+                                val fields = portFields().put("revision", original.getLong("revision"))
+                                val id = controller.beginControlPorts(context, fields) { pendingPorts = it }
+                                waitForPorts(id)
+                            }
+                        }, enabled = !busy && checkedRange && pendingPorts == null) { Text("Сменить диапазон") }
+                        pendingPorts?.let { id ->
+                            VpsButton({ run { waitForPorts(id) } }, enabled = !busy) { Text("Проверить исход") }
                         }
-                    }, enabled = !busy && checkedRange && pendingPorts == null) { Text("Сменить диапазон") }
-                    pendingPorts?.let { id ->
-                        OutlinedButton({ run { waitForPorts(id) } }, enabled = !busy) { Text("Проверить исход") }
-                    }
-                    packageId?.let { id ->
-                        if (card.profiles.isNotEmpty()) {
-                            OutlinedButton({ run { applyPortPackage(id) } }, enabled = !busy) { Text("Обновить профили") }
+                        packageId?.let { id ->
+                            if (card.profiles.isNotEmpty()) {
+                                VpsButton({ run { applyPortPackage(id) } }, enabled = !busy) { Text("Обновить профили") }
+                            }
+                            VpsButton({ run {
+                                exportPackage = readPortPackage(id)
+                                savePorts.launch("miga-control-ports.miga-ports")
+                            } }, enabled = !busy) { Text("Сохранить пакет") }
                         }
-                        OutlinedButton({ run {
-                            exportPackage = readPortPackage(id)
-                            savePorts.launch("miga-control-ports.miga-ports")
-                        } }, enabled = !busy) { Text("Сохранить пакет") }
                     }
+                    if (details.isNotEmpty()) Text(details)
+                    VpsButton({ run { readPorts() } }, enabled = !busy) { Text("Обновить диапазон") }
                 }
-                if (details.isNotEmpty()) Text(details)
+                PortUpdateImport(model, card = card)
             }
             3 -> {
-                if (dirty) Text("Есть несохранённые изменения")
-                OutlinedButton({ leave { run { applySettings(controller.request("settings", "get")) } } }, enabled = !busy) {
-                    Text("Обновить настройки")
-                }
-                val original = settings
-                if (original != null) {
-                    OutlinedTextField(dns, { dns = it }, enabled = !busy, singleLine = true,
-                        label = { Text("Сервер DNS (IPv4)") })
-                    var showLevels by remember { mutableStateOf(false) }
-                    Box {
-                        OutlinedButton({ showLevels = true }, enabled = !busy) { Text("Журналирование: $log") }
-                        DropdownMenu(showLevels, { showLevels = false }) {
-                            listOf("none", "error", "warning", "info", "debug").forEach { level ->
-                                DropdownMenuItem(text = { Text(level) }, onClick = { log = level; showLevels = false })
+                VpsPanel {
+                    VpsTitle("Настройки службы")
+                    if (dirty) Text("Есть несохранённые изменения")
+                    val original = settings
+                    if (original != null) {
+                        VpsInput("Сервер DNS (IPv4)", dns, !busy) { dns = it }
+                        VpsHint("Например, 1.1.1.1")
+                        var showLevels by remember { mutableStateOf(false) }
+                        Box {
+                            VpsButton({ showLevels = true }, enabled = !busy) { Text("Журналирование: $log") }
+                            DropdownMenu(showLevels, { showLevels = false }) {
+                                listOf("none", "error", "warning", "info", "debug").forEach { level ->
+                                    DropdownMenuItem(text = { Text(level) }, onClick = { log = level; showLevels = false })
+                                }
                             }
                         }
+                        VpsInput("Максимум сеансов", maxSessions, !busy) { maxSessions = it }
+                        VpsHint("От 1 до 512 · общий лимит сервера")
+                        VpsButton(onClick = { run {
+                            if (dns.trim().split('.').let { parts -> parts.size != 4 ||
+                                parts.any { part -> part.toIntOrNull()?.let { it !in 0..255 || it.toString() != part } != false } })
+                                throw AdministrationError("invalid_dns_server")
+                            val count = maxSessions.toIntOrNull()?.takeIf { it in 1..512 }
+                                ?: throw AdministrationError("invalid_limit")
+                            val fields = JSONObject().put("revision", original.getLong("revision"))
+                            if (dns.trim() != original.getString("dns_server")) fields.put("dns_server", dns.trim())
+                            if (log != original.getString("log_level")) fields.put("log_level", log)
+                            if (count != original.getInt("max_sessions")) fields.put("max_sessions", count)
+                            if (fields.length() > 1) {
+                                applySettings(controller.request("settings", "set", fields, true))
+                                details = "Настройки применены и сохранены."
+                            }
+                        } }, enabled = !busy, primary = true) { Text("Сохранить") }
                     }
-                    OutlinedTextField(maxSessions, { maxSessions = it }, enabled = !busy, singleLine = true,
-                        label = { Text("Максимум сеансов") }, supportingText = { Text("От 1 до 512. У приглашения может быть отдельный лимит.") })
-                    Button(onClick = { run {
-                        if (dns.trim().split('.').let { parts -> parts.size != 4 ||
-                            parts.any { part -> part.toIntOrNull()?.let { it !in 0..255 || it.toString() != part } != false } })
-                            throw AdministrationError("invalid_dns_server")
-                        val count = maxSessions.toIntOrNull()?.takeIf { it in 1..512 }
-                            ?: throw AdministrationError("invalid_limit")
-                        val fields = JSONObject().put("revision", original.getLong("revision"))
-                        if (dns.trim() != original.getString("dns_server")) fields.put("dns_server", dns.trim())
-                        if (log != original.getString("log_level")) fields.put("log_level", log)
-                        if (count != original.getInt("max_sessions")) fields.put("max_sessions", count)
-                        if (fields.length() > 1) {
-                            applySettings(controller.request("settings", "set", fields, true))
-                            details = "Настройки применены и сохранены."
-                        }
-                    } }, enabled = !busy) { Text("Применить") }
+                    VpsButton({ leave { run { applySettings(controller.request("settings", "get")) } } }, enabled = !busy) {
+                        Text("Обновить настройки")
+                    }
+                    if (details.isNotEmpty()) Text(details)
                 }
-                if (details.isNotEmpty()) Text(details)
+                VpsHint("Лимит отдельного приглашения задаётся в разделе «Приглашения».")
             }
         }
     }
@@ -783,14 +879,6 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     val route = access.route ?: return
-    if (section == VpsSection.SITE && access.siteTransfer && card.identity != null) {
-        val context = LocalContext.current.applicationContext
-        val connection = remember(route, card.identity) {
-            SessionSite(context, card.identity, route) { current(route) }
-        }
-        key(route) { MirrorPanel(connection, card.identity) }
-        return
-    }
     var summary by remember(access.route) { mutableStateOf<String?>(null) }
     var title by remember(access.route) { mutableStateOf("") }
     val context = LocalContext.current
@@ -811,37 +899,37 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
     if (section == VpsSection.VPN) {
         val overview = status.value
         var confirm by remember(access.route) { mutableStateOf<VpnOverview?>(null) }
-        VariantPanel {
-            if (access.vpnControl && overview != null) VariantRow(overview.command, enabled = !busy && !status.busy,
-                destructive = !overview.paused) { confirm = overview }
-            confirm?.let { original ->
-                AlertDialog(onDismissRequest = { confirm = null },
-                    title = { Text(original.command + "?") },
-                    text = { Text(if (original.paused) "VPN снова начнёт принимать подключения."
-                        else "Трафик VPN приостановится, сеансы прервутся. Управление останется доступно.") },
-                    confirmButton = { TextButton(enabled = !status.busy && status.value?.paused == original.paused,
-                        onClick = {
-                            confirm = null
-                            scope.launch { status.refresh(if (original.paused) "start" else "pause") }
-                        }) { Text("Подтвердить") } },
-                    dismissButton = { TextButton({ confirm = null }, modifier = safeDialogFocus()) { Text("Отмена") } })
-            }
-            if (route !is AdministrationRoute.Ssh) {
-                if (previous != null) VariantRow("Проверить результат перезапуска", enabled = !busy) {
-                    inspect("Перезапуск MIGA") {
-                        val reply = controller.request("server", "status")
-                        if (reply.optBoolean("running") && reply.getString("instance_id").isNotBlank() &&
-                            reply.getString("instance_id") != previous) {
-                            journal.edit().remove(card.id).apply()
-                            previous = null
-                            status.refresh()
-                            "MIGA запущена с новым идентификатором процесса."
-                        } else "Перезапуск не подтверждён. Проверьте состояние через SSH."
-                    }
-                } else if (access.restart) VariantRow("Перезапустить MIGA", enabled = !busy) { restart = true }
-            }
+        if (route !is AdministrationRoute.Ssh) {
+            if (previous != null) VpsButton({
+                inspect("Перезапуск MIGA") {
+                    val reply = controller.request("server", "status")
+                    if (reply.optBoolean("running") && reply.getString("instance_id").isNotBlank() &&
+                        reply.getString("instance_id") != previous) {
+                        journal.edit().remove(card.id).apply()
+                        previous = null
+                        status.refresh()
+                        "MIGA запущена с новым идентификатором процесса."
+                    } else "Перезапуск не подтверждён. Проверьте состояние через SSH."
+                }
+            }, enabled = !busy) { Text("Проверить результат перезапуска") }
+            else if (access.restart) VpsButton({ restart = true }, enabled = !busy) { Text("Перезапустить MIGA") }
         }
-        if (route !is AdministrationRoute.Ssh && access.vpnUpdate) VpnUpdate(card.id, controller) { status.refresh() }
+        if (access.vpnControl && overview != null) VpsButton({ confirm = overview },
+            enabled = !busy && !status.busy, primary = overview.paused) {
+            Text(overview.command, color = if (overview.paused) LocalContentColor.current else MaterialTheme.colorScheme.error)
+        }
+        confirm?.let { original ->
+            AlertDialog(onDismissRequest = { confirm = null },
+                title = { Text(original.command + "?") },
+                text = { Text(if (original.paused) "VPN снова начнёт принимать подключения."
+                    else "Трафик VPN приостановится, сеансы прервутся. Управление останется доступно.") },
+                confirmButton = { TextButton(enabled = !status.busy && status.value?.paused == original.paused,
+                    onClick = {
+                        confirm = null
+                        scope.launch { status.refresh(if (original.paused) "start" else "pause") }
+                    }) { Text("Подтвердить") } },
+                dismissButton = { TextButton({ confirm = null }, modifier = safeDialogFocus()) { Text("Отмена") } })
+        }
     }
     if (section == VpsSection.SITE) {
         VpsItem("Сайт загрузок", if (access.siteStatus) "Состояние сайта" else "Для управления сайтом подключитесь по SSH",
@@ -936,7 +1024,7 @@ internal fun vpnUpdateCommand(id: String, checksum: String? = null, channel: Str
 }
 
 @Composable
-private fun VpnUpdate(cardId: String, controller: ProfileAdministration, refresh: suspend () -> Unit) {
+internal fun VpnUpdate(cardId: String, controller: ProfileAdministration, refresh: suspend () -> Unit) {
     val context = LocalContext.current
     val journal = remember { context.getSharedPreferences("vpn_updates", 0) }
     var pending by remember(cardId) { mutableStateOf(journal.getString(cardId, null)) }
@@ -992,13 +1080,13 @@ private fun VpnUpdate(cardId: String, controller: ProfileAdministration, refresh
             } finally { busy = false }
         }
     }
-    VariantPanel {
-        if (pending != null) VariantRow("Проверить результат установки", pending, enabled = !busy) { checkUpdate(false) }
-        else listOf("Обновить MIGA", "Переустановить с сохранением данных").forEach { label ->
-            VariantRow(label, enabled = !busy) { action = label }
-        }
-        if (note.isNotEmpty()) Text(note, Modifier.padding(12.dp))
+    if (pending != null) {
+        VpsHint(pending.orEmpty())
+        VpsButton({ checkUpdate(false) }, enabled = !busy) { Text("Проверить результат установки") }
+    } else listOf("Обновить MIGA", "Переустановить с сохранением данных").forEach { label ->
+        VpsButton({ action = label }, enabled = !busy) { Text(label) }
     }
+    if (note.isNotEmpty()) VpsHint(note)
     action?.let { title ->
         AlertDialog(onDismissRequest = { action = null }, title = { Text("$title?") },
             text = { Text("Сервер проверит официальный комплект. Ключи, настройки и приглашения сохранятся. Сеансы прервутся.") },
