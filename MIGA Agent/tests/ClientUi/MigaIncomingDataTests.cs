@@ -113,7 +113,7 @@ internal static class MigaIncomingDataTests
                         Check(ButtonNamed("Добавить по QR").IsVisible, "the QR input is missing");
                         Check(Elements(add).OfType<Button>().Any(button => Equals(button.Content, "Новый сервер")) != administration,
                             "the administration import should only offer invitation inputs");
-                        var fileButton = ButtonNamed("Приглашение");
+                        var fileButton = ButtonNamed("Из файла");
                         fileButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         if (expected == null)
                         {
@@ -143,6 +143,40 @@ internal static class MigaIncomingDataTests
             await DriveAddAsync(Path.Combine(dir, "vpn.png"), vpn, administration: true);
             await DriveAddAsync(blank, null, "QR-код не найден.");
             await DriveAddAsync(null, null);
+
+            foreach (bool administration in new[] { false, true })
+            {
+                var add = new MigaAddServerWindow(window, _ => throw new InvalidOperationException("unexpected file picker"), administration);
+                var drive = add.Dispatcher.InvokeAsync(() =>
+                {
+                    try
+                    {
+                        Button Find(string title) => Elements(add).OfType<Button>().Single(b => Equals(b.Content, title));
+                        void Click(string title) => Find(title).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Click("Ввести текст");
+                        var input = Elements(add).OfType<TextBox>().Single(box => box.IsVisible && box.AcceptsReturn);
+                        Check(!input.IsUndoEnabled && !Find("Продолжить").IsEnabled, "empty text or undo history enabled");
+                        input.Text = "invalid invitation";
+                        Click("Продолжить");
+                        Check(add.IsVisible, "invalid invitation passed text validation");
+                        input.Text = vpn;
+                        Click("Назад");
+                        Check(input.Text.Length == 0 && !input.CanUndo, "return kept the invitation");
+                        Click("Ввести текст");
+                        input.Text = "\uFEFF\r\n" + vpn + "\r\n";
+                        Check(Find("Продолжить").IsEnabled, "text submission disabled");
+                        Click("Продолжить");
+                        Check(!add.IsVisible && input.Text.Length == 0 && !input.CanUndo, "closing kept the invitation");
+                    }
+                    finally { if (add.IsVisible) add.Close(); }
+                }, DispatcherPriority.Background);
+                var result = add.Read();
+                await drive;
+                Check(result is (MigaAddServerWindow.Method.Import, string entered) && entered == vpn,
+                    "text differs from file input");
+                if (!administration)
+                    await VerifyPreviewAsync(() => window.OpenUserPackageAsync(result!.Value.Payload!), "Импорт .miga");
+            }
 
             var addByQr = new MigaAddServerWindow(window);
             Exception? scannerFailure = null;
@@ -174,11 +208,11 @@ internal static class MigaIncomingDataTests
                 try
                 {
                     var choices = Elements(dialog).OfType<Button>().Where(button => button.IsVisible).ToArray();
-                    Check(choices.Select(button => button.Content).SequenceEqual(new[] { "Новый сервер", "Приглашение", "Добавить по QR" }),
-                        "the home Add Server dialog did not show exactly the three expected actions in order");
+                    Check(choices.Select(button => button.Content).SequenceEqual(new[] { "Новый сервер", "Из файла", "Ввести текст", "Добавить по QR" }),
+                        "the home Add Server dialog did not show exactly the four expected actions in order");
                     var positions = choices.Select(button => button.TranslatePoint(new Point(), dialog)).ToArray();
-                    Check(dialog.SizeToContent == SizeToContent.WidthAndHeight && positions[0].X == positions[1].X && positions[1].X == positions[2].X &&
-                          positions[0].Y < positions[1].Y && positions[1].Y < positions[2].Y,
+                    Check(dialog.SizeToContent == SizeToContent.WidthAndHeight && positions[0].X == positions[1].X && positions[1].X == positions[2].X && positions[2].X == positions[3].X &&
+                          positions[0].Y < positions[1].Y && positions[1].Y < positions[2].Y && positions[2].Y < positions[3].Y,
                         "the home Add Server dialog did not size to its vertical actions");
                     Check(choices.All(button => Math.Abs(button.ActualWidth - choices[0].ActualWidth) < .1 &&
                           button.HorizontalContentAlignment == HorizontalAlignment.Center),
@@ -238,14 +272,16 @@ internal static class MigaIncomingDataTests
             panel.VerifyLegacyAccess = _ => Task.FromResult(true);
 
             await ImportAsync("vpn.miga", confirmed: false);
+            await ImportAsync(null, confirmed: false);
             Check((await config.LoadAsync()).Servers.Count == 1 && access.Imports == 0,
                 "cancelling the administrative confirmation saved an invitation");
             await ImportAsync("settings.miga", confirmed: false, invalid: true);
             Check((await config.LoadAsync()).Servers.Count == 1 && access.Imports == 0,
                 "the administrative entry imported a settings package");
-            await ImportAsync("vpn.miga", confirmed: true);
+            await ImportAsync(null, confirmed: true);
             await WaitAsync(() => table.Items.Cast<ServerAdministrationCard>()
                 .Any(card => card.Profiles.Any(row => row.Id == importedId)));
+            await ImportAsync("vpn.miga", confirmed: true);
             await ImportAsync("vpn.png", confirmed: true);
 
             var settings = await config.LoadAsync();
@@ -264,16 +300,27 @@ internal static class MigaIncomingDataTests
 
             void OpenSection(string id) => ((RadioButton)window.FindName(id)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
-            async Task ImportAsync(string file, bool confirmed, bool invalid = false)
+            async Task ImportAsync(string? file, bool confirmed, bool invalid = false)
             {
                 int prompts = messages.Prompts, successes = messages.Successes, warnings = messages.Warnings;
                 messages.Confirm = confirmed;
-                panel.PickAdministrativeInvitationFile = _ => Path.Combine(directory, file);
+                panel.PickAdministrativeInvitationFile = _ => file == null ? throw new InvalidOperationException("unexpected picker") : Path.Combine(directory, file);
                 var choose = window.Dispatcher.InvokeAsync(() =>
                 {
                     var dialog = window.OwnedWindows.OfType<MigaAddServerWindow>().Single(child => child.IsVisible);
-                    var input = Elements(dialog).OfType<Button>().Single(item => Equals(item.Content, "Приглашение"));
-                    input.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    try
+                    {
+                        void Click(string title) => Elements(dialog).OfType<Button>().Single(item => Equals(item.Content, title))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (file != null) Click("Из файла");
+                        else
+                        {
+                            Click("Ввести текст");
+                            Elements(dialog).OfType<TextBox>().Single(box => box.IsVisible && box.AcceptsReturn).Text = invitation;
+                            Click("Продолжить");
+                        }
+                    }
+                    catch { if (dialog.IsVisible) dialog.Close(); throw; }
                 }, DispatcherPriority.Background);
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await choose;

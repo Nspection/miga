@@ -52,6 +52,17 @@ internal static class ClientFileActivation
         bytes.StartsWith(new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }) ||
         bytes.StartsWith(new byte[] { 0xff, 0xd8, 0xff }) || bytes.StartsWith("BM"u8);
 
+    internal static string ReadInvitationText(string text)
+    {
+        if (text.Length > UserPackageCodec.MaxBytes)
+            throw new InvalidDataException("Размер данных должен быть от 1 байта до 1 МиБ.");
+        try { return DecodePayload(UserPackageCodec.Utf8.GetBytes(text)); }
+        catch (EncoderFallbackException)
+        {
+            throw new InvalidDataException("Текст содержит недопустимые символы.");
+        }
+    }
+
     private static string DecodePayload(byte[] bytes)
     {
         if (bytes.Length is <= 0 or > UserPackageCodec.MaxBytes)

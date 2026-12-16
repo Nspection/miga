@@ -20,6 +20,7 @@ internal sealed class MigaAddServerWindow : Window
         SizeToContent = SizeToContent.WidthAndHeight;
         ResizeMode = ResizeMode.NoResize;
         MaxHeight = SystemParameters.WorkArea.Height;
+        MaxWidth = SystemParameters.WorkArea.Width;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(18) };
@@ -39,8 +40,33 @@ internal sealed class MigaAddServerWindow : Window
             return button;
         }
         var vps = administration ? null : Add("Новый сервер");
-        var file = Add("Приглашение");
+        var file = Add("Из файла");
+        var text = Add("Ввести текст");
         var qr = Add("Добавить по QR", 0);
+        var input = new TextBox
+        {
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Height = 144,
+            Padding = new Thickness(8),
+            IsUndoEnabled = false,
+            SpellCheck = { IsEnabled = false }
+        };
+        var submit = new Button { Content = "Продолжить", Padding = new Thickness(14, 6, 14, 6), IsEnabled = false };
+        var back = new Button { Content = "Назад", Padding = submit.Padding, Margin = new Thickness(8,0,0,0) };
+        var editor = new StackPanel
+        {
+            Width = Math.Min(420, Math.Max(100, MaxWidth - 80)),
+            Visibility = Visibility.Collapsed,
+            Children =
+            {
+                new Label { Content = "Вставьте текст приглашения", Target = input },
+                input,
+                new WrapPanel { Margin = new Thickness(0,12,0,0), Children = { submit, back } }
+            }
+        };
+        body.Children.Add(editor);
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var notifications = NotificationHost.Attach(this);
         PreviewKeyDown += (_, e) =>
@@ -55,6 +81,35 @@ internal sealed class MigaAddServerWindow : Window
             selection = (method, value);
             DialogResult = true;
         }
+
+        text.Click += (_, _) =>
+        {
+            actions.Visibility = Visibility.Collapsed;
+            editor.Visibility = Visibility.Visible;
+            UpdateLayout();
+            input.Focus();
+        };
+        back.Click += (_, _) =>
+        {
+            input.Clear();
+            editor.Visibility = Visibility.Collapsed;
+            actions.Visibility = Visibility.Visible;
+            text.Focus();
+        };
+        Closed += (_, _) => input.Clear();
+        input.TextChanged += (_, _) => submit.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+        submit.Click += (_, _) =>
+        {
+            string payload;
+            try { payload = ClientFileActivation.ReadInvitationText(input.Text); }
+            catch (InvalidDataException)
+            {
+                notifications.Show("Приглашение", "Проверьте текст приглашения. Вставьте его целиком (до 1 МиБ).", NotificationKind.Error);
+                input.Focus();
+                return;
+            }
+            Finish(Method.Import, payload);
+        };
 
         if (vps != null) vps.Click += (_, _) => Finish(Method.Ssh);
         file.Click += async (_, _) =>
@@ -90,5 +145,9 @@ internal sealed class MigaAddServerWindow : Window
         return picker.ShowDialog(owner) == true ? picker.FileName : null;
     }
 
-    internal (Method Method, string? Payload)? Read() => ShowDialog() == true ? selection : null;
+    internal (Method Method, string? Payload)? Read()
+    {
+        try { return ShowDialog() == true ? selection : null; }
+        finally { selection = null; }
+    }
 }
