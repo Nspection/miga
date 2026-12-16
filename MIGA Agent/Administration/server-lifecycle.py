@@ -113,7 +113,7 @@ def require_unit(name, *expected):
 def installation(restore=False):
     details = unit_details(UNIT)
     artifacts = (BINARY, CLI, CONFIG, f"{SYSTEMD}/{UNIT}", f"{STATE}/identity", f"{STATE}/clients.sqlite3",
-                 f"{SYSTEMD}/{RX}", RX_HELPER, SYSCTL, JOURNAL, RECEIPT)
+                 f"{SYSTEMD}/{RX}", RX_HELPER, SYSCTL, JOURNAL, RECEIPT, f"{STATE}/ipv4-before")
     if details.get("LoadState") == "not-found" and details["ActiveState"] == "inactive":
         if any(map(present, artifacts)):
             raise Rejected("incomplete")
@@ -252,7 +252,7 @@ def full_removal_directories():
 # Only entries produced by Backup.save in update-v2.py belong to a snapshot.
 BACKUP_LAYOUT = (BINARY, CONFIG, f"{SYSTEMD}/{UNIT}", SYSCTL, CLI, RX_HELPER,
                  f"{SYSTEMD}/{RX}", "/etc/iptables/rules.v4", "/etc/sysconfig/iptables", STATE)
-STATE_NAMES = {"identity", "clients.sqlite3", "clients.sqlite3-journal", "clients.sqlite3-wal",
+STATE_NAMES = {"ipv4-before", "identity", "clients.sqlite3", "clients.sqlite3-journal", "clients.sqlite3-wal",
                "clients.sqlite3-shm", "control-ports-online.json", "vpn-paused.json", "admin.sock"}
 
 
@@ -448,6 +448,54 @@ def archive_site(origin):
         raise Rejected("site_archive_failed") from error
 
 
+def forwarding_baseline():
+    name = f"{STATE}/ipv4-before"
+    if not present(name):
+        return None
+    safe_directory(STATE)
+    record = regular(name, private=True)
+    data = record.read_bytes() if record.stat().st_size == 4 else None
+    if data not in (b"0 0\n", b"0 1\n"):
+        raise Rejected("foreign_files")
+    return data.decode("ascii").split()[1]
+
+
+def other_forwarding_config():
+    # Do not switch off routing explicitly requested outside MIGA.
+    configs = [path("/etc/sysctl.conf")]
+    for directory in ("/etc", "/run", "/usr/local/lib", "/usr/lib", "/lib"):
+        configs.extend(path(directory + "/sysctl.d").glob("*.conf"))
+    for config in configs:
+        if config == path(SYSCTL) or not config.is_file():
+            continue
+        with config.open(errors="replace") as source:
+            for line in source:
+                if re.match(r"^\s*-?net\.ipv4\.(ip_forward|conf\.all\.forwarding)\s*=\s*1\b", line.replace("/", ".")):
+                    return True
+    return False
+
+
+def restore_forwarding(redirects):
+    if redirects is None or not present(SYSCTL):
+        return
+    # Switching Linux from router to host resets accept_redirects to 1.
+    # Keep a later administrator change and never disable pre-existing forwarding.
+    def read(key):
+        value = command("sysctl", "-n", key).stdout.strip()
+        if value not in ("0", "1"):
+            raise Rejected("forwarding")
+        return value
+
+    forward = "net.ipv4.ip_forward"
+    accept = "net.ipv4.conf.all.accept_redirects"
+    if read(forward) != "1" or other_forwarding_config():
+        return
+    desired = "1" if read(accept) == "1" else redirects
+    command("sysctl", "-w", forward + "=0", accept + "=" + desired)
+    if read(forward) != "0" or read(accept) != desired:
+        raise Rejected("forwarding")
+
+
 def removal_plan(reply, config, full=False, site=None):
     if reply["status"] != "installed":
         raise Rejected("incomplete")
@@ -470,6 +518,9 @@ def removal_plan(reply, config, full=False, site=None):
         if regular(SYSCTL).read_text().strip() != "net.ipv4.ip_forward=1":
             raise Rejected("foreign_files")
         files.append(SYSCTL)
+    if forwarding_baseline() is not None:
+        hashed_files.append(f"{STATE}/ipv4-before")
+        files.append(f"{STATE}/ipv4-before")
     units = [UNIT]
     if present(RX_HELPER) or present(f"{SYSTEMD}/{RX}"):
         require_unit(RX, RX_UNIT)
@@ -544,6 +595,8 @@ def remove_locked(reply, config, expected, full):
                 command("iptables", "-w", "5", "-t", table, "-D", *rule)
             for chain in chains:
                 command("iptables", "-w", "5", "-t", table, "-X", chain)
+        stage = "forwarding"
+        restore_forwarding(forwarding_baseline())
         stage = "disable"
         for unit in units:
             command("systemctl", "disable", unit)

@@ -54,6 +54,7 @@ internal data class Vps(val id: String, val name: String, val host: String, val 
 private fun lifecycleMessage(reply: JSONObject): String = when (reply.optString("reason", reply.optString("error"))) {
     "identity_changed" -> "Ключ VPS изменился. Проверьте сервер."
     "root_required" -> "Для действия со службой нужны права root через SSH."
+    "forwarding" -> "Удаление выполнено частично. Не удалось восстановить сетевые настройки VPS."
     "pending_ports" -> "Дождитесь завершения смены управляющих портов."
     "changed" -> "Состав установки изменился. Откройте новый план удаления."
     "busy", "service_transition" -> "На сервере уже выполняется действие со службой."

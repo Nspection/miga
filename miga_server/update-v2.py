@@ -396,7 +396,8 @@ def update(source, host):
     rx_state = service_state('miga-rx-ring.service') if Path('/etc/systemd/system/miga-rx-ring.service').exists() else None
     ring_state = rings()
     forwarding = run('sysctl', '-n', 'net.ipv4.ip_forward').stdout.strip()
-    if forwarding not in ('0', '1'):
+    redirects = run('sysctl', '-n', 'net.ipv4.conf.all.accept_redirects').stdout.strip()
+    if forwarding not in ('0', '1') or redirects not in ('0', '1'):
         raise ValueError('invalid_forwarding_state')
     network = firewall_snapshot()
     # Minimal images may lack the shared backup directory.
@@ -443,7 +444,11 @@ def update(source, host):
                 if rx_state is None:
                     attempt(lambda: run('systemctl', 'disable', 'miga-rx-ring.service'))
             restored = attempt(backup.restore)
-            attempt(lambda: run('sysctl', '-w', 'net.ipv4.ip_forward=' + forwarding))
+            def restore_forwarding():
+                if run('sysctl', '-n', 'net.ipv4.ip_forward').stdout.strip() != forwarding:
+                    run('sysctl', '-w', 'net.ipv4.ip_forward=' + forwarding)
+                    run('sysctl', '-w', 'net.ipv4.conf.all.accept_redirects=' + redirects)
+            attempt(restore_forwarding)
             attempt(lambda: os.chmod('/etc/miga', stat.S_IMODE(config_directory.st_mode)))
             attempt(lambda: os.chown('/etc/miga', config_directory.st_uid, config_directory.st_gid))
             attempt(lambda: run('systemctl', 'daemon-reload'))

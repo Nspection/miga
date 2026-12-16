@@ -27,10 +27,17 @@ def fixture_tool(state, argv):
     program, *args = argv
     data["calls"].append(argv)
     status = 0
-    if args and args[0] == data.get("fail"):
+    if args and (args[0] == data.get("fail") or [program, args[0]] == data.get("fail")):
         status = 1
     elif program == lifecycle.BINARY and args == ["--version"]:
         print("1.3.0.1")
+    elif program == "sysctl":
+        if args[0] == "-n":
+            print(data["sysctl"][args[1]])
+        else:
+            for assignment in args[1:]:
+                key, value = assignment.split("=")
+                data["sysctl"][key] = value
     elif program == "systemctl":
         if args[0] == "show":
             name = args[-1]
@@ -159,6 +166,58 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(database.read_bytes(), before)
         calls = self.read_state()["calls"]
         self.assertTrue(all(args[1] in ("show", "--version") for args in calls))
+
+    def test_restore_owned_forwarding(self):
+        for before, active, redirect, expected in [
+                ("0", "1", "0", "0"), ("1", "1", "0", "1"),
+                ("0", "1", "1", "1"), ("1", "0", "0", "0")]:
+            with self.subTest(before=before, active=active, redirect=redirect):
+                data = self.read_state()
+                data["sysctl"] = {"net.ipv4.ip_forward": active, "net.ipv4.conf.all.accept_redirects": redirect}
+                self.save_state(data)
+                lifecycle.restore_forwarding(before)
+                self.assertEqual(self.read_state()["sysctl"],
+                                 {"net.ipv4.ip_forward": "0", "net.ipv4.conf.all.accept_redirects": expected})
+
+    def test_forwarding_failure_keeps_snapshot_for_retry(self):
+        record = f"{lifecycle.STATE}/ipv4-before"
+        self.write(record, b"0 0\n")
+        data = self.read_state()
+        data["sysctl"] = {"net.ipv4.ip_forward": "1", "net.ipv4.conf.all.accept_redirects": "0"}
+        data["fail"] = ["sysctl", "-w"]
+        self.save_state(data)
+        preview = lifecycle.run("preview")
+        self.assertIn(record, preview["files"])
+        self.assertEqual(lifecycle.run("remove", preview["token"]), {"status": "partial", "reason": "forwarding"})
+        self.assertTrue(self.redirect(record).exists())
+        self.assertTrue(self.redirect(lifecycle.SYSCTL).exists())
+
+        data = self.read_state()
+        del data["fail"]
+        self.save_state(data)
+        self.assertEqual(lifecycle.run("remove", lifecycle.run("preview")["token"]), {"status": "removed"})
+        self.assertFalse(self.redirect(record).exists())
+        self.assertEqual(self.read_state()["sysctl"]["net.ipv4.ip_forward"], "0")
+
+    def test_other_router_config_preserved(self):
+        self.write("/etc/sysctl.d/95-router.conf", b"net/ipv4/ip_forward = 1\n")
+        data = self.read_state()
+        data["sysctl"] = {"net.ipv4.ip_forward": "1"}
+        self.save_state(data)
+        lifecycle.restore_forwarding("0")
+        self.assertEqual(self.read_state()["sysctl"], data["sysctl"])
+
+    def test_changed_network_record_rejects_removal(self):
+        record = f"{lifecycle.STATE}/ipv4-before"
+        self.write(record, b"0 0\n")
+        preview = lifecycle.run("preview")
+        self.write(record, b"0 1\n")
+        with self.assertRaisesRegex(lifecycle.Rejected, "changed"):
+            lifecycle.run("remove", preview["token"])
+        self.write(record, b"invalid")
+        with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+            lifecycle.run("preview")
+        self.assertEqual(self.read_state()["units"][CORE], "active")
 
     def test_real_file_removal_and_scoped_firewall_deletes(self):
         preview = lifecycle.run("preview")

@@ -168,6 +168,17 @@ if [ -z "$update_mode" ]; then
     rollback=$(mktemp -d /var/lib/miga/install-rollback.XXXXXX)
     enabled_state=$(systemctl is-enabled miga_server.service 2>/dev/null || true)
     forwarding=$(sysctl -n net.ipv4.ip_forward)
+    redirects=$(sysctl -n net.ipv4.conf.all.accept_redirects)
+    [ "$redirects" = 0 ] || [ "$redirects" = 1 ]
+    created_network_state=0
+    network_state=/var/lib/miga/ipv4-before
+    [ ! -L "$network_state" ]
+    if [ ! -e /etc/miga/config.json ] && [ ! -e /usr/local/miga_server ] && [ ! -e /etc/sysctl.d/90-miga-v2.conf ]; then
+        [ ! -e "$network_state" ] || { echo 'stale_network_state' >&2; exit 1; }
+        fresh_network=1
+    else
+        fresh_network=0
+    fi
     [ "$forwarding" = 0 ] || [ "$forwarding" = 1 ]
     if [ -e /usr/local/miga_server ]; then cp -p -- /usr/local/miga_server "$rollback/binary"; fi
     if [ -e /etc/miga/config.json ]; then cp -p -- /etc/miga/config.json "$rollback/config"; fi
@@ -272,7 +283,7 @@ print(f'legacy_icmp_drop_removed count={removed}')
 ICMP_CLEANUP
 }
 restore() {
-    result=$?
+    result=${1:-$?}
     trap - ERR
     printf 'server_install_error stage=%s\n' "$stage" >&2
     systemctl stop miga_server.service || true
@@ -290,7 +301,11 @@ PY
     if [ -f "$rollback/sysctl" ]; then install -m 0600 "$rollback/sysctl" /etc/sysctl.d/90-miga-v2.conf; else rm -f -- /etc/sysctl.d/90-miga-v2.conf; fi
     rm -f -- /usr/local/bin/miga-server
     if [ -e "$rollback/alias" ] || [ -L "$rollback/alias" ]; then cp -a -- "$rollback/alias" /usr/local/bin/miga-server; fi
-    sysctl -w "net.ipv4.ip_forward=$forwarding" >/dev/null || true
+    if [ "$created_network_state" = 1 ]; then rm -f -- "$network_state"; fi
+    if [ "$(sysctl -n net.ipv4.ip_forward)" != "$forwarding" ]; then
+        sysctl -w "net.ipv4.ip_forward=$forwarding" "net.ipv4.conf.all.accept_redirects=$redirects" >/dev/null ||
+            printf '%s\n' 'rollback_forwarding_failed' >&2
+    fi
     systemctl daemon-reload || true
     if [ "$enabled_state" = enabled ]; then systemctl enable miga_server.service || true; else systemctl disable miga_server.service || true; fi
     if [ "$was_active" -eq 1 ]; then systemctl start miga_server.service || true; fi
@@ -333,8 +348,19 @@ UNIT
 chmod 0644 "$unit"
 mv -f -- "$unit" /etc/systemd/system/miga_server.service
 stage=ip_forward
+# Persist only transitions we own. Never infer the initial value on upgrade.
+if [ -z "$update_mode" ] && [ "$fresh_network" = 1 ] && [ "$forwarding" = 0 ]; then
+    (set -C; printf '0 %s\n' "$redirects" > "$network_state")
+    created_network_state=1
+fi
 printf '%s\n' 'net.ipv4.ip_forward=1' > /etc/sysctl.d/90-miga-v2.conf
-sysctl -p /etc/sysctl.d/90-miga-v2.conf >/dev/null
+if [ "$(sysctl -n net.ipv4.ip_forward)" != 1 ]; then
+    sysctl -p /etc/sysctl.d/90-miga-v2.conf >/dev/null || {
+        result=$?
+        if [ -z "$update_mode" ]; then restore "$result"; fi
+        exit "$result"
+    }
+fi
 stage=start_service
 systemctl daemon-reload
 systemctl enable miga_server.service

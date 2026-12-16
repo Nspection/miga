@@ -115,6 +115,31 @@ class ServerLifecycleRemovalTests(unittest.TestCase):
         self.assertTrue((self.backup / "server").is_file())
         self.assertTrue(self.sentinel.is_file())
 
+    def test_full_removal_restores_forwarding_before_deleting_files(self):
+        from types import SimpleNamespace
+        marker = self.state / "ipv4-before"
+        marker.write_bytes(b"0 0\n")
+        Path(lifecycle.SYSCTL).write_text("net.ipv4.ip_forward=1")
+        values = {"net.ipv4.ip_forward": "1", "net.ipv4.conf.all.accept_redirects": "0"}
+
+        def command(*args):
+            self.commands.append(args)
+            if args[:2] == ("sysctl", "-n"):
+                return SimpleNamespace(stdout=values[args[2]])
+            if args[:2] == ("sysctl", "-w"):
+                self.assertIn(("systemctl", "stop", lifecycle.UNIT), self.commands)
+                self.assertTrue(marker.exists())
+                self.assertTrue(Path(lifecycle.BINARY).exists())
+                values.update(pair.split("=") for pair in args[2:])
+
+        with patch.multiple(lifecycle, command=command, safe_directory=lambda _: None,
+                            other_forwarding_config=lambda: False):
+            token = lifecycle.removal_plan(self.reply, {}, full=True)[-1]
+            self.assertEqual(lifecycle.remove(self.reply, {}, token, full=True), {"status": "removed"})
+        self.assertEqual(set(values.values()), {"0"})
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.sentinel.read_text(), "keep")
+
     def test_full_removal_requires_its_plan_and_removes_only_miga_files(self):
         standard_token = lifecycle.removal_plan(self.reply, {})[-1]
         files, units, _, _, directories, full_token = lifecycle.removal_plan(self.reply, {}, full=True)

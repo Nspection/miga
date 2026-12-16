@@ -37,6 +37,7 @@ class Environment:
         self.enabled = 'disabled'
         self.ring = '512'
         self.forwarding = '0'
+        self.redirects = '1'
         self.calls = []
         self.fail_restore = False
         self.rules = {'filter': [['-P', 'OUTPUT', 'ACCEPT'], ICMP[:]],
@@ -102,10 +103,11 @@ class Environment:
         elif args[0] == 'ethtool':
             self.ring = args[-1]
         elif args[0] == 'sysctl':
+            field = 'forwarding' if args[2].startswith('net.ipv4.ip_forward') else 'redirects'
             if args[1] == '-n':
-                result = self.forwarding
+                result = getattr(self, field)
             else:
-                self.forwarding = args[-1].split('=')[-1]
+                setattr(self, field, args[-1].split('=')[-1])
         elif args[0] == 'iptables':
             table = args[4]
             operation = args[5]

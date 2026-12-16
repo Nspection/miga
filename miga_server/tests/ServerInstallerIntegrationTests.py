@@ -70,10 +70,15 @@ def adapter(root, arguments):
             raise AssertionError(arguments)
     elif command == 'sysctl':
         if args[0] == '-n':
-            output = state['forwarding']
+            output = state['forwarding'] if args[1] == 'net.ipv4.ip_forward' else state['redirects']
         elif args[0] == '-p':
             state['forwarding'] = '1'
+            state['redirects'] = '0'
             code = int(failure == 'sysctl')
+        elif args[0] == '-w':
+            for pair in args[1:]:
+                key, value = pair.split('=')
+                state['forwarding' if key == 'net.ipv4.ip_forward' else 'redirects'] = value
         else:
             raise AssertionError(arguments)
     elif command == 'iptables':
@@ -170,7 +175,7 @@ class IntegratedEnvironment(migration.Environment):
             f'[ "$1" = --version ] || exit 99\nprintf "{version}\\n"\n'
         ).encode('utf-8'))
         os.chmod(stage / 'miga_server', 0o755)
-        state = dict(active=self.active, enabled=self.enabled, ring=self.ring, forwarding=self.forwarding,
+        state = dict(redirects=self.redirects, active=self.active, enabled=self.enabled, ring=self.ring, forwarding=self.forwarding,
                      rules=self.rules, failure=self.failure, commands=[], install_receipt='--install-receipt' in arguments)
         state_path = self.root / 'fixture-state.json'
         state_path.write_text(json.dumps(state))
@@ -186,6 +191,7 @@ class IntegratedEnvironment(migration.Environment):
         response = subprocess.run([BASH, harness_path.as_posix()], capture_output=True, text=True, timeout=40,
                                   env={**os.environ, 'MSYS_NO_PATHCONV': '1'})
         state = json.loads(state_path.read_text())
+        self.redirects = state["redirects"]
         self.active, self.enabled, self.ring, self.forwarding, self.rules = (state[key] for key in ('active', 'enabled', 'ring', 'forwarding', 'rules'))
         self.installer_commands = state['commands']
         self.installer_stdout, self.installer_stderr = response.stdout, response.stderr
@@ -248,6 +254,29 @@ class InstallerIntegrationTests(unittest.TestCase):
                     self.assertEqual(installed['interface'], 'ens3')
                     self.assertEqual(installed['log_level'], 'none')
                     self.assertIn(['ip', 'link', 'show', 'dev', 'ens3'], env.installer_commands)
+
+    def test_forwarding_ownership(self):
+        for initial, redirects, failure in [('0', '0', None), ('0', '1', None), ('1', '1', None), ('0', '1', 'sysctl')]:
+            with self.subTest(initial=initial, redirects=redirects, failure=failure), tempfile.TemporaryDirectory() as directory:
+                env = IntegratedEnvironment(Path(directory), failure=failure, active=False)
+                for name in env.initial_files:
+                    env.path(name).unlink()
+                env.forwarding, env.redirects = initial, redirects
+                record = env.path('/var/lib/miga/ipv4-before')
+                args = ('bash', 'install-v2.sh', 'server.example', 'ens3')
+                if failure:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        env.install(args)
+                    self.assertFalse(record.exists())
+                    self.assertEqual((env.forwarding, env.redirects), (initial, redirects))
+                else:
+                    env.install(args)
+                    self.assertEqual(env.forwarding, '1')
+                    if initial == '0':
+                        self.assertEqual(record.read_text(), f'0 {redirects}\n')
+                    else:
+                        self.assertFalse(record.exists())
+                        self.assertEqual(env.redirects, redirects)
 
     def test_actual_install_retains_stopped_service(self):
         with tempfile.TemporaryDirectory() as directory:
