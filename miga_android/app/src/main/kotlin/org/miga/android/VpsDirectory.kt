@@ -248,12 +248,15 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         card.copy(alias = aliases["name:" + card.id] as? String)
     }
     var serviceDetails by rememberSaveable(selectedId) { mutableStateOf(false) }
+    var invitationLogin by remember(selectedId) { mutableStateOf<Vps?>(null) }
     val credentials = rows.find { it.id == edit }
     var savingCredentials by remember(edit) { mutableStateOf(false) }
-    val scroll = key(selectedId, serviceDetails, credentials?.id) { rememberScrollState() }
+    val editingCredentials = credentials != null || invitationLogin != null
+    val scroll = key(selectedId, serviceDetails, credentials?.id, invitationLogin?.id) { rememberScrollState() }
     fun onNavigate() { scope.launch { scroll.scrollTo(0) } }
     fun back() {
         when {
+            invitationLogin != null -> if (!savingCredentials) invitationLogin = null
             credentials != null -> if (!savingCredentials) edit = null
             serviceDetails -> serviceDetails = false
             else -> onSelect(null)
@@ -262,7 +265,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     if (selectedId != null && !administration) {
         BackHandler { back() }
         VpsHeader(when {
-            credentials != null -> "Реквизиты SSH"
+            editingCredentials -> "Реквизиты SSH"
             serviceDetails -> "Управление VPN"
             else -> "Управление VPS"
         }, ::back)
@@ -428,7 +431,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 } else useInvitation()
             }
         }
-        if (credentials == null) {
+        if (!editingCredentials) {
         if (chooseDirect) QuickDialog("Выберите приглашение для управления", card.name, { chooseDirect = false }) {
             card.grants.forEach { profile ->
                 QuickAction(profile.name + " · " + profile.id.take(8)) { connectDirect(profile) }
@@ -570,7 +573,13 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             if (!serviceDetails) {
                 VpsPanel {
                     VpsTitle("SSH владельца")
-                    VpsButton({ edit = "" }) { Text("Подключиться по SSH") }
+                    VpsHint(card.address)
+                    val enabled = opening == null && verifying == null && !directConnecting
+                    val open = { invitationLogin = card.newOwnerLogin() }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VpsButton(open, enabled = enabled) { Text("Подключиться по SSH") }
+                        VpsButton(open, enabled = enabled) { Text("Реквизиты SSH") }
+                    }
                     VpsHint("Для управления по приглашению вводить пароль SSH не нужно.")
                 }
                 localActions(if (canRestore) "Подключить это устройство" else null, canEditProfiles, ::restoreConnection)
@@ -877,7 +886,18 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
         }
     } } }
-    if (message.isNotEmpty() && credentials == null) Text(message)
+    if (message.isNotEmpty() && !editingCredentials) Text(message)
+    invitationLogin?.let { draft ->
+        SshLogin(draft, false, model, passwords, adding = true, dismiss = { invitationLogin = null },
+            invitation = selected, saving = { savingCredentials = it }, validate = { candidate, identity ->
+                check(selected != null && selected.identity == draft.identity) { "Сервер изменился" }
+                selected.validateOwnerLogin(candidate, identity, rows)
+            }) { row, session, pin ->
+            save(rows.withNewSshEndpoint(row, session.identity, pin))
+            outcomes[row.id] = session.status
+            onSelect(row.id)
+        }
+    }
     preview?.let { (row, qr) ->
         QuickDialog("Сохранить VPN-профиль?", row.name + " · " + row.host + ":" + row.port + " · " + row.user,
             { if (!working) preview = null }) {
@@ -904,7 +924,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         SshLogin(row, replacePassword, model, passwords, adding, dismiss = {
             verifying = null
             pendingAddition = null
-        }) { session, pin ->
+        }) { _, session, pin ->
             if (adding) {
                 save(rows.withNewSshEndpoint(row, session.identity, pin))
                 outcomes[row.id] = session.status
@@ -1008,6 +1028,16 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
 }
 
+internal fun AdministrationCard.newOwnerLogin() =
+    Vps(UUID.randomUUID().toString(), name, address, 22, "root", identity, verified = false)
+
+internal fun AdministrationCard.validateOwnerLogin(row: Vps, observed: VpnIdentity?, rows: List<Vps>) {
+    check(identity != null && observed == identity && row.host == address) {
+        "Не удалось подтвердить, что это сервер из приглашения. Проверьте порт SSH и права пользователя."
+    }
+    check(rows.none { it.uri() == row.uri() }) { "Такое подключение уже есть" }
+}
+
 internal fun List<Vps>.withNewSshEndpoint(row: Vps, identity: VpnIdentity?, pin: String): List<Vps> {
     require(pin.isNotBlank()) { "Сначала подтвердите отпечаток SSH-хоста" }
     require(none { it.id == row.id || it.uri() == row.uri() }) { "Такое подключение уже есть" }
@@ -1070,8 +1100,14 @@ internal fun validFullRemovalPlan(plan: JSONObject) =
         (plan.optJSONArray("files")?.length() ?: 0) > 0 && plan.optString("token").matches(Regex("[0-9a-f]{64}"))
 
 @Composable
-private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles, adding: Boolean,
-                     dismiss: () -> Unit, connected: (VpsAccess.Connection, String) -> Unit) {
+private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles, adding: Boolean,
+                     dismiss: () -> Unit, invitation: AdministrationCard? = null, saving: (Boolean) -> Unit = {},
+                     validate: (Vps, VpnIdentity?) -> Unit = { _, _ -> },
+                     connected: (Vps, VpsAccess.Connection, String) -> Unit) {
+    var login by remember(initial) { mutableStateOf(initial.user) }
+    var port by remember(initial) { mutableStateOf(initial.port.toString()) }
+    val sshPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
+    val row = initial.copy(user = login, port = sshPort ?: initial.port)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authenticating = model.authenticatingVps
@@ -1091,6 +1127,92 @@ private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, p
     val useStored = hasPassword == true && !changingPassword
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    val canSubmit = !busy && hasPassword != null && (useStored || password.isNotBlank()) &&
+        (invitation == null || sshPort != null && login.matches(Regex("[a-zA-Z0-9._-]{1,64}")))
+    fun submit() {
+        saving(true)
+        busy = true
+        val connectionPin = firstFingerprint ?: row.pin
+        error = ""
+        scope.launch {
+            val attempt = Any()
+            var sshLease: Long? = null
+            try {
+                val credential = if (useStored) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    passwords.read(row.credentialRef, row.credentialContext(row.pin))
+                } else password
+                sshLease = SshSessionService.begin(context)
+                val session = VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {
+                    authenticating[row.id] = attempt
+                    if (!adding) outcomes[row.id] = "SSH подключён · Проверяем права MIGA…"
+                }
+                try {
+                    validate(row, session.identity)
+                    if ((changed != null || !useStored) && !session.status.contains("Не удалось")) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            if (rememberPassword || useStored) passwords.put(row.credentialRef, row.credentialContext(connectionPin), credential, replace = true)
+                            else passwords.delete(row.credentialRef)
+                        }
+                    }
+                } catch (e: Exception) { session.close(); throw e }
+                SshSessionService.replace(row.id, session, checkNotNull(sshLease)) {
+                    VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {}
+                }
+                SshSessionService.markChangedHost(context, row.id, null)
+                connected(row, session, connectionPin)
+                dismiss()
+            } catch (e: VpsAccess.UnknownHostKey) {
+                firstFingerprint = e.fingerprint
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                password = ""
+                firstFingerprint = null
+                val hostKeyChanged = e is VpsAccess.HostKeyChanged
+                if (adding) {
+                    error = e.message ?: "Не удалось подключиться по SSH"
+                    return@launch
+                }
+                if (changingPassword && !hostKeyChanged) {
+                    error = e.message ?: "Не удалось заменить пароль SSH"
+                    return@launch
+                }
+                SshSessionService.disconnect(row.id)
+                if (e is VpsAccess.HostKeyChanged) SshSessionService.markChangedHost(context, row.id, e.fingerprint)
+                outcomes[row.id] = "Не удалось подключиться по SSH · " +
+                    (e.message ?: "Ошибка соединения")
+                dismiss()
+            } finally {
+                if (sshLease != null) SshSessionService.finish()
+                if (authenticating[row.id] === attempt) authenticating.remove(row.id)
+                saving(false)
+                busy = false
+            }
+        }
+    }
+    if (invitation != null) {
+        VpsPanel {
+            VpsHint("${invitation.name} · ${initial.host}")
+            val fingerprint = firstFingerprint
+            if (fingerprint == null) {
+                VpsInput("Логин SSH", login, !busy) { login = it }
+                VpsInput("Порт SSH", port, !busy) { port = it }
+                VpsInput("Пароль SSH", password, !busy, password = true) { password = it }
+                VpsPasswordToggle(rememberPassword, !busy) { rememberPassword = it }
+                VpsHint("Реквизиты сохранятся на устройстве после успешного входа.")
+            } else {
+                Text("Сверьте отпечаток SSH для ${row.uri().rawAuthority} с владельцем.")
+                Text(fingerprint)
+            }
+            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VpsButton(::submit, primary = true, enabled = canSubmit) {
+                    Text(if (fingerprint != null) "Доверять и подключиться" else if (error.isEmpty()) "Подключиться" else "Повторить")
+                }
+                VpsButton(dismiss, enabled = !busy) { Text("Отмена") }
+            }
+        }
+        return
+    }
     AlertDialog(onDismissRequest = { if (!busy) dismiss() },
         title = { Text("Подключиться по SSH · ${row.name}") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -1117,62 +1239,6 @@ private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, p
             }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         } },
-        confirmButton = { TextButton(enabled = !busy && hasPassword != null && (useStored || password.isNotBlank()), onClick = {
-            busy = true
-            val connectionPin = firstFingerprint ?: row.pin
-            error = ""
-            scope.launch {
-                val attempt = Any()
-                var sshLease: Long? = null
-                try {
-                    val credential = if (useStored) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        passwords.read(row.credentialRef, row.credentialContext(row.pin))
-                    } else password
-                    sshLease = SshSessionService.begin(context)
-                    val session = VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {
-                        authenticating[row.id] = attempt
-                        if (!adding) outcomes[row.id] = "SSH подключён · Проверяем права MIGA…"
-                    }
-                    try {
-                        if ((changed != null || !useStored) && !session.status.contains("Не удалось")) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                if (rememberPassword || useStored) passwords.put(row.credentialRef, row.credentialContext(connectionPin), credential, replace = true)
-                                else passwords.delete(row.credentialRef)
-                            }
-                        }
-                    } catch (e: Exception) { session.close(); throw e }
-                    SshSessionService.replace(row.id, session, checkNotNull(sshLease)) {
-                        VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {}
-                    }
-                    SshSessionService.markChangedHost(context, row.id, null)
-                    connected(session, connectionPin)
-                    dismiss()
-                } catch (e: VpsAccess.UnknownHostKey) {
-                    firstFingerprint = e.fingerprint
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    password = ""
-                    firstFingerprint = null
-                    val hostKeyChanged = e is VpsAccess.HostKeyChanged
-                    if (adding) {
-                        error = e.message ?: "Не удалось подключиться по SSH"
-                        return@launch
-                    }
-                    if (changingPassword && !hostKeyChanged) {
-                        error = e.message ?: "Не удалось заменить пароль SSH"
-                        return@launch
-                    }
-                    SshSessionService.disconnect(row.id)
-                    if (e is VpsAccess.HostKeyChanged) SshSessionService.markChangedHost(context, row.id, e.fingerprint)
-                    outcomes[row.id] = "Не удалось подключиться по SSH · " +
-                        (e.message ?: "Ошибка соединения")
-                    dismiss()
-                } finally {
-                    if (sshLease != null) SshSessionService.finish()
-                    if (authenticating[row.id] === attempt) authenticating.remove(row.id)
-                    busy = false
-                }
-            }
-        }) { Text(if (firstFingerprint == null) "Подключиться" else "Доверять и подключиться") } },
+        confirmButton = { TextButton(enabled = canSubmit, onClick = ::submit) { Text(if (firstFingerprint == null) "Подключиться" else "Доверять и подключиться") } },
         dismissButton = { TextButton({ dismiss() }, enabled = !busy) { Text("Отмена") } })
 }

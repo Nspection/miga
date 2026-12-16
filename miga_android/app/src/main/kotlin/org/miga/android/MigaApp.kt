@@ -654,7 +654,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
 private fun pageIcon(page: Page) = when (page) {
     Page.TUNNEL -> R.drawable.ic_nav_tunnel
     Page.SERVERS -> R.drawable.ic_nav_servers
-    Page.TRANSFER -> R.drawable.ic_nav_share
+    Page.TRANSFER -> R.drawable.ic_nav_transfer
     else -> R.drawable.ic_nav_routes
 }
 

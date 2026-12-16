@@ -8,6 +8,31 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun invitedOwnerUsesSeparateSshPortAndOnlyBindsAfterMatchingHostAndKey() {
+        val profile = ServerProfile("vpn", "VPS", "192.0.2.1", 1024, 1027, "secret")
+        val identity = VpnIdentity(profile.address, "key")
+        val ids = mapOf(profile.id to identity)
+        val rows = emptyList<Vps>()
+        val card = administrationCards(rows, listOf(profile), ids, emptySet(), ids.keys).single()
+        val draft = card.newOwnerLogin()
+        assertEquals(22, draft.port)
+        assertEquals(profile.address, draft.host)
+        assertEquals(null, draft.confirmedIdentity)
+        val retry = draft.copy(port = 2222, user = "owner")
+        for (wrong in listOf(null, identity.copy(publicKey = "other"))) {
+            assertThrows(IllegalStateException::class.java) { card.validateOwnerLogin(retry, wrong, rows) }
+        }
+        assertEquals(emptyList<Vps>(), rows)
+        card.validateOwnerLogin(retry, identity, rows)
+        val saved = rows.withNewSshEndpoint(retry, identity, "accepted")
+        val merged = administrationCards(saved, listOf(profile), ids, emptySet(), ids.keys).single()
+        assertEquals(card.id, merged.id)
+        assertEquals(2222, merged.ssh.single().port)
+        assertEquals("owner", merged.ssh.single().user)
+        assertEquals(listOf(profile), merged.grants)
+        assertThrows(IllegalStateException::class.java) { card.validateOwnerLogin(retry, identity, saved) }
+    }
+
     @Test fun sshFailureReflectsCurrentInvitationAccess() {
         val failure = "SSH недоступен · тайм-аут"
         assertEquals("$failure. Нет действующего приглашения.", sshFailureMessage(failure, false, false))
