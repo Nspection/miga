@@ -39,7 +39,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public string AccessHint => BlockedByKeyChange ? "Сначала проверьте ключ SSH владельца." :
         CanStartDirectSession ? "Подключитесь по MIGA выше." : "Подключите VPN с правами администратора.";
     public string ConnectionHint => BlockedByKeyChange ? "Сверьте отпечаток в разделе «SSH владельца»." :
-        HasProfile ? VpnStatus : "Подключитесь по SSH или импортируйте приглашение.";
+        HasProfile ? VpnStatus : string.Empty;
     public bool ShowLegacyDirect => !ShowHeader && ShowDirectSession;
     public bool ShowEditorTitle => !ShowHeader;
     public bool CanShareHidden => profiles.Any(row => row.Profile.HiddenFromRoutes && !row.Profile.LocalAdminOnly);

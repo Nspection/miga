@@ -229,6 +229,8 @@ internal static class UnifiedServersTests
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await LayoutAsync(window);
             Check(firstCard.ShowDisconnected && details.IsVisible, "back from password entry did not restore the card");
+            Check(firstCard.ChannelLabel == "Управление не подключено" && firstCard.ConnectionHint == "",
+                "idle SSH record must not display a redundant warning");
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await LayoutAsync(window);
             var adminAfterNavigation = await File.ReadAllBytesAsync(admin.FilePath);

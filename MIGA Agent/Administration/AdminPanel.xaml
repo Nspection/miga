@@ -169,8 +169,15 @@
                       <TextBlock Text="{Binding DisplayName}" Style="{StaticResource VpsTitle}"/>
                     </DockPanel>
                     <TextBlock Text="{Binding ChannelLabel}" Style="{StaticResource VpsHint}"/>
-                    <Border Visibility="{Binding ShowDisconnected, Converter={StaticResource ShowWhenAuthorized}}"
-                            BorderBrush="{DynamicResource SiteBadIcon}" BorderThickness="1" CornerRadius="12" Padding="15" Margin="0,14,0,5">
+                    <Border BorderBrush="{DynamicResource SiteBadIcon}" BorderThickness="1" CornerRadius="12" Padding="15" Margin="0,14,0,5">
+                      <Border.Style>
+                        <Style TargetType="Border">
+                          <Setter Property="Visibility" Value="{Binding ShowDisconnected, Converter={StaticResource ShowWhenAuthorized}}"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding ConnectionHint}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Border.Style>
                       <TextBlock Text="{Binding ConnectionHint}" FontSize="14" TextWrapping="Wrap" Foreground="{DynamicResource SiteBadIcon}"/>
                     </Border>
                     <TextBlock Text="{Binding ServiceStatus}" Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}" Style="{StaticResource VpsHint}"/>
