@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UserPackageTest {
+    @Test fun enteredInvitationUsesFileChecksWithoutTruncatingOversizedInput() {
+        val raw = "\uFEFF  " + testInvitation() + "\r\n"
+        val entered = UserPackageCodec.readEnteredText(raw)
+        assertEquals(decode(raw.encodeToByteArray()), UserPackageCodec.parse(entered))
+        val overLimit = raw.padEnd(UserPackageCodec.MAX_BYTES + 1)
+        for (invalid in listOf(overLimit, "я".repeat(UserPackageCodec.MAX_BYTES / 2 + 1))) {
+            assertThrows(IllegalArgumentException::class.java) { UserPackageCodec.readEnteredText(invalid) }
+            assertThrows(IllegalArgumentException::class.java) { UserPackageCodec.readText(invalid.byteInputStream()) }
+        }
+    }
+
     private class Store : SettingsStore {
         var value = StoredSettings(null)
         var fail = false

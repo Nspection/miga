@@ -27,6 +27,11 @@ internal object UserPackageCodec {
 
     fun read(input: InputStream): UserPackage = parse(readText(input))
 
+    fun readEnteredText(text: String): String {
+        require(text.length <= MAX_BYTES)
+        return readText(text.encodeToByteArray(throwOnInvalidSequence = true).inputStream())
+    }
+
     fun readText(input: InputStream): String {
         val buffer = ByteArray(MAX_BYTES + 1)
         var size = 0

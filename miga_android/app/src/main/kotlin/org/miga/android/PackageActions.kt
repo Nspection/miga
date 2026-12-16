@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
@@ -59,8 +60,18 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     var pack by remember { mutableStateOf<UserPackage?>(null) }
     var qrSource by remember { mutableStateOf(false) }
     var qrError by remember { mutableStateOf("") }
-    var pastedInput by remember { mutableStateOf<String?>(null) }
+    var pastedInput by remember(importingAdmin, replacing?.id) { mutableStateOf<String?>(null) }
     var pasteError by remember { mutableStateOf("") }
+    fun enterText(value: String) {
+        val tooLong = value.length > UserPackageCodec.MAX_BYTES
+        pastedInput = if (tooLong) "" else value
+        pasteError = if (tooLong) "Текст больше 1 МиБ. Вставьте одно приглашение целиком." else ""
+    }
+    fun openText() {
+        pack = null
+        message = ""
+        enterText("")
+    }
     var accessQr by remember { mutableStateOf<SharedAccess?>(null) }
     val theme by model.theme.collectAsState()
     fun closeAccess() {
@@ -128,7 +139,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         require(!qr || protocols.recognizes(text))
         val incoming = withContext(Dispatchers.IO) { UserPackageCodec.parse(text) }
         if (importingAdmin && incoming.servers.singleOrNull()?.invitation == null) {
-            message = "Выберите файл с одним приглашением MIGA."
+            message = "Для импорта нужно одно приглашение MIGA."
             return
         }
         if (replacing == null || importingAdmin) pack = incoming else {
@@ -235,8 +246,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy, modifier = action) {
             Text(if (replacing == null && !importingAdmin) "Приглашение" else "Открыть файл…")
         }
-        OutlinedButton(onClick = { pastedInput = ""; pasteError = "" }, enabled = !busy,
-            modifier = action) { Text("Вставить или ввести текст") }
+        OutlinedButton(onClick = ::openText, enabled = !busy && !locked, modifier = action) { Text("Ввести текст") }
         if (importingAdmin || replacing != null) {
             OutlinedButton(onClick = ::scanFromCamera, enabled = !busy, modifier = action) { Text("Сканировать QR камерой") }
             OutlinedButton(onClick = { qrImage.launch(arrayOf("image/*")) }, enabled = !busy,
@@ -251,8 +261,9 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             Tab(tab == 0, { tab = 0; message = "" }, text = { Text("Импорт") })
             Tab(tab == 1, { tab = 1; message = "" }, text = { Text("Экспорт") })
         }
-        if (tab == 0) Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy && !locked) {
-            Text("Выбрать файл…")
+        if (tab == 0) {
+            Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy && !locked) { Text("Выбрать файл…") }
+            OutlinedButton(onClick = ::openText, enabled = !busy && !locked) { Text("Ввести текст") }
         } else {
             val plan = remember(saved) { RoutePlan(saved) }
             if (plan.conflicts.isNotEmpty()) Text("Перед экспортом устраните конфликты маршрутов.", color = MaterialTheme.colorScheme.error)
@@ -305,31 +316,32 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     }
     pastedInput?.let { text ->
         AlertDialog(onDismissRequest = { if (!busy) pastedInput = null },
-            title = { Text("Вставить текст") },
-            text = { Column {
-                OutlinedTextField(text, {
-                    pastedInput = it.take(UserPackageCodec.MAX_BYTES)
-                    pasteError = ""
-                }, label = { Text("Данные MIGA") }, maxLines = 4,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            title = { Text("Ввести текст") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                // Keep the invitation out of Compose's saved text-field state.
+                CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+                    OutlinedTextField(text, ::enterText, enabled = !busy,
+                        label = { Text("Текст приглашения") }, minLines = 3, maxLines = 5,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                }
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    pastedInput = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-                        ?.toString()?.take(UserPackageCodec.MAX_BYTES).orEmpty()
-                    pasteError = if (pastedInput.isNullOrBlank()) "В буфере обмена нет текста" else ""
+                    val value = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                    if (value.isNullOrBlank()) pasteError = "В буфере обмена нет текста"
+                    else enterText(value)
                 }, enabled = !busy) { Text("Вставить из буфера") }
-                if (pasteError.isNotEmpty()) Text(pasteError)
+                if (pasteError.isNotEmpty()) Text(pasteError, color = MaterialTheme.colorScheme.error)
             } },
-            confirmButton = { TextButton(enabled = !busy && text.isNotBlank(), onClick = {
+            confirmButton = { TextButton(enabled = !busy && !locked && text.isNotBlank(), onClick = {
+                busy = true
                 scope.launch {
-                    busy = true
                     try {
-                        require(text.encodeToByteArray().size <= UserPackageCodec.MAX_BYTES)
-                        recognize(text.removePrefix("\uFEFF").trim())
+                        val input = withContext(Dispatchers.Default) { UserPackageCodec.readEnteredText(text) }
+                        recognize(input)
                         pastedInput = null
                     } catch (ex: CancellationException) { throw ex }
-                    catch (_: Exception) { pasteError = "Не удалось распознать данные MIGA" }
+                    catch (_: Exception) { pasteError = "Не удалось распознать данные MIGA. Проверьте текст приглашения." }
                     finally { busy = false }
                 }
             }) { Text("Продолжить") } },
