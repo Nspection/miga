@@ -30,6 +30,7 @@ SHARED_NAT = ['-A', 'POSTROUTING', '-o', 'eth0', '-j', 'MASQUERADE']
 
 
 class Environment:
+    ring_interface = 'eth0'
     def __init__(self, root, failure=None, active=True):
         self.root = root
         self.failure = failure
@@ -98,7 +99,7 @@ class Environment:
                         self.rules['filter'].append(ICMP[:])
                 elif operation in ('enable', 'disable'):
                     self.enabled = 'enabled' if operation == 'enable' else 'disabled'
-            elif operation == 'start':
+            elif operation == 'start' and self.path('/var/lib/miga/rx-before.json').exists():
                 self.ring = '4096'
         elif args[0] == 'ethtool':
             self.ring = args[-1]
@@ -155,6 +156,10 @@ class Environment:
             self.path('/etc/miga/config.json').write_text(json.dumps({'protocol': 2, 'interface': 'eth0'}))
             self.path('/var/lib/miga/existing').write_text('mutated')
             self.path('/var/lib/miga/new-secret').write_text('new')
+            marker = self.path('/var/lib/miga/rx-before.json')
+            marker.write_text(json.dumps({'miga_rx_v1': {'eth0': {
+                'device': 'device', 'before': int(self.ring), 'applied': 4096, 'boot': 'current'}}}))
+            os.chmod(marker, 0o600)
             self.ring = '4096'
             self.forwarding = '1'
             self.active = True
@@ -179,7 +184,7 @@ class Environment:
             stack.enter_context(patch.object(module, 'Path', side_effect=self.path))
             stack.enter_context(patch.object(module, 'run', side_effect=self.command))
             stack.enter_context(patch.object(module.shutil, 'which', return_value='available'))
-            stack.enter_context(patch.object(module, 'rings', return_value={'eth0': self.ring}))
+            stack.enter_context(patch.object(module, 'rings', side_effect=lambda: {self.ring_interface: self.ring}))
             stack.enter_context(patch.object(module, 'ready', side_effect=RuntimeError('server_start_failed') if self.failure == 'ready' else None))
             stack.enter_context(patch.object(module, 'legacy_ready'))
             stack.enter_context(patch.object(module.os, 'readlink', return_value='/usr/local/miga_server'))

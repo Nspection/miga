@@ -1,4 +1,8 @@
 from contextlib import ExitStack
+import json
+import os
+import subprocess
+import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import tempfile
@@ -107,6 +111,113 @@ class ServerLifecycleRemovalTests(unittest.TestCase):
                 lifecycle.remove(self.reply, {}, token, True)
         self.assertEqual(self.commands, [])
         self.assertTrue(Path(lifecycle.BINARY).is_file())
+
+    def prepare_rx(self, maximum=4096, initial=512, clamp=None):
+        self.maximum = maximum
+        self.rx = initial
+        self.rx_failure = False
+        self.marker = self.state / "rx-before.json"
+        self.device = self.base / "net/ens3/device"
+        self.device.mkdir(parents=True)
+        (self.device / "driver").symlink_to("vmxnet3")
+        (self.base / "proc/sys/kernel/random").mkdir(parents=True)
+        (self.base / "proc/sys/kernel/random/boot_id").write_text("boot")
+        source = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        helper = source.split("<<'RX_SCRIPT'\n")[1].split("RX_SCRIPT\n")[0]
+        Path(lifecycle.RX_HELPER).write_bytes(helper.encode())
+        (self.systemd / lifecycle.RX).write_text(lifecycle.RX_UNIT)
+        script = helper.split("<<'RX_PY'\n")[1].split("RX_PY\n")[0]
+        self.script = script.replace("/var/lib/miga", str(self.state)).replace(
+            "/sys/class/net", str(self.base / "net")).replace("/proc/", str(self.base / "proc") + "/")
+
+        def command(*args):
+            self.commands.append(args)
+            if args[0] == "bash":
+                self.run_rx(*args[2:])
+
+        def ethtool(args, **kwargs):
+            self.assertEqual(args[0], "ethtool")
+            self.commands.append(tuple(args))
+            if args[1] == "-G":
+                if self.rx_failure:
+                    raise subprocess.CalledProcessError(1, args)
+                self.rx = min(int(args[-1]), clamp or self.maximum)
+            output = f"Pre-set maximums:\nRX: {self.maximum}\nCurrent hardware settings:\nRX: {self.rx}\n"
+            return subprocess.CompletedProcess(args, 0, output, "")
+
+        self.enterContext(patch.object(lifecycle, "command", side_effect=command))
+        self.enterContext(patch.object(lifecycle, "require_unit"))
+        self.enterContext(patch.object(subprocess, "run", side_effect=ethtool))
+        self.run_rx()
+
+    def run_rx(self, *args):
+        with patch.object(sys, "argv", ["-", *args]), patch.dict(os.environ):
+            try:
+                exec(compile(self.script, "rx-helper", "exec"), {})
+            except SystemExit as error:
+                if error.code:
+                    raise lifecycle.Rejected("command_failed")
+
+    def test_rx_update_and_full_removal_use_initial_value_and_actual_limit(self):
+        self.prepare_rx(2048)
+        self.assertEqual(self.rx, 2048)
+        baseline = self.marker.read_bytes()
+        self.assertEqual(self.marker.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(baseline)["miga_rx_v1"]["ens3"]["before"], 512)
+        self.run_rx()
+        self.assertEqual(self.marker.read_bytes(), baseline)
+        token = lifecycle.removal_plan(self.reply, {}, True)[-1]
+        self.assertEqual(lifecycle.remove(self.reply, {}, token, True), {"status": "removed"})
+        self.assertEqual(self.rx, 512)
+        self.assertFalse(self.marker.exists())
+
+    def test_rx_changed_by_operator_is_preserved_on_restart_and_removal(self):
+        self.prepare_rx()
+        self.rx = 1024
+        self.run_rx()
+        self.assertEqual(self.rx, 1024)
+        token = lifecycle.removal_plan(self.reply, {})[-1]
+        self.assertEqual(lifecycle.remove(self.reply, {}, token), {"status": "removed"})
+        self.assertEqual(self.rx, 1024)
+
+    def test_rx_driver_rounded_value_is_restored(self):
+        self.prepare_rx(clamp=2048)
+        self.assertEqual(self.rx, 2048)
+        self.run_rx("--restore")
+        self.assertEqual(self.rx, 512)
+
+    def test_rx_original_target_does_not_override_a_later_operator_change(self):
+        self.prepare_rx(initial=4096)
+        self.rx = 1024
+        self.run_rx()
+        self.run_rx("--restore")
+        self.assertEqual(self.rx, 1024)
+
+    def test_rx_failure_preserves_helper_and_marker_for_retry(self):
+        self.prepare_rx()
+        token = lifecycle.removal_plan(self.reply, {})[-1]
+        self.rx_failure = True
+        self.assertEqual(lifecycle.remove(self.reply, {}, token), {"status": "partial", "reason": "rx_ring"})
+        self.assertTrue(self.marker.exists())
+        self.assertTrue(Path(lifecycle.RX_HELPER).exists())
+        self.rx_failure = False
+        self.assertEqual(lifecycle.remove(self.reply, {}, token), {"status": "removed"})
+        self.assertEqual(self.rx, 512)
+
+    def test_rx_foreign_device_and_unsafe_marker_are_never_written(self):
+        self.prepare_rx()
+        self.device.rename(self.device.with_name("other"))
+        self.device.symlink_to("other")
+        self.run_rx("--restore")
+        self.assertEqual(self.rx, 4096)
+        self.marker.unlink()
+        self.marker.symlink_to(self.sentinel)
+        with self.assertRaisesRegex(ValueError, "unsafe_rx_snapshot"):
+            self.run_rx()
+        self.assertEqual(self.sentinel.read_text(), "keep")
+        Path(lifecycle.RX_HELPER).write_text("other")
+        with self.assertRaisesRegex(lifecycle.Rejected, "foreign_files"):
+            lifecycle.removal_plan(self.reply, {})
 
     def test_standard_removal_keeps_backup(self):
         *_, directories, token = lifecycle.removal_plan(self.reply, {})

@@ -61,8 +61,10 @@ def adapter(root, arguments):
                 if failure == 'start':
                     code = 1
         elif operation == 'restart' and service == 'miga-rx-ring.service':
-            state['ring'] = '4096'
-            code = int(failure == 'rx')
+            state_path.write_text(json.dumps(state))
+            result = subprocess.run([BASH, str(root / "usr/local/libexec/miga-rx-ring")])
+            state = json.loads(state_path.read_text())
+            code = result.returncode or int(failure == 'rx')
         elif operation in ('enable', 'disable'):
             if service == migration.module.SERVICE:
                 state['enabled'] = 'enabled' if operation == 'enable' else 'disabled'
@@ -93,6 +95,13 @@ def adapter(root, arguments):
             code = int(failure == 'icmp')
         else:
             raise AssertionError(arguments)
+    elif command == 'ethtool' and args:
+        if args[0] == '-g':
+            output = f"Pre-set maximums:\nRX: 4096\nCurrent hardware settings:\nRX: {state['ring']}\n"
+        elif args[0] == '-G':
+            state['ring'] = args[-1]
+        else:
+            raise AssertionError(args)
     elif command in ('conntrack', 'ethtool'):
         if args:
             raise AssertionError(arguments)
@@ -150,8 +159,16 @@ def embedded_python(root):
 
 
 class IntegratedEnvironment(migration.Environment):
+    ring_interface = 'ens3'
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        for name, marker in (('/usr/local/libexec/miga-rx-ring', 'RX_SCRIPT'),
+                             ('/etc/systemd/system/miga-rx-ring.service', 'RX_UNIT')):
+            body = (SOURCE / 'install.sh').read_text().split(f"<<'{marker}'\n")[1].split(marker + '\n')[0]
+            body = re.sub(r'/(?:usr/local|etc|var/lib|proc|sys|run)(?=/)', lambda m: self.root.as_posix() + m.group(), body)
+            self.path(name).write_bytes(body.encode())
+            self.initial_files[name] = body.encode()
         self.rules['filter'].append(migration.ICMP[:])
         self.original_rules = copy.deepcopy(self.rules)
 
@@ -160,6 +177,13 @@ class IntegratedEnvironment(migration.Environment):
         stage.mkdir(exist_ok=True)
         for directory in ('proc/net', 'proc/1', 'sys/class/net', 'etc/sysctl.d', 'usr/local/bin', 'run'):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
+        boot = self.root / 'proc/sys/kernel/random/boot_id'
+        boot.parent.mkdir(parents=True, exist_ok=True)
+        boot.write_text("test-boot")
+        driver = self.root / 'sys/class/net/ens3/device/driver'
+        driver.parent.mkdir(parents=True, exist_ok=True)
+        if not driver.is_symlink():
+            driver.symlink_to('vmxnet3')
         (self.root / 'proc/1/comm').write_text('systemd\n')
         for table in ('udp', 'udp6'):
             row = '0: 00000000:2710 00000000:0000 07 0 0 0 0 0 999\n' if table == 'udp' and self.failure == 'ports' else ''
@@ -271,7 +295,26 @@ class InstallerIntegrationTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
             self.assertIn(['systemctl', 'disable', 'miga-rx-ring.service'], env.installer_commands)
+            self.assertIn(['ethtool', '-G', 'ens3', 'rx', '4096'], env.installer_commands)
+            self.assertEqual(env.ring, '512')
+            self.assertFalse(env.path('/var/lib/miga/rx-before.json').exists())
             self.assert_client_can_retry(env)
+
+    def test_rx_baseline_survives_real_update_and_operator_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = IntegratedEnvironment(Path(directory))
+            env.execute()
+            marker = env.path('/var/lib/miga/rx-before.json')
+            baseline = marker.read_bytes()
+            self.assertEqual(json.loads(baseline)['miga_rx_v1']['ens3']['before'], 512)
+            env.ring = '1024'
+            env.active = False  # update-v2.py stops the server before invoking install-v2.sh.
+            try:
+                env.install(('bash', 'install-v2.sh', 'server.example', 'ens3', '--update-v2'))
+            except subprocess.CalledProcessError as exc:
+                self.fail(exc.stderr)
+            self.assertEqual(env.ring, '1024')
+            self.assertEqual(marker.read_bytes(), baseline)
 
     def test_rollback_failure_keeps_original_network_state(self):
         with tempfile.TemporaryDirectory() as directory:

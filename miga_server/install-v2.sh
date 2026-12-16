@@ -321,7 +321,16 @@ restore() {
         systemctl disable miga-rx-ring.service || true
         rm -f -- /etc/systemd/system/miga-rx-ring.service
     fi
-    if [ "$new_rx_helper" = 1 ]; then rm -f -- /usr/local/libexec/miga-rx-ring; fi
+    if [ "$new_rx_helper" = 1 ] && [ -f /usr/local/libexec/miga-rx-ring ]; then
+        if [ -e /var/lib/miga/rx-before.json ]; then
+            if bash /usr/local/libexec/miga-rx-ring --restore; then
+                rm -f -- /var/lib/miga/rx-before.json
+            else
+                printf '%s\n' 'rollback_rx_failed' >&2
+            fi
+        fi
+        rm -f -- /usr/local/libexec/miga-rx-ring
+    fi
     previous_v2=0
     if [ -f "$rollback/config" ] && python3 - "$rollback/config" <<'PY'
 import json

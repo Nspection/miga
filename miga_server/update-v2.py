@@ -315,6 +315,38 @@ def rings():
     return result
 
 
+def rollback_rings(before):
+    # The update backup includes the original rx-before.json. Compare with
+    # the live marker before Backup.restore replaces the state directory.
+    snapshot = Path('/var/lib/miga/rx-before.json')
+    live = rings()
+    if not snapshot.exists():
+        return {}, live != before or any(value != '4096' for value in live.values())
+    info = snapshot.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid or
+            stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 1048576):
+        raise ValueError('unsafe_rx_snapshot')
+    rows = json.loads(snapshot.read_bytes())['miga_rx_v1']
+    restore = {}
+    foreign = False
+    for name, value in live.items():
+        row = rows.get(name, {})
+        device = Path('/sys/class/net') / name / 'device'
+        if row and device.resolve().name == row['device'] and value == str(row['applied']):
+            if value != before.get(name) and before.get(name) == str(row['before']):
+                restore[name] = value, before[name]
+        elif value != before.get(name) or row or value != '4096':
+            foreign = True
+    return restore, foreign
+
+
+def restore_ring(name, applied, previous):
+    if rings().get(name) == applied:
+        run('ethtool', '-G', name, 'rx', previous)
+        if rings().get(name) != previous:
+            raise RuntimeError('rx_restore_failed')
+
+
 def ready():
     deadline = time.monotonic() + 25
     identity = None
@@ -443,6 +475,11 @@ def update(source, host):
                 attempt(lambda: run('systemctl', 'stop', 'miga-rx-ring.service'))
                 if rx_state is None:
                     attempt(lambda: run('systemctl', 'disable', 'miga-rx-ring.service'))
+            restore_rx, foreign_rx = {}, True
+            try:
+                restore_rx, foreign_rx = rollback_rings(ring_state)
+            except Exception:
+                failures.append(True)
             restored = attempt(backup.restore)
             def restore_forwarding():
                 if run('sysctl', '-n', 'net.ipv4.ip_forward').stdout.strip() != forwarding:
@@ -453,9 +490,11 @@ def update(source, host):
             attempt(lambda: os.chown('/etc/miga', config_directory.st_uid, config_directory.st_gid))
             attempt(lambda: run('systemctl', 'daemon-reload'))
             if rx_state is not None:
-                attempt(lambda: restore_service('miga-rx-ring.service', rx_state))
-            for interface, value in ring_state.items():
-                attempt(lambda i=interface, v=value: run('ethtool', '-G', i, 'rx', v))
+                # A legacy oneshot would set every adapter to 4096 on start.
+                state_to_restore = (False, rx_state[1]) if foreign_rx else rx_state
+                attempt(lambda: restore_service('miga-rx-ring.service', state_to_restore))
+            for interface, (applied, previous) in restore_rx.items():
+                attempt(lambda: restore_ring(interface, applied, previous))
             if restored:
                 restarted = attempt(lambda: restore_service(SERVICE, state))
                 if restarted and state[0]:

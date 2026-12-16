@@ -100,7 +100,9 @@ class LifecycleTests(unittest.TestCase):
         self.write(f"{lifecycle.STATE}/identity", b"x" * 32 + b"y" * 32 + b"z" * 32)
         self.write(f"{lifecycle.SYSTEMD}/{CORE}", lifecycle.CORE_UNIT.encode())
         self.write(f"{lifecycle.SYSTEMD}/{RX}", lifecycle.RX_UNIT.encode())
-        self.write(lifecycle.RX_HELPER, b"fixture helper")
+        installer = (SCRIPT.parents[2] / "miga_server/install.sh").read_text()
+        helper = installer.split("<<'RX_SCRIPT'\n")[1].split("RX_SCRIPT\n")[0]
+        self.write(lifecycle.RX_HELPER, helper.encode())
         self.write(lifecycle.SYSCTL, b"net.ipv4.ip_forward=1\n")
         self.write("/etc/iptables/rules.v4", FOREIGN.encode())
         self.write(f"{lifecycle.STATE}/external.dat", b"retain")

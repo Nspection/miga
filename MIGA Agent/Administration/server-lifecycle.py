@@ -20,6 +20,8 @@ LOCK = "/run/miga-update.lock"
 UPDATE_LOCK = "/run/miga-vpn-update.lock"
 UNIT = "miga_server.service"
 RX = "miga-rx-ring.service"
+RX_SHA256 = "a6cf90cbe7c8c4ef8beea87ebadb7a838845d521b3f7c8cb715f1ddf316a3f17"
+LEGACY_RX_SHA256 = "7ccaee6a198960218153f325f906bd4b51b88a9892c26184ba65b6953dceda13"
 RX_HELPER = "/usr/local/libexec/miga-rx-ring"
 SYSCTL = "/etc/sysctl.d/90-miga-v2.conf"
 JOURNAL = "/etc/miga/.miga-control-ports.journal"
@@ -257,7 +259,7 @@ def full_removal_directories():
 # Only entries produced by Backup.save in update-v2.py belong to a snapshot.
 BACKUP_LAYOUT = (BINARY, CONFIG, f"{SYSTEMD}/{UNIT}", SYSCTL, CLI, RX_HELPER,
                  f"{SYSTEMD}/{RX}", "/etc/iptables/rules.v4", "/etc/sysconfig/iptables", STATE)
-STATE_NAMES = {"ipv4-before", "identity", "clients.sqlite3", "clients.sqlite3-journal", "clients.sqlite3-wal",
+STATE_NAMES = {"rx-before.json", "ipv4-before", "identity", "clients.sqlite3", "clients.sqlite3-journal", "clients.sqlite3-wal",
                "clients.sqlite3-shm", "control-ports-online.json", "vpn-paused.json", "admin.sock"}
 
 
@@ -558,9 +560,21 @@ def removal_plan(reply, config, full=False, site=None):
     units = [UNIT]
     if present(RX_HELPER) or present(f"{SYSTEMD}/{RX}"):
         require_unit(RX, RX_UNIT)
-        regular(RX_HELPER)
+        helper = regular(RX_HELPER)
+        digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+        if helper.stat().st_nlink != 1 or digest not in (RX_SHA256, LEGACY_RX_SHA256):
+            raise Rejected("foreign_files")
+        hashed_files.append(RX_HELPER)
         units.append(RX)
         files.extend([f"{SYSTEMD}/{RX}", RX_HELPER])
+    snapshot = f"{STATE}/rx-before.json"
+    if present(snapshot):
+        if RX not in units or digest != RX_SHA256:
+            raise Rejected("foreign_files")
+        regular(snapshot, private=True)
+        command("bash", RX_HELPER, "--check")
+        hashed_files.append(snapshot)
+        files.append(snapshot)
     for name in (RECEIPT, f"{STATE}/clients.sqlite3-journal", f"{STATE}/clients.sqlite3-wal", f"{STATE}/clients.sqlite3-shm"):
         if present(name):
             regular(name)
@@ -623,6 +637,9 @@ def remove_locked(reply, config, expected, full):
         for unit in units:
             if unit_details(unit)["ActiveState"] not in ("inactive", "failed"):
                 raise Rejected("service_transition")
+        if f"{STATE}/rx-before.json" in files:
+            stage = "rx_ring"
+            command("bash", RX_HELPER, "--restore")
         stage = "firewall"
         for table, before, rules, chains in firewall_plan(config):
             for rule in before + rules:
