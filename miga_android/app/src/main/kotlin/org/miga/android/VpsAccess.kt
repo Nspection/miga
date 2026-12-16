@@ -16,6 +16,18 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 
+// The lifecycle runner embeds another script. Repeating it in the two shell branches can exceed MAX_ARG_STRLEN.
+internal fun sshPythonDispatch(script: String, probeRights: Boolean, stdin: ByteArray?,
+                              scriptOnStdin: Boolean): Pair<String, ByteArray?> {
+    require(!scriptOnStdin || stdin == null) { "Стандартный ввод уже занят данными операции" }
+    val invoke = if (scriptOnStdin) "python3 -" else "python3 -c '" + script.replace("'", "'\"'\"'") + "'"
+    val unprivileged = if (probeRights) {
+        "if ! command -v sudo >/dev/null || ! sudo -n -l -- $invoke >/dev/null 2>&1; then echo '{\"state\":\"denied\"}'; else sudo -n $invoke; fi"
+    } else "sudo -n $invoke"
+    val command = "if [ \"\$(id -u)\" = 0 ]; then $invoke; else $unprivileged; fi"
+    return command to if (scriptOnStdin) script.encodeToByteArray() else stdin
+}
+
 private val adminCommands = mapOf(
     "client" to setOf("capabilities", "list", "add", "update", "disconnect", "revoke"),
     "session" to setOf("list", "disconnect"),
@@ -335,7 +347,7 @@ internal object VpsAccess {
                 exec(compile(base64.b64decode("$runner"), "ssh-lifecycle.py", "exec"))
                 receipt = lifecycle("$mode", "$operation", "$work")
                 print(json.dumps(receipt))
-            """.trimIndent(), timeoutMillis = timeoutMillis, maxReplyBytes = 16384)
+            """.trimIndent(), timeoutMillis = timeoutMillis, maxReplyBytes = 16384, scriptOnStdin = true)
         }
 
         suspend fun recoverLifecycle(context: Context, id: UUID): VpsLifecycleResult = withContext(Dispatchers.IO) {
@@ -651,15 +663,13 @@ internal object VpsAccess {
     private suspend fun execute(session: Session, script: String, probeRights: Boolean = false,
                                 timeoutMillis: Long = 10_000, maxReplyBytes: Int = 8192, stdin: ByteArray? = null,
                                 onReady: (suspend (JSONObject) -> Unit)? = null,
+                                scriptOnStdin: Boolean = false,
                                 beforeDispatch: () -> Unit = {}) : JSONObject {
         val channel = session.openChannel("exec") as ChannelExec
         try {
-            val invoke = "python3 -c '" + script.replace("'", "'\"'\"'") + "'"
-            val unprivileged = if (probeRights) {
-                "if ! command -v sudo >/dev/null || ! sudo -n -l -- $invoke >/dev/null 2>&1; then echo '{\"state\":\"denied\"}'; else sudo -n $invoke; fi"
-            } else "sudo -n $invoke"
-            channel.setCommand("if [ \"\$(id -u)\" = 0 ]; then $invoke; else $unprivileged; fi")
-            channel.setInputStream(stdin?.inputStream())
+            val (command, inputBytes) = sshPythonDispatch(script, probeRights, stdin, scriptOnStdin)
+            channel.setCommand(command)
+            channel.setInputStream(inputBytes?.inputStream())
             val input = channel.inputStream
             beforeDispatch()
             channel.connect(8000)
