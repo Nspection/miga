@@ -123,14 +123,14 @@ public partial class AdminPanel
         apply.SetResourceReference(BackgroundProperty, "SiteAccent");
         apply.SetResourceReference(ForegroundProperty, "SiteOnAccent");
         var cancel = LocalButton("Отмена");
-        var page = new DockPanel { Margin = new Thickness(16) };
+        var page = new DockPanel { Margin = new Thickness(24, 24, 24, 16) };
         var editor = new Window { Content = page };
-        var header = new WrapPanel { Margin = new Thickness(0, 4, 0, 16) };
-        var back = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("‹ Назад"));
+        var header = new WrapPanel { MinHeight = 44, Margin = new Thickness(0, 0, 0, 12) };
+        var back = new Button { Style = (Style)FindResource("MigaBackButton") };
         back.Click += (_, _) => editor.Close();
-        header.Children.Add(new TextBlock(back) { VerticalAlignment = VerticalAlignment.Center });
-        header.Children.Add(new TextBlock { Text = "Реквизиты SSH", FontSize = 22, FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(20, 0, 0, 0) });
+        header.Children.Add(back);
+        header.Children.Add(new TextBlock { Text = "Реквизиты SSH", FontSize = 23, FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center });
         DockPanel.SetDock(header, Dock.Top);
         page.Children.Add(header);
         var body = new StackPanel();

@@ -36,7 +36,9 @@ public partial class ManagedServerViewModel
         catch (SshCommandFailure error) when (error.ServerErrorCode is "unknown_scope" or "unknown_operation" ||
             (error.ExitStatus == 1 && error.ServerErrorCode == null))
         {
-            features = JsonSerializer.SerializeToElement(new { });
+            features = error.ServerErrorCode is "unknown_scope" or "unknown_operation"
+                ? JsonSerializer.SerializeToElement(new { management = 0 })
+                : JsonSerializer.SerializeToElement(new { });
         }
         if (!HasLiveCardBinding(fingerprint) || features.ValueKind != JsonValueKind.Object) return null;
         return new("SSH", "ssh", ConnectedHost(), features, request, this, SshServiceActive: inspection.Active);
@@ -81,14 +83,14 @@ public partial class ManagedServerViewModel
     internal string OutgoingLabel => string.IsNullOrWhiteSpace(installation?.Outgoing)
         ? "Автоматически" : installation.Outgoing;
 
-    internal Task MaintainPackageAsync(bool reinstall) => RunCardActionAsync("vpn-maintenance", async () =>
+    internal Task MaintainPackageAsync(bool reinstall, bool requireActive = false) => RunCardActionAsync("vpn-maintenance", async () =>
     {
         if (IsBusy || !CanManageInstalled || !CheckConnectedIdentity() || CardFingerprint is not { } fingerprint) return;
         var title = reinstall ? "Переустановить с сохранением данных" : "Обновить MIGA";
         var message = reinstall ? "Переустановить MIGA из комплекта приложения?" : "Установить обновление MIGA из комплекта приложения?";
         if (!_dialogService.ShowYesNo($"{message} Сервер «{DisplayName}». Ключи и настройки сохранятся. Сеансы VPN прервутся.", title)) return;
         var current = await ServerLifecycle.ExecuteAsync(_sshManager, "inspect");
-        if (current.Status != "installed" || !HasLiveCardBinding(fingerprint) ||
+        if (current.Status != "installed" || requireActive && !current.Active || !HasLiveCardBinding(fingerprint) ||
             !string.Equals(current.ServerFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
         {
             _dialogService.ShowWarning("Не удалось подтвердить установку. Проверьте состояние сервера.");
@@ -100,6 +102,22 @@ public partial class ManagedServerViewModel
             return;
         }
         if (HasLiveCardBinding(fingerprint) && !IsBusy) await UpdateServerInternalAsync();
+    });
+
+    internal string? InstalledVersion => IsSshConnected ? installation?.Version : null;
+    internal bool RequiresRecovery => IsSshConnected && serverState == ServerState.Recoverable;
+    internal bool NeedsRecoveryConfirmation => !CanConfirmLegacyManagement;
+    internal bool RightsDenied => IsSshConnected && serverState == ServerState.InsufficientRights;
+    internal bool RequiresStart => CanManageInstalled && !InstalledServiceActive &&
+        serverState is ServerState.Stopped or ServerState.DifferentBuild or ServerState.BuildCheckFailed;
+    internal bool HasUpdate => CanManageInstalled && serverState == ServerState.DifferentBuild &&
+        InstalledServiceActive && System.IO.File.Exists(BundledServerBinary) &&
+        (ServerBundle.HasArchive || ServerBundle.UpdateFiles.All(file =>
+            System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, file))));
+
+    internal Task StartStoppedServiceAsync() => RunCardActionAsync("service-state", async () =>
+    {
+        if (RequiresStart && IsNotBusy) await StartServerDemoInternalAsync();
     });
 
     public bool CanReinstallFound => IsSshConnected && serverState == ServerState.Recoverable;

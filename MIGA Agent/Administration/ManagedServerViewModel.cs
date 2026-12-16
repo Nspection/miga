@@ -558,8 +558,9 @@ namespace MIGA_Agent.ViewModels
                 ServerState.Disconnected or ServerState.Unknown => "Права на управление не проверены",
                 ServerState.InsufficientRights => "Недостаточно прав",
                 ServerState.NotInstalled => "Служба не установлена · Есть права на установку",
-                ServerState.Recoverable or ServerState.DifferentBuild or ServerState.BuildCheckFailed or
-                    ServerState.Running or ServerState.Stopped => "Управление доступно",
+                ServerState.Recoverable => "Требуется подтверждение привязки",
+                ServerState.DifferentBuild or ServerState.BuildCheckFailed or
+                    ServerState.Running or ServerState.Stopped => "Привязка подтверждена",
                 _ => "Не удалось проверить права на управление"
             };
             OnPropertyChanged(nameof(ShowServerLifecycleAction));
@@ -863,7 +864,7 @@ namespace MIGA_Agent.ViewModels
                     "test ! -e /etc/miga/.miga-control-ports.journal && test ! -L /etc/miga/.miga-control-ports.journal; " +
                     "systemctl start miga_server");
                 await UpdateServerDemoStatusAsync();
-                _dialogService.ClosePersistent(notification, title, ManagementCheckStatus, serverState != ServerState.Running);
+                _dialogService.ClosePersistent(notification, title, ManagementCheckStatus, !InstalledServiceActive);
             }
             catch (Exception ex)
             {

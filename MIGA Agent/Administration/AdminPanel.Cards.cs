@@ -373,7 +373,7 @@ public partial class AdminPanel
         try { await ProbeCardAccessAsync(card, IsCurrent, vpnOnly); }
         finally
         {
-            accessCheck = null;
+            if (accessCheck == completed.Task) accessCheck = null;
             completed.SetResult();
         }
     }
@@ -667,10 +667,12 @@ public partial class AdminPanel
     private async Task<bool?> ReadServiceStatusAsync(ServerAdministrationCard card)
     {
         if (!card.ShowDashboard) return null;
+        var selection = cardSelection;
         try
         {
             var channel = await FindChannelAsync(card, candidate => candidate.Supports("management"));
             var status = await channel.Request(Guid.Empty, "server", "status", null);
+            if (selection != cardSelection) return null;
             var state = status.TryGetProperty("vpn_paused", out var paused) && paused.ValueKind == JsonValueKind.True
                 ? "VPN остановлен" : status.GetProperty("running").GetBoolean() ? "VPN работает" : "Служба остановлена";
             card.ServiceStatus = $"{state} · версия {status.GetProperty("version")} · сеансов {status.GetProperty("sessions")}";
@@ -679,6 +681,7 @@ public partial class AdminPanel
         }
         catch (Exception)
         {
+            if (selection != cardSelection) return null;
             card.ServiceStatus = "Состояние VPN не подтверждено. Повторите проверку.";
             return null;
         }
@@ -690,7 +693,38 @@ public partial class AdminPanel
             await WithCardAsync(card, () => ReadServiceStatusAsync(card));
     }
 
-    private void CloseOwner_Click(object sender, RoutedEventArgs e) => NavigateBack();
+    private async void ContinueAccess_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ServerAdministrationCard { IsAvailable: true, OfferNextAction: true } card } ||
+            !ReferenceEquals(VpsDetails.Content, card) || VpsDetails.Tag != null) return;
+        var server = card.SshActionServer;
+        switch (card.Action)
+        {
+            case ServerAdministrationCard.ActionKind.Credentials:
+                EditOwner_Click(sender, e);
+                break;
+            case ServerAdministrationCard.ActionKind.Recover when server != null:
+                if (server.NeedsRecoveryConfirmation && !dialogs.ShowYesNo(
+                    $"Подтвердить привязку владельца через SSH на «{card.DisplayName}»? Переустановка не требуется.",
+                    "Восстановить управление?")) return;
+                await RunAccessAsync(card, false, () => server.RequiresRecovery ? server.DynamicDemoCommand.ExecuteAsync(null) :
+                    Task.CompletedTask, "Восстанавливаем управление…", true);
+                break;
+            case ServerAdministrationCard.ActionKind.Start when server != null:
+                await RunAccessAsync(card, false, server.StartStoppedServiceAsync, "Запускаем службу…", true);
+                break;
+            case ServerAdministrationCard.ActionKind.Update when server != null:
+                await RunAccessAsync(card, false, () => server.MaintainPackageAsync(false, requireActive: true),
+                    "Обновляем службу…", true);
+                break;
+            default:
+                if (server?.IsSshConnected == true)
+                    await RunAccessAsync(card, false, () => server.CheckCardStatusCommand.ExecuteAsync(null));
+                else if (server != null && !server.CanAutoConnect && !card.HasProfile) OwnerSession_Click(sender, e);
+                else await RunAccessAsync(card);
+                break;
+        }
+    }
 
     private async void OwnerSession_Click(object sender, RoutedEventArgs e)
     {
@@ -753,11 +787,11 @@ public partial class AdminPanel
         await WithCardAsync(card, async () => { paused = await ReadServiceStatusAsync(card); });
         if (!ReferenceEquals(VpsDetails.Content, card) || !card.ShowDashboard || sectionEditor != null) return;
         var editor = new Window();
-        var page = new DockPanel { Margin = new Thickness(16), LastChildFill = true };
-        var header = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var page = new DockPanel { Margin = new Thickness(24, 24, 24, 16), LastChildFill = true };
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
         DockPanel.SetDock(header, Dock.Top);
         page.Children.Add(header);
-        var back = new Button { Content = "‹ Назад", Style = (Style)FindResource("VpsButton") };
+        var back = new Button();
         back.Click += (_, _) => editor.Close();
         AdminLayout.Header(header, back, "Управление VPN", card.DisplayName + " · " + card.ChannelLabel);
         var panels = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top };
@@ -1224,11 +1258,11 @@ public partial class AdminPanel
         var frame = new DockPanel();
         TextBlock.SetFontSize(frame, 14);
         frame.SetResourceReference(Panel.BackgroundProperty, "VpsSurfaceBrush");
-        var header = new StackPanel { Margin = new Thickness(20, 22, 20, 0) };
+        var header = new StackPanel { Margin = new Thickness(24, 24, 24, 0) };
         DockPanel.SetDock(header, Dock.Top);
         frame.Children.Add(header);
-        var title = new WrapPanel();
-        var back = new Button { Content = "‹ Назад", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 12, 0) };
+        var title = new StackPanel();
+        var back = new Button();
         back.Click += (_, _) => window.Close();
         AdminLayout.Header(title, back, "Управление сервером", name + " · " + channel.Label);
         header.Children.Add(title);

@@ -61,16 +61,17 @@ internal static class AdminLayout
         return panel;
     }
 
-    internal static void Header(Panel header, Button back, string heading, string context)
+    internal static void Header(StackPanel header, Button back, string heading, string context)
     {
-        back.Background = System.Windows.Media.Brushes.Transparent;
-        back.BorderThickness = new Thickness(0);
-        back.SetResourceReference(Control.ForegroundProperty, "SiteAccent");
-        back.VerticalAlignment = VerticalAlignment.Center;
-        header.Children.Add(back);
-        var name = new StackPanel();
-        name.Children.Add(new TextBlock { Text = heading, FontSize = 22, FontWeight = FontWeights.Bold });
-        name.Children.Add(Caption(context));
-        header.Children.Add(name);
+        back.SetResourceReference(FrameworkElement.StyleProperty, "MigaBackButton");
+        var row = new DockPanel { MinHeight = 44 };
+        row.Children.Add(back);
+        row.Children.Add(new TextBlock
+        {
+            Text = heading, FontSize = 23, FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
+        });
+        header.Children.Add(row);
+        header.Children.Add(Caption(context));
     }
 }

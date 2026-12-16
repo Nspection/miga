@@ -17,7 +17,7 @@ internal sealed partial class DownloadSiteWindow
     private readonly Button _saved = ActionButton("Данные сохранены");
     private readonly Button _copyLink = ActionButton("Копировать ссылку");
     private readonly Button _apply = ActionButton("Применить");
-    private readonly Button _back = ActionButton("‹ Назад");
+    private readonly Button _back = new Button();
     private readonly TextBlock _plan = Paragraph("");
     private readonly TextBlock _planTitle = Paragraph("", 16);
     private readonly Expander _changes = new() { Header = "Подробнее" };
@@ -250,13 +250,10 @@ internal sealed partial class DownloadSiteWindow
         _links.Children.Add(_open);
         _links.Children.Add(_copyLink);
         Details(_more, _moreText);
-        var back = ActionButton("‹ Назад");
+        var back = new Button();
         foreach (var link in new[] { back, _back })
         {
-            link.Background = System.Windows.Media.Brushes.Transparent;
-            link.BorderThickness = new Thickness(0);
-            link.SetResourceReference(Control.ForegroundProperty, "SiteAccent");
-            link.VerticalAlignment = VerticalAlignment.Center;
+            link.SetResourceReference(FrameworkElement.StyleProperty, "MigaBackButton");
         }
         back.Click += (_, _) => Close();
         _simple.Children.Add(new DockPanel { Margin = new Thickness(0,10,0,8), Children = {
@@ -305,7 +302,6 @@ internal sealed partial class DownloadSiteWindow
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        _back.Padding = new Thickness(12, 6, 12, 6);
         _back.Click += (_, _) => SwitchMode(false);
         AutomationProperties.SetName(_back, "Вернуться к сводке");
         DockPanel.SetDock(_back, Dock.Left);

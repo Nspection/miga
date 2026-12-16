@@ -175,6 +175,10 @@ internal static class AdministrationCardTests
         var dialogs = DispatchProxy.Create<IDialogService, UnifiedServersTests.TestDialogs>();
         using var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), config) { CreateSshManager = () => transport };
         await panel.ActivateAsync();
+        Require(ServerAdministrationCard.ConfirmsMissingManagement(Json("""{"add_request_id":true}""")) &&
+            !ServerAdministrationCard.ConfirmsMissingManagement(Json("""{"management":1,"add_request_id":true}""")) &&
+            !ServerAdministrationCard.ConfirmsMissingManagement(Json("{}")),
+            "Linux 1.3.0.8 capabilities, compatible build and failed probe must be distinct");
         var list = (ListView)panel.FindName("VpsTable");
         var details = (ContentControl)panel.FindName("VpsDetails");
         var card = (ServerAdministrationCard)list.Items[0];
@@ -188,6 +192,9 @@ internal static class AdministrationCardTests
             void Open() => Click(Buttons(list).Single(button => button.DataContext == card &&
                 Equals(button.Content, card.DisplayName)));
             Open();
+            window.UpdateLayout();
+            Require(details.Tag as string == "Подключение…" && !Buttons(details).Any(b => b.IsVisible),
+                "first frame showed commands before the probe");
             await RenderAsync(window);
             Require(ssh.ConnectCalls == 1 && !card.Ssh.IsSshConnected && card.AccessNotice.Length > 0,
                 "automatic SSH rejection was retried or left no reason");
@@ -336,7 +343,7 @@ internal static class AdministrationCardTests
             var warning = ((ConnectionDialogs)dialogs).Warning;
             Require(warning.Contains("miga_client.exe") && !warning.Contains("SSH") && connect.IsEnabled &&
                 !rows[0].VpnAtSameHost!.ShowOperations, "missing MIGA client reported the wrong channel or left a busy card");
-            ((Hyperlink)panel.FindName("BackToVps")).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+            Click((Button)panel.FindName("BackToVps"));
             await RenderAsync(window);
             Click(Walk(list).OfType<Button>().Single(button => button.DataContext == rows[0] &&
                 Equals(button.Content, rows[0].DisplayName)));
@@ -348,8 +355,8 @@ internal static class AdministrationCardTests
             Require(details.Content == rows[0] && Walk(details).OfType<PasswordBox>().Single().IsVisible &&
                 Walk(details).OfType<TextBox>().Any(box => box.IsVisible && !box.IsReadOnly && box.Text == "First"),
                 "the SSH button did not open the matching editable record");
-            ((Hyperlink)panel.FindName("BackToVps")).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-            ((Hyperlink)panel.FindName("BackToVps")).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+            Click((Button)panel.FindName("BackToVps"));
+            Click((Button)panel.FindName("BackToVps"));
             rows[1].Ssh!.ServerIp = hosts[2];
             Require(list.Items.Count == 5 && !rows[1].HasSeparateVpn && !rows[2].HasSeparateVpn,
                 "multiple SSH entries at one address must stay independent");
@@ -949,6 +956,51 @@ internal static class AdministrationCardTests
             Require(card.ShowOperations, "periodic refresh did not show confirmed access");
             window.UpdateLayout();
             var details = (ContentControl)panel.FindName("VpsDetails");
+            var table = (ListView)panel.FindName("VpsTable");
+            void OpenRow() => Click(Buttons(table).Single(b => b.DataContext == card && Equals(b.Content, card.DisplayName)));
+            ThemePreference.Apply(Application.Current, "Light");
+            Require(panel.NavigateBack(), "back before delayed probe");
+            await RenderAsync(window);
+            var gate = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            access.ReplyAsync = () => gate.Task;
+            OpenRow();
+            await RenderAsync(window);
+            Require(details.Tag as string == "Подключение…" && !Buttons(details).Any(b => b.IsVisible),
+                "card flashed during delayed access check");
+            UnifiedServersTests.Capture(window, "miga20-01-opening.png");
+            await Task.Delay(220);
+            await RenderAsync(window);
+            UnifiedServersTests.Capture(window, "miga20-02-waiting.png");
+            Require(panel.NavigateBack(), "spinner did not allow back");
+            await RenderAsync(window);
+            access.ReplyAsync = null;
+            access.SectionReply = (_, _, _, _) => Task.FromResult(Json("""{"running":true,"sessions":2,"version":"1.4.2"}"""));
+            OpenRow();
+            await RenderAsync(window);
+            gate.SetResult(Json("""{"error":"permission_denied"}"""));
+            await RenderAsync(window);
+            Require(details.Tag == null && card.ShowDashboard, "late response changed the reopened card");
+            UnifiedServersTests.Capture(window, "miga20-03-connected.png");
+            Require(panel.NavigateBack(), "back before timeout");
+            await RenderAsync(window);
+            var late = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            access.ReplyAsync = () => late.Task;
+            panel.AccessTimeout = TimeSpan.FromMilliseconds(100);
+            OpenRow();
+            using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4)))
+                while (details.Tag != null) await Task.Delay(20, limit.Token);
+            await RenderAsync(window);
+            Require(card.TimedOut && !card.ShowDashboard && card.OfferNextAction, "timeout exposed a stale session");
+            UnifiedServersTests.Capture(window, "miga20-04-timeout.png");
+            panel.AccessTimeout = TimeSpan.FromSeconds(45);
+            access.ReplyAsync = null;
+            Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Повторить")));
+            await RenderAsync(window);
+            late.SetResult(Json("""{"error":"permission_denied"}"""));
+            await RenderAsync(window);
+            Require(!card.TimedOut && card.ShowDashboard && card.AccessNotice.Length == 0, "retry failed after timeout");
+            UnifiedServersTests.Capture(window, "miga20-05-retry.png");
+            access.SectionReply = null;
             foreach (var caption in new[] { "Управление сервером", "Управление VPN", "Сайт загрузок" })
                 Require(Buttons(details).Count(b => b.IsVisible && Equals(b.Content, caption)) == 1,
                     $"expected one visible action {caption}");
@@ -993,7 +1045,7 @@ internal static class AdministrationCardTests
                             if (!connect)
                             {
                                 var commands = Buttons(details).Where(b => b.IsVisible).Select(b => b.Content as string).ToArray();
-                                Require(commands.Contains("Заменить приглашение администратора") && !commands.Contains("Поделиться") &&
+                                Require(commands.Contains("Повторить") && !commands.Contains("Поделиться") &&
                                     !commands.Contains("Подключить это устройство"), "offline actions");
                                 Require(Walk(details).OfType<TextBlock>().Count(t => t.IsVisible && t.Text.Contains("Сеанс управления MIGA не открыт")) == 1,
                                     "duplicate status after disconnect");
@@ -1030,9 +1082,9 @@ internal static class AdministrationCardTests
             var check = panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             Require(access.CapabilityReads == reads + 1 && !check.IsCompleted, "periodic entitlement probes overlapped");
-            Require(await panel.OpenProfileCardAsync(other) && access.CapabilityReads == reads + 1,
-                "switching cards overlapped the previous entitlement probe");
             access.ReplyAsync = null;
+            Require(await panel.OpenProfileCardAsync(other) && access.CapabilityReads == reads + 2,
+                "new selection waited for a delayed response from another card");
             delayed.SetResult(Json("""{"error":"permission_denied"}"""));
             await check;
             await RenderAsync(window);
@@ -1163,6 +1215,8 @@ internal static class AdministrationCardTests
             window.Hide();
             window.Show();
             window.UpdateLayout();
+            Walk(view).OfType<Expander>().Single(p => Equals(p.Header, "Дополнительные действия")).IsExpanded = true;
+            window.UpdateLayout();
             var buttons = Buttons(view).Where(button => button.IsVisible).ToArray();
             var device = buttons.Single(button => Equals(button.Content, "Подключить это устройство"));
             var share = buttons.Single(button => Equals(button.Content, "Поделиться"));
@@ -1170,18 +1224,18 @@ internal static class AdministrationCardTests
             var sharePosition = share.TranslatePoint(new Point(), view);
             Require(devicePosition.X < sharePosition.X && Math.Abs(devicePosition.Y - sharePosition.Y) < 2 &&
                 sharePosition.X + share.ActualWidth <= view.ActualWidth,
-                "invitation actions must be visible side by side in the card header");
+                "invitation actions must be visible side by side in additional actions");
             var disconnect = buttons.Single(button => Equals(button.Content, "Отключить SSH"));
-            Require(device.TranslatePoint(new Point(), view).Y < disconnect.TranslatePoint(new Point(), view).Y &&
+            Require(disconnect.IsVisible &&
                 buttons.All(button => !Equals(button.Content, "Подключиться по MIGA") &&
                     !Equals(button.Content, "Подключиться по SSH")) && ssh.ConnectCalls == 1,
-                "restoring the card must preserve the same SSH login and display only its disconnect action below device setup");
+                "restoring the card must preserve the same SSH login and display its disconnect action");
             card.Ssh = card.SshActionServer;
             window.UpdateLayout();
             var actions = Buttons(view).Where(button => button.IsVisible).ToArray();
             double Top(string caption) => actions.Single(button => Equals(button.Content, caption))
                 .TranslatePoint(new Point(), view).Y;
-            var removal = Top("Полностью удалить MIGA с VPS…");
+            var removal = Top("Полностью удалить MIGA с VPS");
             Require(Top("Приглашения") < removal && Top("Проверка") < removal &&
                 Top("Сайт загрузок…") < removal && actions.All(button => button.TranslatePoint(new Point(), view).Y <= removal),
                 "server removal must follow administration and download site actions");

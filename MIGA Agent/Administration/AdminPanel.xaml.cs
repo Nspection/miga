@@ -227,6 +227,7 @@ public partial class AdminPanel : UserControl, IDisposable
     private void ShowDetails(ServerAdministrationCard card, bool autoConnect = true)
     {
         if (!CloseSection()) return;
+        ResetAccessView();
         var row = RowFor(card);
         if (VpsTable.Items.Contains(row)) VpsTable.SelectedItem = row;
         card.EditingOwner = false;
@@ -234,12 +235,68 @@ public partial class AdminPanel : UserControl, IDisposable
         VpsDetails.Visibility = BackToVpsHost.Visibility = Visibility.Visible;
         AddVps.Visibility = VpsTable.Visibility = Visibility.Collapsed;
         BackToVps.Focus();
-        if (autoConnect && card.Ssh?.IsDraft != true) _ = OpenAccessAsync(card);
+        if (autoConnect && card.Ssh?.IsDraft != true) _ = RunAccessAsync(card);
         else if (card.HasIdentity) _ = RefreshCardStatusAsync(card);
         else if (card.Ssh is { IsDraft: false } server) _ = server.RefreshQuickProfilesAsync();
     }
 
-    private async Task OpenAccessAsync(ServerAdministrationCard card, bool trySsh = true)
+    private long accessAttempt;
+    internal TimeSpan AccessTimeout { get; set; } = TimeSpan.FromSeconds(45);
+
+    private void ResetAccessView()
+    {
+        accessAttempt++;
+        cardSelection++;
+        accessCheck = null;
+        VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsContent"];
+        VpsDetails.Tag = null;
+    }
+
+    private async Task RunAccessAsync(ServerAdministrationCard card, bool trySsh = true, Func<Task>? action = null,
+        string progress = "Подключение…", bool awaitReadiness = false)
+    {
+        if (!ReferenceEquals(VpsDetails.Content, card) || directSessionsDisposed) return;
+        long attempt = ++accessAttempt;
+        bool Current() => attempt == accessAttempt && !directSessionsDisposed;
+        card.TimedOut = false;
+        VpsDetails.Tag = progress;
+        VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsLoading"];
+        card.AccessNotice = "";
+        try
+        {
+            // Allow WPF to render the first frame before reading saved credentials.
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            if (!Current()) return;
+            if (action != null) await action();
+            if (!Current() || VpsDetails.Content is not ServerAdministrationCard active) return;
+            VpsDetails.Tag = awaitReadiness ? "Проверяем готовность службы…" : "Подключение…";
+            await CheckAccessAsync(active, trySsh, awaitReadiness).WaitAsync(AccessTimeout);
+            if (Current() && VpsDetails.Content is ServerAdministrationCard replacement && !ReferenceEquals(active, replacement) &&
+                replacement.SshActionServer?.IsSshConnected == true)
+                await CheckAccessAsync(replacement, false, false).WaitAsync(AccessTimeout);
+        }
+        catch (Exception error)
+        {
+            if (Current() && VpsDetails.Content is ServerAdministrationCard current)
+            {
+                cardSelection++;
+                accessCheck = null;
+                current.TimedOut = error is TimeoutException;
+                current.AccessNotice = error is TimeoutException ? "Сервер не ответил вовремя. Повторите подключение." :
+                    SshCommandErrors.UserMessage(error, useSshFallback: current.HasSsh);
+            }
+        }
+        finally
+        {
+            if (Current())
+            {
+                VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsContent"];
+                VpsDetails.Tag = null;
+            }
+        }
+    }
+
+    private async Task CheckAccessAsync(ServerAdministrationCard card, bool trySsh, bool awaitReadiness)
     {
         long selection = cardSelection;
         bool Current() => selection == cardSelection && ReferenceEquals(VpsDetails.Content, card) &&
@@ -263,6 +320,12 @@ public partial class AdminPanel : UserControl, IDisposable
                 return;
             }
             await RefreshCardStatusAsync(card);
+            for (int retry = 0; awaitReadiness && retry < 6 && Current() && !card.ShowDashboard &&
+                server?.IsSshConnected == true && !card.ShowOperations && !server.RequiresStart && !server.RightsDenied; retry++)
+            {
+                await Task.Delay(1000);
+                if (Current()) await RefreshCardStatusAsync(card);
+            }
             if (Current() && card.ShowDashboard) await ReadServiceStatusAsync(card);
             if (!Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
             var candidates = card.Profiles.Where(item => item.Profile.HiddenFromRoutes).ToArray();
@@ -284,7 +347,7 @@ public partial class AdminPanel : UserControl, IDisposable
             return true;
         }
         if (VpsDetails.Content is not ServerAdministrationCard card) return false;
-        if (card.EditingOwner)
+        if (card.EditingOwner && VpsDetails.Tag == null)
         {
             card.EditingOwner = false;
             card.Notify();
@@ -301,6 +364,7 @@ public partial class AdminPanel : UserControl, IDisposable
         var server = VpsTable.SelectedItem;
         if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true } draft })
             sshCards.Remove(draft);
+        ResetAccessView();
         SetDetailsCard(null);
         VpsDetails.Visibility = BackToVpsHost.Visibility = Visibility.Collapsed;
         AddVps.Visibility = VpsTable.Visibility = Visibility.Visible;
@@ -340,17 +404,9 @@ public partial class AdminPanel : UserControl, IDisposable
             cards.Contains(vpn)) ShowDetails(vpn);
     }
 
-    private async void VpsRowSsh_Click(object sender, RoutedEventArgs e)
+    private void VpsRowSsh_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
-        bool automatic = card.SshActionServer?.CanAutoConnect == true;
-        ShowDetails(card);
-        if (card.Ssh is not { } server || automatic) return;
-        if (server.IsSshConnected || card.HasIdentity || !server.IsNotBusy || server.NeedsSshVerification) return;
-        if (server.ShowSavedSshPassword || !string.IsNullOrEmpty(server.ServerSshPassword))
-        {
-            await ToggleCardSshAsync(server);
-        }
+        if (sender is Button { DataContext: ServerAdministrationCard card }) ShowDetails(card);
     }
 
     private void FocusOwnerPassword(ServerAdministrationCard card)
@@ -493,7 +549,7 @@ public partial class AdminPanel : UserControl, IDisposable
                 return;
             }
         }
-        if (selection == cardSelection && opened is ServerAdministrationCard connected && server.IsSshConnected)
+        if (VpsDetails.Content is ServerAdministrationCard connected && ReferenceEquals(connected.SshActionServer, server) && server.IsSshConnected)
         {
             connected.EditingOwner = false;
             connected.Notify();
@@ -501,9 +557,10 @@ public partial class AdminPanel : UserControl, IDisposable
         if (selection == cardSelection && opened is ServerAdministrationCard card && !server.IsSshConnected)
         {
             card.Notify();
-            await OpenAccessAsync(card, trySsh: false);
+            await RunAccessAsync(card, trySsh: false);
         }
-        else await RefreshSelectedAdminAccessAsync();
+        else if (VpsDetails.Content is ServerAdministrationCard current && ReferenceEquals(current.SshActionServer, server))
+            await RunAccessAsync(current, trySsh: false);
     }
 
     private bool ValidateServer(ManagedServerViewModel server)

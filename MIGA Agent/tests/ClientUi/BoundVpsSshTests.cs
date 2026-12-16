@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using MIGA_Agent.Services;
+using MIGA_Agent;
 using MIGA_Agent.ViewModels;
 using static MIGA_Agent.Services.BoundVpsSsh;
 
@@ -14,8 +15,16 @@ internal static class BoundVpsSshTests
     public class CancelStop : UnifiedServersTests.TestDialogs
     {
         public int Prompts { get; private set; }
+        public int UpdatePrompts { get; private set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
+            if (method?.Name == nameof(IDialogService.ShowYesNo))
+            {
+                Check(args![0] is string message && message.Contains("Сеансы VPN прервутся") && message.Contains("сохранятся"),
+                    "update ignored data retention or downtime");
+                UpdatePrompts++;
+                return false;
+            }
             if (method?.Name != nameof(IDialogService.ConfirmServiceStop)) return base.Invoke(method, args);
             Check(args![0] is string warning && warning.Contains("SSH") && warning.Contains("приглашению"),
                 "stop confirmation omitted the access warning");
@@ -108,15 +117,47 @@ internal static class BoundVpsSshTests
             transport.ReadDigest = () => Task.FromResult(Digest(new string('0', 64)));
             Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Обновить службу" &&
                 server.AcceptedManagement == accepted && server.VerifiedManagement == accepted &&
-                server.CardStatus == "Управление доступно\nВерсия службы 1.3.0.1. В комплекте другая сборка.",
+                server.CardStatus == "Привязка подтверждена\nВерсия службы 1.3.0.1. В комплекте другая сборка.",
                 "a bound running VPS with another build did not offer an update");
+
+            server.LoadManagementBinding(new("Owner", accepted.SshHost, accepted.SshUser, accepted, AcceptedManagement: accepted));
+            server.VerifyCardPin = (_, _, hash) => hash == accepted.SshFingerprint;
+            var card = new ServerAdministrationCard(accepted.VpnFingerprint);
+            card.Update([server], []);
+            void Capabilities(object features) => card.ObserveSshAccess(new ServerAdminChannel(
+                "SSH", "ssh", accepted.SshHost, JsonSerializer.SerializeToElement(features),
+                (_, _, _, _) => throw new InvalidOperationException("Unexpected mutation"), server, SshServiceActive: true));
+            var fixtures = new List<string>();
+            try
+            {
+                foreach (var file in ServerBundle.UpdateFiles)
+                {
+                    var path = Path.Combine(AppContext.BaseDirectory, file);
+                    if (File.Exists(path)) continue;
+                    using var stream = File.Open(path, FileMode.CreateNew);
+                    fixtures.Add(path);
+                }
+                Capabilities(new { management = 1 });
+                Check(card.ShowDashboard && !card.OfferNextAction, "differing compatible build lost management");
+                Capabilities(new { });
+                Check(!card.ShowDashboard && card.NextAction == "Повторить", "empty reply prompted an update");
+                Capabilities(new { add_request_id = true });
+                Check(card.ShowHeader && !card.ShowEditor && card.NextAction == "Обновить службу",
+                    "Linux 1.3.0.8 capability set did not surface the existing update");
+                await server.MaintainPackageAsync(false, requireActive: true);
+                Check(((CancelStop)(object)dialogs).UpdatePrompts == 1 && card.NextAction == "Обновить службу",
+                    "cancellation changed the installation");
+            }
+            finally { foreach (var path in fixtures) File.Delete(path); }
 
             string installedDigest = Digest(Convert.ToHexString(SHA256.HashData(fixture)));
             transport.ReadDigest = () => Task.FromResult(installedDigest);
             Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Остановить службу" &&
-                transport.Connections == 1 && server.CardStatus == "Управление доступно\nСлужба 1.3.0.1 работает",
+                transport.Connections == 1 && server.CardStatus == "Привязка подтверждена\nСлужба 1.3.0.1 работает",
                 "after the installed build changed, refresh did not show the running state");
 
+            Capabilities(new { management = 1 });
+            Check(card.ShowDashboard && !card.OfferNextAction, "post-update capabilities did not restore management");
             await server.DynamicDemoCommand.ExecuteAsync(null);
             Check(((CancelStop)(object)dialogs).Prompts == 1 && server.DynamicDemoButtonText == "Остановить службу",
                 "cancelling stop must keep the service running");
@@ -127,12 +168,12 @@ internal static class BoundVpsSshTests
                 server_fingerprint = accepted.VpnFingerprint
             });
             Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Запустить службу" &&
-                server.CardStatus == "Управление доступно\nСлужба 1.3.0.1 остановлена",
+                server.CardStatus == "Привязка подтверждена\nСлужба 1.3.0.1 остановлена",
                 "a stopped service did not show its status");
 
             transport.ReadDigest = () => Task.FromResult("invalid digest");
             Check(await Refresh() == Result.Completed && server.DynamicDemoButtonText == "Повторить проверку" &&
-                server.CardStatus == "Управление доступно\nНе удалось проверить сборку",
+                server.CardStatus == "Привязка подтверждена\nНе удалось проверить сборку",
                 "a build verification failure appeared as a confirmed build");
 
             var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

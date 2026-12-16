@@ -31,24 +31,74 @@ internal sealed class ServerAdministrationCard : ObservableObject
         get => editingOwner;
         internal set { if (SetProperty(ref editingOwner, value)) NotifyFeatures(); }
     }
-    public bool ShowDashboard => !EditingOwner && ShowOperations && ActiveFeatures?.Supports("management") == true;
+    private bool timedOut;
+    internal bool TimedOut
+    {
+        get => timedOut;
+        set { if (SetProperty(ref timedOut, value)) NotifyFeatures(); }
+    }
+    public bool ShowDashboard => !TimedOut && !EditingOwner && ShowOperations && ActiveFeatures?.Supports("management") == true;
     public bool ShowDisconnected => SavedCard && !EditingOwner && !ShowDashboard &&
         SshActionServer?.IsSshConnected != true && !ShowOperations;
-    public bool ShowInstallation => SavedCard && !EditingOwner && !ShowDashboard && SshActionServer?.CanInstallFromSsh == true;
-    public bool ShowHeader => ShowDashboard || ShowDisconnected || ShowInstallation;
+    public bool ShowInstallation => !TimedOut && SavedCard && !EditingOwner && !ShowDashboard && SshActionServer?.CanInstallFromSsh == true;
+    public bool ShowHeader => SavedCard && !EditingOwner;
+    public bool ShowFallbackSite => !ShowDashboard && SshActionServer?.ShowVpsActions == true;
+    public bool ShowFallbackTools => !TimedOut && !ShowDashboard && ShowOperations;
+    public bool OfferRemoval => CanRemoveViaSsh || CanRemoveByInvitation || ShowRemovalPlan;
+
+    internal enum ActionKind { Retry, Recover, Start, Credentials, Update }
+
+    internal ActionKind Action => TimedOut ? ActionKind.Retry : BlockedByKeyChange ? ActionKind.Credentials :
+        SshActionServer switch
+        {
+            { RightsDenied: true } => ActionKind.Credentials,
+            { RequiresRecovery: true } => ActionKind.Recover,
+            { RequiresStart: true } => ActionKind.Start,
+            { HasUpdate: true } when HasConfirmedSsh && confirmedSsh!.SshServiceActive == true &&
+                ReferenceEquals(confirmedSsh.Ssh, SshActionServer) &&
+                ConfirmsMissingManagement(confirmedSsh.Capabilities) => ActionKind.Update,
+            _ => ActionKind.Retry
+        };
+
+    // Empty fallback replies from old command wrappers and transport failures are inconclusive.
+    internal static bool ConfirmsMissingManagement(System.Text.Json.JsonElement capabilities)
+    {
+        if (capabilities.TryGetProperty("management", out var management))
+            return management.ValueKind == System.Text.Json.JsonValueKind.False ||
+                management.ValueKind == System.Text.Json.JsonValueKind.Number && management.TryGetInt32(out int value) && value == 0;
+        return capabilities.TryGetProperty("add_request_id", out var add) && add.ValueKind == System.Text.Json.JsonValueKind.True;
+    }
+
+    public bool OfferNextAction => !ShowDashboard && !ShowInstallation;
+    public string NextAction => Action switch
+    {
+        ActionKind.Recover => "Восстановить управление",
+        ActionKind.Start => "Запустить службу",
+        ActionKind.Update => "Обновить службу",
+        ActionKind.Credentials => "Изменить реквизиты SSH",
+        _ => "Повторить"
+    };
+    public string Situation => TimedOut ? "" : ShowDashboard ? ServiceStatus : ShowInstallation ? "" : Action switch
+    {
+        ActionKind.Recover => $"{SshActionServer?.ServerDemoStatus}. Подтвердите привязку владельца через SSH.",
+        ActionKind.Start => "Служба остановлена.",
+        ActionKind.Update => "Эта служба не поддерживает управление. Доступно обновление из комплекта MIGA.",
+        ActionKind.Credentials => BlockedByKeyChange ? ConnectionHint : "Недостаточно прав. Проверьте реквизиты владельца.",
+        _ when HasConfirmedSsh && ConfirmsMissingManagement(confirmedSsh!.Capabilities) =>
+            "Служба не поддерживает управление. Для обновления нужен подходящий комплект MIGA.",
+        _ => HasProfile && !HasConfirmedSsh ? VpnStatus :
+            SshActionServer?.IsSshConnected == true ? "Не удалось подтвердить доступ к службе. Повторите проверку." :
+            "Для входа укажите реквизиты SSH или импортируйте приглашение."
+    };
     public bool OfferImport => ShowDisconnected && !HasProfile && !BlockedByKeyChange;
-    public string AccessHint => BlockedByKeyChange ? "Сначала проверьте ключ SSH владельца." :
-        CanStartDirectSession ? "Подключитесь по MIGA выше." : "Подключите VPN с правами администратора.";
     public string ConnectionHint => BlockedByKeyChange ? "Сверьте отпечаток в разделе «SSH владельца»." :
         HasProfile ? VpnStatus : string.Empty;
-    public bool ShowLegacyDirect => !ShowHeader && ShowDirectSession;
-    public bool ShowEditorTitle => !ShowHeader;
     public bool CanShareHidden => profiles.Any(row => row.Profile.HiddenFromRoutes && !row.Profile.LocalAdminOnly);
     public bool CanShareVpn => profiles.Any(row => !row.Profile.LocalAdminOnly);
     public bool ShowEditor => !ShowHeader;
     public bool HasProfile => Profiles.Count != 0;
     public bool HasRouteProfile => Profiles.Any(row => !row.Profile.HiddenFromRoutes);
-    public bool CanConnectDevice => ShowDashboard && (HasHiddenRouteProfiles || Ssh?.ShowConnectThisDevice == true);
+    public bool CanConnectDevice => (ShowDashboard || HasConfirmedSsh) && HasHiddenRouteProfiles || Ssh?.ShowConnectThisDevice == true;
     public bool CanRemoveViaSsh => HasConfirmedSsh && SshActionServer is { ShowVpsActions: true };
     internal ServerUpdateJob VpnUpdate { get; } = new();
     internal ServerUpdateJob SiteUpdate { get; } = new();
@@ -61,32 +111,36 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public string OwnerSummary => SshActionServer is { } server
         ? $"{server.ServerSshUser}@{server.SshEndpointLabel} · {(server.IsSshConnected ? "подключён" : "нет сеанса")}"
         : $"{ServerIp}:22 · нет сеанса";
-    public string OwnerHint => SshActionServer?.IsSshConnected == true
-        ? "Доступны установка и аварийное восстановление."
-        : "Для управления по приглашению вводить пароль SSH не нужно.";
     public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
-    public string ChannelLabel => ShowInstallation ? "SSH подключён · MIGA не установлена · Есть права на установку" :
-        ShowDisconnected ? "Управление не подключено" : !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
+    public string ChannelLabel => TimedOut ? "Доступ не подтверждён" :
+        ShowInstallation ? "SSH подключён · MIGA не установлена · Есть права на установку" :
+        ShowDisconnected ? "Управление не подключено" :
+        HasConfirmedSsh ? "SSH · Ключ проверен" + (SshActionServer?.InstalledVersion is { Length: > 0 } version ? $" · {version}" : "") :
+        ShowDashboard ? "По приглашению · Администратор" :
+        SshActionServer?.IsSshConnected == true ? "SSH подключён" : VpnStatus;
     private string serviceStatus = "Состояние VPN не проверено";
     public string ServiceStatus
     {
         get => serviceStatus;
-        internal set => SetProperty(ref serviceStatus, value);
+        internal set { if (SetProperty(ref serviceStatus, value)) OnPropertyChanged(nameof(Situation)); }
     }
 
     private void NotifyFeatures()
     {
         OnPropertyChanged(nameof(ShowDashboard));
         OnPropertyChanged(nameof(ShowHeader));
+        OnPropertyChanged(nameof(Situation));
+        OnPropertyChanged(nameof(NextAction));
+        OnPropertyChanged(nameof(OfferNextAction));
+        OnPropertyChanged(nameof(ShowFallbackTools));
+        OnPropertyChanged(nameof(ShowFallbackSite));
+        OnPropertyChanged(nameof(OfferRemoval));
         OnPropertyChanged(nameof(ShowDisconnected));
         OnPropertyChanged(nameof(ShowInstallation));
         OnPropertyChanged(nameof(OfferImport));
-        OnPropertyChanged(nameof(AccessHint));
         OnPropertyChanged(nameof(ConnectionHint));
-        OnPropertyChanged(nameof(ShowLegacyDirect));
         OnPropertyChanged(nameof(CanShareVpn));
         OnPropertyChanged(nameof(CanShareHidden));
-        OnPropertyChanged(nameof(ShowEditorTitle));
         OnPropertyChanged(nameof(ShowEditor));
         OnPropertyChanged(nameof(HasProfile));
         OnPropertyChanged(nameof(HasRouteProfile));
@@ -96,7 +150,6 @@ internal sealed class ServerAdministrationCard : ObservableObject
         OnPropertyChanged(nameof(RemovalHint));
         OnPropertyChanged(nameof(OwnerSummary));
         OnPropertyChanged(nameof(OwnerAction));
-        OnPropertyChanged(nameof(OwnerHint));
         OnPropertyChanged(nameof(RowSummary));
         OnPropertyChanged(nameof(ChannelLabel));
         OnPropertyChanged(nameof(ShowSiteStatus));
@@ -156,7 +209,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
                 IsDirectConnected || HasConfirmedVpn ? "Администратор" :
                 SshActionServer is { } server && (server.IsSshConnected || server.SshRowStatus != "SSH отключён")
                     ? $"{server.SshRowStatus} · {server.ManagementCheckStatus}" : "Нет подключения";
-            return $"{ServerIp} · {status}";
+            return DisplayName == ServerIp ? status : $"{ServerIp} · {status}";
         }
     }
 
@@ -214,6 +267,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
             {
                 OnPropertyChanged(nameof(ListStatus));
                 OnPropertyChanged(nameof(ConnectionHint));
+                OnPropertyChanged(nameof(Situation));
                 OnPropertyChanged(nameof(ChannelLabel));
             }
         }
