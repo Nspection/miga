@@ -78,6 +78,30 @@ public partial class ManagedServerViewModel
         }
     }
 
+    internal string OutgoingLabel => string.IsNullOrWhiteSpace(installation?.Outgoing)
+        ? "Автоматически" : installation.Outgoing;
+
+    internal Task MaintainPackageAsync(bool reinstall) => RunCardActionAsync("vpn-maintenance", async () =>
+    {
+        if (IsBusy || !CanManageInstalled || !CheckConnectedIdentity() || CardFingerprint is not { } fingerprint) return;
+        var title = reinstall ? "Переустановить с сохранением данных" : "Обновить MIGA";
+        var message = reinstall ? "Переустановить MIGA из комплекта приложения?" : "Установить обновление MIGA из комплекта приложения?";
+        if (!_dialogService.ShowYesNo($"{message} Сервер «{DisplayName}». Ключи и настройки сохранятся. Сеансы VPN прервутся.", title)) return;
+        var current = await ServerLifecycle.ExecuteAsync(_sshManager, "inspect");
+        if (current.Status != "installed" || !HasLiveCardBinding(fingerprint) ||
+            !string.Equals(current.ServerFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
+        {
+            _dialogService.ShowWarning("Не удалось подтвердить установку. Проверьте состояние сервера.");
+            return;
+        }
+        if (!reinstall && System.IO.File.Exists(BundledServerBinary) && await IsBundledServerInstalledAsync())
+        {
+            _dialogService.ShowInfo("На сервере уже установлена сборка из комплекта приложения.");
+            return;
+        }
+        if (HasLiveCardBinding(fingerprint) && !IsBusy) await UpdateServerInternalAsync();
+    });
+
     public bool CanReinstallFound => IsSshConnected && serverState == ServerState.Recoverable;
 
     [CommunityToolkit.Mvvm.Input.RelayCommand]

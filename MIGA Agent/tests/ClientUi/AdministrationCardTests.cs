@@ -1096,6 +1096,49 @@ internal static class AdministrationCardTests
             !await AdminPanel.IsOnlinePortsAvailableAsync(stopped), "stopped 2.1 exposed online ports or role changes");
         fixture.ServerRunning = true;
         Require(await AdminPanel.IsOnlinePortsAvailableAsync(stopped), "running 2.1 did not expose online ports");
+        fixture.Capabilities = """{"management":1,"control_ports":1,"client_roles":true,"vpn_control":true,"server_restart":true}""";
+        fixture.StatusReply = """{"running":true,"version":"1.4.7","sessions":2,"vpn_paused":false}""";
+        card.Update([server], []);
+        await panel.ProbeCardAccessAsync(card);
+        var view = (ContentControl)panel.FindName("VpsDetails");
+        var previous = view.Content;
+        var previousVisibility = view.Visibility;
+        var hostWindow = new Window { Content = panel, Width = 826, Height = 802, ShowActivated = false };
+        try
+        {
+            view.Content = card;
+            view.Visibility = Visibility.Visible;
+            hostWindow.Show();
+            foreach (var theme in new[] { "Light", "Dark" })
+            {
+                ThemePreference.Apply(Application.Current, theme);
+                await RenderAsync(hostWindow);
+                Require(card.ShowDashboard && view.IsVisible, "SSH dashboard unavailable");
+                Click(Buttons(view).Single(b => b.IsVisible && Equals(b.Content, "Управление VPN")));
+                await RenderAsync(hostWindow);
+                await RenderAsync(hostWindow);
+                var editor = (ContentControl)panel.FindName("SectionHost");
+                var labels = Buttons(editor).Where(b => b.IsVisible).Select(b => b.Content).OfType<string>().ToArray();
+                UnifiedServersTests.Capture(hostWindow, $"ssh-vpn-{theme}.png");
+                Require(editor.IsVisible && labels.Contains("Остановить VPN") && labels.Contains("Остановить службу") &&
+                    labels.Contains("Обновить MIGA") && labels.Contains("Переустановить с сохранением данных") &&
+                    labels.Contains("Перезапустить MIGA") && !labels.Contains("Настройки") && !labels.Contains("Проверить состояние"),
+                    "SSH commands: " + string.Join(", ", labels));
+                Require(panel.NavigateBack(), "SSH VPN back");
+                await RenderAsync(hostWindow);
+                UnifiedServersTests.Capture(hostWindow, $"ssh-card-{theme}.png");
+            }
+        }
+        finally
+        {
+            hostWindow.Content = null;
+            hostWindow.Close();
+            view.Content = previous;
+            view.Visibility = previousVisibility;
+            fixture.StatusReply = null;
+            card.Update([server, otherLogin], profiles);
+            card.Ssh = server;
+        }
         server.DisconnectSsh();
         Require(card.ShowSshSession && card.ShowDirectSession,
             "disconnecting SSH must make both connection options available again");

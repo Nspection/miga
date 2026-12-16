@@ -781,14 +781,15 @@ public partial class AdminPanel
             panels.Children.Add(new Border { Child = body, Style = (Style)FindResource("VpsCard") });
             return buttons;
         }
-        void Add(WrapPanel group, string label, Action action)
+        Button Add(WrapPanel group, string label, Action action)
         {
             var choose = new Button { Content = label, Style = (Style)FindResource("VpsButton") };
             if (label == "Остановить службу") choose.SetResourceReference(Control.ForegroundProperty, "SiteBadIcon");
             choose.Click += (_, _) => { pending = action; editor.Close(); };
             group.Children.Add(choose);
+            return choose;
         }
-        var controls = Group(card.ServiceStatus, card.DisplayName + " · " + card.ChannelLabel);
+        var controls = Group(card.ServiceStatus, "Встроенное управление доступно");
         if (card.ShowRestart) Add(controls, "Перезапустить MIGA", () => RestartServer_Click(button, e));
         if (paused is bool wasPaused)
         {
@@ -812,14 +813,41 @@ public partial class AdminPanel
         var maintenance = Group("Обслуживание", "Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.");
         if (card.SshActionServer is { IsSshConnected: true } server)
         {
+            var installed = server.CanManageInstalled && server.DynamicDemoButtonText is
+                "Остановить службу" or "Запустить службу" or "Обновить службу";
+            if (installed)
+            {
+                var column = new StackPanel();
+                var parent = (StackPanel)maintenance.Parent;
+                parent.Children.Insert(parent.Children.IndexOf(maintenance), column);
+                foreach (var reinstall in new[] { false, true })
+                {
+                    var line = new WrapPanel();
+                    column.Children.Add(line);
+                    var action = Add(line, reinstall ? "Переустановить с сохранением данных" : "Обновить MIGA",
+                        async () => await server.MaintainPackageAsync(reinstall));
+                    action.IsEnabled = ServerBundle.HasArchive || File.Exists(Path.Combine(AppContext.BaseDirectory, "miga_server"));
+                }
+                column.Children.Add(AdminLayout.Caption("Выходной интерфейс · " + server.OutgoingLabel));
+            }
             if (server.ShowServerLifecycleAction)
             {
-                var label = server.DynamicDemoButtonText;
-                Add(maintenance, label, () =>
+                bool differing = installed && server.DynamicDemoButtonText == "Обновить службу";
+                bool active = server.InstalledServiceActive;
+                var label = differing ? active ? "Остановить службу" : "Запустить службу" : server.DynamicDemoButtonText;
+                var service = Add(maintenance, label, async () =>
                 {
-                    if (server.IsSshConnected && server.DynamicDemoButtonText == label)
+                    if (differing) await server.ToggleDifferentBuildAsync(active);
+                    else if (server.IsSshConnected && server.DynamicDemoButtonText == label)
                         server.DynamicDemoCommand.Execute(null);
                 });
+                if (installed)
+                {
+                    service.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    var parent = (StackPanel)maintenance.Parent;
+                    maintenance.Children.Remove(service);
+                    parent.Children.Add(service);
+                }
             }
             if (server.CanReinstallFound) Add(maintenance, "Переустановить службу…", () => server.ReinstallFoundCommand.Execute(null));
         }
@@ -828,8 +856,8 @@ public partial class AdminPanel
             if (card.VpnUpdate.Pending) Add(maintenance, "Проверить исход обновления", () => UpdateVpnAsync(card, false));
             else
             {
-                Add(maintenance, "Обновить VPN…", () => UpdateVpnAsync(card, false));
-                Add(maintenance, "Переустановить VPN…", () => UpdateVpnAsync(card, true));
+                Add(maintenance, "Обновить MIGA", () => UpdateVpnAsync(card, false));
+                Add(maintenance, "Переустановить с сохранением данных", () => UpdateVpnAsync(card, true));
             }
         }
         editor.Content = page;

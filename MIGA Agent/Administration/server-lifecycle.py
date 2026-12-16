@@ -158,6 +158,7 @@ def installation(restore=False):
     if not version or len(version) > 64 or any(c not in "0123456789." for c in version):
         raise Rejected("unsupported")
     reply = {"status": "installed", "host": host, "version": version, "active": details["ActiveState"] == "active",
+             "outgoing": config.get("interface") if isinstance(config.get("interface"), str) else None,
              "server_fingerprint": hashlib.sha256(public_key).hexdigest(),
              "ports": ports, "max_sessions": maximum, "pending_ports": present(JOURNAL),
              "dns": config.get("dns_server", ""), "log": config.get("log_level", "none")}

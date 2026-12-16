@@ -871,13 +871,26 @@ namespace MIGA_Agent.ViewModels
             }
         }
 
+        private bool CanStopInstalledService => serverState == ServerState.Running ||
+            (serverState == ServerState.DifferentBuild && installation?.Active == true && CanManageInstalled);
+
+        internal bool InstalledServiceActive => installation?.Active == true;
+
+        internal Task ToggleDifferentBuildAsync(bool expectedActive) => RunCardActionAsync("service-state", async () =>
+        {
+            if (IsBusy || serverState != ServerState.DifferentBuild || !CheckConnectedIdentity() ||
+                installation?.Active != expectedActive || !CanManageInstalled) return;
+            if (expectedActive) await StopServerDemoInternalAsync();
+            else await StartServerDemoInternalAsync();
+        });
+
         private async Task StopServerDemoInternalAsync()
         {
             if (!CheckConnectedIdentity()) return;
             if (!_dialogService.ConfirmServiceStop(
                 "Все VPN-сеансы прервутся. Управление по приглашению станет недоступно. Чтобы снова запустить службу, потребуется вход по SSH.",
                 $"Остановить службу MIGA на сервере „{ConnectionName}“?")) return;
-            if (serverState != ServerState.Running || !CheckConnectedIdentity()) return;
+            if (!CanStopInstalledService || !CheckConnectedIdentity()) return;
             const string title = "Остановка службы";
             var notification = _dialogService.ShowPersistent(title);
             try

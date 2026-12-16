@@ -31,7 +31,7 @@ internal static class ServerLifecycle
         [property: JsonPropertyName("pending_ports")] bool PendingPorts = false,
         string? Dns = null, string? Log = null,
         string[]? Files = null, string[]? Units = null, string[]? Chains = null, string[]? Hooks = null,
-        string? Token = null, string[]? Directories = null, string? Site = null);
+        string? Token = null, string[]? Directories = null, string? Site = null, string? Outgoing = null);
 
     internal sealed record InstallIdentity(string Host, string Key);
     internal sealed record InstallResult(string Receipt, [property: JsonPropertyName("vpn_identity")] InstallIdentity? Identity = null);

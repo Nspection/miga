@@ -516,7 +516,7 @@ internal static class UpdateIntegrationTests
                     Check(tabs.SelectedIndex == index && site.RenderSize == bounds &&
                         tabs.TranslatePoint(new Point(), site) == origin, "site tab changed layout");
                 }
-                F<RadioButton>("_local").IsChecked = true;
+                F<ComboBox>("_releaseSource").SelectedIndex = 1;
                 F<ComboBox>("_channel").SelectedIndex = 1;
                 ConfirmNext(site,"Сохранить");
                 Click(F<Button>("_saveSource"));
@@ -625,8 +625,11 @@ internal static class UpdateIntegrationTests
             };
             var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
             var fake = (SiteSsh)ssh;
-            fake.CustomStatus = Modern(InitialStatus).Replace("3.4.0", "3.5.0");
-            fake.UpdateCheckResponse = UpToDate142;
+            static string Demo(string json) => json.Replace("1.4.2", "1.4.7").Replace("\"qa\"", "\"stable\"").Replace("/qa/", "/stable/")
+                .Replace("\"sequence\":36", "\"sequence\":7");
+            fake.CustomStatus = Demo(Modern(InitialStatus)).Replace("3.4.0", "3.5.0")
+                .Replace("\"site_mode\":\"full\"", "\"site_mode\":\"light\",\"sequence\":7");
+            fake.UpdateCheckResponse = Demo(UpToDate142);
             var site = new DownloadSiteWindow(ssh, "Север", "example.org", Origin, () => new Version(3,5,0));
             T F<T>(string name) => Field<T>(site, name);
             bool current = true;
@@ -651,7 +654,21 @@ internal static class UpdateIntegrationTests
                 Click(F<Button>("_toggle"));
                 await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                 Capture(host, "embedded-settings");
-                F<ComboBox>("_channel").SelectedIndex = 1;
+                var tabs = F<TabControl>("_tabs");
+                foreach (var (index, label) in new[] { (1, "updates"), (2, "owner"), (3, "advanced") })
+                {
+                    tabs.SelectedIndex = index;
+                    await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                    Capture(host, "embedded-" + label);
+                }
+                Check(F<Button>("_cleanCache").IsEnabled && !F<Button>("_uploadFiles").IsEnabled, "advanced actions");
+                ConfirmNext(host, "Очистить");
+                Click(F<Button>("_cleanCache"));
+                await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                Check(fake.Commands.Count(c => c.EndsWith("gc --json")) == 1, "cache cleanup command");
+                tabs.SelectedIndex = 0;
+                var channel = F<ComboBox>("_channel");
+                channel.SelectedIndex = channel.SelectedIndex == 0 ? 1 : 0;
                 ConfirmNext(host, "Остаться");
                 Check(!panel.CloseSection() && !closed.IsCompleted && F<TextBlock>("_dirty").IsVisible,
                     "embedded site discarded edits on cancelled close");
@@ -1193,6 +1210,8 @@ internal static class UpdateIntegrationTests
                 return Task.FromResult(OwnerCheckResponse ?? """{"ok":true,"state":"available","available":true}""");
             if (command.Contains("site-remove --origin 'https://mirror.example.org' --json"))
                 return Task.FromResult("""{"ok":true,"archive":"/var/backups/miga-site.tar.gz"}""");
+            if (command.EndsWith("gc --json"))
+                return Task.FromResult("""{"ok":true,"removed":["old"]}""");
             if (command.EndsWith("site-owner --json"))
                 return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { ok = true, login = OwnerLogin }));
             if (command.Contains("github --origin") && command.EndsWith("--check-only --json"))

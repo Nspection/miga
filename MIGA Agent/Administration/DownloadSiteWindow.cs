@@ -165,6 +165,8 @@ internal sealed partial class DownloadSiteWindow : Window
         page.BorderThickness = new Thickness(0);
         page.CornerRadius = new CornerRadius(0);
         page.Resources.MergedDictionaries.Add(SiteStyles());
+        page.SetResourceReference(Border.BackgroundProperty, "VpsSurfaceBrush");
+        ((DockPanel)page.Child).SetResourceReference(Panel.BackgroundProperty, "VpsSurfaceBrush");
         page.SetResourceReference(TextBlock.ForegroundProperty, "SiteText");
         TextBlock.SetFontFamily(page, FontFamily);
         TextBlock.SetFontSize(page, FontSize);
@@ -379,7 +381,7 @@ internal sealed partial class DownloadSiteWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        _siteType.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _automatic.IsEnabled = _local.IsEnabled = !busy;
+        _siteType.IsEnabled = _siteOrigin.IsEnabled = _channel.IsEnabled = _releaseSource.IsEnabled = !busy;
         _refresh.IsEnabled = _checkHttps.IsEnabled = _journal.IsEnabled =
             _toggle.IsEnabled = !busy;
         _cancel.IsEnabled = busy && _waiting != null;
@@ -626,6 +628,8 @@ internal sealed partial class DownloadSiteWindow : Window
         var configured = root.TryGetProperty("configured", out var configuredElement) && configuredElement.GetBoolean();
         var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
         var release = Text(root, "release");
+        _sequence = root.TryGetProperty("sequence", out var seq) && seq.ValueKind == JsonValueKind.Number &&
+            seq.TryGetInt64(out var number) && number > 0 ? number : null;
         var channel = Text(root, "channel");
         _configured = configured;
         _enabled = enabled;

@@ -47,8 +47,7 @@ internal sealed partial class DownloadSiteWindow
         var source = Text(root, "source");
         _githubActive = source == "github";
         _folderActive = source == "folder";
-        _local.IsChecked = _folderActive;
-        _automatic.IsChecked = !_folderActive;
+        _releaseSource.SelectedIndex = _folderActive ? 1 : 0;
         _releaseOnly = Flag(root, "release_only_supported");
         _serverCheck = DateTimeOffset.TryParse(Text(root, "checked_at"), out var stamp)
             ? $"Проверка на сервере · {stamp.ToLocalTime():dd.MM.yyyy HH:mm:ss}" +

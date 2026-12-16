@@ -1199,6 +1199,7 @@ internal static class UnifiedServersTests
         public string? InvitationPage { get; set; }
         public Func<string, string>? InvitationListReply { get; set; }
         public string? Capabilities { get; set; }
+        public string? StatusReply { get; set; }
         public bool ServerRunning { get; set; } = true;
         public string? LegacyConfig { get; set; }
         public string? LegacyConfigWrite { get; private set; }
@@ -1248,7 +1249,7 @@ internal static class UnifiedServersTests
                     args is [string command, ..] && command == "miga-server client capabilities --json":
                     return Task.FromResult(Capabilities);
                 case nameof(ISshManager.ExecuteCheckedAsync) when args is [string command, ..] && command == "miga-server server status --json":
-                    return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new { running = ServerRunning, version = "1.3.0.1", sessions = 0 }));
+                    return Task.FromResult(StatusReply ?? System.Text.Json.JsonSerializer.Serialize(new { running = ServerRunning, version = "1.3.0.1", sessions = 0 }));
                 case nameof(ISshManager.ExecuteCommandAsync) when LegacyConfig != null &&
                     args is [string command, ..] && command.Contains("cat /etc/miga/config.json", StringComparison.Ordinal):
                     return Task.FromResult(LegacyConfig + "\nMIGA_CONFIG_EXIT=0\n");
