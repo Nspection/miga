@@ -55,6 +55,22 @@ internal data class Vps(val id: String, val name: String, val host: String, val 
     }
 }
 
+internal fun readVpsRows(encoded: String): List<Vps> {
+    val array = JSONArray(encoded)
+    return List(array.length()) { index -> array.getJSONObject(index).let {
+        Vps(it.getString("id"), it.getString("name"), it.getString("host"), it.getInt("port"), it.getString("user"),
+            if (it.has("vpnKey")) VpnIdentity(it.getString("vpnHost"), it.getString("vpnKey")) else null, it.optString("pin"), it.optBoolean("verified", true))
+    } }
+}
+
+// Lifecycle results can already contain a confirmed installation key or a cleared identity.
+internal fun List<Vps>.withServiceStatus(row: Vps, observed: VpnIdentity?, pin: String): List<Vps> {
+    val saved = firstOrNull { it.id == row.id } ?: return this
+    val updated = row.observeIdentity(observed.takeIf { row.confirmedIdentity == it }, pin)
+    if (updated == saved) return this
+    return map { if (it.id == row.id) updated else it }
+}
+
 internal fun sshFailureMessage(failure: String, hasInvitation: Boolean, connectedByInvitation: Boolean): String =
     when {
         connectedByInvitation -> "$failure. Подключились по приглашению администратора."
@@ -114,11 +130,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     val store = remember { context.getSharedPreferences("vps_directory", 0) }
     val passwords = remember { ProtectedFiles(context.applicationContext, "vps-ssh", "miga_vps_ssh_v1") }
     var rows by remember {
-        val array = JSONArray(store.getString("servers", "[]"))
-        mutableStateOf(List(array.length()) { index -> array.getJSONObject(index).let {
-            Vps(it.getString("id"), it.getString("name"), it.getString("host"), it.getInt("port"), it.getString("user"),
-                if (it.has("vpnKey")) VpnIdentity(it.getString("vpnHost"), it.getString("vpnKey")) else null, it.optString("pin"), it.optBoolean("verified", true))
-        } })
+        mutableStateOf(readVpsRows(store.getString("servers", "[]") ?: "[]"))
     }
     var removedProfileIds by remember { mutableStateOf(store.getStringSet("removed_administration_profiles", null).orEmpty().toSet()) }
     fun save(next: List<Vps>, removed: Set<String> = removedProfileIds) {
@@ -182,9 +194,8 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     fun showServiceStatus(row: Vps, session: VpsAccess.Connection, pin: String = row.pin) {
         outcomes[row.id] = session.status
         // Existing credentials prove SSH access, not consent to replace the saved VPN identity.
-        val observed = session.identity.takeIf { row.confirmedIdentity == it }
-        val updated = row.observeIdentity(observed, pin)
-        if (updated != row) save(rows.map { if (it.id == row.id) updated else it })
+        val next = rows.withServiceStatus(row, session.identity, pin)
+        if (next !== rows) save(next)
     }
     fun checkService(row: Vps, fallback: (() -> Unit)? = null) {
         if (SshSessionService.changedHost(context, row.id) != null) {
@@ -974,13 +985,17 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                             } else {
                                 val state = session.lifecycle(context, expected, "inspect")
                                 check(state.optString("status") == "installed") { lifecycleMessage(state) }
+                                if (action == "update") {
+                                    check(newerService(state.optString("version"), kitVersion)) {
+                                        "Более новая версия службы недоступна. Повторите проверку."
+                                    }
+                                }
                                 if (action == "update" && !serviceDetails) {
                                     val caps = session.admin(expected, UUID.randomUUID(),
                                         JSONObject().put("operation", "capabilities")) {
                                         isCurrent(AdministrationRoute.Ssh(row, session, expected))
                                     }
-                                    check(state.optBoolean("active") && legacyCapabilities(caps) &&
-                                        newerService(state.optString("version"), kitVersion)) {
+                                    check(state.optBoolean("active") && legacyCapabilities(caps)) {
                                         "Состояние службы изменилось. Повторите проверку."
                                     }
                                 }

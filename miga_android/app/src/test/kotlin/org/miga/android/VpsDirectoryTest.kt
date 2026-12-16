@@ -4,10 +4,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun confirmedInstallationSurvivesDirectoryReopenAndFullRemovalClearsTheBinding() {
+        val endpoint = Vps("ssh", "VPS", "192.0.2.1", 22, "root", pin = "accepted")
+        val identity = VpnIdentity(endpoint.host, "key")
+        val original = listOf(endpoint)
+        fun reopen(rows: List<Vps>) = readVpsRows(JSONArray(rows.map { it.json() }).toString())
+        val confirmed = endpoint.copy(identity = identity, verified = true)
+        val installed = reopen(original.withServiceStatus(confirmed, identity, endpoint.pin))
+        assertEquals(identity, installed.single().confirmedIdentity)
+        val profile = ServerProfile("vpn", "VPS", endpoint.host, 1024, 1027, "secret")
+        val identities = mapOf(profile.id to identity)
+        val card = administrationCards(installed, listOf(profile), identities, emptySet(), identities.keys).single()
+        assertEquals(confirmed, card.ssh.single())
+        assertEquals(profile, card.grants.single())
+        val removed = confirmed.copy(identity = null, verified = false)
+        assertEquals(null, reopen(installed.withServiceStatus(removed, null, endpoint.pin)).single().identity)
+    }
+
     @Test fun capabilitiesKeepTheLinux1308ReadOnlySyntax() {
         val probe = JSONObject().put("operation", "capabilities")
         assertEquals(listOf("client", "capabilities", "--json"), adminCliArguments(UUID.randomUUID(), probe))
