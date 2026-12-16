@@ -38,6 +38,9 @@ internal object UpdateInstallEvents {
  * install causes. Written with commit() before the session is committed and updated by
  * [UpdateInstallReceiver] on every status callback.
  */
+// -1 is STATUS_PENDING_USER_ACTION, not an unconfirmed commit.
+private const val STATUS_COMMITTING = Int.MIN_VALUE
+
 internal class UpdateMarker(context: Context) {
     private val preferences = context.getSharedPreferences("update_marker", Context.MODE_PRIVATE)
 
@@ -62,7 +65,7 @@ internal class UpdateMarker(context: Context) {
             .putString("to_name", toVersionName)
             .putBoolean("vpn", vpnWasActive)
             .putString("stage", STAGE_COMMITTED)
-            .putInt("status", -1)
+            .putInt("status", STATUS_COMMITTING)
             .putInt("session", sessionId)
             .remove("message")
             .putLong("at", System.currentTimeMillis())
@@ -125,17 +128,28 @@ internal class UpdatePending(context: Context) {
     )
 
     fun save(artifact: File, manifestBytes: ByteArray, acceptedAt: Long, sequence: Long, toVersionCode: Long) {
-        runCatching {
+        val saved = runCatching {
             manifestFile.parentFile?.mkdirs()
-            manifestFile.writeBytes(manifestBytes)
+            val target = android.util.AtomicFile(manifestFile)
+            val stream = target.startWrite()
+            try {
+                stream.write(manifestBytes)
+                target.finishWrite(stream)
+            } catch (e: Exception) {
+                target.failWrite(stream)
+                throw e
+            }
             preferences.edit()
                 .putString("artifact", artifact.absolutePath)
                 .putLong("accepted_at", acceptedAt)
                 .putLong("sequence", sequence)
                 .putLong("to_version_code", toVersionCode)
                 .commit()
-        }
+        }.getOrDefault(false)
+        if (!saved) updateFailure(UpdateCodes.STORAGE, "cannot persist update")
     }
+
+    fun hasRecord() = preferences.contains("artifact")
 
     fun load(): Record? {
         val path = preferences.getString("artifact", null) ?: return null
@@ -221,8 +235,24 @@ internal class UpdateInstaller(private val context: Context) {
         sessionId
     }
 
-    fun isSessionSealed(sessionId: Int): Boolean =
-        context.packageManager.packageInstaller.getSessionInfo(sessionId)?.isSealed == true
+    fun sessionState(id: Int, status: Int): InstallSessionState = try {
+        val session = context.packageManager.packageInstaller.getSessionInfo(id)
+        classifySession(session != null, session?.isActive == true,
+            status == PackageInstaller.STATUS_PENDING_USER_ACTION)
+    } catch (_: Exception) {
+        InstallSessionState.UNKNOWN
+    }
+
+    // Never replace a session while Android is installing the package.
+    fun retirePrompt(id: Int): Boolean {
+        val api = context.packageManager.packageInstaller
+        return runCatching {
+            val session = api.getSessionInfo(id) ?: return true
+            if (session.isActive) return false
+            api.abandonSession(id)
+            api.getSessionInfo(id) == null
+        }.getOrDefault(false)
+    }
 
     /** Drops a created session when a pre-install re-check rejects the hand-off. */
     fun abandon(sessionId: Int) {

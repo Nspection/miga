@@ -112,6 +112,7 @@ internal object UpdateTexts {
         UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.CANONICAL, UpdateCodes.SIG_INVALID,
         UpdateCodes.KEY_UNKNOWN, UpdateCodes.SCHEMA ->
             "Подпись данных об обновлении не подтверждена. Установка не началась."
+        UpdateCodes.MISSING_APK -> "Скачанный файл обновления отсутствует. Проверьте обновления и скачайте его снова."
         UpdateCodes.HASH, UpdateCodes.SIZE -> "Файл обновления повреждён. Установка не начата."
         UpdateCodes.EXPIRED, UpdateCodes.NOT_YET, UpdateCodes.CHANNEL, UpdateCodes.STATE ->
             "Файл обновления повреждён или данные об обновлении устарели. Установка не начата."
@@ -135,7 +136,7 @@ internal fun UpdateSection(
     var showSigner by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.stage) {
-        if (state.stage == UpdateStage.NEEDS_PERMISSION) showPermission = true
+        showPermission = state.stage == UpdateStage.NEEDS_PERMISSION && coordinator.needsInstallPermission()
     }
     val signatureCheckFailed = state.stage == UpdateStage.FAILED &&
         state.failurePhase == UpdateFailurePhase.CHECK && state.errorCode in manifestSignatureCodes
@@ -195,7 +196,9 @@ internal fun UpdateSection(
                 // A signed pause is a channel state, not an error: no red styling.
                 Text(pausedWarning, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
-            VariantRow(
+            if (state.stage == UpdateStage.NEEDS_PERMISSION) {
+                Text(UpdateTexts.installed(state.installedVersionName), style = MaterialTheme.typography.bodyMedium)
+            } else VariantRow(
                 label = if (sourceBusy) "Повторить" else "Проверить сейчас",
                 detail = when (state.stage) {
                     UpdateStage.CHECKING -> null
@@ -259,20 +262,20 @@ internal fun UpdateSection(
                         Text("Проверяем файл…", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                UpdateStage.INSTALLING, UpdateStage.WAITING_USER -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Подтвердите установку в системном окне.", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+                UpdateStage.INSTALLING -> Text("Установка обновления…")
+                UpdateStage.WAITING_USER -> Text(
+                    if (state.errorCode == UpdateCodes.INSTALL_BUSY) "Не удалось проверить установку. Откройте системный установщик Android."
+                    else "Установка передана Android. Проверьте системное окно."
+                )
                 UpdateStage.NEEDS_PERMISSION -> {
-                    Text("Обновление уже скачано и проверено. Разрешите MIGA установку приложений и нажмите «Продолжить установку» — повторная загрузка не нужна.",
+                    val permission = coordinator.needsInstallPermission()
+                    Text("Обновление скачано", style = MaterialTheme.typography.titleSmall)
+                    Text(if (permission) "Разрешите MIGA установку приложений в настройках Android."
+                        else (state.release?.let { "MIGA ${it.versionName} · " }.orEmpty() + "Подпись и файл проверены."),
                         style = MaterialTheme.typography.bodyMedium)
-                    VariantPrimaryButton("Продолжить установку", onClick = { coordinator.continueInstall() })
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { coordinator.openInstallPermissionSettings() }) { Text("Открыть настройки") }
-                        TextButton(onClick = { showPermission = false; coordinator.dismiss() }) { Text("Позже") }
-                    }
+                    VariantPrimaryButton(if (permission) "Открыть настройки" else "Продолжить установку",
+                        onClick = { coordinator.continueInstall() })
+                    TextButton(onClick = { coordinator.discardPending() }) { Text("Отказаться от обновления") }
                 }
                 UpdateStage.SUCCEEDED -> {
                     Text("MIGA обновлена до ${state.successVersionName.orEmpty()}", style = MaterialTheme.typography.bodyLarge)

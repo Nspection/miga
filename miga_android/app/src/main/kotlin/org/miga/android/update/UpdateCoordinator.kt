@@ -151,6 +151,78 @@ internal class UpdateCoordinator(
     private var activeSessionId: Int? = null
     private val installFlight = SingleFlight()
     private val pending = UpdatePending(context)
+    private var monitor: Job? = null
+    fun needsInstallPermission() = !installer.canInstallPackages()
+
+    private fun watchSession(id: Int) {
+        monitor?.cancel()
+        monitor = scope.launch {
+            while (activeSessionId == id) {
+                delay(1500)
+                if (activeSessionId != id) break
+                reconcileSession(id)
+            }
+        }
+    }
+
+    private fun reconcileSession(id: Int) {
+        val stored = marker.read() ?: return
+        if (stored.sessionId != id) return
+        if (stored.stage != UpdateMarker.STAGE_COMMITTED ||
+            (currentInstalled()?.versionCode ?: 0) >= stored.toVersionCode) {
+            activeSessionId = null
+            replayMarker()
+            return
+        }
+        when (installer.sessionState(id, stored.status)) {
+            InstallSessionState.GONE -> {
+                activeSessionId = null
+                finishFailedInstall()
+                showContinuation()
+            }
+            InstallSessionState.UNKNOWN -> publish {
+                it.copy(stage = UpdateStage.WAITING_USER, busy = true, errorCode = UpdateCodes.INSTALL_BUSY)
+            }
+            InstallSessionState.PROMPT -> {
+                if (artifact?.isFile == true) showContinuation()
+                else if (initialization.isCompleted && leavePrompt())
+                    resetHandoff(UpdateCodes.MISSING_APK, null)
+            }
+            InstallSessionState.RUNNING -> publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true, errorCode = null) }
+        }
+    }
+
+    private fun showContinuation() {
+        if (artifact?.isFile == true) {
+            publish { it.copy(stage = UpdateStage.NEEDS_PERMISSION, busy = false, artifactReady = true) }
+        } else if (activeSessionId == null) {
+            resetHandoff(UpdateCodes.MISSING_APK, null)
+        }
+    }
+
+    // A pending confirmation cannot be replayed after process death. Release only
+    // its inactive session before handing the verified bytes back to Android.
+    private fun leavePrompt(): Boolean {
+        val id = activeSessionId ?: return true
+        val stored = marker.read() ?: return false
+        if (stored.sessionId != id || stored.stage != UpdateMarker.STAGE_COMMITTED ||
+            installer.sessionState(id, stored.status) != InstallSessionState.PROMPT ||
+            !installer.retirePrompt(id)) {
+            return false
+        }
+        activeSessionId = null
+        marker.clear()
+        finishFailedInstall()
+        return true
+    }
+
+    fun discardPending() {
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION || job?.isActive == true || !leavePrompt()) return
+        invalidateInstall()
+        localManifest = null
+        publish { UpdateUiState(installedVersionName = it.installedVersionName, installedVersionCode = it.installedVersionCode) }
+    }
+
     private var autoJob: Job? = null
     @Volatile private var currentSource: UpdateSource =
         UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN, UpdateSourcePriority.DEFAULT)
@@ -289,7 +361,7 @@ internal class UpdateCoordinator(
         return record?.isSourceBusy(source.origin) == true
     }
 
-    private val initialization = scope.launch {
+    private val initialization: Job = scope.launch {
         withContext(Dispatchers.IO) { refreshInstalled() }
         replayMarker()
         loadStoredRevocation()
@@ -357,7 +429,8 @@ internal class UpdateCoordinator(
     }
 
     private fun canStartCheck(preserveInstallResult: Boolean): Boolean =
-        UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
+        mutable.value.stage != UpdateStage.NEEDS_PERMISSION &&
+            UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
 
     private fun startCheck(selected: UpdateSource? = null, manual: Boolean = false) {
         if (!canStartCheck(preserveInstallResult = selected != null)) return
@@ -450,7 +523,7 @@ internal class UpdateCoordinator(
     /** Resolves the artifact if needed, then hands it to PackageInstaller. */
     fun confirmDownload() {
         val release = verified?.release ?: return
-        if (job?.isActive == true) return
+        if (activeSessionId != null || job?.isActive == true) return
         val existing = artifact
         job = scope.launch {
             var downloading = false
@@ -530,11 +603,12 @@ internal class UpdateCoordinator(
 
     /** Called when the user returns from the "install unknown apps" settings screen. */
     fun onResumed() {
+        activeSessionId?.let { reconcileSession(it) }
         if (!permissionReturn.consume()) return
         if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
         if (!installer.canInstallPackages()) return
         val file = artifact ?: return
-        startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
+        if (leavePrompt()) startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
     }
 
     /**
@@ -542,16 +616,17 @@ internal class UpdateCoordinator(
      * APK and manifest without a network check, and still passes the full revalidation.
      */
     fun continueInstall() {
-        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
-        val file = artifact ?: run {
-            resetHandoff(UpdateCodes.STATE, "saved APK is unavailable")
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION || job?.isActive == true) return
+        val file = artifact
+        if (file == null || !file.isFile) {
+            if (leavePrompt()) resetHandoff(UpdateCodes.MISSING_APK, null)
             return
         }
         if (!installer.canInstallPackages()) {
             openInstallPermissionSettings()
             return
         }
-        startInstallFromArtifact(file, RevalidationReason.RETRY_CACHED)
+        if (leavePrompt()) startInstallFromArtifact(file, RevalidationReason.RETRY_CACHED)
     }
 
     /**
@@ -564,6 +639,7 @@ internal class UpdateCoordinator(
             Log.i(TAG, "install hand-off already in flight; ignoring duplicate request")
             return
         }
+        publish { it.copy(stage = UpdateStage.VERIFYING, busy = true) }
         job = scope.launch {
             try {
                 val gate = revalidateBeforeInstall(file, reason)
@@ -850,7 +926,7 @@ internal class UpdateCoordinator(
         }
         val tunnelWasActive = tunnel?.isActive() == true
         try {
-            pending.clear()
+            savePendingInstall(file)
             publish {
                 it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive,
                     failurePhase = null, errorCode = null, details = null)
@@ -872,6 +948,7 @@ internal class UpdateCoordinator(
             // A terminal callback can arrive before install() returns to the main thread.
             if (mutable.value.stage in setOf(UpdateStage.INSTALLING, UpdateStage.WAITING_USER)) {
                 activeSessionId = sessionId
+                watchSession(sessionId)
                 publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true) }
             }
         } catch (exception: UpdateException) {
@@ -891,6 +968,7 @@ internal class UpdateCoordinator(
      * [UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS], and repeats the APK identity check.
      */
     private suspend fun revalidateBeforeInstall(file: File, reason: RevalidationReason): VerifiedUpdate {
+        if (!file.isFile) updateFailure(UpdateCodes.MISSING_APK, "saved APK is missing")
         val bytes = manifestBytes ?: localManifest
             ?: updateFailure(UpdateCodes.STATE, "verified manifest is unavailable")
         val installed = installedApp()
@@ -938,7 +1016,12 @@ internal class UpdateCoordinator(
 
     private fun reportInstallFailure(code: String, details: String?, vpnWasActive: Boolean) {
         activeSessionId = null
-        pending.clear()
+        if (code == UpdateCodes.CANCELLED && pending.hasRecord()) {
+            publish { it.copy(tunnelWasActive = vpnWasActive) }
+            finishFailedInstall()
+            if (artifact != null) showContinuation()
+            return
+        }
         if (InstallInvalidation.shouldInvalidate(code)) invalidateInstall()
         publish {
             it.copy(
@@ -970,7 +1053,13 @@ internal class UpdateCoordinator(
      * succeeded, or the channel is paused by a signed `revoked:true` manifest.
      */
     private suspend fun loadPendingInstall() {
-        val record = pending.load() ?: return
+        if (!pending.hasRecord()) return
+        val record = pending.load()
+        if (record == null) {
+            if (mutable.value.stage != UpdateStage.SUCCEEDED && activeSessionId == null)
+                resetHandoff(UpdateCodes.MISSING_APK, null)
+            return
+        }
         val installed = currentInstalled()
         val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull()
         val paused = stored != null && PauseRules.isPaused(stored)
@@ -982,9 +1071,18 @@ internal class UpdateCoordinator(
         manifestBytes = record.manifestBytes
         acceptedAt = record.acceptedAt
         artifact = record.artifact
+        if (activeSessionId != null) return
+        try {
+            verified = revalidateBeforeInstall(record.artifact, RevalidationReason.RETRY_CACHED)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            resetHandoff((e as? UpdateException)?.code ?: UpdateCodes.STATE, e.message)
+            return
+        }
         publish {
             it.copy(
-                stage = UpdateStage.NEEDS_PERMISSION,
+                stage = UpdateStage.NEEDS_PERMISSION, release = verified?.release,
                 busy = false,
                 artifactReady = true,
                 installedVersionName = installed?.versionName ?: it.installedVersionName,
@@ -1040,7 +1138,7 @@ internal class UpdateCoordinator(
             UpdateMarker.STAGE_SUCCEEDED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
                 publish {
                     it.copy(
-                        stage = UpdateStage.SUCCEEDED,
+                        stage = UpdateStage.SUCCEEDED, busy = false,
                         successVersionName = installed.versionName,
                         tunnelWasActive = stored.vpnWasActive,
                     )
@@ -1055,11 +1153,16 @@ internal class UpdateCoordinator(
                 }
             }
             UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
-                publish { it.copy(stage = UpdateStage.SUCCEEDED, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
+                pending.clear()
+                publish { it.copy(stage = UpdateStage.SUCCEEDED, busy = false, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
                 marker.clear()
-            } else if (stored.sessionId > 0 && installer.isSessionSealed(stored.sessionId)) {
+            } else if (stored.sessionId > 0 && installer.sessionState(stored.sessionId, stored.status) != InstallSessionState.GONE) {
                 activeSessionId = stored.sessionId
+                watchSession(stored.sessionId)
                 publish { it.copy(stage = UpdateStage.WAITING_USER, busy = true, tunnelWasActive = stored.vpnWasActive) }
+            } else {
+                publish { it.copy(tunnelWasActive = stored.vpnWasActive) }
+                finishFailedInstall()
             }
             else -> Unit
         }

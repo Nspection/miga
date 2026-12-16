@@ -37,6 +37,7 @@ internal object UpdateCodes {
     const val INSTALL_INVALID = "UPD_INSTALL_INVALID"
     const val INSTALL_INCOMPATIBLE = "UPD_INSTALL_INCOMPATIBLE"
     const val INSTALL_CONFLICT = "UPD_INSTALL_CONFLICT"
+    const val MISSING_APK = "UPD_MISSING_APK"
     const val STATE = "UPD_STATE"
     const val STORAGE = "UPD_STORAGE"
     const val CANCELLED = "UPD_CANCELLED"

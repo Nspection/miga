@@ -232,3 +232,11 @@ internal class PermissionReturn {
     fun arm() { waiting = true }
     fun consume(): Boolean = waiting.also { waiting = false }
 }
+
+internal enum class InstallSessionState { PROMPT, RUNNING, GONE, UNKNOWN }
+
+internal fun classifySession(exists: Boolean, active: Boolean, requestedConfirmation: Boolean) = when {
+    !exists -> InstallSessionState.GONE
+    requestedConfirmation && !active -> InstallSessionState.PROMPT
+    else -> InstallSessionState.RUNNING
+}
