@@ -274,7 +274,6 @@ internal sealed partial class DownloadSiteWindow
         {
             _advanced.Visibility = Visibility.Collapsed;
             _simple.Visibility = Visibility.Visible;
-            Width = 628;
         }
         await OpeningCheckAsync();
         _operation.Text = "Настройки применены.";

@@ -16,7 +16,7 @@ internal sealed partial class DownloadSiteWindow
     private readonly Button _saved = ActionButton("Данные сохранены");
     private readonly Button _copyLink = ActionButton("Копировать ссылку");
     private readonly Button _apply = ActionButton("Применить");
-    private readonly Button _back = ActionButton("← Сайт загрузок");
+    private readonly Button _back = ActionButton("‹ Назад");
     private readonly TextBlock _plan = Paragraph("");
     private readonly TextBlock _planTitle = Paragraph("", 16);
     private readonly Expander _changes = new() { Header = "Подробнее" };
@@ -115,7 +115,7 @@ internal sealed partial class DownloadSiteWindow
         foreach (var element in elements) body.Children.Add(element);
         var border = new Border
         {
-            Child = body, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),
+            Child = body, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1),
             Padding = new Thickness(15), Margin = new Thickness(0, 6, 0, 7)
         };
         border.SetResourceReference(BorderBrushProperty, "SiteOutline");
@@ -138,11 +138,22 @@ internal sealed partial class DownloadSiteWindow
     private readonly StackPanel _manifest = new();
     private readonly Expander _more = new() { Header = "Подробнее" };
     private readonly TextBlock _moreText = Paragraph("");
-    private readonly Banner _releaseHome = new(true);
+    private readonly Banner _releaseHome = new(true, true);
     private readonly Banner _releaseTab = new(true);
-    private readonly Banner _siteHome = new(false);
+    private readonly Banner _siteHome = new(false, true);
     private readonly Banner _siteTab = new(false);
-    private readonly TextBlock _schedule = Hint("");
+    private readonly TextBlock _publication = Paragraph("", 18);
+    private readonly TextBlock _windowsVersion = Paragraph("");
+    private readonly TextBlock _androidVersion = Paragraph("");
+    private readonly TextBlock _published = Hint("");
+    private readonly TextBlock _siteStatus = Paragraph("");
+    private readonly TextBlock _siteMode = Hint("");
+    private readonly TextBlock _homeUpdatesTitle = Paragraph("", 18);
+    private readonly TextBlock _homeUpdatesHint = Hint("");
+    private Border _homeUpdates = null!;
+    private Grid _publicationGrid = null!;
+    private readonly Button _closeSettings = ActionButton("Закрыть");
+    private readonly Button _preview = ActionButton("Проверка без изменений");
     private readonly TextBlock _tabSchedule = Hint("");
     private sealed record Draft(string Address, int Channel, int Type, bool Folder)
     {
@@ -163,21 +174,65 @@ internal sealed partial class DownloadSiteWindow
 
     private static TextBlock Heading(string value)
     {
-        var title = Paragraph(value, 18);
+        var title = Paragraph(value, 22);
         title.FontWeight = FontWeights.Bold;
         title.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
         return title;
     }
 
-    private static void Details(Expander expander, TextBlock text)
+    private static void Details(Expander expander, TextBlock text, UIElement? content = null)
     {
-        expander.Content = text;
+        expander.Content = content ?? text;
         expander.SetResourceReference(BackgroundProperty, "SiteCard");
         expander.SetResourceReference(BorderBrushProperty, "SiteOutline");
         expander.BorderThickness = new Thickness(1);
         text.FontSize = 13;
         text.Margin = new Thickness(12,4,12,10);
+    }
+
+    private static DockPanel WithActions(UIElement body, UIElement actions)
+    {
+        DockPanel.SetDock(actions, Dock.Right);
+        var row = new DockPanel();
+        row.Children.Add(actions);
+        row.Children.Add(body);
+        return row;
+    }
+
+    private static Border PackageRow(string name, TextBlock version)
+    {
+        version.FontWeight = FontWeights.Bold;
+        var row = new Border { BorderThickness = new Thickness(0,1,0,0), Padding = new Thickness(0,5,0,5),
+            Child = WithActions(Paragraph(name), version) };
+        row.SetResourceReference(BorderBrushProperty, "SiteOutline");
+        return row;
+    }
+
+    private Grid BuildPublicationGrid()
+    {
+        var files = Card(_publication, PackageRow("Windows · MSI", _windowsVersion),
+            PackageRow("Android · APK", _androidVersion), _published);
+        _summaryEnable.Tag = "primary";
+        _summaryEnable.HorizontalAlignment = HorizontalAlignment.Left;
+        _homeUpdates = Card(_homeUpdatesTitle, _homeUpdatesHint, _summaryEnable);
+        var updates = new Grid { Children = { _releaseHome.Root, _homeUpdates } };
+        var grid = new Grid { Children = { files, updates } };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.SizeChanged += (_, _) =>
+        {
+            var wide = grid.ActualWidth >= 680;
+            Grid.SetColumnSpan(files, wide ? 1 : 2);
+            Grid.SetColumnSpan(updates, wide ? 1 : 2);
+            Grid.SetColumn(updates, wide ? 1 : 0);
+            Grid.SetRow(updates, wide ? 0 : 1);
+            files.Margin = new Thickness(0,6,wide ? 6 : 0,7);
+            updates.Margin = new Thickness(wide ? 6 : 0,0,0,0);
+        };
+        return grid;
     }
 
     private void BuildSimple(StackPanel content)
@@ -191,23 +246,29 @@ internal sealed partial class DownloadSiteWindow
         _copyLoginUrl.Click += (_, _) => CopyToClipboard(_loginUrl, _copyLoginUrl);
         _refreshFull.Click += async (_, _) => await RunAsync("Проверяем состояние сайта…", RefreshAsync);
         _links.Children.Add(_open);
-        _links.Children.Add(_summaryEnable);
         _links.Children.Add(_copyLink);
-        _refresh.Margin = new Thickness(0,4,0,4);
-        _links.Children.Add(_refresh);
-        Details(_changes, _details);
         Details(_more, _moreText);
-        _simple.Children.Add(Heading("Сайт загрузок"));
-        _simple.Children.Add(Card(_planTitle, _plan, _publicPage, _summary, _packages, _links));
+        var back = ActionButton("‹ Назад");
+        back.Click += (_, _) => Close();
+        _simple.Children.Add(new DockPanel { Margin = new Thickness(0,10,0,8), Children = {
+            back, new StackPanel { Children = { Heading("Сайт загрузок"), Hint(Title) } } } });
+        _siteStatus.FontWeight = FontWeights.Bold;
+        _siteMode.Margin = new Thickness(10,4,0,4);
+        _publicPage.VerticalAlignment = VerticalAlignment.Center;
+        _simple.Children.Add(Card(_planTitle, _plan,
+            new WrapPanel { Children = { _siteStatus, _siteMode } }, WithActions(_publicPage, _links)));
+        _publicationGrid = BuildPublicationGrid();
+        _simple.Children.Add(_publicationGrid);
         _simple.Children.Add(_independent);
-        _simple.Children.Add(_releaseHome.Root);
-        _simple.Children.Add(_schedule);
-        _simple.Children.Add(_siteHome.Root);
+        _toggle.VerticalAlignment = VerticalAlignment.Center;
+        _simple.Children.Add(Card(WithActions(_siteHome.Root, _toggle)));
+        Details(_changes, _details, new StackPanel { Children = { _summary, _packages, _details, _refresh } });
+        _refresh.HorizontalAlignment = HorizontalAlignment.Left;
         _simple.Children.Add(_changes);
         _toggle.Click += async (_, _) =>
         {
             if (!_verified && !_configured) await RunAsync("Проверяем состояние сайта…", RefreshAsync);
-            else SwitchMode(true, _configured && !Compatible ? 3 : _folderActive ? 1 : 0);
+            else SwitchMode(true, _configured && !Compatible ? 3 : 0);
         };
         foreach (var banner in new[] { _releaseHome, _releaseTab })
         {
@@ -244,9 +305,14 @@ internal sealed partial class DownloadSiteWindow
         header.Children.Add(Heading("Полная настройка"));
         _tabs.SetResourceReference(ForegroundProperty, "SiteText");
         _tabs.FontSize = 13;
-        _tabs.Margin = new Thickness(0,8,0,0);
+        _tabs.SizeChanged += (_, _) =>
+        {
+            var columns = _tabs.ActualWidth >= 600 ? 4 : 2;
+            foreach (TabItem item in _tabs.Items)
+                item.Width = Math.Max(0, Math.Floor(_tabs.ActualWidth / columns) - 4);
+        };
         _advanced.Children.Add(header);
-        _advanced.Children.Add(Hint("Изменения применяются после подтверждения. VPN и служба MIGA не перезапускаются."));
+
         _dirty.SetResourceReference(TextBlock.ForegroundProperty, "SiteNewIcon");
         _dirty.FontWeight = FontWeights.SemiBold;
         AutomationProperties.SetLiveSetting(_dirty, AutomationLiveSetting.Polite);
@@ -297,15 +363,15 @@ internal sealed partial class DownloadSiteWindow
 
     private UIElement BuildSitePage()
     {
-        _checkHttps.Margin = new Thickness(0,4,0,4);
+        _preview.Click += async (_, _) => await RunAsync("Проверяем готовность сайта…", PreviewSiteAsync);
         _siteOrigin.SetResourceReference(BorderBrushProperty, "SiteStroke");
-        _siteOrigin.MinHeight = 32;
-        var extras = new Expander { Header = "Другие параметры", Margin = new Thickness(0,8,0,0),
-            Content = new StackPanel { Children = {
-                new Label { Target = _siteType, Content = "Тип сайта" }, _siteType,
-                _downloadUrlText, _copyDownload } } };
-        return Card(Paragraph("Адрес сайта", 15), new Label { Target = _siteOrigin, Content = "Адрес HTTPS" },
-            _siteOrigin, new WrapPanel { Children = { _apply, _checkHttps } }, extras);
+        _siteOrigin.MinHeight = _siteType.MinHeight = 36;
+        return new StackPanel { Children = {
+            Card(Paragraph("Сайт", 18), new Label { Target = _siteOrigin, Content = "Адрес HTTPS" },
+                _siteOrigin, Hint("Укажите домен. Проверим сертификат перед включением."),
+                new Label { Target = _siteType, Content = "Режим" }, _siteType,
+                Hint("Лёгкий — скачивание файлов. Полный — с кабинетом владельца.")),
+            Card(new WrapPanel { Children = { _checkHttps, _refreshFull, _preview } }) } };
     }
 
     private void BuildUpdatesTab()
@@ -333,10 +399,10 @@ internal sealed partial class DownloadSiteWindow
         _updateAddressText.SetResourceReference(BorderBrushProperty, "SiteStroke");
         _updateAddressText.SetResourceReference(BackgroundProperty, "SiteReadOnly");
         _manifest.Children.Add(Card(Paragraph("Адрес обновлений",15), _updateAddressText, _copyManifest));
-        _copyManifest.HorizontalAlignment = _saveSource.HorizontalAlignment = HorizontalAlignment.Left;
+        _copyManifest.HorizontalAlignment = HorizontalAlignment.Left;
         return new StackPanel { Children = {
-            Card(Paragraph("Канал выпусков",15), new Label { Target = _channel, Content = "Канал" }, _channel),
-            Card(sources, _sourceDetails, _saveSource), _saveFirst, _releaseTab.Root, _tabSchedule, _manifest } };
+            Card(Paragraph("Обновления",18), sources, _sourceDetails, new Label { Target = _channel, Content = "Канал" }, _channel,
+                Hint("Опубликованные файлы сохранятся до следующей публикации.")), _saveFirst, _releaseTab.Root, _tabSchedule, _manifest } };
     }
 
     private UIElement BuildOwnerPage()
@@ -344,10 +410,8 @@ internal sealed partial class DownloadSiteWindow
         _ownerPanel.Children.Add(new Label { Target = _ownerLoginCurrent, Content = "Логин владельца" });
         _ownerPanel.Children.Add(_ownerLoginCurrent);
         _ownerPanel.Children.Add(_loginAddress);
-        _ownerPanel.Children.Add(new WrapPanel { Children = { _signIn, _copyLoginUrl } });
-        _ownerPanel.Children.Add(new Expander { Header = "Восстановление доступа",
-            Content = new StackPanel { Children = {
-                Paragraph("Новый пароль завершит остальные сеансы. Двухфакторная проверка сохранится."), _access } } });
+        _ownerPanel.Children.Add(Hint("При смене пароля двухфакторная проверка сохранится, остальные сеансы завершатся."));
+        _ownerPanel.Children.Add(new WrapPanel { Children = { _copyLoginUrl, _access, _signIn } });
         return Card(Paragraph("Доступ владельца",15), _noOwner, _ownerPanel);
     }
 
@@ -366,9 +430,11 @@ internal sealed partial class DownloadSiteWindow
     private UIElement BuildAdvancedPage()
     {
         var advanced = new StackPanel();
-        _refreshFull.HorizontalAlignment = HorizontalAlignment.Left;
-        advanced.Children.Add(Card(Paragraph("Состояние сайта",15),
-            Paragraph("Обновление модуля и портала сохраняет опубликованные релизы и настройки."), _refreshFull));
+        _enable.Content = "Включить";
+        _disable.Content = "Отключить";
+        advanced.Children.Add(Card(Paragraph("Дополнительно",18), _availabilityText,
+            new WrapPanel { Children = { _enable, _disable } }, _downloadUrlText, _copyDownload));
+
         advanced.Children.Add(_siteTab.Root);
         advanced.Children.Add(_more);
         _journal.HorizontalAlignment = HorizontalAlignment.Left;
@@ -376,14 +442,7 @@ internal sealed partial class DownloadSiteWindow
         var tools = new StackPanel();
         advanced.Children.Add(new Expander { Header = "Управление сайтом и службой", Content = tools });
         tools.Children.Add(Card(_state, _mode));
-        var availability = new StackPanel();
-        availability.Children.Add(Paragraph("Доступность сайта", 16));
-        availability.Children.Add(_availabilityText);
-        var availabilityButtons = new WrapPanel();
-        availabilityButtons.Children.Add(_enable);
-        availabilityButtons.Children.Add(_disable);
-        availability.Children.Add(availabilityButtons);
-        tools.Children.Add(Card(availability));
+
 
         var dangerBody = new StackPanel();
         dangerBody.Children.Add(Paragraph("Удаление сайта", 16));
@@ -399,7 +458,7 @@ internal sealed partial class DownloadSiteWindow
         };
         danger.SetResourceReference(BorderBrushProperty, "SystemFillColorCriticalBrush");
         danger.SetResourceReference(BackgroundProperty, "SiteCard");
-        tools.Children.Add(danger);
+        advanced.Children.Add(danger);
         return advanced;
     }
 
@@ -409,9 +468,7 @@ internal sealed partial class DownloadSiteWindow
         if (!advanced) _baseline?.Restore(this);
         _simple.Visibility = Show(!advanced);
         _advanced.Visibility = Show(advanced);
-        SizeToContent = advanced ? SizeToContent.Manual : SizeToContent.Height;
-        Height = advanced ? Math.Min(MaxHeight, 820) : double.NaN;
-        Width = advanced ? 746 : 628;
+
         if (advanced) _tabs.SelectedIndex = tab ?? 0;
         _operation.Text = "";
         UpdateControls();
@@ -472,13 +529,11 @@ internal sealed partial class DownloadSiteWindow
         UpdateControls();
     }
 
-    private void BuildFooter(StackPanel content, Button close)
+    private void BuildFooter(StackPanel content)
     {
         _cancel.Content = "Прекратить ожидание";
-        close.Margin = new Thickness(0,4,0,4);
-        close.MinWidth = 0;
-        close.IsCancel = false;
-        close.Click += (_, _) => Close();
+        _closeSettings.Click += (_, _) => SwitchMode(false);
+        _apply.Tag = _saveSource.Tag = "primary";
         PreviewKeyDown += (_, e) =>
         {
             if (!e.Handled && e.Key == System.Windows.Input.Key.Escape && !_busy && _simple.Visibility == Visibility.Visible)
@@ -490,7 +545,8 @@ internal sealed partial class DownloadSiteWindow
         content.Children.Add(new WrapPanel
         {
             Margin = new Thickness(0,8,0,0),
-            Children = { _toggle, _cancel, close }
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { _cancel, _apply, _saveSource, _closeSettings }
         });
         UpdateControls();
     }
@@ -502,7 +558,7 @@ internal sealed partial class DownloadSiteWindow
         var live = _configured && !_legacySite;
         var advanced = _advanced.Visibility == Visibility.Visible;
         _simple.IsEnabled = _advanced.IsEnabled = !_busy;
-        _dirty.Visibility = Dirty ? Visibility.Visible : Visibility.Hidden;
+        _dirty.Visibility = Show(Dirty);
         _progress.Visibility = Show(_busy);
         _publicPage.Text = _siteUrl;
         _planTitle.Text = _legacySite ? "Обнаружен прежний сайт MIGA" :
@@ -511,13 +567,32 @@ internal sealed partial class DownloadSiteWindow
             !_verified ? "" : "Укажите адрес, чтобы настроить публикацию релизов.";
         _planTitle.Visibility = _plan.Visibility = Show(!live);
         _links.Visibility = _summary.Visibility = _publicPage.Visibility = _packages.Visibility = _changes.Visibility = Show(live);
-        _open.Visibility = Show(_enabled);
+        _open.IsEnabled = _enabled;
         _summaryEnable.Visibility = Show(!_enabled);
         _summaryEnable.IsEnabled = _httpsReady && _verified;
         _toggle.Visibility = Show(!advanced);
+        _publicationGrid.Visibility = _siteStatus.Visibility = _siteMode.Visibility = Show(live);
+        _siteStatus.Text = _enabled ? "● Сайт включён" : "● Сайт отключён";
+        _siteStatus.SetResourceReference(TextBlock.ForegroundProperty, _enabled ? "SiteOkIcon" : "SiteMuted");
+        _siteMode.Text = _portal ? "Полный" : "Лёгкий";
+        _publication.Text = _release == null ? "Файлы ещё не опубликованы" : "Публикация";
+        _windowsVersion.Text = _androidVersion.Text = _release ?? "—";
+        _published.Text = _release == null ? "Добавьте первый комплект." :
+            "Канал · " + (_publishedChannel == "stable" ? "Стабильный" : _publishedChannel.ToUpperInvariant());
+        _enable.Visibility = Show(!_enabled);
+        _disable.Visibility = Show(_enabled);
+        _preview.IsEnabled = _setupV2;
+        if (_tabAdvanced.Content is ScrollViewer tools) tools.IsEnabled = !Dirty;
+        _closeSettings.Visibility = Show(advanced);
+        var sourceOnly = advanced && !ShouldRefresh && Compatible && Dirty && _baseline is { } original &&
+            original.Address == _siteOrigin.Text && original.Type == _siteType.SelectedIndex;
+        _apply.Visibility = Show(advanced && !sourceOnly);
+        _saveSource.Visibility = Show(sourceOnly);
+        _saveSource.Content = "Сохранить настройки";
+        _apply.IsEnabled = _closeSettings.IsEnabled = !_busy;
         _toggle.Content = !live && !_verified ? "Проверить снова" : live ? "Полная настройка…" : "Настроить сайт";
         _toggle.Tag = live ? null : "primary";
-        _apply.Content = ShouldRefresh ? "Проверить снова" : "Применить";
+        _apply.Content = ShouldRefresh ? "Проверить снова" : live ? "Сохранить настройки" : "Установить сайт";
         _summary.Text = (_enabled ? "Сайт включён. " : "Сайт отключён. ") +
             (_httpsReady ? "HTTPS работает." : _https.Text) +
             (DifferentChannel
@@ -534,7 +609,7 @@ internal sealed partial class DownloadSiteWindow
         _sourceDetails.Text = _local.IsChecked == true ? "Подписанный набор MSI и APK · " + (_files == null ? "папка не выбрана" : _folderDetails.Text)
             : "GitHub Releases · Nspection/miga. Сервер публикует новые релизы каждый час.";
         _manifest.Visibility = Show(live);
-        _saveSource.IsEnabled = Compatible;
+        _saveSource.IsEnabled = Compatible && !_busy;
         _ownerPanel.Visibility = Show(_portal && live);
         _noOwner.Visibility = Show(!_portal || !live);
         _noOwner.Text = live ? "Доступ владельца доступен в полном портале." : "Сначала настройте сайт.";

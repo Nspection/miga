@@ -48,12 +48,16 @@ internal sealed partial class DownloadSiteWindow
         var active = Compatible && (_githubActive || _folderActive);
         _independent.Visibility = Show(active && Upgrade && Target != null);
         _saveFirst.Visibility = Show(!active || Dirty);
-        _schedule.Text = _tabSchedule.Text = _folderActive ? "Ручная публикация из папки. Автопубликация отключена."
+        _releaseHome.Schedule.Text = _tabSchedule.Text = _folderActive ? "Ручная публикация из папки. Автопубликация отключена."
             : !_enabled ? "Пока сайт отключён, автопубликация не работает."
             : "Сервер проверяет GitHub и публикует новые релизы раз в час. Ручная проверка и публикация не меняют расписание.";
-        _schedule.Visibility = Show(active);
+        _releaseHome.Schedule.Visibility = Show(active);
         _tabSchedule.Visibility = Show(active && !Dirty);
-        RenderRelease(_releaseHome, active);
+        RenderRelease(_releaseHome, active && _enabled);
+        _homeUpdates.Visibility = Show(_configured && !_legacySite && (!active || !_enabled));
+        _homeUpdatesTitle.Text = !_enabled ? "Сайт отключён" : "Публикация недоступна";
+        _homeUpdatesHint.Text = !_enabled ? "Скачивание и автоматические проверки приостановлены."
+            : "Проверьте модуль сайта и источник обновлений.";
         RenderRelease(_releaseTab, active && !Dirty);
         RenderSite(_siteHome, false);
         RenderSite(_siteTab, true);
@@ -73,8 +77,8 @@ internal sealed partial class DownloadSiteWindow
         if (!visible) return;
         var target = Target?.Release;
         var channel = _sourceChannel.ToUpperInvariant();
-        banner.Probe.Content = _folderActive ? "Выбрать папку" : "Проверить обновления";
-        banner.Probe.Tag = _folderActive && target == null ? "primary" : null;
+        banner.Probe.Content = _folderActive ? "Загрузить MSI и APK" : "Проверить обновления";
+        banner.Probe.Tag = target == null ? "primary" : null;
         banner.Action.Content = $"Опубликовать {target}";
         banner.Action.Visibility = Show(target != null);
         banner.Action.Tag = "primary";
@@ -110,12 +114,12 @@ internal sealed partial class DownloadSiteWindow
         else if (Installed > _bundle) banner.Set("Info", "На сервере более новая версия сайта", "Понижение версии отключено.");
         else if (!_folderActive && !_githubActive) banner.Set("Info","Выберите источник", "Откройте «Полная настройка…» → «Обновления».");
         else if (full || _siteUpdated) banner.Set("Ok", _siteUpdated ? "Сайт обновлён" : "Сайт актуален", $"Версия {Installed}. Опубликованные релизы сохранены.");
-        else banner.Root.Visibility = Visibility.Collapsed;
+        else banner.Set("Ok", $"Модуль сайта · {Installed}", "Установлена актуальная версия");
     }
 
     private async Task OpeningCheckAsync()
     {
-        if (Compatible && _githubActive) await CheckReleasesAsync(false);
+        if (_enabled && Compatible && _githubActive) await CheckReleasesAsync(false);
     }
 
     private async Task UpdateComponentsAsync()

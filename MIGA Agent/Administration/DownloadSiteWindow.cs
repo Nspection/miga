@@ -59,7 +59,7 @@ internal sealed partial class DownloadSiteWindow : Window
     private CancellationTokenSource? _waiting;
     private readonly TextBox _siteOrigin = new() { MaxLength = 256, MinWidth = 240 };
     private readonly ComboBox _channel = new() { ItemsSource = new[] { "qa", "stable" }, SelectedIndex = 1, MinWidth = 100 };
-    private readonly ComboBox _siteType = new() { ItemsSource = new[] { "Лёгкий сайт", "Полный портал с каталогом" }, SelectedIndex = 0 };
+    private readonly ComboBox _siteType = new() { ItemsSource = new[] { "Лёгкий", "Полный" }, SelectedIndex = 0 };
 
     // MIGA-11 §2.1/§2.8: resolved addresses and site update capability from status.
     private string _siteUrl = "";
@@ -85,7 +85,8 @@ internal sealed partial class DownloadSiteWindow : Window
         _origin = SuggestedOrigin(origin, host);
         _siteOrigin.Text = _origin;
         Title = $"MIGA · {displayName}";
-        Width = 628;
+        Width = 810;
+        Height = 800;
         WindowStyle = WindowStyle.None;
         Resources.MergedDictionaries.Add(SiteStyles());
         MaxWidth = SystemParameters.WorkArea.Width;
@@ -93,7 +94,7 @@ internal sealed partial class DownloadSiteWindow : Window
         SetResourceReference(ForegroundProperty, "SiteText");
         FontFamily = new FontFamily("Segoe UI");
         FontSize = 13;
-        SizeToContent = SizeToContent.Height;
+        SizeToContent = SizeToContent.Manual;
         MaxHeight = SystemParameters.WorkArea.Height - 30;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
@@ -152,7 +153,7 @@ internal sealed partial class DownloadSiteWindow : Window
         BuildResult(content);
         BuildSimple(content);
         BuildAdvanced();
-        var footer = new StackPanel { Margin = new Thickness(18, 0, 18, 17) };
+        var footer = new StackPanel { Margin = new Thickness(12, 0, 12, 6) };
         _operation.FontSize = 12;
         _operation.Margin = new Thickness(0, 14, 0, 0);
         _operation.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Text.Length") {
@@ -160,17 +161,7 @@ internal sealed partial class DownloadSiteWindow : Window
         AutomationProperties.SetLiveSetting(_operation, AutomationLiveSetting.Polite);
         footer.Children.Add(_progress);
         footer.Children.Add(_operation);
-        var close = new Button
-        {
-            Content = "Закрыть",
-            MinWidth = 0,
-            Padding = new Thickness(12, 5, 12, 5),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            IsCancel = true,
-            Margin = new Thickness(0, 10, 0, 0),
-        };
-        // IsCancel already closes this modal window, including on Escape.
-        BuildFooter(footer, close);
+        BuildFooter(footer);
         _refresh.Click += async (_, _) => await RunAsync("Проверяем состояние сайта…", RefreshAsync);
         _checkHttps.Click += async (_, _) => await RunAsync("Проверяем HTTPS…", CheckHttpsAsync);
         _disable.Click += async (_, _) => await RunAsync("Отключаем сайт…", DisableAsync);
@@ -460,12 +451,10 @@ internal sealed partial class DownloadSiteWindow : Window
         ["site_changed"] = "Состояние сайта изменилось. Проверьте состояние перед повтором.",
     };
 
-    private async Task<bool> ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string source)
+    private async Task<bool> CheckReadinessAsync(string origin, string mode)
     {
         if (!_setupV2) throw new InvalidOperationException("Сначала обновите модуль сайта.");
         _operation.Text = "Проверяем адрес, порты и сертификат…";
-        var origin = _origin!;
-        var mode = full ? "full" : "light";
         using var check = await ExecuteMirrorAsync(["site-preflight", "--mode", mode, "--origin", origin, "--json"], StatusTimeout);
         var status = check.RootElement;
         var checks = status.GetProperty("checks");
@@ -483,7 +472,24 @@ internal sealed partial class DownloadSiteWindow : Window
                     }
             throw new InvalidOperationException("Сервер не готов к настройке. Проверьте адрес, порты, сертификат и журнал сайта.");
         }
-        bool create = full && status.GetProperty("owner_required").GetBoolean();
+        return mode == "full" && status.GetProperty("owner_required").GetBoolean();
+    }
+
+    private async Task PreviewSiteAsync()
+    {
+        var address = _siteOrigin.Text.Trim();
+        if (!address.Contains("://")) address = "https://" + address;
+        if (!UpdateOrigin.TryNormalize(address, out var origin, out var error))
+            throw new InvalidOperationException(error);
+        var owner = await CheckReadinessAsync(origin, _siteType.SelectedIndex == 1 ? "full" : "light");
+        _operation.Text = $"{origin} · Сервер готов. Изменений нет." + (owner ? " Потребуется первый владелец." : "");
+    }
+
+    private async Task<bool> ConfigureSiteAsync(bool full, string channel, bool replaceLegacy, string source)
+    {
+        var origin = _origin!;
+        var mode = full ? "full" : "light";
+        bool create = await CheckReadinessAsync(origin, mode);
         SiteOwner? owner = null;
         if (create)
         {

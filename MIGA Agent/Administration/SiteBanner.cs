@@ -16,8 +16,28 @@ internal sealed partial class DownloadSiteWindow
         private readonly TextBlock _icon = Paragraph("",17);
         private readonly TextBlock _body = Paragraph("",13);
 
-        internal Banner(bool release)
+        private readonly bool _overview;
+
+        internal Banner(bool release, bool overview = false)
         {
+            _overview = overview;
+            if (overview)
+            {
+                Title.FontSize = release ? 18 : 14;
+                Title.FontWeight = FontWeights.Bold;
+                AutomationProperties.SetLiveSetting(Title, AutomationLiveSetting.Polite);
+                _body.SetResourceReference(TextBlock.ForegroundProperty, "SiteMuted");
+                var description = new StackPanel { Children = { Title, _body, Stamp } };
+                if (release)
+                {
+                    Root = Card(description, Schedule, new WrapPanel { Children = { Action, Probe } });
+                }
+                else
+                {
+                    Root = new Border { Child = WithActions(description, Action) };
+                }
+                return;
+            }
             var panel = new StackPanel();
             Root = new Border { Child = panel, CornerRadius = new CornerRadius(8), Padding = new Thickness(13),
                 Margin = new Thickness(0,10,0,8), BorderThickness = new Thickness(1) };
@@ -48,8 +68,18 @@ internal sealed partial class DownloadSiteWindow
             }
         }
 
+        internal readonly TextBlock Schedule = Hint("");
+
         internal void Set(string tone, string title, string body)
         {
+            if (_overview)
+            {
+                Title.Text = title;
+                _body.Text = body;
+                _body.Visibility = Show(body.Length > 0);
+                Title.SetResourceReference(TextBlock.ForegroundProperty, tone == "Bad" ? "SiteBadIcon" : "SiteText");
+                return;
+            }
             Root.SetResourceReference(Border.BackgroundProperty, "Site" + tone);
             Root.SetResourceReference(Border.BorderBrushProperty, "Site" + tone + "Line");
             _icon.SetResourceReference(TextBlock.ForegroundProperty, "Site" + tone + "Icon");
