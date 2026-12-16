@@ -17,6 +17,31 @@ class VpsDirectoryTest {
         assertEquals("22", vpsPortDraft(22))
     }
 
+    @Test fun newSshEndpointNeedsAnAcceptedHostKeyAndCannotReplaceAnExistingRow() {
+        val old = Vps("earlier", "Старый", "192.0.2.1", 22, "root")
+        val draft = Vps("new", "Новый", "192.0.2.2", 22, "root")
+        val saved = listOf(old)
+        assertThrows(IllegalArgumentException::class.java) { saved.withNewSshEndpoint(draft, null, "") }
+        val next = saved.withNewSshEndpoint(draft, null, "SHA256:accepted")
+        assertEquals(listOf(old), saved)
+        assertEquals(old, next.first())
+        assertEquals("SHA256:accepted", next.last().pin)
+        assertEquals(null, next.last().confirmedIdentity)
+        assertThrows(IllegalArgumentException::class.java) {
+            next.withNewSshEndpoint(draft.copy(id = "other"), null, "SHA256:accepted")
+        }
+    }
+
+    @Test fun authenticatedSshCreatesOneSelectableCardWithOrWithoutMigaInstalled() {
+        val draft = Vps("new", "Новый", "192.0.2.2", 22, "root")
+        for (identity in listOf(null, VpnIdentity(draft.host, "key"))) {
+            val rows = emptyList<Vps>().withNewSshEndpoint(draft, identity, "SHA256:accepted")
+            val card = administrationCards(rows, emptyList(), emptyMap()).single()
+            assertEquals(draft.id, card.ssh.single().id)
+            assertEquals(identity, card.identity)
+        }
+    }
+
     @Test fun onlyConfirmedIdentityMergesSshEndpointsAndVpnProfiles() {
         val host = "192.0.2.1"
         val primary = VpnIdentity(host, "primary")

@@ -138,6 +138,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
     val scope = rememberCoroutineScope()
     var verifying by remember { mutableStateOf<Vps?>(null) }
+    var pendingAddition by remember { mutableStateOf<String?>(null) }
     var replacePassword by remember { mutableStateOf(false) }
     val kitAvailable = remember { context.assets.list("vpn-server")?.isNotEmpty() == true }
     var opening by remember { mutableStateOf<String?>(null) }
@@ -884,8 +885,16 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
     }
     verifying?.let { row ->
-        SshLogin(row, replacePassword, model, passwords, dismiss = { verifying = null }) { session, pin ->
-            showServiceStatus(row, session, pin)
+        val adding = row.id == pendingAddition
+        SshLogin(row, replacePassword, model, passwords, adding, dismiss = {
+            verifying = null
+            pendingAddition = null
+        }) { session, pin ->
+            if (adding) {
+                save(rows.withNewSshEndpoint(row, session.identity, pin))
+                outcomes[row.id] = session.status
+                onSelect(row.id)
+            } else showServiceStatus(row, session, pin)
         }
     }
     cards.firstOrNull { it.id == removing }?.let { card ->
@@ -969,19 +978,24 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 } }, confirmButton = { TextButton({
                     val n = port.toIntOrNull()
                     if (name.isBlank() || name.length > 80 || host.isBlank() || n == null || n !in 1..65535 ||
-                        !user.matches(Regex("[a-zA-Z0-9._-]{0,64}"))) { error = "Проверьте название, адрес, порт и имя пользователя"; return@TextButton }
+                        !user.matches(Regex("[a-zA-Z0-9._-]{1,64}"))) { error = "Проверьте название, адрес, порт и имя пользователя"; return@TextButton }
                     val value = Vps(UUID.randomUUID().toString(), name.trim(), host.trim(), n, user)
                     if (runCatching { value.uri().host }.getOrNull() == null) { error = "Проверьте адрес VPS"; return@TextButton }
                     if (rows.any { it.id != value.id && it.uri() == value.uri() }) { error = "Такое подключение уже есть"; return@TextButton }
-                    save(rows + value)
                     edit = null
-                    onSelect(value.id)
+                    pendingAddition = value.id
                     replacePassword = false
                     verifying = value
                 }) { Text("Добавить") } }, dismissButton = { TextButton({ edit = null }) { Text("Отмена") } })
         }
     } }
     }
+}
+
+internal fun List<Vps>.withNewSshEndpoint(row: Vps, identity: VpnIdentity?, pin: String): List<Vps> {
+    require(pin.isNotBlank()) { "Сначала подтвердите отпечаток SSH-хоста" }
+    require(none { it.id == row.id || it.uri() == row.uri() }) { "Такое подключение уже есть" }
+    return this + row.observeIdentity(identity, pin)
 }
 
 internal fun validSshEdit(old: Vps, login: String, password: String, saved: Boolean, keep: Boolean): Boolean =
@@ -1040,7 +1054,7 @@ internal fun validFullRemovalPlan(plan: JSONObject) =
         (plan.optJSONArray("files")?.length() ?: 0) > 0 && plan.optString("token").matches(Regex("[0-9a-f]{64}"))
 
 @Composable
-private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles,
+private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles, adding: Boolean,
                      dismiss: () -> Unit, connected: (VpsAccess.Connection, String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1101,7 +1115,7 @@ private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, p
                     sshLease = SshSessionService.begin(context)
                     val session = VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {
                         authenticating[row.id] = attempt
-                        outcomes[row.id] = "SSH подключён · Проверяем права MIGA…"
+                        if (!adding) outcomes[row.id] = "SSH подключён · Проверяем права MIGA…"
                     }
                     try {
                         if ((changed != null || !useStored) && !session.status.contains("Не удалось")) {
@@ -1124,6 +1138,10 @@ private fun SshLogin(row: Vps, replacePassword: Boolean, model: MigaViewModel, p
                     password = ""
                     firstFingerprint = null
                     val hostKeyChanged = e is VpsAccess.HostKeyChanged
+                    if (adding) {
+                        error = e.message ?: "Не удалось подключиться по SSH"
+                        return@launch
+                    }
                     if (changingPassword && !hostKeyChanged) {
                         error = e.message ?: "Не удалось заменить пароль SSH"
                         return@launch
