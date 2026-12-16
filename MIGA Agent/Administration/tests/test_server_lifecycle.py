@@ -37,7 +37,12 @@ def fixture_tool(state, argv):
         else:
             for assignment in args[1:]:
                 key, value = assignment.split("=")
-                data["sysctl"][key] = value
+                if key == "net.ipv4.ip_forward" and value == "0":
+                    data["sysctl"]["net.ipv4.conf.all.accept_redirects"] = "1"
+                if key == data.get("fail_key"):
+                    status = 1
+                else:
+                    data["sysctl"][key] = value
     elif program == "systemctl":
         if args[0] == "show":
             name = args[-1]
@@ -175,6 +180,7 @@ class LifecycleTests(unittest.TestCase):
                 data = self.read_state()
                 data["sysctl"] = {"net.ipv4.ip_forward": active, "net.ipv4.conf.all.accept_redirects": redirect}
                 self.save_state(data)
+                self.write(f"{lifecycle.STATE}/ipv4-before", f"0 {before}\n".encode())
                 lifecycle.restore_forwarding(before)
                 self.assertEqual(self.read_state()["sysctl"],
                                  {"net.ipv4.ip_forward": "0", "net.ipv4.conf.all.accept_redirects": expected})
@@ -198,6 +204,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(lifecycle.run("remove", lifecycle.run("preview")["token"]), {"status": "removed"})
         self.assertFalse(self.redirect(record).exists())
         self.assertEqual(self.read_state()["sysctl"]["net.ipv4.ip_forward"], "0")
+
+    def test_partial_forwarding_restore_resumes(self):
+        record = f"{lifecycle.STATE}/ipv4-before"
+        self.write(record, b"0 0\n")
+        accept = "net.ipv4.conf.all.accept_redirects"
+        data = self.read_state()
+        data["sysctl"] = {"net.ipv4.ip_forward": "1", accept: "0"}
+        data["fail_key"] = accept
+        self.save_state(data)
+        with self.assertRaises(lifecycle.Rejected):
+            lifecycle.restore_forwarding(lifecycle.forwarding_baseline())
+        data = self.read_state()
+        self.assertEqual(data["sysctl"], {"net.ipv4.ip_forward": "0", accept: "1"})
+        del data["fail_key"]
+        self.save_state(data)
+        lifecycle.restore_forwarding(lifecycle.forwarding_baseline())
+        self.assertEqual(self.read_state()["sysctl"][accept], "0")
 
     def test_other_router_config_preserved(self):
         self.write("/etc/sysctl.d/95-router.conf", b"net/ipv4/ip_forward = 1\n")

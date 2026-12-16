@@ -455,6 +455,8 @@ def forwarding_baseline():
     safe_directory(STATE)
     record = regular(name, private=True)
     data = record.read_bytes() if record.stat().st_size == 4 else None
+    if data == b"R 0\n":
+        return "pending"
     if data not in (b"0 0\n", b"0 1\n"):
         raise Rejected("foreign_files")
     return data.decode("ascii").split()[1]
@@ -476,8 +478,10 @@ def other_forwarding_config():
 
 
 def restore_forwarding(redirects):
-    if redirects is None or not present(SYSCTL):
+    if redirects is None:
         return
+    if not present(SYSCTL):
+        raise Rejected("forwarding")
     # Switching Linux from router to host resets accept_redirects to 1.
     # Keep a later administrator change and never disable pre-existing forwarding.
     def read(key):
@@ -488,10 +492,27 @@ def restore_forwarding(redirects):
 
     forward = "net.ipv4.ip_forward"
     accept = "net.ipv4.conf.all.accept_redirects"
-    if read(forward) != "1" or other_forwarding_config():
+    enabled = read(forward) == "1"
+    if enabled and other_forwarding_config():
         return
-    desired = "1" if read(accept) == "1" else redirects
-    command("sysctl", "-w", forward + "=0", accept + "=" + desired)
+    if redirects == "pending":
+        desired = "0"
+    elif not enabled:
+        return
+    else:
+        desired = "1" if read(accept) == "1" else redirects
+    if enabled:
+        if desired == "0" and redirects != "pending":
+            # Persist a single byte before switching modes. A failed second
+            # write must be resumed even if forwarding is already off.
+            name = f"{STATE}/ipv4-before"
+            with regular(name, private=True).open("r+b") as marker:
+                marker.write(b"R")
+                marker.flush()
+                os.fsync(marker.fileno())
+        command("sysctl", "-w", forward + "=0")
+    if read(accept) != desired:
+        command("sysctl", "-w", accept + "=" + desired)
     if read(forward) != "0" or read(accept) != desired:
         raise Rejected("forwarding")
 
@@ -519,6 +540,8 @@ def removal_plan(reply, config, full=False, site=None):
             raise Rejected("foreign_files")
         files.append(SYSCTL)
     if forwarding_baseline() is not None:
+        if not present(SYSCTL):
+            raise Rejected("foreign_files")
         hashed_files.append(f"{STATE}/ipv4-before")
         files.append(f"{STATE}/ipv4-before")
     units = [UNIT]

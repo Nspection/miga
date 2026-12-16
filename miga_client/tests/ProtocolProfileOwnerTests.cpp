@@ -97,6 +97,17 @@ int main() {
         assert(ProtocolProfiles::Load(id, restored));
         assert(RemoveDirectoryW(primary.c_str()));
         assert(EnsureDirectory(primary, &reason));
+        const auto foreignProfiles = primary / L"profiles";
+        assert(CreateDirectoryW(foreignProfiles.c_str(), &security));
+        assert(StorageParent(sandbox) == isolated);
+        std::string secondId;
+        assert(ProtocolProfiles::Save(text, secondId, &reason));
+        assert(RootFor(secondId) == isolated / L"profiles");
+        assert(ProtocolProfiles::Load(secondId, restored));
+        assert(!TrustedOwner(foreignProfiles) && std::filesystem::is_empty(foreignProfiles));
+        assert(RemoveDirectoryW(foreignProfiles.c_str()));
+        assert(StorageParent(sandbox) == primary);
+        assert(DeleteFileW((RootFor(secondId) / (secondId + ".dpapi")).c_str()));
         assert(ProtocolProfiles::Load(id, restored) && restored.serverSecret == invitation.serverSecret);
         assert(DeleteFileW((RootFor(id) / (id + ".dpapi")).c_str()));
         assert(RemoveDirectoryW((isolated / L"profiles").c_str()));

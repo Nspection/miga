@@ -8,6 +8,16 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun portsFromAnotherVpsCannotBeAppliedInsideThisCard() {
+        val local = ServerProfile("a", "A", "192.0.2.1", 1024, 1027, "secret-a")
+        val other = local.copy(id = "b", secretRef = "secret-b")
+        val card = AdministrationCard("card", null, emptyList(), listOf(local))
+        assertEquals(listOf(local), portImportTargets(listOf(local, other), card))
+        assertEquals(emptyList<ServerProfile>(), portImportTargets(listOf(other), card))
+        assertEquals(emptyList<ServerProfile>(), portImportTargets(listOf(local), card.copy(profiles = emptyList())))
+        assertEquals(listOf(other), portImportTargets(listOf(other), null))
+    }
+
     @Test fun newVpsStartsWithStandardPortValue() {
         assertEquals("22", vpsPortDraft(null))
     }

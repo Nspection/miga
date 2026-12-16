@@ -48,7 +48,7 @@ class Environment:
                 continue
             path = self.path(name)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('old:' + name)
+            path.write_text('net.ipv4.ip_forward=1\n' if name == '/etc/sysctl.d/90-miga-v2.conf' else 'old:' + name)
         self.path('/etc/miga/config.json').write_text(json.dumps(LEGACY))
         self.path('/usr/local/miga_server').write_text('1.2.5')
         self.path('/etc/systemd/system/miga_server.service').write_text('[Service]\nExecStart=/usr/local/miga_server\n')

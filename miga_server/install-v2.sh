@@ -23,6 +23,13 @@ if [ -z "$update_mode" ]; then
     exec 9>>/run/miga-update.lock
     flock -n 9
 fi
+sysctl_file=/etc/sysctl.d/90-miga-v2.conf
+if [ -L "$sysctl_file" ] || { [ -e "$sysctl_file" ] &&
+    { [ ! -f "$sysctl_file" ] || [ ! -O "$sysctl_file" ] ||
+      ! printf '%s\n' 'net.ipv4.ip_forward=1' | cmp -s - "$sysctl_file"; }; }; then
+    printf '%s\n' 'foreign_network_config' >&2
+    exit 1
+fi
 if [ "$install_receipt" -eq 1 ]; then
     for file in /etc/miga/config.json /var/lib/miga/identity /var/lib/miga/clients.sqlite3 /usr/local/miga_server /usr/local/bin/miga-server /etc/systemd/system/miga_server.service; do
         if [ -e "$file" ] || [ -L "$file" ]; then
@@ -301,10 +308,14 @@ PY
     if [ -f "$rollback/sysctl" ]; then install -m 0600 "$rollback/sysctl" /etc/sysctl.d/90-miga-v2.conf; else rm -f -- /etc/sysctl.d/90-miga-v2.conf; fi
     rm -f -- /usr/local/bin/miga-server
     if [ -e "$rollback/alias" ] || [ -L "$rollback/alias" ]; then cp -a -- "$rollback/alias" /usr/local/bin/miga-server; fi
-    if [ "$created_network_state" = 1 ]; then rm -f -- "$network_state"; fi
     if [ "$(sysctl -n net.ipv4.ip_forward)" != "$forwarding" ]; then
-        sysctl -w "net.ipv4.ip_forward=$forwarding" "net.ipv4.conf.all.accept_redirects=$redirects" >/dev/null ||
-            printf '%s\n' 'rollback_forwarding_failed' >&2
+        sysctl -w "net.ipv4.ip_forward=$forwarding" "net.ipv4.conf.all.accept_redirects=$redirects" >/dev/null || true
+    fi
+    if [ "$(sysctl -n net.ipv4.ip_forward)" = "$forwarding" ] &&
+       [ "$(sysctl -n net.ipv4.conf.all.accept_redirects)" = "$redirects" ]; then
+        if [ "$created_network_state" = 1 ]; then rm -f -- "$network_state"; fi
+    else
+        printf '%s\n' 'rollback_forwarding_failed' >&2
     fi
     systemctl daemon-reload || true
     if [ "$enabled_state" = enabled ]; then systemctl enable miga_server.service || true; else systemctl disable miga_server.service || true; fi
@@ -353,7 +364,9 @@ if [ -z "$update_mode" ] && [ "$fresh_network" = 1 ] && [ "$forwarding" = 0 ]; t
     (set -C; printf '0 %s\n' "$redirects" > "$network_state")
     created_network_state=1
 fi
-printf '%s\n' 'net.ipv4.ip_forward=1' > /etc/sysctl.d/90-miga-v2.conf
+if [ ! -e "$sysctl_file" ]; then
+    (set -C; printf '%s\n' 'net.ipv4.ip_forward=1' > "$sysctl_file")
+fi
 if [ "$(sysctl -n net.ipv4.ip_forward)" != 1 ]; then
     sysctl -p /etc/sysctl.d/90-miga-v2.conf >/dev/null || {
         result=$?

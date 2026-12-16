@@ -74,8 +74,10 @@ def adapter(root, arguments):
         elif args[0] == '-p':
             state['forwarding'] = '1'
             state['redirects'] = '0'
-            code = int(failure == 'sysctl')
+            code = int(failure in ('sysctl', 'rollback_sysctl'))
         elif args[0] == '-w':
+            if failure == 'rollback_sysctl':
+                return subprocess.CompletedProcess(arguments, 1, '', '')
             for pair in args[1:]:
                 key, value = pair.split('=')
                 state['forwarding' if key == 'net.ipv4.ip_forward' else 'redirects'] = value
@@ -254,6 +256,27 @@ class InstallerIntegrationTests(unittest.TestCase):
                     self.assertEqual(installed['interface'], 'ens3')
                     self.assertEqual(installed['log_level'], 'none')
                     self.assertIn(['ip', 'link', 'show', 'dev', 'ens3'], env.installer_commands)
+
+    def test_rollback_failure_keeps_original_network_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = IntegratedEnvironment(Path(directory), failure='rollback_sysctl', active=False)
+            for name in env.initial_files:
+                env.path(name).unlink()
+            with self.assertRaises(subprocess.CalledProcessError):
+                env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
+            self.assertIn('rollback_forwarding_failed', env.installer_stderr)
+            self.assertEqual(env.path('/var/lib/miga/ipv4-before').read_bytes(), b'0 1\n')
+
+    def test_foreign_sysctl_not_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = IntegratedEnvironment(Path(directory))
+            config = env.path('/etc/sysctl.d/90-miga-v2.conf')
+            config.write_text('custom')
+            with self.assertRaises(subprocess.CalledProcessError):
+                env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
+            self.assertIn('foreign_network_config', env.installer_stderr)
+            self.assertEqual(config.read_text(), 'custom')
+            self.assertEqual(env.installer_commands, [])
 
     def test_forwarding_ownership(self):
         for initial, redirects, failure in [('0', '0', None), ('0', '1', None), ('1', '1', None), ('0', '1', 'sysctl')]:

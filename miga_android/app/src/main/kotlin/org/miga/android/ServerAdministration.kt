@@ -642,7 +642,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 if (details.isNotEmpty()) Text(details)
             }
             4 -> {
-                PortUpdateImport(model)
+                PortUpdateImport(model, card = card)
                 OutlinedButton({ run { readPorts() } }, enabled = !busy) { Text("Обновить диапазон") }
                 val original = controlPorts
                 if (original != null) {

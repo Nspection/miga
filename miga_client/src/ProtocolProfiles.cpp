@@ -86,16 +86,18 @@ bool EnsureDirectory(const std::filesystem::path& path, const char** error) {
     return (RegularPath(path) && TrustNewProfilePath(path)) || Fail(error, "storage_owner");
 }
 
-// MIGA may have been created by a regular user before the service first ran.
-// Never take ownership or even descend into that tree. Only use a separate,
-// equally protected sibling when the existing MIGA directory has a foreign owner.
+// Only descend through a verified parent. A pre-existing user-owned
+// directory at either level requires an independent protected store.
 std::filesystem::path StorageParent(const std::filesystem::path& data) {
     const auto parent = data / L"MIGA";
-    const auto attributes = GetFileAttributesW(parent.c_str());
-    bool foreign = false;
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
-        !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) && !TrustedOwner(parent, &foreign) && foreign)
-        return data / L"MIGA-Service";
+    for (const auto& directory : {parent, parent / L"profiles"}) {
+        const auto attributes = GetFileAttributesW(directory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) break;
+        bool foreign = false;
+        if (!TrustedOwner(directory, &foreign))
+            return foreign ? data / L"MIGA-Service" : parent;
+    }
     return parent;
 }
 

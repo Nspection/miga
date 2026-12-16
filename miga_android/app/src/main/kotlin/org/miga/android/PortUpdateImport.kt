@@ -13,8 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun portImportTargets(targets: List<ServerProfile>, card: AdministrationCard?): List<ServerProfile> =
+    if (card == null) targets else targets.filter { it in card.profiles && !it.requiresInvitation }
+
 @Composable
-internal fun PortUpdateImport(model: MigaViewModel, directory: Boolean = false, local: Boolean = false) {
+internal fun PortUpdateImport(model: MigaViewModel, directory: Boolean = false, local: Boolean = false,
+                              card: AdministrationCard? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -38,24 +42,35 @@ internal fun PortUpdateImport(model: MigaViewModel, directory: Boolean = false, 
                 }
                 val content = checkNotNull(bytes).decodeToString(throwOnInvalidSequence = true).trim()
                 val update = withContext(Dispatchers.IO) { PortUpdate.parse(content) }
-                val targets = model.portTargets(update)
+                val targets = portImportTargets(model.portTargets(update), card)
                 require(targets.isNotEmpty()) { "Нет профиля с прежним диапазоном и ключом VPS" }
                 portsImport = update to targets
             } catch (error: CancellationException) { throw error }
-            catch (_: Exception) { message = "Файл портов не подходит ни одному VPN-профилю" }
+            catch (_: Exception) {
+                message = if (card == null) "Файл портов не подходит ни одному VPN-профилю"
+                    else "Файл портов не подходит профилям этого VPS"
+            }
         }
     }
-    if (directory) VpsItem("Импорт обновления портов", "Подписанный пакет .miga-ports", "↓", green = true, enabled = !busy) {
+    fun chooseUpdate() {
+        if (card != null && card.profiles.none { !it.requiresInvitation }) {
+            message = "Для этого VPS на устройстве нет VPN-профиля. Сначала добавьте приглашение."
+            return
+        }
+        message = ""
         choose.launch(arrayOf("*/*"))
-    } else if (local) VpsButton({ choose.launch(arrayOf("*/*")) }, enabled = !busy) {
+    }
+    if (directory) VpsItem("Импорт обновления портов", "Подписанный пакет .miga-ports", "↓", green = true, enabled = !busy) {
+        chooseUpdate()
+    } else if (local) VpsButton(::chooseUpdate, enabled = !busy) {
         Text("Импорт обновления портов")
-    } else TextButton(enabled = !busy, onClick = { choose.launch(arrayOf("*/*")) }) { Text("Импорт обновления портов") }
+    } else TextButton(enabled = !busy, onClick = ::chooseUpdate) { Text("Импорт обновления портов") }
     if (message.isNotEmpty()) Text(message)
     portsImport?.let { (update, targets) ->
         AlertDialog(onDismissRequest = { portsImport = null }, title = { Text("Подписанное обновление портов") },
             text = { Text(update.host + " · UDP " + update.oldFirst + "–" + update.oldLast + " → " + update.first + "–" + update.last) },
             confirmButton = { Column {
-                targets.forEach { target ->
+                portImportTargets(targets, card).forEach { target ->
                     TextButton(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {

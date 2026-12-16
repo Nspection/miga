@@ -543,7 +543,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VpsTitle("На этом устройстве")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (action != null) VpsButton(connect, enabled = enabled) { Text(action) }
-                        PortUpdateImport(model, local = true)
+                        PortUpdateImport(model, local = true, card = card)
                         VpsButton({ renaming = card.id }) { Text("Переименовать") }
                         card.grants.forEach { profile ->
                             VpsButton({ onReplaceInvitation(profile.id) }, enabled = canEditProfiles) {
@@ -714,7 +714,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
             VpsPanel {
                     VpsTitle("SSH владельца")
-                    VpsHint("${row.user}@${row.host}:${row.port} · " + if (sshConnected) "ключ проверен" else "нет сеанса")
+                    VpsHint("${row.user}@${row.host}:${row.port} · " + if (connection?.connected == true) "ключ проверен" else "нет сеанса")
                     if (card.ssh.size > 1) card.ssh.forEach { endpoint ->
                         VariantRow(endpoint.name, "${endpoint.user}@${endpoint.host}:${endpoint.port}",
                             enabled = endpoint != row && opening == null && verifying == null) { endpointId = endpoint.id }
@@ -962,9 +962,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 check(rows.none { it.id != row.id && it.uri() == updated.uri() }) { "Такое подключение уже есть" }
                 check(model.lifecycleJournal.atEndpoint(row.id) == null) { "Сначала проверьте исход действия со службой" }
             }) { updated ->
-                SshSessionService.forgetReconnect(row.id)
+                if (row.user != updated.user) SshSessionService.disconnect(row.id)
+                else SshSessionService.forgetReconnect(row.id)
                 save(rows.map { if (it.id == updated.id) updated else it })
-                outcomes[row.id] = "Реквизиты SSH сохранены"
+                outcomes[row.id] = if (row.user != updated.user) "Логин изменён. Подключитесь по SSH заново." else "Реквизиты SSH сохранены"
                 edit = null
             }
         } else if (id.isEmpty()) {
