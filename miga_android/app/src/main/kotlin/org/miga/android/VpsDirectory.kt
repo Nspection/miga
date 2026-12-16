@@ -274,6 +274,8 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
         }
         if (cards.isEmpty()) VpsHint("Нет сохранённых серверов")
+        var expandedId by remember(cards.map { it.id }) { mutableStateOf<String?>(null) }
+        BackHandler(enabled = expandedId != null) { expandedId = null }
         cards.forEach { card -> key(card.id) {
             val ssh = currentSsh(card.id, null)
             val description = when {
@@ -283,30 +285,32 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 card.id in model.directAdministration -> "Администратор"
                 else -> "Нет подключения"
             }
-            var menu by remember { mutableStateOf(false) }
+            val expanded = expandedId == card.id
             fun open() {
-                menu = false
+                expandedId = null
                 onSelect(ssh.endpoint?.id ?: card.id)
                 onNavigate()
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    VpsItem(card.name, "${card.address} · $description", card.name.take(1), onClick = ::open)
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        VpsItem(card.name, "${card.address} · $description", card.name.take(1), onClick = ::open)
+                    }
+                    VpsButton({ expandedId = if (expanded) null else card.id }, modifier = Modifier.size(48.dp)
+                        .semantics { contentDescription = "Действия · ${card.name}" }, compact = true) {
+                        Text("…", fontSize = 20.sp)
+                    }
                 }
-                VpsButton({ menu = true }, modifier = Modifier.size(48.dp)
-                    .semantics { contentDescription = "Действия · ${card.name}" }, compact = true) {
-                    Text("…", fontSize = 20.sp)
+                if (expanded) VpsMenu {
+                    VpsMenuAction("Открыть управление", click = ::open)
+                    VpsMenuAction("Переименовать") { expandedId = null; renaming = card.id }
+                    VpsMenuAction(removeLocal, destructive = true, enabled = canEditProfiles && !removingBusy &&
+                        opening == null && model.lifecycleJournal.pending(card.id, card.ssh) == null) {
+                        expandedId = null
+                        removing = card.id
+                    }
+                    VpsMenuAction("Отмена", last = true) { expandedId = null }
                 }
-            }
-            if (menu) VpsMenu(card, { menu = false }) {
-                VpsButton(::open) { Text("Открыть управление") }
-                VpsButton({ menu = false; renaming = card.id }) { Text("Переименовать") }
-                VpsButton({ menu = false; removing = card.id },
-                    enabled = canEditProfiles && !removingBusy && opening == null &&
-                        model.lifecycleJournal.pending(card.id, card.ssh) == null) {
-                    Text(removeLocal, color = MaterialTheme.colorScheme.error)
-                }
-                VpsButton({ menu = false }) { Text("Отмена") }
             }
         } }
         PortUpdateImport(model, directory = true)

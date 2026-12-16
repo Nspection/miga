@@ -28,10 +28,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.ui.platform.LocalView
 
 private val palette @Composable get() = MaterialTheme.colorScheme
 private val labelStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp)
@@ -146,24 +142,27 @@ internal fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, modifier: M
 }
 
 @Composable
-internal fun VpsMenu(card: AdministrationCard, close: () -> Unit, content: @Composable FlowRowScope.() -> Unit) {
-    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.setDimAmount(.43f) }
-        Box(Modifier.fillMaxWidth().fillMaxHeight(.66f), contentAlignment = Alignment.BottomCenter) {
-            Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null, onClick = close))
-            Surface(Modifier.widthIn(max = 420.dp).fillMaxWidth(), color = palette.surface,
-                border = BorderStroke(1.dp, palette.outlineVariant)) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    VpsTitle(card.name)
-                    VpsHint(card.address)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-                }
-            }
-        }
+internal fun VpsMenu(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), color = palette.surface, shape = rounded,
+        border = BorderStroke(1.dp, palette.outlineVariant)) {
+        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()), content = content)
     }
+}
+
+@Composable
+internal fun VpsMenuAction(label: String, enabled: Boolean = true, destructive: Boolean = false,
+                           last: Boolean = false, click: () -> Unit) {
+    val color = when {
+        !enabled -> palette.onSurfaceVariant
+        destructive -> palette.error
+        else -> palette.onSurface
+    }
+    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .clickable(enabled = enabled, role = Role.Button, onClick = click)
+        .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+        Text(label, color = color, style = actionStyle)
+    }
+    if (!last) HorizontalDivider(color = palette.outlineVariant)
 }
 
 @Composable
