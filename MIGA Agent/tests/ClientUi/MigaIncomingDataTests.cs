@@ -153,7 +153,11 @@ internal static class MigaIncomingDataTests
                     {
                         Button Find(string title) => Elements(add).OfType<Button>().Single(b => Equals(b.Content, title));
                         void Click(string title) => Find(title).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        add.UpdateLayout();
+                        UnifiedServersTests.Capture(add, $"import-source-{administration}.png");
                         Click("Ввести текст");
+                        add.UpdateLayout();
+                        UnifiedServersTests.Capture(add, $"import-text-{administration}.png");
                         var input = Elements(add).OfType<TextBox>().Single(box => box.IsVisible && box.AcceptsReturn);
                         Check(!input.IsUndoEnabled && !Find("Продолжить").IsEnabled, "empty text or undo history enabled");
                         input.Text = "invalid invitation";
