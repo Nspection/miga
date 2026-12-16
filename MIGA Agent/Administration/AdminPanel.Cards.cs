@@ -714,7 +714,7 @@ public partial class AdminPanel
                 await RunAccessAsync(card, false, server.StartStoppedServiceAsync, "Запускаем службу…", true);
                 break;
             case ServerAdministrationCard.ActionKind.Update when server != null:
-                await RunAccessAsync(card, false, () => server.MaintainPackageAsync(false, requireActive: true),
+                await RunAccessAsync(card, false, server.UpgradeForManagementAsync,
                     "Обновляем службу…", true);
                 break;
             default:

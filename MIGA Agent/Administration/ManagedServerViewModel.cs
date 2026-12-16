@@ -653,7 +653,7 @@ namespace MIGA_Agent.ViewModels
                 $"{{ timeout 15 {target} --version >/dev/null 2>&1 || {{ echo server_binary_execution_failed >&2; exit 1; }}; }}");
         }
 
-        private async Task UpdateServerInternalAsync(bool adoptAfterUpdate = false)
+        private async Task UpdateServerInternalAsync(bool adoptAfterUpdate = false, Func<Task>? verifyUpgrade = null, Version? targetVersion = null)
         {
             IsBusy = true;
 
@@ -692,6 +692,13 @@ namespace MIGA_Agent.ViewModels
                         }
                     }
                     _dialogService.UpdatePersistent(notification, title, "Резервное копирование и обновление службы на VPS…");
+                    if (verifyUpgrade != null)
+                    {
+                        // The upload can outlive the confirmed state. Check the staged binary and the live VPS again.
+                        await _sshManager.ExecuteCheckedAsync($"cd {staging} && chmod 755 miga_server && " +
+                            $"test \"$(timeout 15 ./miga_server --version)\" = '{targetVersion}'");
+                        await verifyUpgrade();
+                    }
                     result = await _sshManager.ExecuteCheckedAsync($"cd {staging} && bash prepare-dependencies.sh && bash install.sh --update {QuoteShell(host)}", TimeSpan.FromMinutes(15));
                 }
                 finally

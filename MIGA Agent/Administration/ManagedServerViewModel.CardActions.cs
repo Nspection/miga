@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 using MIGA_Agent.Services;
 
@@ -27,6 +28,11 @@ public partial class ManagedServerViewModel
     {
         if (!HasLiveCardBinding(fingerprint)) return null;
         var inspection = await ServerLifecycle.ExecuteAsync(_sshManager, "inspect");
+        return await ReadInspectedChannelAsync(fingerprint, inspection);
+    }
+
+    private async Task<ServerAdminChannel?> ReadInspectedChannelAsync(string fingerprint, ServerLifecycle.Result inspection)
+    {
         if (!HasLiveCardBinding(fingerprint) || inspection.Status != "installed" ||
             !string.Equals(inspection.ServerFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
             return null;
@@ -83,14 +89,60 @@ public partial class ManagedServerViewModel
     internal string OutgoingLabel => string.IsNullOrWhiteSpace(installation?.Outgoing)
         ? "Автоматически" : installation.Outgoing;
 
-    internal Task MaintainPackageAsync(bool reinstall, bool requireActive = false) => RunCardActionAsync("vpn-maintenance", async () =>
+    internal Task UpgradeForManagementAsync() => RunCardActionAsync("vpn-maintenance", async () =>
+    {
+        if (IsBusy || !HasUpdate || CardFingerprint is not { } fingerprint ||
+            ManagementUpgradeVersion(InstalledVersion) is not { } target) return;
+        if (!_dialogService.ShowYesNo(
+            $"Обновить службу до {target} на «{DisplayName}»? Ключи, настройки, клиенты и приглашения сохранятся. Сеансы VPN прервутся.",
+            "Обновить службу")) return;
+
+        async Task VerifyUpgradeAsync()
+        {
+            var current = await ServerLifecycle.ExecuteAsync(_sshManager, "inspect");
+            if (!current.Active || ManagementUpgradeVersion(current.Version) != target ||
+                await ReadInspectedChannelAsync(fingerprint, current) is not { } channel ||
+                !ServerAdministrationCard.ConfirmsMissingManagement(channel.Capabilities) ||
+                !HasLiveCardBinding(fingerprint) || IsCardCurrent?.Invoke() == false)
+                throw new InvalidOperationException("Состояние службы изменилось или не подтверждено. Обновление отменено. Проверьте доступ ещё раз.");
+        }
+
+        if (await IsBundledServerInstalledAsync()) return;
+        await VerifyUpgradeAsync();
+        if (!IsBusy) await UpdateServerInternalAsync(verifyUpgrade: VerifyUpgradeAsync, targetVersion: target);
+    });
+
+    // The MSI ships ServerVersion.inc alongside the Linux binary and the verified archive.
+    // Treat missing metadata, ambiguous releases and equal builds as ineligible.
+    internal static Version? ManagementUpgradeVersion(string? installed)
+    {
+        static Version? Parse(string? text) =>
+            text != null && text.All(c => char.IsAsciiDigit(c) || c == '.') &&
+            Version.TryParse(text, out var value) && value.Build >= 0 ? value : null;
+        static Version Normalize(Version value) =>
+            new(value.Major, value.Minor, value.Build, Math.Max(0, value.Revision));
+
+        if (Parse(installed) is not { } current) return null;
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "ServerVersion.inc");
+            if (new FileInfo(path).Length > 64) return null;
+            var metadata = File.ReadAllText(path).Trim();
+            if (metadata.Length < 3 || metadata[0] != '"' || metadata[^1] != '"' ||
+                Parse(metadata[1..^1]) is not { } target || target < new Version(1, 4, 0)) return null;
+            return Normalize(target) > Normalize(current) ? target : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    internal Task MaintainPackageAsync(bool reinstall) => RunCardActionAsync("vpn-maintenance", async () =>
     {
         if (IsBusy || !CanManageInstalled || !CheckConnectedIdentity() || CardFingerprint is not { } fingerprint) return;
         var title = reinstall ? "Переустановить с сохранением данных" : "Обновить MIGA";
         var message = reinstall ? "Переустановить MIGA из комплекта приложения?" : "Установить обновление MIGA из комплекта приложения?";
         if (!_dialogService.ShowYesNo($"{message} Сервер «{DisplayName}». Ключи и настройки сохранятся. Сеансы VPN прервутся.", title)) return;
         var current = await ServerLifecycle.ExecuteAsync(_sshManager, "inspect");
-        if (current.Status != "installed" || requireActive && !current.Active || !HasLiveCardBinding(fingerprint) ||
+        if (current.Status != "installed" || !HasLiveCardBinding(fingerprint) ||
             !string.Equals(current.ServerFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
         {
             _dialogService.ShowWarning("Не удалось подтвердить установку. Проверьте состояние сервера.");
@@ -111,7 +163,7 @@ public partial class ManagedServerViewModel
     internal bool RequiresStart => CanManageInstalled && !InstalledServiceActive &&
         serverState is ServerState.Stopped or ServerState.DifferentBuild or ServerState.BuildCheckFailed;
     internal bool HasUpdate => CanManageInstalled && serverState == ServerState.DifferentBuild &&
-        InstalledServiceActive && System.IO.File.Exists(BundledServerBinary) &&
+        InstalledServiceActive && ManagementUpgradeVersion(InstalledVersion) != null && File.Exists(BundledServerBinary) &&
         (ServerBundle.HasArchive || ServerBundle.UpdateFiles.All(file =>
             System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, file))));
 

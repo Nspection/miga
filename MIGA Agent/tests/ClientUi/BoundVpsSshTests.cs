@@ -16,6 +16,7 @@ internal static class BoundVpsSshTests
     {
         public int Prompts { get; private set; }
         public int UpdatePrompts { get; private set; }
+        public Action? ConfirmUpdate { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             if (method?.Name == nameof(IDialogService.ShowYesNo))
@@ -23,7 +24,8 @@ internal static class BoundVpsSshTests
                 Check(args![0] is string message && message.Contains("Сеансы VPN прервутся") && message.Contains("сохранятся"),
                     "update ignored data retention or downtime");
                 UpdatePrompts++;
-                return false;
+                ConfirmUpdate?.Invoke();
+                return ConfirmUpdate != null;
             }
             if (method?.Name != nameof(IDialogService.ConfirmServiceStop)) return base.Invoke(method, args);
             Check(args![0] is string warning && warning.Contains("SSH") && warning.Contains("приглашению"),
@@ -136,6 +138,7 @@ internal static class BoundVpsSshTests
                     if (File.Exists(path)) continue;
                     using var stream = File.Open(path, FileMode.CreateNew);
                     fixtures.Add(path);
+                    if (file == "ServerVersion.inc") stream.Write("\"1.4.4\""u8);
                 }
                 Capabilities(new { management = 1 });
                 Check(card.ShowDashboard && !card.OfferNextAction, "differing compatible build lost management");
@@ -144,9 +147,35 @@ internal static class BoundVpsSshTests
                 Capabilities(new { add_request_id = true });
                 Check(card.ShowHeader && !card.ShowEditor && card.NextAction == "Обновить службу",
                     "Linux 1.3.0.8 capability set did not surface the existing update");
-                await server.MaintainPackageAsync(false, requireActive: true);
+                await server.UpgradeForManagementAsync();
                 Check(((CancelStop)(object)dialogs).UpdatePrompts == 1 && card.NextAction == "Обновить службу",
                     "cancellation changed the installation");
+                Check(ManagedServerViewModel.ManagementUpgradeVersion("1.3.0.8") == new Version(1, 4, 4) &&
+                    new[] { "1.4.4", "1.4.4.0", "1.4.4.1", "1.4.10", "1.5.0", "unknown", "1.3" }
+                        .All(v => ManagedServerViewModel.ManagementUpgradeVersion(v) == null),
+                    "management upgrade accepted an equal, newer or unknown version");
+                var initial = transport.Inspection;
+                var confirmation = (CancelStop)(object)dialogs;
+                foreach (var (version, capabilities) in new[] {
+                    ("1.4.2", """{"management":1}"""), ("1.3.0.8", "{}"),
+                    ("1.4.4", """{"add_request_id":true}"""), ("1.4.10", """{"add_request_id":true}""") })
+                {
+                    transport.Inspection = initial;
+                    confirmation.ConfirmUpdate = () =>
+                    {
+                        transport.Inspection = JsonSerializer.Serialize(new
+                        {
+                            status = "installed", active = true, version, server_fingerprint = accepted.VpnFingerprint
+                        });
+                        transport.Capabilities = capabilities;
+                    };
+                    await server.UpgradeForManagementAsync();
+                }
+                Check(confirmation.UpdatePrompts == 5 && transport.CapabilityReads == 2 && transport.UnexpectedCommands == 0,
+                    "changed capabilities or an equal/newer service permitted upload after confirmation");
+                await server.UpgradeForManagementAsync();
+                Check(confirmation.UpdatePrompts == 5 && !server.HasUpdate, "newer service was offered a downgrade");
+                transport.Inspection = initial;
             }
             finally { foreach (var path in fixtures) File.Delete(path); }
 
@@ -237,6 +266,9 @@ internal static class BoundVpsSshTests
         public int ExpectedPort { get; set; } = Binding.SshPort;
         public int Connections { get; private set; }
         public int Inspections { get; private set; }
+        public string Capabilities { get; set; } = "{}";
+        public int CapabilityReads { get; private set; }
+        public int UnexpectedCommands { get; private set; }
         public bool Connected { get; private set; }
         public Func<Task<string>>? ReadDigest { get; set; }
         public string Inspection { get; set; } = JsonSerializer.Serialize(
@@ -263,6 +295,12 @@ internal static class BoundVpsSshTests
                             "the installed build was checked before the VPS identity");
                         return ReadDigest!();
                     }
+                    if ((string?)args?[0] == "miga-server client capabilities --json")
+                    {
+                        CapabilityReads++;
+                        return Task.FromResult(Capabilities);
+                    }
+                    if (((string?)args?[0])?.Contains("python3 - inspect") != true) UnexpectedCommands++;
                     Check(Connected && ((string?)args?[0])?.Contains("python3 - inspect") == true,
                         "authority was not checked through the existing lifecycle contract");
                     Inspections++;
