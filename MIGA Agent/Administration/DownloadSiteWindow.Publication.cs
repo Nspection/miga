@@ -86,6 +86,7 @@ internal sealed partial class DownloadSiteWindow
     private async Task<JsonDocument> WithOwnerAsync(string[] command, SiteOwner? owner, TimeSpan timeout)
     {
         _waiting!.Token.ThrowIfCancellationRequested();
+        EnsureCurrent();
         var data = owner == null ? JsonSerializer.SerializeToUtf8Bytes(new { }) :
             JsonSerializer.SerializeToUtf8Bytes(new { login = owner.Login, password = owner.Password, owner_request_id = owner.RequestId });
         if (owner != null) _pending = owner;
@@ -179,7 +180,7 @@ internal sealed partial class DownloadSiteWindow
         });
         var dialog = new Window
         {
-            Title = "Удалить сайт?", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Title = "Удалить сайт?", Owner = DialogOwner, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Width = 480, MaxWidth = SystemParameters.WorkArea.Width, SizeToContent = SizeToContent.Height,
             MaxHeight = SystemParameters.WorkArea.Height - 30, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             Content = dialogLayout
@@ -299,6 +300,7 @@ internal sealed partial class DownloadSiteWindow
             try { return await publish(null); }
             finally { _transferFiles = null; }
         }
+        EnsureCurrent();
         var staging = "/var/lib/miga-mirror/staging/" + Guid.NewGuid().ToString("N");
         var token = _waiting!.Token;
         token.ThrowIfCancellationRequested();
@@ -309,6 +311,7 @@ internal sealed partial class DownloadSiteWindow
             {
                 token.ThrowIfCancellationRequested();
                 _operation.Text = "Загружаем " + Path.GetFileName(path) + "…";
+                EnsureCurrent();
                 await Ssh.UploadFileAsync(path, staging + "/" + name);
             }
             token.ThrowIfCancellationRequested();

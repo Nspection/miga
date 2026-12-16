@@ -721,16 +721,27 @@ public partial class AdminPanel
 
     private async void OpenSite_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
-        if (card.CanRemoveViaSsh && card.SshActionServer is { } server)
-            await server.OpenDownloadSiteCommand.ExecuteAsync(null);
+        if (sender is not Button { DataContext: ServerAdministrationCard card } button ||
+            card.Busy || sectionEditor != null || !ReferenceEquals(VpsDetails.Content, card)) return;
+        var selection = cardSelection;
+        async Task ShowSiteAsync(DownloadSiteWindow site)
+        {
+            if (selection != cardSelection || sectionEditor != null || !VpsDetails.IsVisible ||
+                !ReferenceEquals(VpsDetails.Content, card) || Window.GetWindow(this) is not { } owner) return;
+            site.PrepareEmbedded(owner, () => !directSessionsDisposed && ReferenceEquals(sectionEditor, site) &&
+                ReferenceEquals(VpsDetails.Content, card) && !card.BlockedByKeyChange);
+            try { await HostSectionAsync(site); }
+            finally { if (sectionEditor == null) LeaveSection(); }
+        }
+
+        if ((card.CanRemoveViaSsh || button.Tag is "ssh") && card.SshActionServer is { } server)
+            await WithCardAsync(card, () => server.OpenDownloadSiteAsync(ShowSiteAsync));
         else if (card.CanTransferSite)
             await WithCardAsync(card, async () =>
             {
                 var channel = await FindChannelAsync(card, candidate => candidate.Ssh == null && candidate.Supports("site_transfer"), card.SiteUpdate.Initiator);
                 var transfer = new SiteTransfer(channel.Host, channel.Request, token => card.SiteUpdate.RunAsync(channel, true, token));
-                new DownloadSiteWindow(null, card.DisplayName, channel.Host, null, transfer: transfer)
-                    { Owner = Window.GetWindow(this) }.ShowDialog();
+                await ShowSiteAsync(new DownloadSiteWindow(null, card.DisplayName, channel.Host, null, transfer: transfer));
             }, viaMiga: true);
         else if (card.ShowSiteStatus) ReadAdminSummary_Click(sender, e);
     }

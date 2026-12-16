@@ -99,7 +99,8 @@ internal sealed partial class DownloadSiteWindow : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Content = BuildLayout();
+        var page = BuildLayout();
+        Content = page;
         SizeChanged += (_, _) =>
         {
             var area = SystemParameters.WorkArea;
@@ -107,17 +108,25 @@ internal sealed partial class DownloadSiteWindow : Window
             if (Top + ActualHeight > area.Bottom) Top = Math.Max(area.Top, area.Bottom - ActualHeight);
             if (Left + ActualWidth > area.Right) Left = Math.Max(area.Left, area.Right - ActualWidth);
         };
-        Loaded += async (_, _) => await RunAsync("Проверяем состояние сайта…", async () =>
+        page.Loaded += OpenOnce;
+        async void OpenOnce(object sender, RoutedEventArgs args)
         {
-            _bundle = await Task.Run(bundleRevision ?? ServerBundle.SiteRevision);
-            await RefreshAsync();
-            await OpeningCheckAsync();
-        });
-        PreviewKeyDown += (_, e) =>
+            page.Loaded -= OpenOnce;
+            if (_closed) return;
+            await RunAsync("Проверяем состояние сайта…", async () =>
+            {
+                _bundle = await Task.Run(bundleRevision ?? ServerBundle.SiteRevision);
+                await RefreshAsync();
+                await OpeningCheckAsync();
+            });
+        }
+        page.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != System.Windows.Input.Key.Escape || _busy || _advanced.Visibility != Visibility.Visible) return;
+            if (e.Key != System.Windows.Input.Key.Escape || e.Handled) return;
             e.Handled = true;
-            SwitchMode(false);
+            if (_busy) return;
+            if (_advanced.Visibility == Visibility.Visible) SwitchMode(false);
+            else Close();
         };
         Closing += (_, e) =>
         {
@@ -133,9 +142,39 @@ internal sealed partial class DownloadSiteWindow : Window
         };
         Closed += (_, _) =>
         {
+            _closed = true;
             _pending = null;
             ForgetOwner();
         };
+    }
+
+    private readonly DockPanel _windowHeader = new() { Height = 38 };
+    private Window? _hostWindow;
+    private Func<bool>? _sectionCurrent;
+    private bool _closed;
+    internal Func<bool>? ConnectionCurrent { get; set; }
+    private Window DialogOwner => _hostWindow ?? this;
+
+    internal void PrepareEmbedded(Window owner, Func<bool> sectionCurrent)
+    {
+        _hostWindow = owner;
+        _sectionCurrent = sectionCurrent;
+        _windowHeader.Visibility = Visibility.Collapsed;
+        _close.Visibility = Visibility.Collapsed;
+        var page = (Border)Content;
+        page.BorderThickness = new Thickness(0);
+        page.CornerRadius = new CornerRadius(0);
+        page.Resources.MergedDictionaries.Add(SiteStyles());
+        page.SetResourceReference(TextBlock.ForegroundProperty, "SiteText");
+        TextBlock.SetFontFamily(page, FontFamily);
+        TextBlock.SetFontSize(page, FontSize);
+        page.DataContext = null;
+    }
+
+    private void EnsureCurrent()
+    {
+        if (_closed || _sectionCurrent?.Invoke() == false || ConnectionCurrent?.Invoke() == false)
+            throw new InvalidOperationException("Подключение к VPS изменилось. Откройте сайт загрузок заново.");
     }
 
     private sealed class NonEmptyVisibility : System.Windows.Data.IValueConverter
@@ -211,7 +250,7 @@ internal sealed partial class DownloadSiteWindow : Window
 
     private void AddHeader(DockPanel layout)
     {
-        var header = new DockPanel { Height = 38 };
+        var header = _windowHeader;
         var close = new Button { Content = "×", Width = 46, FontSize = 17, Tag = "close" };
         AutomationProperties.SetName(close, "Закрыть окно");
         close.Click += (_, _) => Close();
@@ -235,6 +274,7 @@ internal sealed partial class DownloadSiteWindow : Window
 
     private async Task InstallMirrorAsync(string? expected = null)
     {
+        EnsureCurrent();
         if (_bundle == null)
             throw new InvalidOperationException("В установке MIGA нет комплекта Linux. Установите полный MSI.");
         _operation.Text = "Обновляем модуль сайта без перезапуска VPN…";
@@ -246,7 +286,9 @@ internal sealed partial class DownloadSiteWindow : Window
             await Ssh.ExecuteCheckedAsync($"mkdir -m 700 {staging}");
             try
             {
+                EnsureCurrent();
                 await _uploadBundle(Ssh, staging);
+                EnsureCurrent();
                 _waiting!.Token.ThrowIfCancellationRequested();
                 await Ssh.ExecuteCheckedAsync($"cd {staging} && bash install-admin.sh --mirror-only{(expected == null ? "" : " " + Quote(expected))}", TimeSpan.FromMinutes(3));
             }
@@ -496,7 +538,7 @@ internal sealed partial class DownloadSiteWindow : Window
             // MIGA-11 §2.2: never generate the first owner silently and never use inline fields.
             var dialog = new SiteOwnerDialog(_origin, replaceLegacy ? "Заменить сайт MIGA" : "Создать сайт",
                 CheckOwnerAvailabilityAsync)
-            { Owner = this };
+            { Owner = DialogOwner };
             if (dialog.ShowDialog() != true)
             {
                 _operation.Text = "Создание сайта отменено. Сервер не изменён.";
@@ -532,6 +574,7 @@ internal sealed partial class DownloadSiteWindow : Window
     private async Task<JsonDocument> ExecuteMirrorAsync(string[] args, TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
+        EnsureCurrent();
         var token = cancellationToken != default ? cancellationToken : _waiting?.Token ?? CancellationToken.None;
         var document = _transfer != null
             ? await _transfer.ExecuteAsync(args, null, args[0] is "site-update" or "site-update-check" ? _transferFiles ?? [] : [], timeout, token)
@@ -715,7 +758,7 @@ internal sealed partial class DownloadSiteWindow : Window
         var window = new Window
         {
             Title = "Журнал сайта загрузок",
-            Owner = this,
+            Owner = DialogOwner,
             Width = 720,
             Height = 420,
             ShowInTaskbar = false,
@@ -745,7 +788,7 @@ internal sealed partial class DownloadSiteWindow : Window
         var window = new Window
         {
             Title = title,
-            Owner = this,
+            Owner = DialogOwner,
             Width = 470,
             MaxWidth = SystemParameters.WorkArea.Width,
             SizeToContent = SizeToContent.Height,

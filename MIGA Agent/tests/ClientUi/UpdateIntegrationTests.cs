@@ -610,8 +610,65 @@ internal static class UpdateIntegrationTests
             site.Close();
             Console.WriteLine("PASS site " + scenario);
         }
+        await CheckEmbeddedAsync();
         await CheckOwnerFlowAsync();
         await CheckPortalStateFailedMessageAsync();
+
+        async Task CheckEmbeddedAsync()
+        {
+            using var panel = new MIGA_Agent.AdminPanel(DispatchProxy.Create<IDialogService, TestDialogs>(), _ => Task.FromResult(false));
+            var host = new Window
+            {
+                Content = panel, Width = 810, Height = 760, WindowStyle = WindowStyle.None,
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -12000, Top = -12000
+            };
+            var ssh = DispatchProxy.Create<ISshManager, SiteSsh>();
+            var fake = (SiteSsh)ssh;
+            fake.CustomStatus = Modern(InitialStatus).Replace("3.4.0", "3.5.0");
+            fake.UpdateCheckResponse = UpToDate142;
+            var site = new DownloadSiteWindow(ssh, "Север", "example.org", Origin, () => new Version(3,5,0));
+            T F<T>(string name) => Field<T>(site, name);
+            bool current = true;
+            var page = (FrameworkElement)site.Content;
+            var section = (ContentControl)panel.FindName("SectionHost");
+            host.Show();
+            try
+            {
+                site.PrepareEmbedded(host, () => current && ReferenceEquals(section.Content, page));
+                var show = typeof(MIGA_Agent.AdminPanel).GetMethod("HostSectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var closed = (Task)show.Invoke(panel, new object[] { site })!;
+                await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                for (int i = 0; i < 500 && F<bool>("_busy"); i++) await Task.Delay(10);
+                Check(!site.IsVisible && page.IsVisible && Window.GetWindow(page) == host && F<bool>("_verified") &&
+                    fake.StatusCalls == 1 && fake.UpdateCheckCalls == 1, "embedded site initialization");
+                Capture(host, "embedded-site");
+                section.Content = null;
+                await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                section.Content = page;
+                await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                Check(fake.StatusCalls == 1 && fake.UpdateCheckCalls == 1, "embedded site reloaded on navigation");
+                Click(F<Button>("_toggle"));
+                await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                Capture(host, "embedded-settings");
+                F<ComboBox>("_channel").SelectedIndex = 1;
+                ConfirmNext(host, "Остаться");
+                Check(!panel.CloseSection() && !closed.IsCompleted && F<TextBlock>("_dirty").IsVisible,
+                    "embedded site discarded edits on cancelled close");
+                ConfirmNext(host, "Отказаться от изменений");
+                Click(F<Button>("_back"));
+                Check(F<StackPanel>("_simple").IsVisible, "embedded site did not return to overview");
+                current = false;
+                Click(F<Button>("_refresh"));
+                Check(fake.StatusCalls == 1 && F<TextBlock>("_operation").Text.Contains("Подключение к VPS изменилось"),
+                    "embedded site used stale context");
+                Check(panel.NavigateBack(), "embedded site navigation");
+                await closed.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(!host.OwnedWindows.Cast<Window>().Any() && host.IsVisible, "embedded site closed the host");
+                Console.WriteLine("PASS embedded download site");
+            }
+            finally { host.Close(); }
+        }
         await CheckCanceledCloseAsync();
     }
 

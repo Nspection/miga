@@ -278,7 +278,7 @@ internal sealed partial class DownloadSiteWindow
                 if (_folderActive)
                 {
                     var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Папка с MSI, APK и подписанным манифестом" };
-                    if (dialog.ShowDialog(this) == true) await CheckFolderAsync(dialog.FolderName);
+                    if (dialog.ShowDialog(DialogOwner) == true) await CheckFolderAsync(dialog.FolderName);
                     return;
                 }
                 await RunAsync("Проверяем обновления…", () => CheckReleasesAsync(false));
@@ -538,14 +538,6 @@ internal sealed partial class DownloadSiteWindow
             else Close();
         };
         _apply.Tag = _saveSource.Tag = "primary";
-        PreviewKeyDown += (_, e) =>
-        {
-            if (!e.Handled && e.Key == System.Windows.Input.Key.Escape && !_busy && _simple.Visibility == Visibility.Visible)
-            {
-                e.Handled = true;
-                Close();
-            }
-        };
         content.Children.Add(new WrapPanel
         {
             Margin = new Thickness(0,8,0,0),
@@ -583,6 +575,7 @@ internal sealed partial class DownloadSiteWindow
         _windowsVersion.Text = _androidVersion.Text = _release ?? "—";
         _published.Text = _release == null ? "Добавьте первый комплект." :
             "Канал · " + (_publishedChannel == "stable" ? "Стабильный" : _publishedChannel.ToUpperInvariant());
+        _close.Visibility = Show(_hostWindow == null || advanced);
         _enable.Visibility = Show(!_enabled);
         _disable.Visibility = Show(_enabled);
         _preview.IsEnabled = _setupV2;

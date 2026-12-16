@@ -48,13 +48,18 @@ namespace MIGA_Agent.ViewModels
             Running
         }
 
-        [RelayCommand]
-        private Task OpenDownloadSite() => RunCardActionAsync("download-site", () =>
-        {
-            new DownloadSiteWindow(_sshManager, DisplayName, ConnectedHost(), null)
-                { Owner = Application.Current.MainWindow }.ShowDialog();
-            return Task.CompletedTask;
-        });
+        internal Task OpenDownloadSiteAsync(Func<DownloadSiteWindow, Task> host) =>
+            RunCardActionAsync("download-site", () =>
+            {
+                var address = ConnectedHost();
+                var user = connectedUser;
+                var fingerprint = _sshManager.ConnectedHostFingerprint;
+                var site = new DownloadSiteWindow(_sshManager, DisplayName, address, null);
+                site.ConnectionCurrent = () => IsSshConnected && _sshManager.IsConnected &&
+                    connectedHost == address && ServerIp == address && connectedUser == user && ServerSshUser == user &&
+                    string.Equals(fingerprint, _sshManager.ConnectedHostFingerprint, StringComparison.OrdinalIgnoreCase);
+                return host(site);
+            });
 
         internal bool BlocksUpdate => IsDirty || PendingSshPassword != null || IsEditingSshPassword ||
             pendingServerSettings != null || (editingDnsBaseline != null && DnsServer != editingDnsBaseline) ||
