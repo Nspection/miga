@@ -406,8 +406,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     BackHandler { leave(onClose) }
-    Header("Управление сервером", onBack = { leave(onClose) }, compact = true)
-    Text(card.name + " · " + access.description, style = MaterialTheme.typography.bodySmall)
+    VpsHeader("Управление сервером", back = { leave(onClose) }, detail = card.name + " · " + access.description)
     access.sessionId?.let { Text("Ваш сеанс · $it") }
     discard?.let { action ->
         AlertDialog(onDismissRequest = { discard = null }, title = { Text("Отменить изменения настроек?") },
@@ -423,8 +422,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         val tabs = listOf("Приглашения", "Сеансы", "Проверка", "Настройки") +
             if (access.ports) listOf("Порты") else emptyList()
         var expanded by remember { mutableStateOf(false) }
-        Box {
-            OutlinedButton({ expanded = !expanded }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.padding(horizontal = 12.dp)) {
+            VpsButton({ expanded = !expanded }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text(tabs[visibleTab] + if (expanded) " ▴" else " ▾")
             }
             DropdownMenu(expanded, { expanded = false }) {
@@ -448,7 +447,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-    Column(Modifier.fillMaxWidth().verticalScroll(key(visibleTab) { rememberScrollState() }),
+    Column(Modifier.fillMaxWidth().verticalScroll(key(visibleTab) { rememberScrollState() }).padding(horizontal = 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (visibleTab == 3) 16.dp else 10.dp)) {
         if (access.route != null) when (visibleTab) {
             0 -> {
@@ -845,8 +844,8 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
         if (route !is AdministrationRoute.Ssh && access.vpnUpdate) VpnUpdate(card.id, controller) { status.refresh() }
     }
     if (section == VpsSection.SITE) {
-        VariantRow("Сайт загрузок", if (access.siteStatus) "Состояние сайта" else "Для управления сайтом подключитесь по SSH",
-            enabled = access.siteStatus && !busy) {
+        VpsItem("Сайт загрузок", if (access.siteStatus) "Состояние сайта" else "Для управления сайтом подключитесь по SSH",
+            "↗", enabled = access.siteStatus && !busy) {
             inspect("Сайт загрузок") {
                 val site = controller.request("site", "status")
                 val status = if (site.getBoolean("enabled")) "Включён" else "Отключён"

@@ -91,17 +91,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
 }
 
-@Composable
-private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Composable RowScope.() -> Unit) {
-    OutlinedButton(onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp), shape = RoundedCornerShape(9.dp),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-        content = label)
-}
-
 @Composable internal fun VpsDirectory(saved: SavedSettings, model: MigaViewModel,
                                      administration: Boolean, setAdministration: (Boolean) -> Unit,
-                                     selectedId: String?, onSelect: (String?) -> Unit, onNavigate: () -> Unit,
+                                     selectedId: String?, onSelect: (String?) -> Unit,
                                      createRequested: Boolean, onCreateShown: () -> Unit,
                                      onImportInvitation: () -> Unit,
                                      onReplaceInvitation: (String) -> Unit,
@@ -247,19 +239,40 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
         directoryProfiles.grants).map { card ->
         card.copy(alias = aliases["name:" + card.id] as? String)
     }
-    if (selectedId == null) VariantPanel {
-        Row(Modifier.padding(12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    var serviceDetails by rememberSaveable(selectedId) { mutableStateOf(false) }
+    val credentials = rows.find { it.id == edit }
+    var savingCredentials by remember(edit) { mutableStateOf(false) }
+    val scroll = key(selectedId, serviceDetails, credentials?.id) { rememberScrollState() }
+    fun onNavigate() { scope.launch { scroll.scrollTo(0) } }
+    fun back() {
+        when {
+            credentials != null -> if (!savingCredentials) edit = null
+            serviceDetails -> serviceDetails = false
+            else -> onSelect(null)
+        }
+    }
+    if (selectedId != null && !administration) {
+        BackHandler { back() }
+        VpsHeader(when {
+            credentials != null -> "Реквизиты SSH"
+            serviceDetails -> "Управление VPN"
+            else -> "Управление VPS"
+        }, ::back)
+    }
+    val contentModifier = if (administration) Modifier else Modifier.verticalScroll(scroll)
+        .padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 14.dp)
+    Column(Modifier.fillMaxWidth().then(contentModifier), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (selectedId == null) VpsPanel {
+        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val action = Modifier.weight(1f).heightIn(min = 48.dp).fillMaxHeight()
-            val shape = RoundedCornerShape(9.dp)
-            OutlinedButton({ edit = "" }, modifier = action, shape = shape, contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) {
+            VpsButton({ edit = "" }, modifier = action, compact = true) {
                 Text("Новый сервер", textAlign = TextAlign.Center)
             }
-            Button(onImportInvitation, modifier = action, shape = shape, enabled = canEditProfiles, contentPadding = PaddingValues(4.dp)) {
+            VpsButton(onImportInvitation, modifier = action, primary = true, compact = true, enabled = canEditProfiles) {
                 Text("Импорт приглашения", textAlign = TextAlign.Center)
             }
         }
-        if (cards.isEmpty()) Text("Нет сохранённых серверов", Modifier.padding(12.dp))
+        if (cards.isEmpty()) VpsHint("Нет сохранённых серверов")
         cards.forEach { card -> key(card.id) {
             val ssh = currentSsh(card.id, null)
             val description = when {
@@ -275,27 +288,26 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                 onSelect(ssh.endpoint?.id ?: card.id)
                 onNavigate()
             }
-            HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
-                    VariantRow(card.name, "${card.address} · $description", card.name.take(1), avatar = true, onClick = ::open)
+                    VpsItem(card.name, "${card.address} · $description", card.name.take(1), onClick = ::open)
                 }
-                OutlinedButton({ menu = true }, Modifier.padding(end = 12.dp).size(48.dp)
-                    .semantics { contentDescription = "Действия · ${card.name}" }, shape = RoundedCornerShape(9.dp),
-                    contentPadding = PaddingValues(0.dp)) { Text("…", fontSize = 20.sp) }
+                VpsButton({ menu = true }, modifier = Modifier.size(48.dp)
+                    .semantics { contentDescription = "Действия · ${card.name}" }, compact = true) {
+                    Text("…", fontSize = 20.sp)
+                }
             }
-            if (menu) QuickDialog(card.name, card.address, { menu = false }) {
-                QuickAction("Открыть управление", click = ::open)
-                QuickAction("Переименовать") { menu = false; renaming = card.id }
-                QuickAction(removeLocal, enabled = canEditProfiles && !removingBusy && opening == null &&
-                    model.lifecycleJournal.pending(card.id, card.ssh) == null, destructive = true) {
-                    menu = false
-                    removing = card.id
+            if (menu) VpsMenu(card, { menu = false }) {
+                VpsButton(::open) { Text("Открыть управление") }
+                VpsButton({ menu = false; renaming = card.id }) { Text("Переименовать") }
+                VpsButton({ menu = false; removing = card.id },
+                    enabled = canEditProfiles && !removingBusy && opening == null &&
+                        model.lifecycleJournal.pending(card.id, card.ssh) == null) {
+                    Text(removeLocal, color = MaterialTheme.colorScheme.error)
                 }
-                QuickAction("Отмена") { menu = false }
+                VpsButton({ menu = false }) { Text("Отмена") }
             }
         } }
-        HorizontalDivider()
         PortUpdateImport(model, directory = true)
     }
     cards.find { it.id == renaming }?.let { card ->
@@ -400,6 +412,7 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                 } else useInvitation()
             }
         }
+        if (credentials == null) {
         if (chooseDirect) QuickDialog("Выберите приглашение для управления", card.name, { chooseDirect = false }) {
             card.grants.forEach { profile ->
                 QuickAction(profile.name + " · " + profile.id.take(8)) { connectDirect(profile) }
@@ -435,7 +448,6 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                 onNavigate()
             }
         } else {
-        var serviceDetails by rememberSaveable(selectedId) { mutableStateOf(false) }
         val latest by rememberUpdatedState(access)
         val current by rememberUpdatedState(::isCurrent)
         val controller = remember(card.id) {
@@ -454,11 +466,6 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
             access.route == null -> access.reason
             else -> vpn.value?.description.orEmpty()
         }
-        fun back() {
-            if (serviceDetails) { serviceDetails = false; onNavigate() } else onSelect(null)
-        }
-        BackHandler { back() }
-        Header(if (serviceDetails) "Управление VPN" else "Управление VPS", onBack = ::back, compact = true)
         if (directConnecting || opening != null || vpn.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (serviceDetails) {
             VariantPanel {
@@ -467,16 +474,22 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
             }
             if (!stopped) ServerActions(card, access, model, controller, vpn, VpsSection.VPN, ::isCurrent)
         } else {
-            VariantPanel {
-                VariantRow(card.name, card.address)
-                Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Text(when {
+            VpsPanel {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    VpsTitle(card.name, Modifier.weight(1f))
+                    VpsHint(card.address)
+                }
+                VpsHint(when {
                         sshConnected -> "SSH · владелец · ключ проверен"
                         access.route != null -> "MIGA · администратор"
                         else -> "Управление не подключено"
-                    }, style = MaterialTheme.typography.bodyMedium)
-                    if (statusLine.isNotBlank()) Text(statusLine, style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                })
+                if (access.route == null && !sshConnected && changedHost == null && card.grants.isEmpty())
+                    VpsWarning("Подключитесь по SSH или импортируйте приглашение.")
+                else if (statusLine.isNotBlank()) {
+                    if (changedHost != null) VpsWarning(statusLine) else VpsHint(statusLine)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (changedHost == null && !sshHasConnection && card.grants.isNotEmpty()) {
                             if (migaConnected) VpsButton({
                                 detached = true
@@ -496,17 +509,16 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                             opening == null && verifying == null && pendingAction == null && !removingBusy) {
                             Text(removeLocal, color = MaterialTheme.colorScheme.error)
                         }
-                    }
                 }
             }
-            VariantPanel {
-                if (!stopped && access.route != null) VariantRow("Управление сервером",
-                    "Приглашения, Сеансы, Проверка, Настройки" + if (access.ports) ", Порты" else "", "☷", avatar = true) {
+            VpsPanel {
+                if (!stopped && access.route != null) VpsItem("Управление сервером",
+                    "Приглашения, Сеансы, Проверка, Настройки" + if (access.ports) ", Порты" else "", "☷") {
                     setAdministration(true)
                     onNavigate()
                 }
                 if (access.route != null || sshConnected || pendingAction != null)
-                    VariantRow("Управление VPN", "Состояние, запуск и обслуживание", "↻", avatar = true) {
+                    VpsItem("Управление VPN", "Состояние, запуск и обслуживание", "↻", green = true) {
                         serviceDetails = true
                         onNavigate()
                     }
@@ -515,18 +527,19 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                 else if (!stopped && access.route != null)
                     ServerActions(card, access, model, controller, vpn, VpsSection.SITE, ::isCurrent)
                 if (access.route == null && !sshConnected) {
-                    VariantRow("Доступ к управлению", if (card.grants.isEmpty()) null else "Подключитесь по MIGA выше.")
-                    if (card.grants.isEmpty()) VariantRow("Импорт приглашения", enabled = canEditProfiles, onClick = onImportInvitation)
+                    VpsTitle("Доступ к управлению")
+                    if (card.grants.isEmpty()) VpsButton(onImportInvitation, enabled = canEditProfiles,
+                        modifier = Modifier.fillMaxWidth(), primary = true) { Text("Импорт приглашения") }
+                    else VpsHint("Подключитесь по MIGA выше.")
                 }
             }
         }
         val localActions: @Composable (String?, Boolean, () -> Unit) -> Unit = { action, enabled, connect ->
-            VariantPanel {
-                Column(Modifier.padding(12.dp)) {
-                    Text("На этом устройстве", style = MaterialTheme.typography.titleMedium)
+            VpsPanel {
+                    VpsTitle("На этом устройстве")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (action != null) VpsButton(connect, enabled = enabled) { Text(action) }
-                        PortUpdateImport(model)
+                        PortUpdateImport(model, local = true)
                         VpsButton({ renaming = card.id }) { Text("Переименовать") }
                         card.grants.forEach { profile ->
                             VpsButton({ onReplaceInvitation(profile.id) }, enabled = canEditProfiles) {
@@ -535,17 +548,16 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                             }
                         }
                     }
-                    if (card.grants.isNotEmpty()) Text("При замене приглашения администратора VPN и маршруты сохранятся.",
-                        style = MaterialTheme.typography.bodyMedium)
-                }
+                    if (card.grants.isNotEmpty()) VpsHint("При замене приглашения администратора VPN и маршруты сохранятся.")
             }
             ServerActions(card, access, model, controller, vpn, VpsSection.REMOVE, ::isCurrent)
         }
         if (row == null) {
             if (!serviceDetails) {
-                VariantPanel {
-                    VariantRow("SSH владельца", "Для управления по приглашению вводить пароль SSH не нужно.")
-                    VariantRow("Подключиться по SSH") { edit = "" }
+                VpsPanel {
+                    VpsTitle("SSH владельца")
+                    VpsButton({ edit = "" }) { Text("Подключиться по SSH") }
+                    VpsHint("Для управления по приглашению вводить пароль SSH не нужно.")
                 }
                 localActions(if (canRestore) "Подключить это устройство" else null, canEditProfiles, ::restoreConnection)
             }
@@ -696,11 +708,9 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
             if (clean && kitAvailable && pendingLifecycle == null) {
                 VariantPanel { VariantRow("Установить MIGA", enabled = opening == null) { install = true } }
             }
-            VariantPanel {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("SSH владельца", style = MaterialTheme.typography.titleMedium)
-                    Text("${row.user}@${row.host}:${row.port} · " + if (sshConnected) "ключ проверен" else "нет сеанса",
-                        style = MaterialTheme.typography.bodyMedium)
+            VpsPanel {
+                    VpsTitle("SSH владельца")
+                    VpsHint("${row.user}@${row.host}:${row.port} · " + if (sshConnected) "ключ проверен" else "нет сеанса")
                     if (card.ssh.size > 1) card.ssh.forEach { endpoint ->
                         VariantRow(endpoint.name, "${endpoint.user}@${endpoint.host}:${endpoint.port}",
                             enabled = endpoint != row && opening == null && verifying == null) { endpointId = endpoint.id }
@@ -718,9 +728,8 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                         VpsButton({ edit = row.id }, enabled = opening == null && verifying == null &&
                             pendingLifecycle == null && !ssh.checking) { Text("Реквизиты SSH") }
                     }
-                    Text(if (sshConnected) "Доступны установка и аварийное восстановление."
-                        else "Для управления по приглашению вводить пароль SSH не нужно.", style = MaterialTheme.typography.bodyMedium)
-                }
+                    VpsHint(if (sshConnected) "Доступны установка и аварийное восстановление."
+                        else "Для управления по приглашению вводить пароль SSH не нужно.")
             }
             localActions(action.takeIf { offer }, canConnect, ::connectDevice)
             if (lifecycleIdentity != null && pendingLifecycle == null) VariantPanel {
@@ -852,8 +861,9 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                 dismissButton = { TextButton({ serviceAction = null }, modifier = safeDialogFocus(), enabled = opening == null) { Text("Отмена") } })
         }
         }
+        }
     } } }
-    if (message.isNotEmpty()) Text(message)
+    if (message.isNotEmpty() && credentials == null) Text(message)
     preview?.let { (row, qr) ->
         QuickDialog("Сохранить VPN-профиль?", row.name + " · " + row.host + ":" + row.port + " · " + row.user,
             { if (!working) preview = null }) {
@@ -936,7 +946,7 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
     edit?.let { id -> key(id) {
         val row = rows.find { it.id == id }
         if (row != null) {
-            CredentialsDialog(row, passwords, { edit = null }, validate = { updated ->
+            CredentialsScreen(row, passwords, { edit = null }, { savingCredentials = it }, validate = { updated ->
                 check(rows.none { it.id != row.id && it.uri() == updated.uri() }) { "Такое подключение уже есть" }
                 check(model.lifecycleJournal.atEndpoint(row.id) == null) { "Сначала проверьте исход действия со службой" }
             }) { updated ->
@@ -973,6 +983,7 @@ private fun VpsButton(onClick: () -> Unit, enabled: Boolean = true, label: @Comp
                 }) { Text("Добавить") } }, dismissButton = { TextButton({ edit = null }) { Text("Отмена") } })
         }
     } }
+    }
 }
 
 internal fun validSshEdit(old: Vps, login: String, password: String, saved: Boolean, keep: Boolean): Boolean =
@@ -980,7 +991,7 @@ internal fun validSshEdit(old: Vps, login: String, password: String, saved: Bool
         (!keep || password.isNotEmpty() || saved && login == old.user)
 
 @Composable
-private fun CredentialsDialog(row: Vps, passwords: ProtectedFiles, dismiss: () -> Unit,
+private fun CredentialsScreen(row: Vps, passwords: ProtectedFiles, dismiss: () -> Unit, saving: (Boolean) -> Unit,
                               validate: (Vps) -> Unit, apply: (Vps) -> Unit) {
     val saved = remember(row) { passwords.exists(row.credentialRef) }
     var login by remember(row) { mutableStateOf(row.user) }
@@ -989,38 +1000,41 @@ private fun CredentialsDialog(row: Vps, passwords: ProtectedFiles, dismiss: () -
     var error by remember(row) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog({ if (!busy) dismiss() }, title = { Text("Реквизиты SSH") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(login, { login = it }, label = { Text("Логин SSH") }, singleLine = true, enabled = !busy)
-            OutlinedTextField(password, { password = it }, label = { Text("Пароль SSH") },
-                placeholder = { if (saved) Text("••••••••") }, singleLine = true, enabled = !busy,
-                visualTransformation = PasswordVisualTransformation())
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(keep, { keep = it }, enabled = !busy)
-                Text("Сохранять пароль")
-            }
-            if (keep && password.isEmpty() && (!saved || row.user != login)) Text("Введите пароль SSH")
-            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-        } },
-        confirmButton = { TextButton(enabled = !busy && validSshEdit(row, login, password, saved, keep), onClick = {
-            busy = true
-            scope.launch {
-                try {
-                    val updated = row.copy(user = login)
-                    validate(updated)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            if (keep) passwords.put(updated.credentialRef, updated.credentialContext(updated.pin), password, replace = true)
-                            else passwords.delete(updated.credentialRef)
+    val demo = BuildConfig.APPLICATION_ID == "org.miga.android.qa18"
+    VpsPanel {
+        VpsInput("Логин SSH", login, !busy) { login = it }
+        Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            VpsInput("Пароль SSH", password, !busy, password = true,
+                placeholder = if (saved) "••••••••" else if (demo) "DEMO" else "") { password = it }
+            VpsHint((if (demo) "Только DEMO. " else "") +
+                "Меняются данные на устройстве, пароль на сервере останется прежним.")
+        }
+        VpsPasswordToggle(keep, !busy) { keep = it }
+        if (keep && password.isEmpty() && (!saved || row.user != login)) VpsHint("Введите пароль SSH")
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VpsButton(primary = true, enabled = !busy && validSshEdit(row, login, password, saved, keep), onClick = {
+                busy = true
+                saving(true)
+                scope.launch {
+                    try {
+                        val updated = row.copy(user = login)
+                        validate(updated)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                if (keep) passwords.put(updated.credentialRef, updated.credentialContext(updated.pin), password, replace = true)
+                                else passwords.delete(updated.credentialRef)
+                            }
+                            apply(updated)
                         }
-                        apply(updated)
-                    }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { error = "Проверьте логин и доступ к защищённому хранилищу устройства." }
-                finally { busy = false }
-            }
-        }) { Text("Изменить") } },
-        dismissButton = { TextButton(dismiss, enabled = !busy) { Text("Отмена") } })
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { error = "Проверьте логин и доступ к защищённому хранилищу устройства." }
+                    finally { busy = false; saving(false) }
+                }
+            }) { Text("Изменить") }
+            VpsButton(dismiss, enabled = !busy) { Text("Отмена") }
+        }
+    }
 }
 
 internal fun validFullRemovalPlan(plan: JSONObject) =

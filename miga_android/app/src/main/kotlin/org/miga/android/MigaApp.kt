@@ -134,11 +134,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     }
     val snack = remember { SnackbarHostState() }
     val serverScroll = rememberScrollState()
-    val vpsScroll = rememberScrollState()
     val updateScroll = rememberScrollState()
     val updateUi by model.update.state.collectAsStateWithLifecycle()
     var handledUpdateCheckId by rememberSaveable { mutableStateOf(0L) }
-    LaunchedEffect(sshVpsId) { vpsScroll.scrollTo(0) }
     val needInvitation = stringResource(R.string.invitation_required)
     val needRoutes = stringResource(R.string.need_routes)
     val needPublicRules = stringResource(R.string.need_public_rules)
@@ -147,7 +145,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val githubOpenFailed = stringResource(R.string.github_open_failed)
     val page = Page.valueOf(pageName)
     var managing by rememberSaveable(sshVpsId) { mutableStateOf(false) }
-    val colors = if (page == Page.VPS) appColors.administrationColors(dark) else appColors
+    val colors = if (page == Page.VPS || page == Page.SERVERS) appColors.administrationColors(dark) else appColors
     val editor = Editor.entries.firstOrNull { it.name == editorName } ?: Editor.NONE
     val locked = editsLocked(status.phase)
     val selectedServer = saved?.routeProfiles?.firstOrNull { it.id == serverDetailsId }
@@ -248,9 +246,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                             horizontalAlignment = Alignment.CenterHorizontally) {
                                             Icon(painterResource(pageIcon(item)), null, tint = text, modifier = Modifier.size(18.dp))
                                             Text(if (item == Page.ROUTES) "Маршруты" else pageTitle(item),
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
                                                 color = text, textAlign = TextAlign.Center, maxLines = 2,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
                                         }
                                     }
                                 }
@@ -394,22 +392,24 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     Header(pageTitle(page), onSettings = { settingsReturnPage = page.name; pageName = Page.SETTINGS.name })
                     saved?.let { PackageActions(it, applying, model) }
                 }
-                Page.SERVERS -> PageColumn(base, serverScroll) {
-                    Header(pageTitle(page), onSettings = {
+                Page.SERVERS -> Column(base.imePadding()) {
+                    VpsHeader("Серверы", back = { pageName = Page.TUNNEL.name }, settings = {
                         settingsReturnPage = Page.SERVERS.name
                         pageName = Page.SETTINGS.name
                     })
-                    ServerPages(false) { administration ->
+                    VpsTabs(false) { administration ->
                         if (administration) { sshVpsId = null; pageName = Page.VPS.name }
                     }
-                    val settings = saved
-                    if (settings == null) Text(stringResource(R.string.settings_unavailable))
-                    else ServersScreen(settings, status) { id ->
-                        serverDetailsId = id
-                        pageName = Page.SERVER_DETAILS.name
-                    }
-                    OutlinedButton(::addConnection, Modifier.fillMaxWidth(), enabled = settings != null && !applying) {
-                        Text("Добавить сервер")
+                    PageColumn(Modifier.weight(1f), serverScroll) {
+                        val settings = saved
+                        if (settings == null) Text(stringResource(R.string.settings_unavailable))
+                        else ServersScreen(settings, status) { id ->
+                            serverDetailsId = id
+                            pageName = Page.SERVER_DETAILS.name
+                        }
+                        OutlinedButton(::addConnection, Modifier.fillMaxWidth(), enabled = settings != null && !applying) {
+                            Text("Добавить сервер")
+                        }
                     }
                 }
                 Page.SERVER_DETAILS -> PageColumn(base) {
@@ -431,13 +431,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             onDeleteConnection = onDeleteConnection)
                     } else Text(stringResource(R.string.settings_unavailable))
                 }
-                Page.VPS -> Column(base.imePadding().then(if (managing) Modifier else Modifier.verticalScroll(vpsScroll))
-                    .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Page.VPS -> Column(base.imePadding()) {
                     if (sshVpsId == null) {
-                        Header(pageTitle(Page.SERVERS), compact = true, onSettings = {
+                        VpsHeader("Серверы", back = { pageName = Page.SERVERS.name }, settings = {
                             settingsReturnPage = Page.VPS.name; pageName = Page.SETTINGS.name
                         })
-                        ServerPages(true) { pageName = if (it) Page.VPS.name else Page.SERVERS.name }
+                        VpsTabs(true) { if (!it) pageName = Page.SERVERS.name }
                     }
                     val settings = saved
                     if (settings == null) Text(stringResource(R.string.settings_unavailable))
@@ -446,7 +445,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             createRequested = newSshServer, onCreateShown = { newSshServer = false },
                             onImportInvitation = { editingId = null; editorName = Editor.ADD_ADMIN.name },
                             onReplaceInvitation = { editingId = it; editorName = Editor.ADD_ADMIN.name },
-                            onNavigate = { scope.launch { vpsScroll.scrollTo(0) } },
                             canEditProfiles = !applying)
                     }
                 }
@@ -680,6 +678,7 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
     val ink = if (dark) Color(0xFFEDF4FE) else Color(0xFF15253B)
     val line = if (dark) Color(0xFF35455A) else Color(0xFFDAE3EC)
     return copy(surface = panel, background = panel, surfaceVariant = panel, surfaceContainerHigh = panel,
+        surfaceContainer = if (dark) Color(0xFF202D3D) else Color(0xFFF4F7FB),
         onSurface = ink, onBackground = ink, outline = line, outlineVariant = line,
         onSurfaceVariant = if (dark) Color(0xFFB2C2D8) else Color(0xFF55687D),
         primary = if (dark) Color(0xFF008CFF) else Color(0xFF1674C5),
@@ -714,9 +713,8 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
     }
 }
 
-@Composable internal fun Header(title: String, onBack: (() -> Unit)? = null, onSettings: (() -> Unit)? = null, compact: Boolean = false) {
-    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold,
-        fontSize = if (compact) 17.sp else 22.sp)
+@Composable internal fun Header(title: String, onBack: (() -> Unit)? = null, onSettings: (() -> Unit)? = null) {
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
     Column {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) BackArrow(onClick = onBack)
@@ -728,7 +726,7 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
                 Icon(painterResource(R.drawable.ic_settings), contentDescription = stringResource(R.string.settings))
             }
         }
-        if (!compact) HorizontalDivider()
+        HorizontalDivider()
     }
 }
 
@@ -788,21 +786,6 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
             onDeleteConnection(profile.id, disconnect)
         }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
-}
-
-@Composable private fun ServerPages(administration: Boolean, select: (Boolean) -> Unit) {
-    val selected = if (administration) 1 else 0
-    PrimaryTabRow(selectedTabIndex = selected, indicator = {
-        TabRowDefaults.PrimaryIndicator(Modifier.tabIndicatorOffset(selected, matchContentSize = true),
-            color = MaterialTheme.colorScheme.primary)
-    }) {
-        Tab(selected = !administration, onClick = { select(false) }, text = { Text("Мои серверы") })
-        Tab(selected = administration, onClick = { select(true) }, modifier = Modifier.heightIn(min = 48.dp)) {
-            BasicText("Администрирование", style = MaterialTheme.typography.titleSmall.copy(
-                color = LocalContentColor.current, textAlign = TextAlign.Center),
-                maxLines = 1, autoSize = TextAutoSize.StepBased(11.sp, 14.sp))
-        }
-    }
 }
 
 @Composable private fun ServersScreen(saved: SavedSettings, status: VpnStatus, onOpen: (String) -> Unit) {

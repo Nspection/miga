@@ -1612,6 +1612,6 @@ internal fun MirrorPanel(connection: SiteConnection, identity: VpnIdentity) {
     val pickFolder: () -> Unit = {
         if (controller.canChange) picker.launch(null)
     }
-    VariantRow("Сайт загрузок", "HTTPS и публикации", "↗", avatar = true) { controller.togglePanel() }
+    VpsItem("Сайт загрузок", "HTTPS и публикации", "↗") { controller.togglePanel() }
     if (controller.opened) MirrorWindow(controller, pickFolder, ::open)
 }
