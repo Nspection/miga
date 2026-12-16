@@ -6,22 +6,17 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -46,35 +41,11 @@ private fun Small(value: String) = Label(value, 12, modifier = Modifier.padding(
     color = cs.onSurfaceVariant)
 
 @Composable
-private fun Actions(content: @Composable FlowRowScope.() -> Unit) =
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
-
-@Composable
 internal fun SiteAction(label: String, onClick: () -> Unit, enabled: Boolean = true,
                         primary: Boolean = false, modifier: Modifier = Modifier) {
-    val interactive = active.current && enabled
-    val shape = RoundedCornerShape(4.dp)
-    var focused by remember { mutableStateOf(false) }
-    Box(modifier.heightIn(min = 46.dp).alpha(if (interactive) 1f else .48f)
-        .background(if (primary) cs.primary else if (dark) Color(0x10FFFFFF) else Color.White, shape)
-        .border(if (focused) 2.dp else 1.dp, when {
-            focused -> cs.onSurface
-            primary -> cs.primary
-            else -> cs.outline
-        }, shape).onFocusChanged { focused = it.isFocused }
-        .clickable(enabled = interactive, role = Role.Button, onClick = onClick)
-        .padding(horizontal = 13.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-        Label(label, 13, primary, color = if (primary) cs.onPrimary else cs.onSurface, center = true)
+    VpsButton(onClick, active.current && enabled, modifier, primary) {
+        Text(label, textAlign = TextAlign.Center)
     }
-}
-
-@Composable
-private fun CardBlock(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 13.dp)
-        .background(cs.surfaceVariant, RoundedCornerShape(8.dp))
-        .border(1.dp, cs.outlineVariant, RoundedCornerShape(8.dp)).padding(11.dp),
-        content = content)
 }
 
 private enum class Tone(val symbol: String, val bg: Long, val line: Long, val icon: Long, val night: Long) {
@@ -145,17 +116,26 @@ private fun Releases(c: MirrorController, pick: () -> Unit) {
             c.publishedNow != null -> "Обновлений нет"
             else -> title
         }
-    Banner(tone, title, desc, last) {
+    VpsPanel {
+        if (tone == Tone.Error || tone == Tone.Offer || check.isBusy || c.publishedNow != null) {
+            Banner(tone, title, desc, last)
+        } else if (c.page == MirrorPage.SUMMARY) {
+            VpsTitle(title)
+            VpsHint(listOf(c.checked, if (folder) "С устройства" else "GitHub Releases",
+                channelName(c.channel)).filter { it.isNotBlank() }.joinToString(" · "))
+            if (check.state != SiteUpdateState.UP_TO_DATE && data != null) VpsHint(desc)
+            VpsHint(when {
+                folder -> "Ручная публикация из папки. Автопубликация отключена."
+                !c.enabled -> "Ежечасные проверки приостановлены до включения сайта."
+                else -> "Сервер проверяет GitHub и публикует новые релизы раз в час. Ручная проверка не меняет расписание."
+            })
+        } else if (data != null) VpsHint(if (check.state == SiteUpdateState.UP_TO_DATE) title else desc)
         if (folder) SiteAction("Выбрать папку", pick, c.canChange, !check.available, Modifier.fillMaxWidth())
-        else SiteAction("Проверить обновления", { c.run("probe") }, c.canChange, modifier = Modifier.fillMaxWidth())
+        else SiteAction("Проверить обновления", { c.run("probe") }, c.canChange,
+            c.page == MirrorPage.SUMMARY && !check.available, Modifier.fillMaxWidth())
         if (check.available) SiteAction("Опубликовать $latest", { c.run("publish") },
             c.canChange, true, Modifier.fillMaxWidth())
     }
-    Small(when {
-        folder -> "Ручная публикация из папки. Автопубликация отключена."
-        !c.enabled -> "Ежечасные проверки приостановлены до включения сайта."
-        else -> "Сервер проверяет GitHub и публикует новые релизы раз в час. Ручная проверка и публикация не меняют расписание."
-    })
     (c.reply?.opt("last_error") as? String)?.takeIf { it.isNotBlank() }?.let { Small(siteFailure(it)) }
 }
 
@@ -169,24 +149,22 @@ private fun Portal(c: MirrorController) {
         1 -> Banner(Tone.Info, "На сервере более новая версия сайта", "Понижение версии отключено." +
             if (c.compatible) "" else " $blocked")
         0 -> if (!c.compatible) Banner(Tone.Info, "Проверьте состояние сайта", blocked)
-            else if (c.upgraded || c.page == MirrorPage.SETTINGS)
-                Banner(Tone.Ok, if (c.upgraded) "Сайт обновлён" else "Сайт актуален",
+            else if (c.upgraded)
+                Banner(Tone.Ok, "Сайт обновлён",
                     "Версия $bundled. Опубликованные релизы сохранены.")
         -1 -> Banner(if (c.upgradeError) Tone.Error else Tone.Info,
             if (c.upgradeError) "Ошибка установки. Повторите попытку." else "Доступно обновление сайта",
             (if (!c.compatible) "Для публикации релизов сначала обновите сайт. " else "") +
                 "Версия ${c.revision} → $bundled. Релизы не изменятся.") {
             SiteAction("Обновить сайт", { c.action = "components" }, c.canChange,
-                !c.updateCheck.available || c.page == MirrorPage.SETTINGS, Modifier.fillMaxWidth())
+                !c.updateCheck.available, Modifier.fillMaxWidth())
         }
     }
-    val shape = RoundedCornerShape(4.dp)
-    Column(Modifier.fillMaxWidth().background(cs.surfaceVariant, shape).border(1.dp, cs.outlineVariant, shape)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(enabled = active.current, role = Role.Button) {
-            c.showDetails = !c.showDetails
-        }.padding(11.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Label("Подробнее", 13)
-            Label(if (c.showDetails) "⌃" else "⌄", 13)
+    Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = active.current, role = Role.Button,
+            onClickLabel = "Подробнее") { c.showDetails = !c.showDetails }) {
+            Label("Модуль сайта · ${c.revision ?: "версия неизвестна"}", 14, true)
+            VpsHint(if (c.comparison == 0 && c.compatible) "Установлена актуальная версия" else "Подробнее")
         }
         if (c.showDetails) {
             val source = when (c.source) {
@@ -205,136 +183,136 @@ private fun Portal(c: MirrorController) {
 
 @Composable
 private fun Summary(c: MirrorController, pick: () -> Unit, open: (String?) -> Unit) {
-    Label("Сайт загрузок", 18, true, Modifier.padding(bottom = 10.dp).semantics { heading() })
     if (!c.configured) {
-        CardBlock {
+        VpsPanel {
             if (!c.ready) {
                 Label(c.panel.statusText)
                 if (c.task == null) SiteAction("Проверить состояние", { c.run("status") })
             } else {
-                Label("Сайт ещё не настроен", 17, true)
-                Label("Укажите адрес, чтобы настроить публикацию релизов.", modifier = Modifier.padding(vertical = 7.dp))
+                VpsTitle("Сайт ещё не настроен")
+                VpsHint("Укажите адрес, чтобы настроить публикацию релизов.")
+                SiteAction("Настроить сайт", { c.page = MirrorPage.SETTINGS; c.tab = MirrorTab.SITE },
+                    primary = true, modifier = Modifier.fillMaxWidth())
             }
         }
         return
     }
-    CardBlock {
+    VpsPanel {
         val url = c.links.siteUrl
-        Label(url ?: c.origin, 17, true)
-        val https = c.panel.https
-        val state = if (!c.enabled) "Сайт отключён." else "Сайт включён."
-        Label("$state " + (if (https?.state == "working") "HTTPS работает." else https?.text.orEmpty()) +
-            " ${c.channelLabel}", modifier = Modifier.padding(top = 7.dp))
-        val v = siteReleaseRef(c.reply)?.release
-        Label(if (v == null) "Релизы ещё не опубликованы." else "Windows · MSI $v　 Android · APK $v",
-            modifier = Modifier.padding(vertical = 7.dp))
-        Actions {
-            SiteAction("Открыть сайт", { open(url) }, url != null)
-            SiteAction("Копировать ссылку", { c.copyLink(url) }, url != null)
-            SiteAction("Проверить состояние", { c.run("status") })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Label(if (c.enabled) "● Сайт включён" else "● Сайт отключён", 14, true,
+                Modifier.align(Alignment.CenterVertically),
+                if (!c.enabled) cs.onSurfaceVariant else if (dark) Color(0xFF70DFBA) else Color(0xFF007959))
+            Label(when (c.reply?.optString("site_mode")) {
+                "full" -> "Полный"
+                "light" -> "Лёгкий"
+                else -> "Режим неизвестен"
+            }, 12, modifier = Modifier.background(cs.surfaceContainer, RoundedCornerShape(6.dp)).padding(5.dp))
         }
+        VpsTitle(url ?: c.origin)
+        c.panel.https?.takeIf { it.state != "working" }?.let { VpsHint(it.text) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SiteAction("Открыть сайт", { open(url) }, url != null, modifier = Modifier.weight(42f))
+            SiteAction("Копировать ссылку", { c.copyLink(url) }, url != null, modifier = Modifier.weight(56f))
+        }
+    }
+    VpsPanel {
+        val release = siteReleaseRef(c.reply)
+        VpsTitle("Публикация" + (release?.sequence?.takeIf { it > 0 }?.let { " №$it" } ?: ""))
+        if (release == null) VpsHint("Релизы ещё не опубликованы.")
+        else for (platform in listOf("Windows · MSI", "Android · APK")) {
+            HorizontalDivider(color = cs.outlineVariant)
+            Row {
+                Label(platform, modifier = Modifier.weight(1f))
+                Label(release.release, bold = true)
+            }
+        }
+        VpsHint(if (c.channel == c.publishedChannel || release == null) "Канал · ${channelName(c.channel)}" else c.channelLabel)
     }
     if (c.comparison == -1 && c.compatible && c.updateCheck.available)
         Label("Обновления независимы. Порядок любой, рекомендуем сначала опубликовать релиз.",
             modifier = Modifier.padding(bottom = 7.dp))
     Releases(c, pick)
-    Portal(c)
+    VpsPanel {
+        Portal(c)
+        SiteAction("Полная настройка…", { c.page = MirrorPage.SETTINGS; c.tab = MirrorTab.SITE },
+            modifier = Modifier.fillMaxWidth())
+    }
+}
+
+private fun channelName(channel: String) = when (channel) {
+    "stable" -> "Стабильный"
+    "qa" -> "Тестовый (qa)"
+    else -> channel.ifBlank { "не выбран" }
 }
 
 @Composable
-internal fun AddressField(c: MirrorController) {
-    Label("Адрес сайта", 15, true)
-    Label("Адрес HTTPS", modifier = Modifier.padding(top = 7.dp))
-    BasicTextField(c.domain, {
-        c.domain = it
-        c.domainEdited = true
-        c.report = null
-    }, Modifier.fillMaxWidth().padding(bottom = 7.dp).semantics { contentDescription = "Адрес HTTPS" }
-        .heightIn(min = 46.dp).background(if (dark) Color(0xFF404040) else Color.White, RoundedCornerShape(4.dp))
-        .border(1.dp, cs.outline, RoundedCornerShape(4.dp)).padding(horizontal = 13.dp, vertical = 13.dp),
-        enabled = c.canChange, singleLine = true, textStyle = TextStyle(color = cs.onSurface, fontSize = 13.sp),
-        cursorBrush = SolidColor(cs.primary))
+internal fun SiteChoice(label: String, options: List<String>, selected: Int, enabled: Boolean, select: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Label(label)
+        Box {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .border(1.dp, cs.outlineVariant, RoundedCornerShape(9.dp))
+                .semantics { contentDescription = label }.clickable(enabled, role = Role.Button) {
+                    expanded = true
+                }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Label(options[selected], modifier = Modifier.weight(1f))
+                Label("⌄")
+            }
+            DropdownMenu(expanded, { expanded = false }) {
+                options.forEachIndexed { index, option ->
+                    DropdownMenuItem({ Label(option) }, { select(index); expanded = false })
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun Updates(c: MirrorController, pick: () -> Unit) {
-    CardBlock {
-        Label("Канал выпусков", 15, true)
-        Label("Канал", modifier = Modifier.padding(top = 7.dp))
-        var expanded by remember { mutableStateOf(false) }
-        Box {
-            Row(Modifier.fillMaxWidth().heightIn(min = 46.dp)
-                .background(if (dark) Color(0xFF404040) else Color.White, RoundedCornerShape(4.dp))
-                .border(1.dp, cs.outline, RoundedCornerShape(4.dp))
-                .semantics { contentDescription = "Канал" }.clickable(enabled = c.canChange, role = Role.Button) {
-                    expanded = true
-                }.padding(horizontal = 13.dp), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                Label(c.selectedChannel, 13)
-                Label("⌄")
-            }
-            DropdownMenu(expanded, { expanded = false }) {
-                listOf("qa", "stable").forEach {
-                    DropdownMenuItem({ Label(it) }, { c.chosenChannel = it; expanded = false })
-                }
-            }
+    VpsPanel {
+        VpsTitle("Обновления")
+        SiteChoice("Источник", listOf("Официальный", "С устройства"), if (c.sourceFolder) 1 else 0, c.canChange) {
+            c.sourceFolder = it == 1
+            c.sourceEdited = true
         }
-    }
-    CardBlock {
-        Column(Modifier.fillMaxWidth().border(1.dp, cs.outlineVariant, RoundedCornerShape(6.dp))
-            .selectableGroup().semantics { contentDescription = "Источник обновлений" }.padding(10.dp)) {
-            Label("Источник обновлений", 15, true)
-            listOf("Автоматически (GitHub)", "Из папки").forEachIndexed { i, text ->
-                val chosen = (i == 1) == c.sourceFolder
-                Row(Modifier.heightIn(min = 46.dp).fillMaxWidth().selectable(chosen, c.canChange, Role.RadioButton) {
-                    c.sourceFolder = i == 1
-                    c.sourceEdited = true
-                }, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(18.dp).border(if (chosen) 5.dp else 1.5.dp,
-                        if (chosen) cs.primary else cs.outline, CircleShape))
-                    Label(text, modifier = Modifier.padding(start = 6.dp))
-                }
-            }
+        VpsHint("Официальный — GitHub Releases раз в час. С устройства — вручную.")
+        val channels = listOf("stable", "qa")
+        SiteChoice("Канал", channels.map(::channelName), channels.indexOf(c.selectedChannel).coerceAtLeast(0), c.canChange) {
+            c.chosenChannel = channels[it]
         }
-        Label(if (c.sourceFolder) "Подписанный набор MSI и APK · " + (c.folder?.msi?.name ?: "папка не выбрана")
-            else "GitHub Releases · Nspection/miga. Сервер публикует новые релизы каждый час.",
-            modifier = Modifier.padding(vertical = 7.dp))
-        if (c.configured) SiteAction("Сохранить источник и канал", { c.action = "source" }, c.canChange && c.compatible)
-        else Small("Источник и канал сохранятся при настройке сайта.")
+        VpsHint("Опубликованные файлы сохранятся до следующей публикации.")
+        if (c.sourceFolder) c.folder?.let { VpsHint(it.msi.name) }
     }
-    if (c.dirty || !c.compatible) Label("Для публикации нужен настроенный сайт с актуальным модулем и сохранёнными параметрами.")
+    if (c.dirty || !c.compatible) VpsHint("Для публикации нужен настроенный сайт с актуальным модулем и сохранёнными параметрами.")
     else Releases(c, pick)
-    if (c.configured) CardBlock {
-        Label("Адрес обновлений", 15, true)
+    if (c.configured) {
         val url = (c.reply?.opt("update_url") as? String) ?: "${c.origin}/update/${c.publishedChannel.ifBlank { c.channel }}/v2/manifest.json"
-        BasicTextField(url, {}, Modifier.padding(vertical = 7.dp).fillMaxWidth().heightIn(min = 46.dp)
-            .semantics { contentDescription = "Адрес обновлений" }
-            .background(if (dark) Color(0xFF373737) else Color(0xFFF1F3F5), RoundedCornerShape(4.dp))
-            .border(1.dp, cs.outline, RoundedCornerShape(4.dp)).padding(13.dp),
-            singleLine = true, readOnly = true, textStyle = TextStyle(color = cs.onSurface, fontSize = 13.sp))
-        SiteAction("Копировать адрес", { c.copyLink(url) })
+        var expanded by remember { mutableStateOf(false) }
+        TextButton({ expanded = !expanded }) { Text("Адрес обновлений ⌄") }
+        if (expanded) VpsPanel {
+            Label(url)
+            SiteAction("Копировать адрес", { c.copyLink(url) })
+        }
     }
 }
 
 @Composable
 private fun ColumnScope.Settings(c: MirrorController, pick: () -> Unit, open: (String?) -> Unit) {
-    Actions {
-        SiteAction("← Сайт загрузок", { c.leave(true) }, modifier = Modifier.align(Alignment.CenterVertically))
-        Label("Полная настройка", 18, true, Modifier.align(Alignment.CenterVertically).semantics { heading() })
-    }
     val names = listOf("Сайт", "Обновления", "Доступ владельца", "Дополнительно")
     val focus = remember { List(4) { FocusRequester() } }
-    Column(Modifier.padding(top = 10.dp, bottom = 4.dp).selectableGroup()
-        .semantics { contentDescription = "Настройки сайта" }) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).selectableGroup()
+        .semantics { contentDescription = "Настройки сайта" }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         repeat(2) { row ->
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 repeat(2) { column ->
                     val i = row * 2 + column
                     val selected = c.tab.ordinal == i
-                    val shape = RoundedCornerShape(4.dp)
+                    val shape = RoundedCornerShape(9.dp)
                     Box(Modifier.weight(1f).heightIn(min = 48.dp)
-                        .background(if (selected) cs.surfaceVariant else Color.Transparent, shape)
-                        .border(1.dp, if (selected) cs.outline else Color.Transparent, shape)
+                        .background(if (selected) cs.secondaryContainer else Color.Transparent, shape)
+                        .border(1.dp, cs.outlineVariant, shape)
                         .focusRequester(focus[i]).onPreviewKeyEvent {
                             val delta = when (it.key) {
                                 Key.DirectionRight -> 1
@@ -350,41 +328,39 @@ private fun ColumnScope.Settings(c: MirrorController, pick: () -> Unit, open: (S
                             }
                         }.selectable(selected, active.current, Role.Tab) { c.selectTab(MirrorTab.entries[i]) },
                         contentAlignment = Alignment.Center) {
-                        Label(names[i], 13, modifier = Modifier.padding(4.dp), center = true)
-                        if (selected) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(cs.primary))
+                        Label(names[i], 14, modifier = Modifier.padding(4.dp),
+                            color = if (selected) cs.onSecondaryContainer else cs.onSurface, center = true)
                     }
                 }
             }
         }
     }
-    val shape = RoundedCornerShape(6.dp)
+    HorizontalDivider(color = cs.outlineVariant)
     Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(key(c.tab) { rememberScrollState() })
-        .background(if (dark) cs.surface else Color(0xFFF3F5F7), shape)
-        .border(1.dp, cs.outlineVariant, shape).padding(11.dp)
-        .semantics { paneTitle = names[c.tab.ordinal] }) {
-        Small("Изменения применяются после подтверждения. VPN и служба MIGA не перезапускаются.")
+        .padding(12.dp).semantics { paneTitle = names[c.tab.ordinal] },
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (c.dirty) Label("Есть несохранённые изменения", 14, true,
             Modifier.semantics { liveRegion = LiveRegionMode.Polite }, if (dark) Color(0xFFFFCE70) else Color(0xFF844900))
         RuntimeErrorNote(c)
         SiteBusy(c)
         SiteNotice(c)
         when (c.tab) {
-            MirrorTab.SITE -> CardBlock { MirrorSiteTab(c) }
+            MirrorTab.SITE -> MirrorSiteTab(c)
             MirrorTab.UPDATES -> Updates(c, pick)
-            MirrorTab.OWNER -> if (c.configured) MirrorOwnerTab(c, open) else CardBlock { Label("Сначала настройте сайт.") }
-            MirrorTab.ADVANCED -> {
-                if (c.configured) {
-                    CardBlock {
-                        Label("Состояние сайта", 15, true)
-                        Label("Обновление модуля и портала сохраняет опубликованные релизы и настройки.",
-                            modifier = Modifier.padding(vertical = 7.dp))
-                        SiteAction("Проверить состояние", { c.run("status") })
-                    }
-                    Portal(c)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { MirrorAdvancedTab(c) }
-            }
+            MirrorTab.OWNER -> if (c.configured) MirrorOwnerTab(c, open) else VpsPanel { Label("Сначала настройте сайт.") }
+            MirrorTab.ADVANCED -> MirrorAdvancedTab(c, pick)
         }
+    }
+    HorizontalDivider(color = cs.outlineVariant)
+    val saveSource = !c.installing && c.updatesDirty && (!c.siteDirty || c.tab == MirrorTab.UPDATES)
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+        SiteAction(if (!c.installing && c.siteDirty && c.updatesDirty) {
+            if (saveSource) "Сохранить обновления" else "Сохранить сайт"
+        } else "Сохранить настройки",
+            { if (saveSource) c.action = "source" else c.requestApply() },
+            c.canChange && (if (saveSource) c.compatible else c.planAddress.isNotBlank()), primary = true)
+        SiteAction("Закрыть", { c.leave(true) })
     }
 }
 
@@ -420,53 +396,27 @@ private fun Confirmation(title: String, body: String, yes: String, cancel: () ->
 }
 
 @Composable
-internal fun MirrorWindow(c: MirrorController, pick: () -> Unit, open: (String?) -> Unit) {
-    val palette = if (dark) darkColorScheme(
-        background = Color(0xFF151617), surface = Color(0xFF202020), surfaceVariant = Color(0xFF2C2C2C),
-        onSurface = Color(0xFFFAFAFA), onSurfaceVariant = Color(0xFFD0D0D0), primary = Color(0xFF60CDFF),
-        onPrimary = Color(0xFF101010), outline = Color(0xFF9A9A9A), outlineVariant = Color(0xFF454545))
-    else lightColorScheme(background = Color(0xFFE7EBEF), surface = Color(0xFFF6F7F8), surfaceVariant = Color.White,
-        onSurface = Color(0xFF202124), onSurfaceVariant = Color(0xFF4E5862), primary = Color(0xFF0067A5),
-        onPrimary = Color.White, outline = Color(0xFF747B83), outlineVariant = Color(0xFFD9DFE4))
+internal fun MirrorWindow(c: MirrorController, pick: () -> Unit, open: (String?) -> Unit, detail: String) {
     val settings = c.page == MirrorPage.SETTINGS
-    MaterialTheme(colorScheme = palette) {
-        Dialog({ c.leave(settings) }, DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize(), color = cs.background) {
-                val scroll = key(c.page) { rememberScrollState() }
-                Box(Modifier.fillMaxSize().then(if (settings) Modifier else Modifier.verticalScroll(scroll)).padding(6.dp), contentAlignment = Alignment.TopCenter) {
-                    CompositionLocalProvider(active provides (c.task == null)) {
-                        Surface(Modifier.widthIn(max = 390.dp).fillMaxWidth(), shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(1.dp, cs.outlineVariant)) {
-                            Column(Modifier.then(if (settings) Modifier.fillMaxHeight() else Modifier).padding(horizontal = 11.dp).padding(bottom = 13.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Label("M", 12, true, Modifier.size(17.dp).background(cs.primary, RoundedCornerShape(4.dp)), cs.onPrimary, true)
-                                    Label("MIGA", 12, modifier = Modifier.weight(1f).padding(start = 8.dp))
-                                    Box(Modifier.size(46.dp).semantics { contentDescription = "Закрыть окно" }
-                                        .clickable(enabled = active.current, role = Role.Button) { c.leave(false) },
-                                        contentAlignment = Alignment.Center) { Label("×", 17) }
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                if (settings) Settings(c, pick, open) else {
-                                    Summary(c, pick, open)
-                                    RuntimeErrorNote(c)
-                                    SiteBusy(c)
-                                    SiteNotice(c)
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Actions {
-                                    if (!settings && (c.configured || c.ready)) SiteAction(
-                                        if (c.configured) "Полная настройка…" else "Настроить сайт",
-                                        { c.page = MirrorPage.SETTINGS; c.tab = MirrorTab.SITE }, primary = !c.configured)
-                                    SiteAction("Закрыть", { c.leave(false) })
-                                }
-                            }
-                        }
-                    }
-                }
+    androidx.activity.compose.BackHandler { c.leave(settings) }
+    CompositionLocalProvider(active provides (c.task == null)) {
+        Column(Modifier.fillMaxSize().background(cs.surface).imePadding()) {
+            VpsHeader(if (settings) "Полная настройка" else "Сайт загрузок", { c.leave(settings) },
+                detail = if (settings) null else detail)
+            HorizontalDivider(color = cs.outlineVariant)
+            if (settings) Settings(c, pick, open)
+            else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Summary(c, pick, open)
+                RuntimeErrorNote(c)
+                SiteBusy(c)
+                SiteNotice(c)
             }
         }
+    }
+    CompositionLocalProvider(active provides true) {
         c.exitToSummary?.let { summary ->
-            Confirmation("Выйти без сохранения?", "Изменения адреса, канала или источника будут потеряны.",
+            Confirmation("Выйти без сохранения?", "Изменения адреса, режима, канала или источника будут потеряны.",
                 "Отказаться от изменений", { c.exitToSummary = null }, true) { c.leave(summary, true) }
         }
         c.updateConfirm?.let {

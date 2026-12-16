@@ -430,10 +430,11 @@ internal class MirrorController(private val savedState: SavedStateHandle) : View
     val compatible get() = configured && !legacy && reply?.opt("release_only_supported") == true && modern
     val github get() = canSearchGithub(reply)
     val draftSource get() = if (sourceFolder) "folder" else "github"
-    val dirty get() = (domainEdited && domain != origin) ||
-        (typeEdited && lightSite != (configured && !full)) ||
-        (sourceEdited && draftSource != (source ?: "github")) ||
+    val siteDirty get() = (domainEdited && domain != origin) ||
+        (typeEdited && lightSite != (configured && !full))
+    val updatesDirty get() = (sourceEdited && draftSource != (source ?: "github")) ||
         (chosenChannel != null && selectedChannel != siteChannel(reply, channel, BuildConfig.UPDATE_CHANNEL))
+    val dirty get() = siteDirty || updatesDirty
     var exitToSummary by mutableStateOf<Boolean?>(null)
     var checked by mutableStateOf("")
     var publishedNow by mutableStateOf<String?>(null)
@@ -1204,53 +1205,40 @@ private fun SitePreflightReport(c: MirrorController, result: JSONObject) {
 
 @Composable
 internal fun MirrorSiteTab(c: MirrorController) {
-    AddressField(c)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SiteAction("Применить", { c.requestApply() }, c.canChange && c.planAddress.isNotBlank())
+    VpsPanel {
+        VpsTitle("Сайт")
+        VpsInput("Адрес HTTPS", c.domain.removePrefix("https://"), c.canChange) {
+            val address = it.trim()
+            c.domain = if (address.isEmpty() || "://" in address) address else "https://$address"
+            c.domainEdited = true
+            c.report = null
+        }
+        VpsHint("Домен без https://. Проверим сертификат перед включением.")
+        SiteChoice("Режим", listOf("Лёгкий", "Полный"), if (c.lightSite) 0 else 1, c.canChange) {
+            c.lightSite = it == 0
+            c.typeEdited = true
+            c.report = null
+        }
+        VpsHint("Лёгкий — скачивание файлов. Полный — с кабинетом владельца.")
+    }
+    VpsPanel {
         SiteAction("Проверить HTTPS", { c.run("https") }, c.canChange && c.origin.isNotBlank() && c.planAddress == c.origin)
-    }
-    c.panel.https?.let { Text(it.text, style = MaterialTheme.typography.bodySmall) }
-    Spacer(Modifier.height(13.dp))
-    Text("Тип сайта", style = MaterialTheme.typography.titleMedium)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FilterChip(!c.lightSite, {
-            c.lightSite = false
-            c.typeEdited = true
-            c.report = null
-        }, { Text("Полный портал") }, enabled = c.canChange, modifier = Modifier.heightIn(min = 48.dp))
-        FilterChip(c.lightSite, {
-            c.lightSite = true
-            c.typeEdited = true
-            c.report = null
-        }, { Text("Лёгкий сайт") }, enabled = c.canChange, modifier = Modifier.heightIn(min = 48.dp))
-    }
-    Text(if (c.lightSite) "Только загрузки и зеркало. Каталога и входа нет."
-    else "Каталог правил, учётные записи, личный кабинет и владелец.",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text("Применение проверяет адрес, порты 80 и 443 и сертификат.",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text("Проверка без изменений", style = MaterialTheme.typography.titleMedium)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SiteAction("Проверить полный сайт без изменений", { c.run("preflight") },
-            enabled = c.canChange && UpdateOrigin.normalizeOrNull(c.domain) != null)
-        SiteAction("Проверить лёгкий сайт без изменений", { c.run("preflight-light") },
-            enabled = c.canChange && UpdateOrigin.normalizeOrNull(c.domain) != null)
+        SiteAction("Проверить состояние", { c.run("status") })
+        SiteAction("Проверка без изменений", { c.run(if (c.lightSite) "preflight-light" else "preflight") },
+            c.canChange && c.planAddress.isNotBlank())
+        c.panel.https?.let { VpsHint(it.text) }
     }
     c.report?.let { SitePreflightReport(c, it) }
 }
 
 @Composable
 internal fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
-    if (!c.full) {
-        SiteCard {
-            Text("Лёгкий сайт не содержит учётных записей и личного кабинета. Владелец и вход доступны только в полном портале.",
-                style = MaterialTheme.typography.bodySmall)
-            SiteAction("Открыть «Сайт»", { c.tab = MirrorTab.SITE })
+    VpsPanel {
+        VpsTitle("Доступ владельца")
+        if (!c.full) {
+            VpsHint("Для кабинета владельца сохраните полный режим сайта.")
+            return@VpsPanel
         }
-        return
-    }
-    SiteCard {
-        Text("Доступ владельца", style = MaterialTheme.typography.titleSmall)
         Text("Логин владельца", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         SelectionContainer {
@@ -1279,38 +1267,36 @@ internal fun MirrorOwnerTab(c: MirrorController, onOpen: (String?) -> Unit) {
 }
 
 @Composable
-internal fun MirrorAdvancedTab(c: MirrorController) {
-    SiteCard {
-        Text("Журнал операций", style = MaterialTheme.typography.titleSmall)
-        if (c.configured) SiteAction("Очистить кэш", { c.action = "gc" }, enabled = c.canChange && !c.dirty)
+internal fun MirrorAdvancedTab(c: MirrorController, pick: () -> Unit) {
+    VpsPanel {
+        VpsTitle("Дополнительно")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (c.configured || c.legacy) {
+                if (c.enabled) SiteAction("Отключить", { c.action = "disable" }, c.canChange)
+                else SiteAction("Включить", { c.action = "enable" }, c.canChange && c.panel.https?.canEnable == true)
+            }
+            if (c.configured) SiteAction("Очистить кэш", { c.action = "gc" }, c.canChange && !c.dirty)
+        }
+        if (c.compatible) {
+            SiteAction("Загрузить MSI и APK", {
+                c.selectTab(MirrorTab.UPDATES)
+                if (c.source == "folder") pick() else {
+                    c.sourceFolder = true
+                    c.sourceEdited = true
+                }
+            }, c.canChange && !c.dirty, modifier = Modifier.fillMaxWidth())
+            VpsHint(if (c.source == "folder") "Выберите папку с подписанным комплектом."
+                else "Для публикации с устройства сохраните ручной источник на вкладке «Обновления».")
+        }
+    }
+    VpsPanel {
+        VpsTitle("Журнал")
+        SelectionContainer { VpsHint(c.log.ifBlank { c.panel.statusText }) }
         SiteAction("Обновить журнал", { c.run("journal") },
             enabled = c.ready && c.task == null && (c.configured || c.legacy || c.origin.isNotBlank()))
-        if (c.log.isEmpty()) Text("Записей нет.", style = MaterialTheme.typography.bodySmall)
-        if (c.log.isNotEmpty()) {
-            SelectionContainer { Text(c.log, style = MaterialTheme.typography.bodySmall) }
-        }
     }
-    SiteCard {
-        Text(c.panel.statusText)
-    }
-    if (c.configured || c.legacy) {
-        SiteCard {
-            Text("Доступность сайта", style = MaterialTheme.typography.titleSmall)
-            Text(if (c.enabled) "Сайт включён. Загрузки доступны."
-            else "Сайт отключён. Загрузки временно недоступны. Сайт и публикации сохранены.",
-                style = MaterialTheme.typography.bodySmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (c.enabled) {
-                    SiteAction("Отключить сайт", { c.action = "disable" }, enabled = c.canChange)
-                } else {
-                    SiteAction("Включить сайт", { c.action = "enable" },
-                        enabled = c.canChange && c.panel.https?.canEnable == true, primary = true)
-                }
-            }
-        }
-    }
-    if (c.origin.isNotBlank() || c.pending != null) {
-        SiteCard {
+    if (c.pending != null || (c.configured && c.ready && c.source == null && c.origin.isNotBlank())) {
+        VpsPanel {
             if (c.pending?.legacy == true) {
                 Text("Осталась незавершённая синхронизация прежней версии. Её результат недоступен. Проверьте журнал сайта.",
                     style = MaterialTheme.typography.bodySmall)
@@ -1328,11 +1314,12 @@ internal fun MirrorAdvancedTab(c: MirrorController) {
         }
     }
     if (c.configured && c.supported) {
-        SiteCard(error = true) {
-            Text("Удаление сайта", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
-            Text("Сайт, службы публикации и каталог будут сняты с публикации. Данные перенесутся в закрытый архив на VPS, " +
-                "путь будет показан. VPN продолжит работать.", style = MaterialTheme.typography.bodySmall)
-            SiteAction("Удалить сайт…", { c.action = "remove" }, enabled = c.canChange)
+        VpsPanel {
+            VpsTitle("Удаление сайта")
+            VpsHint("Данные и публикации перенесутся в закрытый архив на VPS. VPN и другие сайты сохранятся.")
+            VpsButton({ c.action = "remove" }, c.canChange, Modifier.fillMaxWidth()) {
+                Text("Удалить сайт", color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 }
@@ -1582,7 +1569,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-internal fun MirrorPanel(connection: SiteConnection, identity: VpnIdentity) {
+internal fun MirrorPanel(connection: SiteConnection, identity: VpnIdentity, detail: String, onClose: () -> Unit) {
     val hostContext = LocalContext.current
     val activity = hostContext.findActivity()
     val context = hostContext.applicationContext
@@ -1612,6 +1599,11 @@ internal fun MirrorPanel(connection: SiteConnection, identity: VpnIdentity) {
     val pickFolder: () -> Unit = {
         if (controller.canChange) picker.launch(null)
     }
-    VpsItem("Сайт загрузок", "HTTPS и публикации", "↗") { controller.togglePanel() }
-    if (controller.opened) MirrorWindow(controller, pickFolder, ::open)
+    var started by remember(controller) { mutableStateOf(false) }
+    LaunchedEffect(controller) {
+        if (!controller.opened) controller.togglePanel()
+        started = true
+    }
+    if (controller.opened) MirrorWindow(controller, pickFolder, ::open, detail)
+    else if (started) LaunchedEffect(controller) { onClose() }
 }
