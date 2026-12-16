@@ -58,8 +58,6 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     var tab by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var pack by remember { mutableStateOf<UserPackage?>(null) }
-    var qrSource by remember { mutableStateOf(false) }
-    var qrError by remember { mutableStateOf("") }
     var pastedInput by remember(importingAdmin, replacing?.id) { mutableStateOf<String?>(null) }
     var pasteError by remember { mutableStateOf("") }
     fun enterText(value: String) {
@@ -167,14 +165,13 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         finally { busy = false }
     }
     fun showCameraProblem(text: String) {
-        if (qrSource) qrError = text else message = text
+        message = text
     }
     fun readQr(decode: suspend () -> String) {
         scope.launch {
             busy = true
             try {
                 recognize(withContext(Dispatchers.IO) { decode() }.trim(), qr = true)
-                qrSource = false
             } catch (ex: CancellationException) { throw ex }
             catch (_: Exception) { showCameraProblem("QR-код VPN-приглашения не распознан.") }
             finally { busy = false }
@@ -198,7 +195,6 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         }
     }
     fun scanFromCamera() {
-        qrError = ""
         message = ""
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
             showCameraProblem(cameraUnavailable)
@@ -239,20 +235,19 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             dismissButton = { if (issuedInvitation != null) TextButton({ copyInvitationToClipboard(context, issuedInvitation) }) { Text("Скопировать") } },
             confirmButton = { TextButton(::closeAccess) { Text("Закрыть") } })
     } else if (adding) {
-        val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        if (onNewServer != null) OutlinedButton(onClick = onNewServer, enabled = !busy, modifier = action) {
-            Text("Новый сервер")
+        val action = Modifier.fillMaxWidth()
+        val enabled = !busy && !locked
+        VpsPanel {
+            val kind = if (importingAdmin) "Администратор" else "VPN"
+            VpsTitle(if (replacing == null) kind else "Замена · $kind")
+            VpsButton({ open.launch(arrayOf("*/*")) }, enabled, action) { Text("Открыть файл") }
+            VpsButton(::openText, enabled, action) { Text("Ввести текст") }
+            VpsButton(::scanFromCamera, enabled, action) { Text("Сканировать QR") }
+            VpsButton({ message = ""; qrImage.launch(arrayOf("image/*")) }, enabled, action) {
+                Text("Выбрать изображение QR")
+            }
         }
-        Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy, modifier = action) {
-            Text(if (replacing == null && !importingAdmin) "Приглашение" else "Открыть файл…")
-        }
-        OutlinedButton(onClick = ::openText, enabled = !busy && !locked, modifier = action) { Text("Ввести текст") }
-        if (importingAdmin || replacing != null) {
-            OutlinedButton(onClick = ::scanFromCamera, enabled = !busy, modifier = action) { Text("Сканировать QR камерой") }
-            OutlinedButton(onClick = { qrImage.launch(arrayOf("image/*")) }, enabled = !busy,
-                modifier = action) { Text("Выбрать изображение QR") }
-        } else OutlinedButton(onClick = { qrError = ""; qrSource = true }, enabled = !busy,
-            modifier = action) { Text("Добавить по QR") }
+        if (onNewServer != null) VpsButton(onNewServer, enabled, action) { Text("Новый сервер") }
     } else {
         PrimaryTabRow(selectedTabIndex = tab, indicator = {
             TabRowDefaults.PrimaryIndicator(Modifier.tabIndicatorOffset(tab, matchContentSize = true),
@@ -301,22 +296,11 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         }
     }
 
-    if (qrSource) {
-        AlertDialog(onDismissRequest = { if (!busy) qrSource = false },
-            title = { Text("Добавить по QR") },
-            text = { Column {
-                TextButton(enabled = !busy, onClick = ::scanFromCamera) { Text("С камеры") }
-                TextButton(enabled = !busy, onClick = {
-                    qrError = ""
-                    qrImage.launch(arrayOf("image/*"))
-                }) { Text("Изображение QR…") }
-                if (qrError.isNotEmpty()) Text(qrError)
-            } },
-            confirmButton = { TextButton(enabled = !busy, onClick = { qrSource = false }) { Text("Отмена") } })
-    }
     pastedInput?.let { text ->
         AlertDialog(onDismissRequest = { if (!busy) pastedInput = null },
-            title = { Text("Ввести текст") },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { VpsTitle("Ввести текст") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 // Keep the invitation out of Compose's saved text-field state.
                 CompositionLocalProvider(LocalSaveableStateRegistry provides null) {

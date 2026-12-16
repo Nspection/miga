@@ -129,10 +129,12 @@ private fun Releases(c: MirrorController, pick: () -> Unit) {
                 !c.enabled -> "Ежечасные проверки приостановлены до включения сайта."
                 else -> "Сервер проверяет GitHub и публикует новые релизы раз в час. Ручная проверка не меняет расписание."
             })
-        } else if (data != null) VpsHint(if (check.state == SiteUpdateState.UP_TO_DATE) title else desc)
+        } else if (data != null && check.state != SiteUpdateState.UP_TO_DATE) VpsHint(desc)
         if (folder) SiteAction("Выбрать папку", pick, c.canChange, !check.available, Modifier.fillMaxWidth())
         else SiteAction("Проверить обновления", { c.run("probe") }, c.canChange,
             c.page == MirrorPage.SUMMARY && !check.available, Modifier.fillMaxWidth())
+        if (c.page == MirrorPage.SETTINGS && check.state == SiteUpdateState.UP_TO_DATE && c.checked.isNotBlank())
+            VpsHint("$title · ${c.checked}")
         if (check.available) SiteAction("Опубликовать $latest", { c.run("publish") },
             c.canChange, true, Modifier.fillMaxWidth())
     }
@@ -161,7 +163,7 @@ private fun Portal(c: MirrorController) {
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = active.current, role = Role.Button,
+        Column(Modifier.fillMaxWidth().clickable(enabled = active.current, role = Role.Button,
             onClickLabel = "Подробнее") { c.showDetails = !c.showDetails }) {
             Label("Модуль сайта · ${c.revision ?: "версия неизвестна"}", 14, true)
             VpsHint(if (c.comparison == 0 && c.compatible) "Установлена актуальная версия" else "Подробнее")
@@ -221,10 +223,12 @@ private fun Summary(c: MirrorController, pick: () -> Unit, open: (String?) -> Un
         VpsTitle("Публикация" + (release?.sequence?.takeIf { it > 0 }?.let { " №$it" } ?: ""))
         if (release == null) VpsHint("Релизы ещё не опубликованы.")
         else for (platform in listOf("Windows · MSI", "Android · APK")) {
-            HorizontalDivider(color = cs.outlineVariant)
-            Row {
-                Label(platform, modifier = Modifier.weight(1f))
-                Label(release.release, bold = true)
+            Column {
+                HorizontalDivider(color = cs.outlineVariant)
+                Row(Modifier.padding(top = 5.dp, bottom = 3.dp)) {
+                    Label(platform, modifier = Modifier.weight(1f))
+                    Label(release.release, bold = true)
+                }
             }
         }
         VpsHint(if (c.channel == c.publishedChannel || release == null) "Канал · ${channelName(c.channel)}" else c.channelLabel)
@@ -256,9 +260,9 @@ internal fun SiteChoice(label: String, options: List<String>, selected: Int, ena
                 .border(1.dp, cs.outlineVariant, RoundedCornerShape(9.dp))
                 .semantics { contentDescription = label }.clickable(enabled, role = Role.Button) {
                     expanded = true
-                }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                }.padding(start = 15.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Label(options[selected], modifier = Modifier.weight(1f))
-                Label("⌄")
+                VpsChevron(expanded, cs.onSurface, small = true)
             }
             DropdownMenu(expanded, { expanded = false }) {
                 options.forEachIndexed { index, option ->
@@ -328,15 +332,16 @@ private fun ColumnScope.Settings(c: MirrorController, pick: () -> Unit, open: (S
                             }
                         }.selectable(selected, active.current, Role.Tab) { c.selectTab(MirrorTab.entries[i]) },
                         contentAlignment = Alignment.Center) {
-                        Label(names[i], 14, modifier = Modifier.padding(4.dp),
-                            color = if (selected) cs.onSecondaryContainer else cs.onSurface, center = true)
+                        Text(names[i], Modifier.padding(4.dp), fontWeight = FontWeight.Medium, fontSize = 14.sp,
+                            lineHeight = 20.sp, letterSpacing = 0.14.sp, textAlign = TextAlign.Center,
+                            color = if (selected) cs.onSecondaryContainer else cs.onSurface)
                     }
                 }
             }
         }
     }
     HorizontalDivider(color = cs.outlineVariant)
-    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(key(c.tab) { rememberScrollState() })
+    Column(Modifier.fillMaxWidth().weight(1f).vpsScroll(key(c.tab) { rememberScrollState() })
         .padding(12.dp).semantics { paneTitle = names[c.tab.ordinal] },
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (c.dirty) Label("Есть несохранённые изменения", 14, true,
@@ -403,9 +408,9 @@ internal fun MirrorWindow(c: MirrorController, pick: () -> Unit, open: (String?)
         Column(Modifier.fillMaxSize().background(cs.surface).imePadding()) {
             VpsHeader(if (settings) "Полная настройка" else "Сайт загрузок", { c.leave(settings) },
                 detail = if (settings) null else detail)
-            HorizontalDivider(color = cs.outlineVariant)
+            if (settings) HorizontalDivider(color = cs.outlineVariant)
             if (settings) Settings(c, pick, open)
-            else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+            else Column(Modifier.weight(1f).fillMaxWidth().vpsScroll(rememberScrollState()).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Summary(c, pick, open)
                 RuntimeErrorNote(c)

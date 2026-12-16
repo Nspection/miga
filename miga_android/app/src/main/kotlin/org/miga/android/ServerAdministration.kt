@@ -268,11 +268,11 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
             Text(initial, fontWeight = FontWeight.Bold,
                 fontSize = 18.sp, color = if (green) Color(0xFF11694A) else colors.onSecondaryContainer)
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 22.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.background(colors.surfaceContainer, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 3.dp)) { VpsHint(role) }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)) { VpsHint(role) }
                 VpsHint(" · " + row.optString("id"))
             }
             if (row.optBoolean("one_time")) VpsHint("Ожидает активации")
@@ -485,7 +485,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 border = BorderStroke(1.dp, colors.outlineVariant)) {
                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(tabs[visibleTab], Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text(if (expanded) "⌃" else "⌄", fontSize = 22.sp, color = colors.onSecondaryContainer)
+                    VpsChevron(expanded, colors.onSecondaryContainer)
                 }
             }
             DropdownMenu(expanded, { expanded = false }) {
@@ -514,15 +514,15 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     val listScroll = rememberScrollState()
     val scroll = if (list) listScroll else key(visibleTab, selected?.optString("id")) { rememberScrollState() }
     if (list && access.route != null) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(start = 12.dp, end = 28.dp, top = 10.dp, bottom = 7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             VpsButton({ edit(null); error = ""; invitationEditor = true }, enabled = !busy,
-                primary = true, modifier = Modifier.fillMaxWidth()) { Text("Новое приглашение") }
+                primary = true, modifier = Modifier.fillMaxWidth()) { Text("Новое приглашение", fontSize = 15.sp) }
             VpsButton({ run { loadClients() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Обновить приглашения")
+                Text("Обновить приглашения", fontSize = 15.sp)
             }
         }
     }
-    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = if (list) 0.dp else 12.dp),
+    Column(Modifier.fillMaxWidth().vpsScroll(scroll).padding(horizontal = 12.dp, vertical = if (list) 0.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (list) 0.dp else 12.dp)) {
         if (access.route != null) when (visibleTab) {
             0 -> {
@@ -655,12 +655,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     VpsTitle("Состояние сервера")
                     VpsButton({ run {
                         resultPanel = 0
+                        details = ""
                         val state = controller.request("server", "status")
                         val version = state.getString("version")
                         details = "Версия $version. Сеансов ${state.metric("sessions")} из ${state.metric("max_sessions")}."
                     } }, enabled = !busy) { Text("Состояние и версия") }
                     VpsButton({ run {
                         resultPanel = 0
+                        details = ""
                         val network = controller.request("server", "network")
                         details = networkDiagnostics(network)
                     } }, enabled = !busy) { Text("Проверить сеть") }
@@ -670,6 +672,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     VpsTitle("Время сервера")
                     VpsButton({ run {
                         resultPanel = 1
+                        details = ""
                         val time = controller.request("server", "time")
                         val ntp = if (time.isNull("ntp_synchronized")) "недоступна"
                             else if (time.getBoolean("ntp_synchronized")) "подтверждена" else "не подтверждена"
@@ -684,6 +687,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     VpsButton({
                         confirmation = "Запустить синхронизацию часов на сервере?" to suspend {
                             resultPanel = 1
+                            details = ""
                             controller.request("server", "sync_time", mutation = true)
                             details = "Запрос принят. Для проверки обновите состояние часов."
                         }

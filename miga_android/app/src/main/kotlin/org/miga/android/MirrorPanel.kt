@@ -1290,10 +1290,14 @@ internal fun MirrorAdvancedTab(c: MirrorController, pick: () -> Unit) {
         }
     }
     VpsPanel {
-        VpsTitle("Журнал")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            VpsTitle("Журнал", Modifier.weight(1f))
+            TextButton({ c.run("journal") },
+                enabled = c.ready && c.task == null && (c.configured || c.legacy || c.origin.isNotBlank())) {
+                Text("Обновить журнал")
+            }
+        }
         SelectionContainer { VpsHint(c.log.ifBlank { c.panel.statusText }) }
-        SiteAction("Обновить журнал", { c.run("journal") },
-            enabled = c.ready && c.task == null && (c.configured || c.legacy || c.origin.isNotBlank()))
     }
     if (c.pending != null || (c.configured && c.ready && c.source == null && c.origin.isNotBlank())) {
         VpsPanel {

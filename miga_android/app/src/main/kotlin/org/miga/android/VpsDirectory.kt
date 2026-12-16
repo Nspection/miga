@@ -277,8 +277,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             else -> "Управление VPS"
         }, ::back)
     }
-    val contentModifier = if (administration || siteDetails || serviceDetails) Modifier else Modifier.verticalScroll(scroll)
-        .padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 14.dp)
+    val contentModifier = when {
+        administration || siteDetails || serviceDetails -> Modifier
+        selectedId != null && !editingCredentials -> Modifier.vpsScroll(scroll).padding(12.dp)
+        else -> Modifier.verticalScroll(scroll).padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 14.dp)
+    }
     Column(Modifier.fillMaxWidth().then(contentModifier),
         verticalArrangement = Arrangement.spacedBy(if (administration || siteDetails || serviceDetails) 0.dp else 12.dp)) {
     if (selectedId == null) VpsPanel {

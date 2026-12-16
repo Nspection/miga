@@ -13,6 +13,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -30,10 +34,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val palette @Composable get() = MaterialTheme.colorScheme
-private val labelStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp)
+private val labelStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.14.sp)
 private val actionStyle = labelStyle.copy(fontWeight = FontWeight.Medium)
-private val smallStyle = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
+private val smallStyle = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.12.sp)
 private val rounded = RoundedCornerShape(9.dp)
+
+// Reserve the same trailing space across tabs, including short pages.
+internal fun Modifier.vpsScroll(state: ScrollState): Modifier = drawWithContent {
+    drawContent()
+    val range = state.maxValue
+    if (range > 0 && range < Int.MAX_VALUE && size.height > 0f) {
+        val thumb = (size.height * size.height / (size.height + range)).coerceIn(24.dp.toPx().coerceAtMost(size.height), size.height)
+        val top = (size.height - thumb) * state.value / range
+        drawRoundRect(Color(0xFF898989), Offset(size.width - 11.dp.toPx(), top),
+            Size(8.dp.toPx(), thumb), CornerRadius(4.dp.toPx()))
+    }
+}.padding(end = 16.dp).verticalScroll(state)
+
+@Composable
+internal fun VpsChevron(expanded: Boolean, color: Color, small: Boolean = false) {
+    Canvas(Modifier.size(if (small) 10.dp else 14.dp)) {
+        val y = size.height * if (expanded) .7f else .3f
+        val center = Offset(size.width / 2, size.height - y)
+        drawLine(color, Offset(1.dp.toPx(), y), center, 2.dp.toPx())
+        drawLine(color, center, Offset(size.width - 1.dp.toPx(), y), 2.dp.toPx())
+    }
+}
 
 @Composable
 internal fun VpsHeader(title: String, back: () -> Unit, settings: (() -> Unit)? = null, detail: String? = null) {
@@ -45,7 +71,7 @@ internal fun VpsHeader(title: String, back: () -> Unit, settings: (() -> Unit)? 
         }
         Column(Modifier.weight(1f)) {
             Text(title, Modifier.semantics { heading() }, color = palette.onSurface,
-                style = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold))
+                style = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, letterSpacing = 0.24.sp, fontWeight = FontWeight.Bold))
             if (detail != null) VpsHint(detail)
         }
         if (settings != null) IconButton(settings, Modifier.size(48.dp).semantics { contentDescription = "Настройки" }) {
@@ -73,7 +99,7 @@ internal fun VpsTabs(admin: Boolean, select: (Boolean) -> Unit) {
 
 @Composable
 internal fun VpsTitle(title: String, modifier: Modifier = Modifier) {
-    Text(title, modifier.semantics { heading() }, style = TextStyle(fontSize = 18.sp, lineHeight = 25.sp,
+    Text(title, modifier.semantics { heading() }, style = TextStyle(fontSize = 18.sp, lineHeight = 25.sp, letterSpacing = 0.24.sp,
         fontWeight = FontWeight.Bold), color = palette.onSurface)
 }
 
@@ -86,7 +112,7 @@ internal fun VpsHint(text: String) {
 internal fun VpsPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = palette.surface,
         border = BorderStroke(1.dp, palette.outlineVariant)) {
-        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(11.dp), content = content)
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 

@@ -145,8 +145,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val githubOpenFailed = stringResource(R.string.github_open_failed)
     val page = Page.valueOf(pageName)
     var managing by rememberSaveable(sshVpsId) { mutableStateOf(false) }
-    val colors = if (page == Page.VPS || page == Page.SERVERS) appColors.administrationColors(dark) else appColors
     val editor = Editor.entries.firstOrNull { it.name == editorName } ?: Editor.NONE
+    val invitationEditor = editor == Editor.ADD || editor == Editor.ADD_ADMIN || editor == Editor.SERVER
+    val colors = if (page == Page.VPS || page == Page.SERVERS || invitationEditor) appColors.administrationColors(dark) else appColors
     val locked = editsLocked(status.phase)
     val selectedServer = saved?.routeProfiles?.firstOrNull { it.id == serverDetailsId }
     LaunchedEffect(page, selectedServer?.id, saved != null) {
@@ -262,30 +263,28 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             }
         ) { padding ->
             val base = Modifier.fillMaxSize().padding(padding)
-            if (editor in setOf(Editor.ADD, Editor.ADD_ADMIN, Editor.SERVER) && saved != null) {
+            if (invitationEditor && saved != null) {
                 fun leave() { editingId = null; onFileConsumed(); editorName = Editor.NONE.name }
                 BackHandler { leave() }
-                PageColumn(base) {
+                Column(base.imePadding()) {
                     val target = saved!!.profiles.firstOrNull { it.id == editingId }.takeIf { editor == Editor.SERVER || editor == Editor.ADD_ADMIN }
                     val administration = editor == Editor.ADD_ADMIN
-                    Header(when {
-                        administration && target != null -> "Заменить приглашение администратора"
-                        administration -> "Импорт приглашения"
-                        target != null -> "Изменить приглашение"
-                        else -> "Добавить сервер"
-                    }, onBack = ::leave)
-                    PackageActions(saved!!, applying, model, adding = true, replacing = target, externalFile = externalFile,
-                        importingAdmin = administration,
-                        onNewServer = if (!administration && target == null && externalFile == null) ({
-                            leave()
-                            sshVpsId = null
-                            newSshServer = true
-                            pageName = Page.VPS.name
-                        }) else null,
-                        onFinish = {
-                            leave()
-                            if (target == null) pageName = if (administration) Page.VPS.name else Page.SERVERS.name
-                        }, onFileConsumed = onFileConsumed)
+                    VpsHeader("Импорт приглашения", back = ::leave)
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PackageActions(saved!!, applying, model, adding = true, replacing = target, externalFile = externalFile,
+                            importingAdmin = administration,
+                            onNewServer = if (!administration && target == null && externalFile == null) ({
+                                leave()
+                                sshVpsId = null
+                                newSshServer = true
+                                pageName = Page.VPS.name
+                            }) else null,
+                            onFinish = {
+                                leave()
+                                if (target == null) pageName = if (administration) Page.VPS.name else Page.SERVERS.name
+                            }, onFileConsumed = onFileConsumed)
+                    }
                 }
             } else if (editor != Editor.NONE && saved != null) {
                 EditScreen(editor, editingId, saved!!, applying, model,
