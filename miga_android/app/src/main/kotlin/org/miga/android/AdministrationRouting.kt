@@ -30,6 +30,9 @@ internal data class VpnAdminTarget(val profileId: String, val identity: VpnIdent
 internal val VpnAdminTarget.grantKey get() = "grant:" + UUID.nameUUIDFromBytes(
     "${identity.cardId}/$clientId".encodeToByteArray())
 
+internal fun removedAfterAdminImport(removed: Set<String>, importedId: String, replacedId: String?): Set<String> =
+    (if (replacedId == null) removed else removed + replacedId) - importedId
+
 internal data class VpnDirectoryProfiles(val profiles: List<ServerProfile> = emptyList(),
                                          val identities: Map<String, VpnIdentity> = emptyMap(),
                                          val grants: Set<String> = emptySet(),

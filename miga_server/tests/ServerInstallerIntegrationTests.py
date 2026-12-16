@@ -157,7 +157,7 @@ class IntegratedEnvironment(migration.Environment):
 
     def install(self, arguments):
         stage = self.root / 'stage'
-        stage.mkdir()
+        stage.mkdir(exist_ok=True)
         for directory in ('proc/net', 'proc/1', 'sys/class/net', 'etc/sysctl.d', 'usr/local/bin', 'run'):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         (self.root / 'proc/1/comm').write_text('systemd\n')
@@ -185,7 +185,7 @@ class IntegratedEnvironment(migration.Environment):
         fixture_root = shlex.quote(self.root.as_posix())
         conversion = 'local values=() value; for value in "$@"; do if [[ "$value" = /* ]]; then value=$(cygpath -m "$value"); fi; values+=("$value"); done;' if os.name == 'nt' else 'local values=("$@");'
         functions = '\n'.join(f'{name}() {{ {conversion} {invocation} --adapter {fixture_root} {name} "${{values[@]}}"; }}\nexport -f {name}' for name in ('ip', 'iptables', 'conntrack', 'sysctl', 'ethtool', 'systemctl', 'install'))
-        guards = ('\napt-get() { return 99; }; dnf() { return 99; }; yum() { return 99; }; '
+        guards = ('\ncmp() { return 127; }; export -f cmp; apt-get() { return 99; }; dnf() { return 99; }; yum() { return 99; }; '
                   'flock() { return 0; }; export -f apt-get dnf yum flock\n')
         harness = functions + guards + f'\npython3() {{ {conversion} {invocation} --python {fixture_root} "${{values[@]}}"; }}\nexport -f python3\nbash ' + shlex.join([str(stage / 'install-v2.sh').replace('\\', '/'), *arguments[2:]]) + '\n'
         harness_path = self.root / 'harness.sh'
@@ -265,6 +265,11 @@ class InstallerIntegrationTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
             self.assertIn('rollback_forwarding_failed', env.installer_stderr)
+            self.assertEqual(env.path('/var/lib/miga/ipv4-before').read_bytes(), b'0 1\n')
+
+            env.failure = None
+            env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
+            self.assertEqual(env.forwarding, '1')
             self.assertEqual(env.path('/var/lib/miga/ipv4-before').read_bytes(), b'0 1\n')
 
     def test_foreign_sysctl_not_replaced(self):

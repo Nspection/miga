@@ -51,6 +51,13 @@ internal data class Vps(val id: String, val name: String, val host: String, val 
     }
 }
 
+internal fun sshFailureMessage(failure: String, hasInvitation: Boolean, connectedByInvitation: Boolean): String =
+    when {
+        connectedByInvitation -> "$failure. Подключились по приглашению администратора."
+        !hasInvitation -> "$failure. Нет действующего приглашения."
+        else -> failure
+    }
+
 private fun lifecycleMessage(reply: JSONObject): String = when (reply.optString("reason", reply.optString("error"))) {
     "identity_changed" -> "Ключ VPS изменился. Проверьте сервер."
     "root_required" -> "Для действия со службой нужны права root через SSH."
@@ -215,8 +222,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 outcomes[row.id] = "Ключ SSH изменился. Сверьте новый отпечаток с владельцем."
             } catch (error: Exception) {
                 useInvitation = fallback != null
-                outcomes[row.id] = "SSH недоступен · " + (error.message ?: "Ошибка соединения") +
-                    if (useInvitation) ". Проверяем доступ по приглашению." else ""
+                outcomes[row.id] = "SSH недоступен · " + (error.message ?: "Ошибка соединения")
             }
             finally {
                 if (sshLease != null) SshSessionService.finish()
@@ -376,6 +382,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 it.startsWith("SSH подключён") && (connection?.connected != true ||
                     it.contains("Управление доступно") && access.route !is AdministrationRoute.Ssh)
         }
+        val displayedOutcome = if (rowOutcome != null && rowOutcome.startsWith("SSH недоступен · "))
+            sshFailureMessage(rowOutcome, card.grants.any { !it.requiresInvitation },
+                access.route is AdministrationRoute.Direct || access.route is AdministrationRoute.Vpn)
+        else rowOutcome
         fun disconnectSsh() {
             val id = (sshRequested ?: ssh.endpoint)?.id ?: return
             SshSessionService.disconnect(id)
@@ -684,7 +694,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 finally { opening = null }
             }
         }
-        rowOutcome?.takeUnless { it == connection?.status }?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        displayedOutcome?.takeUnless { it == connection?.status }?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (serviceDetails) {
             if (sshConnected || pendingLifecycle != null) VariantPanel {
                 if (pendingLifecycle != null) {

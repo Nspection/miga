@@ -4,6 +4,8 @@ using MIGA_Agent.Models;
 
 namespace MIGA_Agent.Services;
 
+internal sealed class ProfileImportException(string message) : IOException(message);
+
 public sealed class ProfileNotPublishedException() : IOException("Профиль ещё не появился в работающей конфигурации локальной службы.");
 
 public sealed record ProfileSessionStatus(string State, string? CompatibilityAction = null,
@@ -81,10 +83,10 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
                     "storage_commit" => "Службе не удалось переместить файл профиля в хранилище.",
                     _ => "Служба не сообщила причину. Проверьте, что агент и служба MigaClient обновлены вместе."
                 };
-                throw new IOException("Не удалось сохранить VPN-профиль в локальной службе. " + reason);
+                throw new ProfileImportException("Не удалось сохранить VPN-профиль в локальной службе. " + reason);
             }
         }
-        throw new IOException("Локальная служба вернула неверный ответ при сохранении VPN-профиля.");
+        throw new ProfileImportException("Локальная служба вернула неверный ответ при сохранении VPN-профиля.");
     }
 
     public Task<string> ExportAccessAsync(string profileId) => new ProfileService().ExportAsync(profileId);

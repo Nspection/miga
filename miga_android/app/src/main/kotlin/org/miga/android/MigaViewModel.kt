@@ -375,9 +375,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             val target = checkNotNull(persistent.administrationTarget(id))
             val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
             val old = replacing?.takeIf { it.id != id }
-            val nextRemoved = if (old != null) removed + old.id else removed
+            val nextRemoved = removedAfterAdminImport(removed, id, old?.id)
             directory.edit().putBoolean(target.grantKey, true)
-                .putStringSet("removed_administration_profiles", nextRemoved - id).apply()
+                .putStringSet("removed_administration_profiles", nextRemoved).apply()
             var next = editor.addCommittedProfile(committed, request)
             if (old != null) {
                 disconnectHiddenAdministration(target.identity.cardId)

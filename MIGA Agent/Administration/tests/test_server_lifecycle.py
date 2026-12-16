@@ -222,6 +222,24 @@ class LifecycleTests(unittest.TestCase):
         lifecycle.restore_forwarding(lifecycle.forwarding_baseline())
         self.assertEqual(self.read_state()["sysctl"][accept], "0")
 
+    def test_network_snapshot_alone_permits_retry_after_rollback(self):
+        self.write(f"{lifecycle.STATE}/ipv4-before", b"0 1\n")
+        with patch.object(lifecycle, "unit_details", return_value={"LoadState": "not-found", "ActiveState": "inactive"}), \
+             patch.object(lifecycle, "present", side_effect=lambda name: name.endswith("/ipv4-before")):
+            self.assertEqual(lifecycle.installation(), ({"status": "clean"}, None))
+            self.write(f"{lifecycle.STATE}/ipv4-before", b"R 0\n")
+            with self.assertRaisesRegex(lifecycle.Rejected, "incomplete"):
+                lifecycle.installation()
+
+    def test_forwarding_masked_and_overridden_configs(self):
+        self.write("/usr/lib/sysctl.d/50-router.conf", b"net.ipv4.ip_forward=1\n")
+        self.write("/etc/sysctl.d/50-router.conf", b"# masked\n")
+        self.assertFalse(lifecycle.other_forwarding_config())
+        self.write("/run/sysctl.d/60-router.conf", b"net/ipv4/conf/all/forwarding=1\n")
+        self.assertTrue(lifecycle.other_forwarding_config())
+        self.write("/etc/sysctl.d/70-host.conf", b"net.ipv4.ip_forward = 0\n")
+        self.assertFalse(lifecycle.other_forwarding_config())
+
     def test_other_router_config_preserved(self):
         self.write("/etc/sysctl.d/95-router.conf", b"net/ipv4/ip_forward = 1\n")
         data = self.read_state()

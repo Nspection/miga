@@ -134,9 +134,12 @@ public partial class MainViewModel
         return true;
     }
 
-    internal async Task<bool> SaveHiddenAdminInvitationAsync(string value, string name, bool replaceObsolete, bool bootstrap = false)
+    internal async Task<bool> SaveHiddenAdminInvitationAsync(string value, string name, bool replaceObsolete, bool bootstrap = false) =>
+        await SaveAdminInvitationProfileAsync(value, name, replaceObsolete, bootstrap) != null;
+
+    internal async Task<string?> SaveAdminInvitationProfileAsync(string value, string name, bool replaceObsolete, bool bootstrap = false)
     {
-        if (!CanInteractWithConfiguration || _serviceTransitionInProgress) return false;
+        if (!CanInteractWithConfiguration || _serviceTransitionInProgress) return null;
         var invitation = ProtocolInvitation.Parse(value);
         if (invitation.ClientId == null || invitation.ServerKeyFingerprint == null) throw new InvalidDataException();
         _exchangeBusy = true;
@@ -157,7 +160,7 @@ public partial class MainViewModel
                 candidate.ClientId == invitation.ClientId))
                 throw new InvalidDataException("Это приглашение уже добавлено в несохранённые изменения.");
             var obsolete = new HashSet<string>(StringComparer.Ordinal);
-            bool alreadySaved = false;
+            string? existingId = null;
             foreach (var entry in previous.Config.Servers.Where(row => !row.RequiresInvitation && row.StoredCredentialId != null && row.ServerIp == invitation.Host))
             {
                 ProtocolInvitation current;
@@ -169,7 +172,7 @@ public partial class MainViewModel
                 if (current.Host != invitation.Host) continue;
                 if (current.ServerKeyFingerprint == invitation.ServerKeyFingerprint)
                 {
-                    alreadySaved |= current.ClientId == invitation.ClientId;
+                    if (current.ClientId == invitation.ClientId) existingId ??= entry.ProfileId;
                     continue;
                 }
                 if (!replaceObsolete || current.ServerKeyFingerprint == null || current.ClientId == null ||
@@ -183,8 +186,8 @@ public partial class MainViewModel
                 obsolete.Add(id);
             }
 
-            if (alreadySaved && obsolete.Count == 0) return true;
-            string? credential = alreadySaved ? null : await _profileAccess.ImportNewAsync(value, []);
+            if (existingId != null && obsolete.Count == 0) return existingId;
+            string? credential = existingId != null ? null : await _profileAccess.ImportNewAsync(value, []);
             var desired = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(previous.Config))!;
             var removed = desired.Servers.Where(row => row.ProfileId is { } id && obsolete.Contains(id)).ToArray();
             var removedCredentials = removed.Select(row => row.StoredCredentialId).ToArray();
@@ -230,7 +233,7 @@ public partial class MainViewModel
             finally { _restoringEdits = false; }
             await RemoveUnusedAccessAsync(desired, removedCredentials);
             UpdatePendingEdits();
-            return true;
+            return existingId ?? credential;
         }
         finally
         {

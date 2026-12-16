@@ -407,6 +407,37 @@ public partial class AdminPanel
         }, share: true);
     }
 
+    internal static string AdministrationImportMessage(Exception error) =>
+        error is InvalidDataException or ProfileImportException ? error.Message : "Не удалось сохранить приглашение на этом устройстве.";
+
+    internal async Task<bool> ImportAdministrativeProfileAsync(MainViewModel model, string value, string name)
+    {
+        var id = await model.SaveAdminInvitationProfileAsync(value, name, replaceObsolete: false);
+        if (id == null) return false;
+        if (removedProfileIds.Contains(id))
+        {
+            pendingWrites++;
+            IsEnabled = false;
+            await saveLock.WaitAsync();
+            try
+            {
+                var removed = new HashSet<string>(removedProfileIds, StringComparer.OrdinalIgnoreCase);
+                if (removed.Remove(id))
+                {
+                    await config.SaveAsync(servers.Select(server => savedEntries[server]), removed);
+                    removedProfileIds = removed;
+                }
+            }
+            finally
+            {
+                saveLock.Release();
+                if (--pendingWrites == 0) IsEnabled = true;
+            }
+        }
+        await RefreshQuickProfilesAsync();
+        return true;
+    }
+
     private async void ImportAdminInvitation_Click(object sender, RoutedEventArgs e)
     {
         if (!ready || AdminModel is not { } model || Window.GetWindow(this) is not { } owner) return;
@@ -420,18 +451,17 @@ public partial class AdminPanel
                 (invitation.RequiresClaim ? " Одноразовый доступ администратора привяжется к этому устройству." : ""), "Импорт приглашения")) return;
             if (!invitation.RequiresClaim && !await VerifyLegacyInvitationAsync(source.Invitation!, invitation))
                 throw new InvalidDataException("Сервер не подтвердил права администратора. Для обычного VPN используйте «Мои серверы».");
-            if (!await model.SaveHiddenAdminInvitationAsync(source.Invitation!, source.Name, replaceObsolete: false))
+            if (!await ImportAdministrativeProfileAsync(model, source.Invitation!, source.Name))
             {
                 dialogs.ShowWarning("Дождитесь завершения изменений конфигурации.", "Импорт приглашения");
                 return;
             }
-            await RefreshQuickProfilesAsync();
             dialogs.ShowInfo("Приглашение сохранено в администрировании.");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             System.ComponentModel.Win32Exception or OperationCanceledException or NotSupportedException)
         {
-            dialogs.ShowWarning(error is InvalidDataException ? error.Message : "Не удалось сохранить приглашение на этом устройстве.",
+            dialogs.ShowWarning(AdministrationImportMessage(error),
                 "Импорт приглашения");
         }
     }

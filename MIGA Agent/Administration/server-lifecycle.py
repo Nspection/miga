@@ -113,9 +113,13 @@ def require_unit(name, *expected):
 def installation(restore=False):
     details = unit_details(UNIT)
     artifacts = (BINARY, CLI, CONFIG, f"{SYSTEMD}/{UNIT}", f"{STATE}/identity", f"{STATE}/clients.sqlite3",
-                 f"{SYSTEMD}/{RX}", RX_HELPER, SYSCTL, JOURNAL, RECEIPT, f"{STATE}/ipv4-before")
+                 f"{SYSTEMD}/{RX}", RX_HELPER, SYSCTL, JOURNAL, RECEIPT)
     if details.get("LoadState") == "not-found" and details["ActiveState"] == "inactive":
         if any(map(present, artifacts)):
+            raise Rejected("incomplete")
+        # A failed first installation may leave only its private network
+        # snapshot. The installer reuses it when the user retries.
+        if forwarding_baseline() == "pending":
             raise Rejected("incomplete")
         return {"status": "clean"}, None
     if not all(map(present, (BINARY, CONFIG, f"{SYSTEMD}/{UNIT}", f"{STATE}/identity", f"{STATE}/clients.sqlite3"))):
@@ -464,17 +468,23 @@ def forwarding_baseline():
 
 def other_forwarding_config():
     # Do not switch off routing explicitly requested outside MIGA.
-    configs = [path("/etc/sysctl.conf")]
+    # Higher-priority directories mask files with the same basename,
+    # including symlinks to /dev/null. Apply surviving settings in name order.
+    configs = {}
     for directory in ("/etc", "/run", "/usr/local/lib", "/usr/lib", "/lib"):
-        configs.extend(path(directory + "/sysctl.d").glob("*.conf"))
-    for config in configs:
+        for config in path(directory + "/sysctl.d").glob("*.conf"):
+            configs.setdefault(config.name, config)
+    enabled = False
+    for config in [configs[key] for key in sorted(configs)] + [path("/etc/sysctl.conf")]:
         if config == path(SYSCTL) or not config.is_file():
             continue
         with config.open(errors="replace") as source:
             for line in source:
-                if re.match(r"^\s*-?net\.ipv4\.(ip_forward|conf\.all\.forwarding)\s*=\s*1\b", line.replace("/", ".")):
-                    return True
-    return False
+                match = re.match(r"^\s*-?net\.ipv4\.(?:ip_forward|conf\.all\.forwarding)\s*=\s*([01])\b",
+                                 line.replace("/", "."))
+                if match:
+                    enabled = match[1] == "1"
+    return enabled
 
 
 def restore_forwarding(redirects):

@@ -23,6 +23,7 @@ if (args is [] or ["--profile-import"])
         throw new Exception("profile import id");
     foreach (var (payload, expected) in new[]
     {
+        ("""{"ok":false,"error":"storage_write"}""", "свободное место"),
         ("""{"ok":false,"error":"storage_owner"}""", "владелец"),
         ("""{"ok":false,"error":"invalid_invitation"}""", "не распознала"),
         ("""{"ok":false,"error":"storage_encrypt"}""", "зашифровать"),
@@ -35,7 +36,7 @@ if (args is [] or ["--profile-import"])
     {
         using var document = System.Text.Json.JsonDocument.Parse(payload);
         try { ClientProfileAccess.ReadImportReply(document.RootElement); throw new Exception("accepted invalid import response"); }
-        catch (IOException error) when (error.Message.Contains(expected) && !error.Message.Contains("secret")) { }
+        catch (ProfileImportException error) when (error.Message.Contains(expected) && !error.Message.Contains("secret")) { }
     }
     Console.WriteLine("Profile import responses passed");
     if (args.Length != 0) return;

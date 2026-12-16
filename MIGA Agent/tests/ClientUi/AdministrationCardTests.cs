@@ -22,6 +22,14 @@ internal static class AdministrationCardTests
 {
     internal static async Task RunAsync(string directory)
     {
+        using var failure = JsonDocument.Parse("""{"ok":false,"error":"storage_write"}""");
+        try { ClientProfileAccess.ReadImportReply(failure.RootElement); throw new Exception("accepted a failed import"); }
+        catch (IOException error)
+        {
+            Require(AdminPanel.AdministrationImportMessage(error).Contains("свободное место") &&
+                !AdminPanel.AdministrationImportMessage(new IOException("secret")).Contains("secret"),
+                "administration must show only safe import errors");
+        }
         await VerifyLocalAdministrationAsync(directory);
         await VerifyAddressRowsAsync(directory);
         await VerifyAutomaticSshAsync(directory);
@@ -524,6 +532,14 @@ internal static class AdministrationCardTests
         Require(JsonSerializer.Serialize(expected) == JsonSerializer.Serialize((await tunnel.ReadSnapshotAsync()).Config) &&
             retainedInvitations.SequenceEqual(access.Values) && model.SavedClientProfiles.All(row => row.ProfileId != adminOnly),
             "removal did not delete just the admin-only invitation and preserve routing");
+        Require(await reopened.ImportAdministrativeProfileAsync(model, access.Values[primary], "Reimport") &&
+            reopened.HasAdministrativeProfile(primaryProfile), "explicit import did not restore the existing profile");
+        reopened.Dispose();
+        using var restored = OpenPanel();
+        await restored.ActivateAsync();
+        Require(restored.HasAdministrativeProfile(primaryProfile) && !restored.HasAdministrativeProfile(otherProfile) &&
+            JsonSerializer.Serialize(expected) == JsonSerializer.Serialize((await tunnel.ReadSnapshotAsync()).Config) &&
+            retainedInvitations.SequenceEqual(access.Values), "reimport changed routing or restored the wrong profile");
     }
 
     private static async Task VerifyUnknownOutcomeAsync()

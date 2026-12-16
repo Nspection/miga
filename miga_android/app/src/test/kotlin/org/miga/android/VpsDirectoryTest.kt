@@ -8,6 +8,28 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun sshFailureReflectsCurrentInvitationAccess() {
+        val failure = "SSH недоступен · тайм-аут"
+        assertEquals("$failure. Нет действующего приглашения.", sshFailureMessage(failure, false, false))
+        assertEquals(failure, sshFailureMessage(failure, true, false))
+        assertEquals("$failure. Подключились по приглашению администратора.", sshFailureMessage(failure, true, true))
+    }
+
+    @Test fun explicitAdminReimportRestoresOnlyTheMatchingVisibleVpnProfile() {
+        val profile = ServerProfile("vpn", "VPN", "192.0.2.1", 1024, 1027, "secret")
+        val other = profile.copy(id = "other", secretRef = "other-secret")
+        val profiles = listOf(profile, other)
+        val identities = profiles.associate { it.id to VpnIdentity(it.address, "key") }
+        val grants = identities.keys
+        val removed = setOf(profile.id, other.id)
+        assertEquals(emptyList<AdministrationCard>(), administrationCards(emptyList(), profiles, identities, removed, grants))
+        val restored = removedAfterAdminImport(removed, profile.id, null)
+        val card = administrationCards(emptyList(), profiles, identities, restored, grants).single()
+        assertEquals(profiles, card.profiles)
+        assertEquals(listOf(profile), card.grants)
+        assertEquals(setOf(profile.id), removedAfterAdminImport(restored, other.id, profile.id))
+    }
+
     @Test fun portsFromAnotherVpsCannotBeAppliedInsideThisCard() {
         val local = ServerProfile("a", "A", "192.0.2.1", 1024, 1027, "secret-a")
         val other = local.copy(id = "b", secretRef = "secret-b")

@@ -23,12 +23,19 @@ if [ -z "$update_mode" ]; then
     exec 9>>/run/miga-update.lock
     flock -n 9
 fi
+# Bash only: this check also runs on minimal systems before dependencies.
+read_owned_setting() {
+    [ ! -L "$1" ] && [ -f "$1" ] && [ -O "$1" ] || return 1
+    # Require EOF before the bound, reject NUL and preserve the final newline.
+    setting=
+    ! IFS= read -r -d '' -n 64 setting < "$1" && [ -n "$setting" ]
+}
 sysctl_file=/etc/sysctl.d/90-miga-v2.conf
-if [ -L "$sysctl_file" ] || { [ -e "$sysctl_file" ] &&
-    { [ ! -f "$sysctl_file" ] || [ ! -O "$sysctl_file" ] ||
-      ! printf '%s\n' 'net.ipv4.ip_forward=1' | cmp -s - "$sysctl_file"; }; }; then
-    printf '%s\n' 'foreign_network_config' >&2
-    exit 1
+if [ -e "$sysctl_file" ] || [ -L "$sysctl_file" ]; then
+    if ! read_owned_setting "$sysctl_file" || [[ "$setting" != $'net.ipv4.ip_forward=1\n' ]]; then
+        printf '%s\n' 'foreign_network_config' >&2
+        exit 1
+    fi
 fi
 if [ "$install_receipt" -eq 1 ]; then
     for file in /etc/miga/config.json /var/lib/miga/identity /var/lib/miga/clients.sqlite3 /usr/local/miga_server /usr/local/bin/miga-server /etc/systemd/system/miga_server.service; do
@@ -181,8 +188,19 @@ if [ -z "$update_mode" ]; then
     network_state=/var/lib/miga/ipv4-before
     [ ! -L "$network_state" ]
     if [ ! -e /etc/miga/config.json ] && [ ! -e /usr/local/miga_server ] && [ ! -e /etc/sysctl.d/90-miga-v2.conf ]; then
-        [ ! -e "$network_state" ] || { echo 'stale_network_state' >&2; exit 1; }
-        fresh_network=1
+        if [ -e "$network_state" ]; then
+            # Failed rollback left the original values. Reuse that snapshot
+            # on retry instead of recording the partially changed kernel state.
+            if ! read_owned_setting "$network_state" ||
+               [[ "$setting" != $'0 0\n' && "$setting" != $'0 1\n' ]] ||
+               [ "$(stat -c '%a:%h' "$network_state")" != '600:1' ]; then
+                echo 'stale_network_state' >&2
+                exit 1
+            fi
+            fresh_network=0
+        else
+            fresh_network=1
+        fi
     else
         fresh_network=0
     fi
