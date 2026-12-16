@@ -237,18 +237,18 @@ internal class UpdateInstaller(private val context: Context) {
 
     fun sessionState(id: Int, status: Int): InstallSessionState = try {
         val session = context.packageManager.packageInstaller.getSessionInfo(id)
-        classifySession(session != null, session?.isActive == true,
+        classifySession(session != null, session?.isActive == true, session?.isSealed == true,
             status == PackageInstaller.STATUS_PENDING_USER_ACTION)
     } catch (_: Exception) {
         InstallSessionState.UNKNOWN
     }
 
     // Never replace a session while Android is installing the package.
-    fun retirePrompt(id: Int): Boolean {
+    fun retirePrompt(id: Int, status: Int): Boolean {
         val api = context.packageManager.packageInstaller
         return runCatching {
             val session = api.getSessionInfo(id) ?: return true
-            if (session.isActive) return false
+            if (session.isActive || (session.isSealed && status != PackageInstaller.STATUS_PENDING_USER_ACTION)) return false
             api.abandonSession(id)
             api.getSessionInfo(id) == null
         }.getOrDefault(false)

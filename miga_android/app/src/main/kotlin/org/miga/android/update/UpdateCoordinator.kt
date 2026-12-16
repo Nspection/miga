@@ -207,7 +207,7 @@ internal class UpdateCoordinator(
         val stored = marker.read() ?: return false
         if (stored.sessionId != id || stored.stage != UpdateMarker.STAGE_COMMITTED ||
             installer.sessionState(id, stored.status) != InstallSessionState.PROMPT ||
-            !installer.retirePrompt(id)) {
+            !installer.retirePrompt(id, stored.status)) {
             return false
         }
         activeSessionId = null

@@ -235,8 +235,9 @@ internal class PermissionReturn {
 
 internal enum class InstallSessionState { PROMPT, RUNNING, GONE, UNKNOWN }
 
-internal fun classifySession(exists: Boolean, active: Boolean, requestedConfirmation: Boolean) = when {
+internal fun classifySession(exists: Boolean, active: Boolean, isSealed: Boolean, requestedConfirmation: Boolean) = when {
     !exists -> InstallSessionState.GONE
-    requestedConfirmation && !active -> InstallSessionState.PROMPT
+    // Process death can leave a marker before Android receives commit().
+    !active && (!isSealed || requestedConfirmation) -> InstallSessionState.PROMPT
     else -> InstallSessionState.RUNNING
 }
