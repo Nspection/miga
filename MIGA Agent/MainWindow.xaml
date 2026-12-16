@@ -407,7 +407,8 @@
                                 <Setter Property="Margin" Value="24"/>
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding Visibility, ElementName=ManagedServersPane}" Value="Visible">
-                                        <Setter Property="Margin" Value="0,12,0,0"/>
+                                        <Setter Property="Margin" Value="0"/>
+                                        <Setter Property="Background" Value="{DynamicResource VpsSurfaceBrush}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -417,9 +418,19 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <StackPanel x:Name="ServersHeading" Orientation="Horizontal" Margin="0,0,0,16">
+                        <StackPanel x:Name="ServersHeading" Orientation="Horizontal">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Margin" Value="0,0,0,16"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Visibility, ElementName=ManagedServersPane}" Value="Visible">
+                                            <Setter Property="Margin" Value="0,24,0,16"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
                             <Button x:Name="BackToMyServers" Content="‹ Назад" Click="ShowVpnServers_Click"
-                                    Visibility="{Binding Visibility, ElementName=ManagedServersPane}" Margin="20,0,12,0"
+                                    Visibility="{Binding Visibility, ElementName=ManagedServersPane}" Margin="24,0,12,0" FontSize="14"
                                     Background="Transparent" BorderThickness="0" Foreground="{DynamicResource SiteAccent}"/>
                             <TextBlock Text="Серверы" FontSize="22" FontWeight="Bold" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -428,13 +439,25 @@
                                 <Style TargetType="WrapPanel">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding Visibility, ElementName=ManagedServersPane}" Value="Visible">
-                                            <Setter Property="Margin" Value="20,0,0,0"/>
+                                            <Setter Property="Margin" Value="14,0,0,0"/>
+                                            <Setter Property="TextElement.FontSize" Value="14"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </WrapPanel.Style>
                             <RadioButton x:Name="VpnServersTab" Style="{StaticResource MigaPageChoice}" Content="Мои серверы" IsChecked="True" GroupName="ServerViews" Click="ShowVpnServers_Click" Margin="0,0,18,0"/>
-                            <RadioButton x:Name="ManagedServersTab" Style="{StaticResource MigaPageChoice}" Content="Администрирование" GroupName="ServerViews" Click="ShowManagedServers_Click"/>
+                            <RadioButton x:Name="ManagedServersTab" Content="Администрирование" GroupName="ServerViews" Click="ShowManagedServers_Click">
+                                <RadioButton.Style>
+                                    <Style TargetType="RadioButton" BasedOn="{StaticResource MigaPageChoice}">
+                                        <Style.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource VpsTabBrush}"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </RadioButton.Style>
+                            </RadioButton>
                         </WrapPanel>
                         <Border Grid.Row="2" x:Name="ServersFrame">
                             <Border.Style>

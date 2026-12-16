@@ -85,6 +85,10 @@ internal static class ThemePreference
         void SiteColor(string key, string day, string night, Brush contrast) =>
             resources["Site" + key] = highContrast ? contrast :
                 new SolidColorBrush((Color)ColorConverter.ConvertFromString("#" + (light ? day : night)));
+        resources["VpsTabBrush"] = highContrast ? SystemColors.WindowTextBrush :
+            light ? new SolidColorBrush(Color.FromRgb(17, 103, 175)) : new SolidColorBrush(Color.FromRgb(129, 202, 255));
+        resources["VpsSurfaceBrush"] = highContrast ? SystemColors.WindowBrush :
+            light ? Brushes.White : new SolidColorBrush(Color.FromRgb(32, 32, 32));
         resources["VpsSelectionBrush"] = highContrast ? SystemColors.HighlightBrush : new SolidColorBrush(Color.FromRgb(9, 108, 187));
         resources["VpsSelectionTextBrush"] = highContrast ? SystemColors.HighlightTextBrush : Brushes.White;
         resources["VpsOutlineBrush"] = highContrast ? SystemColors.WindowTextBrush :

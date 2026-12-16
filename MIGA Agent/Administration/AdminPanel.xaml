@@ -82,7 +82,17 @@
     </Style>
   </UserControl.Resources>
   <Grid>
-  <DockPanel x:Name="ServerBody" Margin="16">
+  <DockPanel x:Name="ServerBody">
+    <DockPanel.Style>
+      <Style TargetType="DockPanel">
+        <Setter Property="Margin" Value="14,16"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding Visibility, ElementName=AddVps}" Value="Visible">
+            <Setter Property="Margin" Value="14,2,14,16"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+    </DockPanel.Style>
     <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12" Visibility="{Binding Visibility, ElementName=BackToVpsHost}">
       <TextBlock x:Name="BackToVpsHost" Margin="0,4" VerticalAlignment="Center" Visibility="Collapsed">
         <Hyperlink x:Name="BackToVps" Click="BackToVps_Click">‹ Назад</Hyperlink>
