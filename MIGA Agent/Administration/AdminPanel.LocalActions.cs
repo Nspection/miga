@@ -183,6 +183,11 @@ public partial class AdminPanel
             dialogs.ShowWarning("Проверьте логин SSH.");
             return false;
         }
+        if (existing == null && (!card.HasProfile || string.IsNullOrEmpty(password)))
+        {
+            dialogs.ShowWarning("Для первого подключения введите пароль SSH.");
+            return false;
+        }
         var previous = existing == null ? new ManagedServerEntry(card.DisplayName, card.ServerIp, user) : savedEntries[existing];
         if (savedEntries.Any(pair => pair.Key != existing && pair.Value.User == user && ManagedServerEntry.SameHost(pair.Value.Host, previous.Host)))
         {
@@ -191,22 +196,21 @@ public partial class AdminPanel
         }
         var next = user == previous.User ? previous : new ManagedServerEntry(previous.Name, previous.Host, user);
         SshPasswordStore.Credential? credential = null;
-        if (!save) next = next with { SshCredentialId = null };
-        else if (password.Length > 0)
+        if (existing == null || save && password.Length > 0)
         {
             var pin = SshManager.PinnedFingerprint(previous.Host, 22);
-            if (pin == null && !SshManager.RequiresVerification(previous.Host, 22))
+            if (existing == null || pin == null && !SshManager.RequiresVerification(previous.Host, 22))
             {
-                if (!dialogs.ShowYesNo($"Для первого сохранения пароля требуется проверка ключа. Подключиться по SSH к {previous.Host}?", "Реквизиты SSH"))
+                if (!dialogs.ShowYesNo($"Для добавления реквизитов нужен успешный вход. Подключиться по SSH к {previous.Host}?", "Реквизиты SSH"))
                     return false;
-                using var check = new SshManager
-                {
-                    ConfirmHostKey = (address, old, fingerprint) => old == null && Dispatcher.Invoke(() =>
-                        dialogs.ShowYesNo($"Сверьте SHA-256 для {address} с данными консоли VPS.\n{fingerprint}\nОтпечаток совпадает?", "Проверка ключа SSH"))
-                };
+                using var check = CreateSshManager();
+                if (check is SshManager manager)
+                    manager.ConfirmHostKey = (address, old, fingerprint) => old == null && Dispatcher.Invoke(() =>
+                        dialogs.ShowYesNo($"Сверьте SHA-256 для {address} с данными консоли VPS.\n{fingerprint}\nОтпечаток совпадает?", "Проверка ключа SSH"));
                 try
                 {
                     await check.ConnectAsync(previous.Host, 22, user, password);
+                    if (!check.IsConnected) return false;
                     pin = check.ConnectedHostFingerprint;
                 }
                 catch (Exception error) when (IsChannelUnavailable(error) || error is System.Net.Sockets.SocketException or InvalidOperationException)
@@ -220,9 +224,13 @@ public partial class AdminPanel
                 dialogs.ShowWarning("Для сохранения пароля сначала войдите по SSH и сверьте ключ сервера.");
                 return false;
             }
-            credential = new(previous.Host, 22, user, pin, password);
-            next = next with { SshCredentialId = Guid.NewGuid() };
+            if (save)
+            {
+                credential = new(previous.Host, 22, user, pin, password);
+                next = next with { SshCredentialId = Guid.NewGuid() };
+            }
         }
+        else if (!save) next = next with { SshCredentialId = null };
         else if (next.SshCredentialId == null || existing?.HasSavedSshPassword != true)
         {
             dialogs.ShowWarning("Введите пароль SSH.");

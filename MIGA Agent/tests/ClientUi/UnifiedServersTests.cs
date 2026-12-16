@@ -266,10 +266,26 @@ internal static class UnifiedServersTests
             newServer.ServerIp = "confirmed.example.org";
             newServer.ServerSshPassword = "synthetic";
             addAndConnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitForAdminIdleAsync("rejected password");
+            Check(rejectedLogin.ConnectCalls == 1 && !newServer.IsSshConnected && newServer.SshRowStatus == "Не удалось подключиться по SSH" &&
+                newServer.IsDraft && table.Items.Count == 2 && (await admin.LoadAsync()).Count == 2 &&
+                !await panel.ConfirmServerAsync(newServer), "an unauthenticated draft escaped through save");
+            rejectedLogin.Outcome = "key-cancelled";
+            newServer.ServerSshPassword = "synthetic";
+            newServer.SaveSshPassword = true;
+            addAndConnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitForAdminIdleAsync("host key rejected");
+            var untouched = await File.ReadAllBytesAsync(admin.FilePath);
+            Check(oldAdmin.SequenceEqual(untouched) && rejectedLogin.ConnectCalls == 2 && newServer.IsDraft &&
+                newServer.SshCredentialId == null && table.Items.Count == 2, "declining the host key changed the directory");
+            rejectedLogin.Outcome = "clean";
+            newServer.ServerSshPassword = "synthetic";
+            newServer.SaveSshPassword = false;
+            addAndConnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await WaitForAdminIdleAsync("add and connect");
             Check(table.Items.Count == 3 && ReferenceEquals(((ServerAdministrationCard)table.Items[2]).Ssh, newServer) && !newServer.IsDraft, "confirmation did not add the server");
-            Check(rejectedLogin.ConnectCalls == 1 && !newServer.IsSshConnected && newServer.SshRowStatus == "Не удалось подключиться по SSH",
-                "the draft did not attempt SSH or did not report the rejected login");
+            Check(rejectedLogin.ConnectCalls == 3 && newServer.IsSshConnected && newServer.SshCredentialId == null,
+                "successful retry did not keep the first SSH session without retaining the password");
             var confirmedEntries = await admin.LoadAsync();
             Check(confirmedEntries.Count == 3 && confirmedEntries[0].Name == "Стокгольм" &&
                 confirmedEntries[2].Host == "confirmed.example.org", "confirmation did not persist only the selected server");
@@ -293,7 +309,7 @@ internal static class UnifiedServersTests
             duplicate.ServerSshPassword = "synthetic";
             Descendants(details).OfType<Button>().Single(button => button.IsVisible &&
                 Equals(button.Content, "Добавить")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(duplicate.IsDraft && table.Items.Count == 3 && (await admin.LoadAsync()).Count == 3 && rejectedLogin.ConnectCalls == 1,
+            Check(duplicate.IsDraft && table.Items.Count == 3 && (await admin.LoadAsync()).Count == 3 && rejectedLogin.ConnectCalls == 3,
                 "a duplicate SSH endpoint was saved or used for authentication");
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await LayoutAsync(window);
@@ -319,7 +335,63 @@ internal static class UnifiedServersTests
         Check((await emptyAdmin.LoadAsync(vpn.ConfigFilePath)).Count == 0, "a VPN-only profile must not become an SSH record");
         await CheckPerServerRightsAsync(dialogs);
         await CheckSavedSshPasswordAsync(dialogs, directory);
+        await CheckFirstSshLoginAsync(dialogs, directory);
         Console.WriteLine("Unified Servers: one WPF window, preserved VPN and Admin data, no SSH for VPN-only profiles, and per-server rights passed");
+    }
+
+    private static async Task CheckFirstSshLoginAsync(IDialogService dialogs, string directory)
+    {
+        var admin = new AdminConfigService(Path.Combine(directory, "authenticated-admin.json"));
+        var transport = DispatchProxy.Create<ISshManager, SimulatedSsh>();
+        var simulated = (SimulatedSsh)(object)transport;
+        simulated.Outcome = "auth";
+        using (var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), admin)
+        {
+            CreateSshManager = () => transport,
+            CardPinCheck = (host, port, key) => host == "fixture.example" && port == 22 && key == simulated.Fingerprint
+        })
+        {
+            await panel.ActivateAsync();
+            var window = new Window { Content = panel, Width = 800, Height = 540, ShowActivated = false };
+            window.Show();
+            try
+            {
+                panel.AddVpsServer();
+                await LayoutAsync(window);
+                var details = (ContentControl)panel.FindName("VpsDetails");
+                var card = (ServerAdministrationCard)details.Content;
+                var row = card.Ssh!;
+                row.ServerIp = "fixture.example";
+                var table = (ListView)panel.FindName("VpsTable");
+                var add = Descendants(details).OfType<Button>().Single(b => b.IsVisible && Equals(b.Content, "Добавить"));
+                async Task AttemptAsync()
+                {
+                    row.ServerSshPassword = "fixture-only";
+                    row.SaveSshPassword = true;
+                    add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    while (panel.IsBusy) await Task.Delay(10, timeout.Token);
+                    await LayoutAsync(window);
+                }
+                await AttemptAsync();
+                Check(!File.Exists(admin.FilePath) && !Directory.Exists(admin.FilePath + ".ssh-passwords") &&
+                    table.Items.Count == 0 && row.IsDraft, "failed first login created a directory or password");
+                simulated.Outcome = "clean";
+                await AttemptAsync();
+                Check(simulated.ConnectCalls == 2 && row.IsSshConnected && row.HasSavedSshPassword && !row.IsDraft &&
+                    table.Items.Count == 1 && (await admin.LoadAsync()).Single().SshCredentialId != null,
+                    "first successful login with opt-in was not persisted exactly once");
+                row.DisconnectSsh();
+                Check(table.Items.Count == 1 && row.CanAutoConnect, "disconnect discarded saved access");
+            }
+            finally { window.Close(); }
+        }
+        using var reopened = new AdminPanel(dialogs, _ => Task.FromResult(false), admin)
+            { CardPinCheck = (_, _, key) => key == simulated.Fingerprint };
+        await reopened.ActivateAsync();
+        var restored = ((ListView)reopened.FindName("VpsTable")).Items.Cast<ServerAdministrationCard>().Single();
+        Check(restored.Ssh is { CanAutoConnect: true, IsSshConnected: false }, "reopen lost the authenticated record");
+        Console.WriteLine("First SSH login: rejected credentials, declined host key, retry, opt-in, disconnect and reopen passed");
     }
 
     private static async Task CheckStalledInstallTransferAsync(MainWindow window, NotificationCenter notifications)
@@ -1119,6 +1191,7 @@ internal static class UnifiedServersTests
                     ConnectCalls++;
                     LastPassword = (string?)args?[3];
                     ExpectedFingerprint = (string?)args?[4];
+                    if (Outcome == "key-cancelled") return Task.FromException(new SshHostIdentityChangedException());
                     if (Outcome == "auth") return Task.FromException(new Renci.SshNet.Common.SshAuthenticationException("synthetic rejection"));
                     connected = true;
                     return Task.CompletedTask;

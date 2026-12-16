@@ -230,6 +230,28 @@ internal static class AdministrationCardTests
             Require(Rows(empty).Length == 0 && !await empty.OpenProfileCardAsync(model.SavedClientProfiles.Single()),
                 "ordinary VPN created a VPS or offered management");
         }
+        var inviteOnly = new AdminConfigService(Path.Combine(directory, "invite-only-admin.json"));
+        using (var invited = new AdminPanel(dialogs, _ => Task.FromResult(false), inviteOnly)
+            { AdminModel = model, CardPinCheck = (_, _, _) => true })
+        {
+            await SeedLegacyAccessAsync(invited, access, id);
+            await invited.ActivateAsync();
+            var card = Rows(invited).Single();
+            var transport = DispatchProxy.Create<ISshManager, UnifiedServersTests.SimulatedSsh>();
+            var fake = (UnifiedServersTests.SimulatedSsh)(object)transport;
+            invited.CreateSshManager = () => transport;
+            Require(!await invited.SaveOwnerAsync(card, null, "root", "", false) && fake.ConnectCalls == 0,
+                "SSH credentials without a first login created an independent SSH record");
+            fake.Outcome = "auth";
+            Require(!await invited.SaveOwnerAsync(card, null, "root", "fixture-only", false) &&
+                !await invited.SaveOwnerAsync(card, null, "root", "fixture-only", true) &&
+                fake.ConnectCalls == 2 && !File.Exists(inviteOnly.FilePath) && card.HasNoSsh && card.HasProfile,
+                "failed login through credentials persisted SSH or removed the administrative invitation");
+            fake.Outcome = "clean";
+            Require(await invited.SaveOwnerAsync(card, null, "root", "fixture-only", false) && fake.ConnectCalls == 3 &&
+                (await inviteOnly.LoadAsync()) is [{ SshCredentialId: null, Host: first }] && Rows(invited).Length == 1,
+                "authenticated credentials did not attach to the invitation or retained a password without consent");
+        }
         await admin.SaveAsync([new("A", first, "root", binding, AcceptedManagement: binding), new("B", second, "root")]);
         using (var panel = Open())
         {

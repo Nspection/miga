@@ -615,6 +615,9 @@ namespace MIGA_Agent.ViewModels
             }
         }
 
+        internal bool HasAuthenticatedEndpoint => IsSshConnected && _sshManager.IsConnected &&
+            connectedHost == ServerIp && connectedUser == ServerSshUser;
+
         private bool CheckConnectedIdentity()
         {
             if (_sshManager.IsConnected && connectedHost == ServerIp && connectedUser == ServerSshUser) return true;

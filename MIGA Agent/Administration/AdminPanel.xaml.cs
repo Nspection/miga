@@ -45,7 +45,8 @@ public partial class AdminPanel : UserControl, IDisposable
     internal Func<ISshManager> CreateSshManager { get; set; } = static () => new SshManager();
     internal Func<Window, string?>? PickAdministrativeInvitationFile { get; set; }
 
-    internal bool IsBusy => loading || pendingWrites != 0 || servers.Any(server => !server.IsNotBusy) || cards.Any(card => card.Busy);
+    internal bool IsBusy => loading || pendingWrites != 0 ||
+        VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true, IsNotBusy: false } } || servers.Any(server => !server.IsNotBusy) || cards.Any(card => card.Busy);
     internal bool BlocksUpdate => IsBusy || servers.Any(server => server.BlocksUpdate) ||
         cards.Any(card => card.HasPending) || VpsDetails.Content is ServerAdministrationCard { Ssh.IsDraft: true };
     internal bool ConfirmClosing() => !servers.Any(server => server.IsDirty) ||
@@ -82,7 +83,8 @@ public partial class AdminPanel : UserControl, IDisposable
         this.importNamedQuickProfile = importNamedQuickProfile;
         this.syncLocalInvitations = syncLocalInvitations;
         this.config = config ?? new AdminConfigService();
-        sshPasswords = new SshPasswordStore(Path.GetFullPath(this.config.FilePath) + ".ssh-passwords", SshManager.MatchesPinnedIdentity);
+        sshPasswords = new SshPasswordStore(Path.GetFullPath(this.config.FilePath) + ".ssh-passwords",
+            (host, port, pin) => (CardPinCheck ?? SshManager.MatchesPinnedIdentity)(host, port, pin));
         VpsTable.ItemsSource = serverRows;
     }
 
@@ -452,12 +454,27 @@ public partial class AdminPanel : UserControl, IDisposable
                 dialogs.ShowWarning("Введите пароль SSH.");
                 return;
             }
-            if (!await ConfirmServerAsync(server) || !CanToggle()) return;
+            if (server.IsDraft)
+            {
+                if (!ValidateServer(server)) return;
+            }
+            else if (!await ConfirmServerAsync(server) || !CanToggle()) return;
         }
         var opened = VpsDetails.Content;
         long selection = cardSelection;
         if (opened is ServerAdministrationCard active && active.IsDirectConnected) active.SetDirectSession(null);
         await server.ToggleSshCommand.ExecuteAsync(null);
+        if (server.IsDraft)
+        {
+            if (!server.IsSshConnected) return;
+            if (directSessionsDisposed || !ReferenceEquals(opened, VpsDetails.Content) ||
+                opened is not ServerAdministrationCard draft || !ReferenceEquals(draft.Ssh, server) ||
+                !await ConfirmServerAsync(server))
+            {
+                server.DisconnectSsh();
+                return;
+            }
+        }
         if (selection == cardSelection && opened is ServerAdministrationCard connected && server.IsSshConnected)
         {
             connected.EditingOwner = false;
@@ -471,7 +488,7 @@ public partial class AdminPanel : UserControl, IDisposable
         else await RefreshSelectedAdminAccessAsync();
     }
 
-    internal async Task<bool> ConfirmServerAsync(ManagedServerViewModel server)
+    private bool ValidateServer(ManagedServerViewModel server)
     {
         if (string.IsNullOrWhiteSpace(server.ServerIp) || string.IsNullOrWhiteSpace(server.ServerSshUser))
         {
@@ -487,7 +504,13 @@ public partial class AdminPanel : UserControl, IDisposable
             dialogs.ShowWarning("Сервер с таким адресом и пользователем SSH уже есть в списке.");
             return false;
         }
-        if (!await SaveRecordAsync(server)) return false;
+        return true;
+    }
+
+    internal async Task<bool> ConfirmServerAsync(ManagedServerViewModel server)
+    {
+        if (server.IsDraft && !server.HasAuthenticatedEndpoint) return false;
+        if (!ValidateServer(server) || !await SaveRecordAsync(server)) return false;
         if (server.IsDraft)
         {
             TrackServer(server);
@@ -495,7 +518,6 @@ public partial class AdminPanel : UserControl, IDisposable
             RefreshCards();
             var saved = GetSshCard(server);
             VpsTable.SelectedItem = saved;
-            if (ReferenceEquals(VpsDetails.Content, saved)) saved.EditingOwner = true;
         }
         return true;
     }
@@ -509,7 +531,7 @@ public partial class AdminPanel : UserControl, IDisposable
         try
         {
             var previous = savedEntries.GetValueOrDefault(server);
-            if (previous is null && !server.IsDraft) return false;
+            if (previous is null && (!server.IsDraft || !server.HasAuthenticatedEndpoint)) return false;
             var entry = Entry(server);
             if (previous != null && entry.Host == previous.Host && entry.User == previous.User)
                 entry = entry with { AdminGrant = previous.AdminGrant };
