@@ -12,7 +12,7 @@ internal static class ServerLifecycle
             printf '%s\n' '{"status":"error","reason":"root_required"}'
         elif [ "$(systemctl show --property=LoadState --value miga_server.service 2>/dev/null)" = not-found ] &&
              [ "$(systemctl show --property=ActiveState --value miga_server.service 2>/dev/null)" = inactive ]; then
-            for artifact in /usr/local/miga_server /usr/local/bin/miga-server /etc/miga/config.json /etc/miga/.miga-control-ports.journal /etc/miga/.miga-control-ports.last /etc/systemd/system/miga_server.service /etc/systemd/system/miga-rx-ring.service /usr/local/libexec/miga-rx-ring /etc/sysctl.d/90-miga-v2.conf /var/lib/miga/identity /var/lib/miga/clients.sqlite3 /var/lib/miga/ipv4-before; do
+            for artifact in /usr/local/miga_server /usr/local/bin/miga-server /etc/miga/config.json /etc/miga/.miga-control-ports.journal /etc/miga/.miga-control-ports.last /etc/systemd/system/miga_server.service /etc/systemd/system/miga-rx-ring.service /usr/local/libexec/miga-rx-ring /etc/sysctl.d/90-miga-v2.conf /var/lib/miga/identity /var/lib/miga/clients.sqlite3 /var/lib/miga/ipv4-before /var/lib/miga/rx-before.json; do
                 if [ -e "$artifact" ] || [ -L "$artifact" ]; then
                     printf '%s\n' '{"status":"error","reason":"python_required"}'
                     exit 0
