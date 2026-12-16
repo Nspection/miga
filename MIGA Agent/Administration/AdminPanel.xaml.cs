@@ -348,8 +348,11 @@ public partial class AdminPanel : UserControl, IDisposable
         if (server.ShowSavedSshPassword || !string.IsNullOrEmpty(server.ServerSshPassword))
         {
             await ToggleCardSshAsync(server);
-            return;
         }
+    }
+
+    private void FocusOwnerPassword(ServerAdministrationCard card)
+    {
         _ = Dispatcher.InvokeAsync(() =>
         {
             if (VpsDetails.IsVisible && ReferenceEquals(VpsDetails.Content, card))
@@ -461,7 +464,10 @@ public partial class AdminPanel : UserControl, IDisposable
             connected.Notify();
         }
         if (selection == cardSelection && opened is ServerAdministrationCard card && !server.IsSshConnected)
+        {
+            card.Notify();
             await OpenAccessAsync(card, trySsh: false);
+        }
         else await RefreshSelectedAdminAccessAsync();
     }
 
@@ -487,7 +493,9 @@ public partial class AdminPanel : UserControl, IDisposable
             TrackServer(server);
             server.IsDraft = false;
             RefreshCards();
-            VpsTable.SelectedItem = GetSshCard(server);
+            var saved = GetSshCard(server);
+            VpsTable.SelectedItem = saved;
+            if (ReferenceEquals(VpsDetails.Content, saved)) saved.EditingOwner = true;
         }
         return true;
     }

@@ -110,21 +110,41 @@ public partial class AdminPanel
         }
     }
 
-    private void EditOwner_Click(object sender, RoutedEventArgs e)
+    private async void EditOwner_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card } || !card.IsAvailable ||
-            !ReferenceEquals(card, VpsDetails.Content)) return;
+            !ReferenceEquals(card, VpsDetails.Content) || sectionEditor != null) return;
         var existing = card.SshActionServer ?? RowFor(card).SshActionServer;
-        var user = new TextBox { Text = existing?.SavedLogin ?? "root", Margin = new Thickness(0, 4, 0, 12) };
-        var password = new PasswordBox { Margin = new Thickness(0, 4, 0, 12) };
+        var user = new TextBox { Text = existing?.SavedLogin ?? "root", MinHeight = 35, Margin = new Thickness(0, 5, 0, 15) };
+        var password = new PasswordBox { MinHeight = 35, Margin = new Thickness(0, 5, 0, 5) };
         var save = new CheckBox { Content = "Сохранять пароль", IsChecked = existing?.HasSavedSshPassword == true,
             Margin = new Thickness(0, 0, 0, 14) };
         var apply = LocalButton("Изменить");
+        apply.SetResourceReference(BackgroundProperty, "SiteAccent");
+        apply.SetResourceReference(ForegroundProperty, "SiteOnAccent");
         var cancel = LocalButton("Отмена");
-        cancel.IsCancel = true;
-        var body = new StackPanel { Margin = new Thickness(20) };
-        var dialog = LocalDialog("Реквизиты SSH", body);
-        var mask = new TextBlock { Text = "••••••••", Margin = new Thickness(10, 0, 0, 8),
+        var page = new DockPanel { Margin = new Thickness(16) };
+        var editor = new Window { Content = page };
+        var header = new WrapPanel { Margin = new Thickness(0, 4, 0, 16) };
+        var back = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("‹ Назад"));
+        back.Click += (_, _) => editor.Close();
+        header.Children.Add(new TextBlock(back) { VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(new TextBlock { Text = "Реквизиты SSH", FontSize = 22, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(20, 0, 0, 0) });
+        DockPanel.SetDock(header, Dock.Top);
+        page.Children.Add(header);
+        var body = new StackPanel();
+        page.Children.Add(new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new Border { Style = (Style)FindResource("VpsCard"), VerticalAlignment = VerticalAlignment.Top, Child = body }
+        });
+        cancel.Click += (_, _) => editor.Close();
+        page.PreviewKeyDown += (_, key) =>
+        {
+            if (key.Key == System.Windows.Input.Key.Escape) { key.Handled = true; editor.Close(); }
+        };
+        var mask = new TextBlock { Text = "••••••••", Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
             Visibility = save.IsChecked == true ? Visibility.Visible : Visibility.Collapsed };
         password.PasswordChanged += (_, _) => mask.Visibility = Visibility.Collapsed;
@@ -132,9 +152,11 @@ public partial class AdminPanel
         body.Children.Add(user);
         body.Children.Add(new TextBlock { Text = "Пароль SSH" });
         body.Children.Add(new Grid { Children = { password, mask } });
+        body.Children.Add(new TextBlock { Text = "Меняются данные на устройстве, пароль на сервере останется прежним.",
+            Style = (Style)FindResource("VpsHint") });
         body.Children.Add(save);
-        body.Children.Add(new WrapPanel { Children = { apply, cancel } });
-        dialog.Closing += (_, args) => args.Cancel = !body.IsEnabled;
+        body.Children.Add(new WrapPanel { Margin = new Thickness(0, 0, 0, -8), Children = { apply, cancel } });
+        editor.Closing += (_, args) => args.Cancel = !body.IsEnabled;
         apply.Click += async (_, _) =>
         {
             if (!body.IsEnabled) return;
@@ -142,10 +164,14 @@ public partial class AdminPanel
             bool success;
             try { success = await SaveOwnerAsync(card, existing, user.Text.Trim(), password.Password, save.IsChecked == true); }
             finally { body.IsEnabled = true; }
-            if (success) dialog.DialogResult = true;
+            if (success) editor.Close();
         };
-        dialog.ShowDialog();
-        password.Clear();
+        try { await HostSectionAsync(editor); }
+        finally
+        {
+            password.Clear();
+            LeaveSection();
+        }
     }
 
     internal async Task<bool> SaveOwnerAsync(ServerAdministrationCard card, ManagedServerViewModel? existing,

@@ -32,15 +32,22 @@ internal sealed class ServerAdministrationCard : ObservableObject
         internal set { if (SetProperty(ref editingOwner, value)) NotifyFeatures(); }
     }
     public bool ShowDashboard => !EditingOwner && ShowOperations && ActiveFeatures?.Supports("management") == true;
-    public bool ShowHeader => ShowDashboard || !EditingOwner && CanStartDirectSession;
+    public bool ShowDisconnected => SavedCard && !EditingOwner && !ShowDashboard &&
+        SshActionServer?.IsSshConnected != true && !ShowOperations;
+    public bool ShowHeader => ShowDashboard || ShowDisconnected;
+    public bool OfferImport => ShowDisconnected && !HasProfile && !BlockedByKeyChange;
+    public string AccessHint => BlockedByKeyChange ? "Сначала проверьте ключ SSH владельца." :
+        CanStartDirectSession ? "Подключитесь по MIGA выше." : "Подключите VPN с правами администратора.";
+    public string ConnectionHint => BlockedByKeyChange ? "Сверьте отпечаток в разделе «SSH владельца»." :
+        HasProfile ? VpnStatus : "Подключитесь по SSH или импортируйте приглашение.";
     public bool ShowLegacyDirect => !ShowHeader && ShowDirectSession;
     public bool ShowEditorTitle => !ShowHeader;
     public bool CanShareHidden => profiles.Any(row => row.Profile.HiddenFromRoutes && !row.Profile.LocalAdminOnly);
     public bool CanShareVpn => profiles.Any(row => !row.Profile.LocalAdminOnly);
-    public bool ShowEditor => !ShowDashboard;
+    public bool ShowEditor => !ShowHeader;
     public bool HasProfile => Profiles.Count != 0;
     public bool HasRouteProfile => Profiles.Any(row => !row.Profile.HiddenFromRoutes);
-    public bool CanConnectDevice => HasHiddenRouteProfiles || Ssh?.ShowConnectThisDevice == true;
+    public bool CanConnectDevice => ShowDashboard && (HasHiddenRouteProfiles || Ssh?.ShowConnectThisDevice == true);
     public bool CanRemoveViaSsh => HasConfirmedSsh && SshActionServer is { ShowVpsActions: true };
     internal ServerUpdateJob VpnUpdate { get; } = new();
     internal ServerUpdateJob SiteUpdate { get; } = new();
@@ -57,7 +64,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         ? "Доступны установка и аварийное восстановление."
         : "Для управления по приглашению вводить пароль SSH не нужно.";
     public string OwnerAction => SshActionServer?.IsSshConnected == true ? "Отключить SSH" : "Подключиться по SSH";
-    public string ChannelLabel => !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
+    public string ChannelLabel => ShowDisconnected ? "Управление не подключено" : !ShowDashboard ? VpnStatus : HasConfirmedSsh ? "SSH · Владелец · ключ проверен" : "Встроенное управление · Администратор";
     private string serviceStatus = "Состояние VPN не проверено";
     public string ServiceStatus
     {
@@ -69,6 +76,10 @@ internal sealed class ServerAdministrationCard : ObservableObject
     {
         OnPropertyChanged(nameof(ShowDashboard));
         OnPropertyChanged(nameof(ShowHeader));
+        OnPropertyChanged(nameof(ShowDisconnected));
+        OnPropertyChanged(nameof(OfferImport));
+        OnPropertyChanged(nameof(AccessHint));
+        OnPropertyChanged(nameof(ConnectionHint));
         OnPropertyChanged(nameof(ShowLegacyDirect));
         OnPropertyChanged(nameof(CanShareVpn));
         OnPropertyChanged(nameof(CanShareHidden));
@@ -199,6 +210,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
             if (SetProperty(ref vpnStatus, value))
             {
                 OnPropertyChanged(nameof(ListStatus));
+                OnPropertyChanged(nameof(ConnectionHint));
                 OnPropertyChanged(nameof(ChannelLabel));
             }
         }

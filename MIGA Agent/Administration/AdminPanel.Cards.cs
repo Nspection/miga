@@ -663,13 +663,14 @@ public partial class AdminPanel
             ShowDetails(paired);
             return;
         }
-        if (card.SshActionServer is not { } server || !server.IsSshConnected && !server.CanAutoConnect)
+        if (card.SshActionServer is not { } server || !server.IsSshConnected && !server.CanAutoConnect && string.IsNullOrEmpty(server.ServerSshPassword))
         {
             if (card.HasNoSsh) AddOwner_Click(sender, e);
             else
             {
                 card.EditingOwner = true;
                 card.Notify();
+                FocusOwnerPassword(card);
             }
             return;
         }
@@ -723,7 +724,10 @@ public partial class AdminPanel
         WrapPanel Group(string heading, string hint)
         {
             var body = new StackPanel();
-            body.Children.Add(new TextBlock { Text = heading, Style = (Style)FindResource("VpsTitle") });
+            var title = new TextBlock { Text = heading, Style = (Style)FindResource("VpsTitle") };
+            if (panels.Children.Count == 0)
+                title.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(card.ServiceStatus)) { Source = card });
+            body.Children.Add(title);
             body.Children.Add(new TextBlock { Text = hint, Style = (Style)FindResource("VpsHint") });
             var buttons = new WrapPanel();
             body.Children.Add(buttons);
@@ -733,14 +737,32 @@ public partial class AdminPanel
         void Add(WrapPanel group, string label, Action action)
         {
             var choose = new Button { Content = label, Style = (Style)FindResource("VpsButton") };
+            if (label == "Остановить службу") choose.SetResourceReference(Control.ForegroundProperty, "SiteBadIcon");
             choose.Click += (_, _) => { pending = action; editor.Close(); };
             group.Children.Add(choose);
         }
         var controls = Group(card.ServiceStatus, card.DisplayName + " · " + card.ChannelLabel);
         if (card.ShowRestart) Add(controls, "Перезапустить MIGA", () => RestartServer_Click(button, e));
         if (paused is bool wasPaused)
-            Add(controls, wasPaused ? "Возобновить VPN" : "Остановить VPN", () => ControlVpn_Click(card, wasPaused));
-        var maintenance = Group("Обслуживание", "При аварии или после полного удаления нужен SSH владельца.");
+        {
+            var toggle = new Button { Style = (Style)FindResource("VpsButton") };
+            void SetPauseState(bool value)
+            {
+                wasPaused = value;
+                toggle.Content = value ? "Возобновить VPN" : "Остановить VPN";
+                toggle.SetResourceReference(Control.ForegroundProperty, value ? "TextFillColorPrimaryBrush" : "SiteBadIcon");
+            }
+            SetPauseState(wasPaused);
+            toggle.Click += async (_, _) =>
+            {
+                if (card.Busy || !ReferenceEquals(sectionEditor, editor)) return;
+                panels.IsEnabled = false;
+                try { await ControlVpnAsync(card, wasPaused, editor, SetPauseState); }
+                finally { panels.IsEnabled = true; }
+            };
+            controls.Children.Add(toggle);
+        }
+        var maintenance = Group("Обслуживание", "Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.");
         if (card.SshActionServer is { IsSshConnected: true } server)
         {
             if (server.ShowServerLifecycleAction)
@@ -905,12 +927,13 @@ public partial class AdminPanel
         });
     }
 
-    private async void ControlVpn_Click(ServerAdministrationCard card, bool expectedPaused)
+    private async Task ControlVpnAsync(ServerAdministrationCard card, bool expectedPaused, Window editor, Action<bool> confirmed)
     {
         await WithCardAsync(card, async () =>
         {
             var channel = await FindChannelAsync(card, candidate => candidate.Supports("management"));
             var status = await channel.Request(Guid.Empty, "server", "status", null);
+            if (!ReferenceEquals(sectionEditor, editor)) return;
             var summary = $"{card.DisplayName} · {channel.Label} · версия {status.GetProperty("version")} · сеансов {status.GetProperty("sessions")}";
             if (!channel.Supports("vpn_control") || !status.TryGetProperty("vpn_paused", out var state))
             {
@@ -920,16 +943,17 @@ public partial class AdminPanel
             bool paused = state.GetBoolean();
             if (paused != expectedPaused)
             {
-                await ReadServiceStatusAsync(card);
-                dialogs.ShowInfo("Состояние VPN изменилось. Откройте управление VPN повторно.");
+                if (await ReadServiceStatusAsync(card) is bool current) confirmed(current);
+                dialogs.ShowInfo("Состояние VPN изменилось. Проверьте действие и повторите попытку.");
                 return;
             }
             var question = paused ? "VPN остановлен. Возобновить VPN?" :
                 "Остановить VPN? Сеансы прервутся. Управление останется доступно.";
             if (!dialogs.ShowYesNo(summary + "\n" + question, "Управление VPN")) return;
             channel = await FindChannelAsync(card, candidate => candidate.Supports("vpn_control"), channel.Initiator);
+            if (!ReferenceEquals(sectionEditor, editor)) return;
             var result = await card.Operations.ExecuteAsync(channel, Guid.NewGuid(), "server", paused ? "start" : "pause", null);
-            await ReadServiceStatusAsync(card);
+            confirmed(await ReadServiceStatusAsync(card) ?? result.GetProperty("vpn_paused").GetBoolean());
             dialogs.ShowInfo(result.GetProperty("vpn_paused").GetBoolean() ? "VPN остановлен." : "VPN работает.");
         });
     }

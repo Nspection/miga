@@ -162,9 +162,56 @@ internal static class UnifiedServersTests
                 Check(backHost.IsVisible && !table.IsVisible && !add.IsVisible &&
                     !Descendants(panel).OfType<TabControl>().Any(item => item.IsVisible), "detail view contains VPS list controls");
                 var labels = Descendants(details).OfType<TextBlock>().Where(item => item.IsVisible).Select(item => item.Text).ToArray();
-                Check(labels.Contains("Стокгольм") && labels.Contains("backup.example.org:22") &&
-                    !labels.Contains("owned.example.org:22"), "the card mixed two records with the same name");
+                Check(labels.Contains("Стокгольм") && labels.Contains("backup.example.org") &&
+                    labels.Contains("operator@backup.example.org:22 · нет сеанса") &&
+                    labels.Contains("Управление не подключено") && labels.Contains("Доступ к управлению") &&
+                    !Descendants(details).OfType<TextBox>().Any(box => box.IsVisible) &&
+                    !Descendants(details).OfType<PasswordBox>().Any(box => box.IsVisible),
+                    "the disconnected card mixed records or exposed the old SSH form");
                 Capture(window, $"servers-vps-details-{width:0}.png");
+                if (Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY") != null)
+                {
+                    var currentTheme = ThemePreference.Selected;
+                    try
+                    {
+                        foreach (var theme in new[] { "Light", "Dark" })
+                        {
+                            ThemePreference.Apply(Application.Current, theme);
+                            await LayoutAsync(window);
+                            var scroll = Descendants(details).OfType<ScrollViewer>().First();
+                            scroll.ScrollToTop();
+                            await LayoutAsync(window);
+                            Capture(window, $"servers-vps-disconnected-{width:0}-{theme}.png");
+                            scroll.ScrollToBottom();
+                            await LayoutAsync(window);
+                            Check(scroll.VerticalOffset > 0, "disconnected card was not scrolled");
+                            Capture(window, $"servers-vps-disconnected-bottom-{width:0}-{theme}.png");
+                            Descendants(details).OfType<Button>().Single(button => button.IsVisible &&
+                                Equals(button.Content, "Реквизиты SSH")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            await LayoutAsync(window);
+                            var section = (ContentControl)panel.FindName("SectionHost");
+                            Check(section.IsVisible && !details.IsVisible &&
+                                Descendants(section).OfType<TextBox>().Single().Text == "operator" &&
+                                Descendants(section).OfType<PasswordBox>().Single().Password == "" &&
+                                Descendants(section).OfType<Button>().Any(b => b.IsVisible && b.IsEnabled && Equals(b.Content, "Изменить")),
+                                "SSH credentials should open inside the panel with an enabled apply action");
+                            Capture(window, $"servers-vps-credentials-{width:0}-{theme}.png");
+                            Descendants(section).OfType<TextBox>().Single().Text = "cancelled";
+                            Descendants(section).OfType<CheckBox>().Single().IsChecked = true;
+                            Descendants(section).OfType<Button>().Single(b => Equals(b.Content, "Отмена"))
+                                .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            await LayoutAsync(window);
+                            Check(details.IsVisible && details.Content == secondCard && second.ServerSshUser == "operator" &&
+                                !second.HasSavedSshPassword, "cancel changed SSH credentials or selected a different card");
+                        }
+                    }
+                    finally
+                    {
+                        Descendants(details).OfType<ScrollViewer>().First().ScrollToTop();
+                        ThemePreference.Apply(Application.Current, currentTheme);
+                        await LayoutAsync(window);
+                    }
+                }
             }
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await LayoutAsync(window);
@@ -174,8 +221,14 @@ internal static class UnifiedServersTests
                 ReferenceEquals(button.DataContext, firstCard) && Equals(button.Content, firstCard.DisplayName));
             ssh.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await LayoutAsync(window);
+            Descendants(details).OfType<Button>().Single(button => button.IsVisible &&
+                Equals(button.Content, "Подключиться по SSH")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await LayoutAsync(window);
             Check(ReferenceEquals(details.Content, firstCard) &&
                 Keyboard.FocusedElement is PasswordBox { Name: "VpsSshPassword" }, "SSH entry targeted the wrong card or field");
+            back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+            await LayoutAsync(window);
+            Check(firstCard.ShowDisconnected && details.IsVisible, "back from password entry did not restore the card");
             back.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             await LayoutAsync(window);
             var adminAfterNavigation = await File.ReadAllBytesAsync(admin.FilePath);
@@ -723,6 +776,11 @@ internal static class UnifiedServersTests
                 details.Content = cards[server];
                 await LayoutAsync(window);
                 var labels = Descendants(details).OfType<TextBlock>().Where(block => block.IsVisible).ToArray();
+                if (!server.IsSshConnected)
+                {
+                    Check(labels.Any(label => label.Text == "Управление не подключено"), "disconnected status missing");
+                    continue;
+                }
                 var status = labels.Single(block => block.Inlines.OfType<Run>().Any(run =>
                     run.GetBindingExpression(Run.TextProperty)?.ParentBinding.Path?.Path == nameof(ManagedServerViewModel.CardStatus)));
                 Check(labels.Any(block => block.Text == server.SshRowStatus) &&

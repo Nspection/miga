@@ -311,9 +311,14 @@ internal static class AdministrationCardTests
             Click(Walk(list).OfType<Button>().Single(button => button.DataContext == rows[0] &&
                 Equals(button.Content, rows[0].DisplayName)));
             await RenderAsync(window);
+            Require(details.Content == rows[0] && rows[0].ShowDisconnected &&
+                !Walk(details).OfType<PasswordBox>().Any(box => box.IsVisible), "disconnected SSH showed the legacy editor");
+            Click(Buttons(details).Single(button => button.IsVisible && Equals(button.Content, "Подключиться по SSH")));
+            await RenderAsync(window);
             Require(details.Content == rows[0] && Walk(details).OfType<PasswordBox>().Single().IsVisible &&
                 Walk(details).OfType<TextBox>().Any(box => box.IsVisible && !box.IsReadOnly && box.Text == "First"),
                 "the SSH button did not open the matching editable record");
+            ((Hyperlink)panel.FindName("BackToVps")).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             ((Hyperlink)panel.FindName("BackToVps")).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
             rows[1].Ssh!.ServerIp = hosts[2];
             Require(list.Items.Count == 5 && !rows[1].HasSeparateVpn && !rows[2].HasSeparateVpn,
@@ -727,6 +732,7 @@ internal static class AdministrationCardTests
             ("server", "network") => Json("""{"interface":"tun0","udp_receive_errors":1,"udp_send_errors":0,"tun_read_errors":0,"tun_write_errors":2,"udp_sent":245,"tun_written":196}"""),
             ("server", "time") => Json("""{"unix_time":1800000000,"ntp_synchronized":true,"sync_request":"requested"}"""),
             ("session", "list") => Json("""{"sessions":[{"client_id":"AAAAAAAAAAAAAAAAAAAAAA","id":"fixture","protocol":"2.1","state":"active","self":true}],"next":null}"""),
+            ("server", "pause" or "start") => Json(JsonSerializer.Serialize(new { vpn_paused = paused = operation == "pause" })),
             ("server", "status") => Json(JsonSerializer.Serialize(new { running = true, vpn_paused = paused, version = "1.4.2", sessions = 1, max_sessions = 64 })),
             ("control_ports", "get") => Json("""{"control_ports":[2048,4096],"revision":1}"""),
             ("settings", "get") => Json("""{"dns_server":"192.0.2.1","log_level":"info","max_sessions":64,"revision":1}"""),
@@ -761,6 +767,12 @@ internal static class AdministrationCardTests
                     !labels.Contains("Проверить состояние") && !labels.Contains("Настройки") && !labels.Contains("Остановить службу"),
                     "incorrect VPN commands for invitation: " + string.Join(", ", labels));
                 UnifiedServersTests.Capture(window, $"miga18-vpn-{state}-{theme}.png");
+                Click(Buttons(editor).Single(b => b.IsVisible && Equals(b.Content, state ? "Возобновить VPN" : "Остановить VPN")));
+                await RenderAsync(window);
+                Require(editor.IsVisible && paused != state &&
+                    Buttons(editor).Any(b => b.IsVisible && Equals(b.Content, paused ? "Возобновить VPN" : "Остановить VPN")) &&
+                    Walk(editor).OfType<TextBlock>().Any(t => t.Text.StartsWith(paused ? "VPN остановлен" : "VPN работает")),
+                    "VPN operation did not refresh both status and action in place");
                 Require(panel.NavigateBack(), "VPN back");
                 await RenderAsync(window);
             }
