@@ -81,6 +81,7 @@ internal static class Program
                 {
                     directory = Directory.CreateTempSubdirectory("miga-routing-test-");
                     RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    RoutingEditor.HideDisabledPath = Path.Combine(directory.FullName, "hide-disabled-lists");
                     if (args is ["--routing-migration"])
                     {
                         await UserPackageTests.CheckLibraryProfileKeysAsync();
@@ -643,8 +644,8 @@ internal static class Program
             }
             var rowMenuButton = FindServerRowMenu();
             var active = ((Grid)rowMenuButton.Parent).Children.OfType<CheckBox>().Single();
-            if (!active.IsVisible || Grid.GetColumn(active) != 0 || active.IsChecked != true)
-                throw new Exception("the active checkbox must be the first cell in the server row");
+            if (!active.IsVisible || Grid.GetColumn(active) != 1 || active.IsChecked != true)
+                throw new Exception("the active checkbox must follow the server name");
             active.SetCurrentValue(CheckBox.IsCheckedProperty, false);
             if (editableServer.Enabled || !model.HasUnsavedChanges)
                 throw new Exception("changing the active checkbox did not stage the configuration");
@@ -656,7 +657,7 @@ internal static class Program
                 .Items.OfType<MenuItem>().ToArray();
             rowMenuButton.ContextMenu.IsOpen = false;
             if (!actions.Select(action => action.Header).SequenceEqual(
-                ["Переименовать…", "Изменить приглашение…", "Посмотреть правила маршрутизации",
+                ["Переименовать…", "Поделиться", "Изменить приглашение…", "Посмотреть правила маршрутизации",
                     "Удалить подключение с этого устройства"]))
                 throw new Exception("the server row has the wrong actions");
             string originalName = editableServer.ConnectionName;
@@ -683,7 +684,7 @@ internal static class Program
                 }
                 finally { dialog.DialogResult = false; }
             }));
-            actions[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            actions[2].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             pickerProbe.Abort();
             if (!checkedSources || model.HasUnsavedChanges || !((FrameworkElement)main.FindName("VpnServersPane")).IsVisible)
                 throw new Exception("the invitation source chooser changed the current page or configuration");

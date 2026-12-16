@@ -260,8 +260,7 @@ internal static class UserPackageTests
             Assert(applyPanel.Visibility == Visibility.Visible && apply.Visibility == Visibility.Visible && !apply.IsEnabled,
                 "Apply must remain visible and disabled without changes");
             var applyLabel = (TextBlock)apply.Content;
-            var compactRefresh = new Button { Style = (Style)shell.FindResource("CompactRefreshButtonStyle") };
-            ButtonBase[] iconButtons = [compactRefresh, (Button)shell.FindName("RefreshDiagnosticsStatusButton"),
+            ButtonBase[] iconButtons = [(Button)shell.FindName("RefreshDiagnosticsStatusButton"),
                 (ToggleButton)shell.FindName("MssHelpButton"), (ToggleButton)shell.FindName("DnsHelpButton")];
             foreach (var theme in new[] { "Dark", "Light" })
             {

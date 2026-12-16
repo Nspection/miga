@@ -31,7 +31,7 @@ public partial class RoutingEditor
 
     private static Button ActionButton(string text, Action? click = null)
     {
-        var button = new Button { Content = text, Margin = new Thickness(6, 2, 0, 2), Padding = new Thickness(10, 5, 10, 5),
+        var button = new Button { Content = text, Style = (Style)Application.Current.FindResource("MigaListButton"), Margin = new Thickness(6, 2, 0, 2), Padding = new Thickness(10, 5, 10, 5),
             VerticalAlignment = VerticalAlignment.Center };
         if (click != null) button.Click += (_, _) => click();
         return button;
@@ -45,7 +45,7 @@ public partial class RoutingEditor
         remove.FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets");
         remove.FontSize = 16;
         remove.Width = RemoveWidth;
-        remove.Height = 30;
+        remove.SetResourceReference(ForegroundProperty, "SystemFillColorCriticalBrush");
         remove.Padding = new Thickness(0);
         remove.Cursor = Cursors.Hand;
         remove.ToolTip = tooltip;
@@ -115,9 +115,9 @@ public partial class RoutingEditor
                 !item.Apps.Concat(item.Domains).Concat(item.Ips).Concat(item.InactiveIpv6 ?? []).Any(Match)) return;
             bool active = server != null && (manual ? server.RuleBinding.Manual : server.RuleBinding.Lists[item.Id]);
             if (server != null && !active && HideDisabled.IsChecked == true) { hidden++; return; }
-            var row = new Grid { Margin = new Thickness(4, 8, 4, 8) };
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
+            var row = new Grid { Margin = new Thickness(0, 14, 0, 14) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(138) });
             void Place(FrameworkElement element, int column)
@@ -126,15 +126,27 @@ public partial class RoutingEditor
                 element.VerticalAlignment = VerticalAlignment.Center;
                 row.Children.Add(element);
             }
-            var info = new StackPanel();
-            Place(info, 0);
-            info.Children.Add(LabelText(item.Name, true));
+            var description = new DockPanel { Margin = new Thickness(0, 0, 12, 0) };
+            Place(description, 0);
+            description.Children.Add(new ContentControl
+            {
+                Style = (Style)FindResource("MigaInitial"),
+                Content = System.Globalization.StringInfo.GetNextTextElement(item.Name).ToUpperInvariant()
+            });
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            description.Children.Add(info);
+            var title = LabelText(item.Name, true);
+            title.FontSize = 14;
+            info.Children.Add(title);
             string summary = $"Правил · {item.Count}";
             if (item.Source != null) summary += $"   ·   Каталог · v{item.Version}";
             if (_model.IsFullRouting) summary += "   ·   Пауза в полном режиме";
             if (server?.Enabled == false) summary += "   ·   Сервер выключен";
             if (item.InactiveIpv6 is { Length: > 0 }) summary += $"   ·   Неактивных IPv6 · {item.InactiveIpv6.Length}";
-            info.Children.Add(LabelText(summary));
+            var details = LabelText(summary);
+            details.FontSize = 13;
+            details.SetResourceReference(ForegroundProperty, "VpsSecondaryBrush");
+            info.Children.Add(details);
             if (item.Source != null)
             {
                 var update = ActionButton("Обновить", () => Catalog(item));
@@ -145,10 +157,15 @@ public partial class RoutingEditor
             if (manual) Place(LabelText(server!.DisplayName), 1);
             else Place(Picker($"Сервер для {item.Name}", _targets, _targets.Single(c => c.Server == server),
                 choice => Assign(item, server, choice.Server, server == null ? item.UnassignedEnabled ?? true : active)), 1);
-            if (server == null) Place(LabelText("Не назначен"), 2);
+            if (server == null)
+            {
+                var unassigned = LabelText("Не назначен");
+                unassigned.Margin = new Thickness(10, 0, 0, 0);
+                Place(unassigned, 2);
+            }
             else
             {
-                var check = new CheckBox { Content = "Активен", IsChecked = active, Margin = new Thickness(10, 0, 0, 0) };
+                var check = new CheckBox { Content = "Активен", MinWidth = 0, FontSize = 14, IsChecked = active, Margin = new Thickness(10, 0, 0, 0) };
                 System.Windows.Automation.AutomationProperties.SetName(check, $"{item.Name} · {server.SelectionLabel} · Активен");
                 check.Click += (_, _) =>
                 {
@@ -175,8 +192,32 @@ public partial class RoutingEditor
                 actions.Children.Add(TrashButton("Удалить список с устройства", $"Удалить список «{item.Name}» с устройства",
                     () => DeleteList(item, Window.GetWindow(this))));
             }
+            if (ListRows.Children.Count > 0)
+            {
+                var line = new Border { Height = 1 };
+                line.SetResourceReference(BackgroundProperty, "VpsOutlineBrush");
+                ListRows.Children.Add(line);
+            }
+            row.SizeChanged += ArrangeListRow;
             ListRows.Children.Add(row);
-            ListRows.Children.Add(new Separator());
+        }
+    }
+
+    private static void ArrangeListRow(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || sender is not Grid row) return;
+        bool narrow = e.NewSize.Width <= 570;
+        row.ColumnDefinitions[1].Width = new GridLength(narrow ? 0 : Math.Round(e.NewSize.Width * 0.3));
+        if (narrow == (row.RowDefinitions.Count > 0)) return;
+        row.RowDefinitions.Clear();
+        if (narrow)
+            for (int i = 0; i < 3; i++) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < row.Children.Count; i++)
+        {
+            var child = row.Children[i];
+            Grid.SetRow(child, narrow ? Math.Min(i, 2) : 0);
+            Grid.SetColumn(child, narrow && i < 2 ? 0 : i);
+            Grid.SetColumnSpan(child, narrow && i < 2 ? 4 : 1);
         }
     }
 

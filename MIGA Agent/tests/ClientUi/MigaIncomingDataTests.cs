@@ -164,7 +164,7 @@ internal static class MigaIncomingDataTests
                         Click("Продолжить");
                         Check(add.IsVisible, "invalid invitation passed text validation");
                         input.Text = vpn;
-                        Click("Назад");
+                        Click("‹ Назад");
                         Check(input.Text.Length == 0 && !input.CanUndo, "return kept the invitation");
                         Click("Ввести текст");
                         input.Text = "\uFEFF\r\n" + vpn + "\r\n";

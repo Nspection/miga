@@ -216,16 +216,26 @@ namespace MIGA_Agent.Views
             }
         }
 
+        private void RenameVpn_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button { DataContext: ServerTabViewModel server }) RenameVpn(server);
+        }
+
+        private void RenameVpn(ServerTabViewModel server)
+        {
+            if (!server.IsNotBusy) return;
+            string? name = _dialogService.ShowInputDialog("Новое название", "Переименовать сервер", server.DisplayName, "Переименовать");
+            if (!string.IsNullOrWhiteSpace(name)) server.ConnectionName = name.Trim();
+        }
+
         private void OpenVpnRowMenu_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not Button { DataContext: ServerTabViewModel server } button || DataContext is not MainViewModel model) return;
             var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
             var rename = new MenuItem { Header = "Переименовать…", IsEnabled = server.IsNotBusy };
-            rename.Click += (_, _) =>
-            {
-                string? name = _dialogService.ShowInputDialog("Новое название", "Переименовать сервер", server.DisplayName, "Переименовать");
-                if (!string.IsNullOrWhiteSpace(name)) server.ConnectionName = name.Trim();
-            };
+            rename.Click += (_, _) => RenameVpn(server);
+            var share = new MenuItem { Header = "Поделиться", IsEnabled = server.CanUseForFullRouting };
+            share.Click += (_, args) => ShareUserPackage_Click(button, args);
             var invitation = new MenuItem { Header = server.InvitationMenuTitle + "…", IsEnabled = server.IsNotBusy };
             invitation.Click += (_, _) => new InvitationSourceWindow(this, server).Open();
             var routing = new MenuItem { Header = "Посмотреть правила маршрутизации" };
@@ -247,6 +257,7 @@ namespace MIGA_Agent.Views
                     _dialogService.ShowWarning("Карточка сервера недоступна в «Администрировании».");
             };
             menu.Items.Add(rename);
+            menu.Items.Add(share);
             menu.Items.Add(invitation);
             menu.Items.Add(new Separator());
             menu.Items.Add(routing);

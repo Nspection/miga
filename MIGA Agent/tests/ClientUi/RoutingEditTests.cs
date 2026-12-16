@@ -59,6 +59,15 @@ internal static class RoutingEditTests
             input.Text = "draft.example";
             await InBothThemesAsync(shell, async theme =>
             {
+                Click((RadioButton)shell.FindName("NavServers"));
+                await Layout(shell);
+                var vpn = (Grid)shell.FindName("VpnServersPane");
+                var profile = model.RouteClientProfiles.Single();
+                Check(profile.AddressPrefix == "" && Program.VisualDescendants(vpn).OfType<CheckBox>().Single().IsVisible &&
+                    Program.VisualDescendants(vpn).OfType<TextBlock>().Any(text => text.Text == profile.DisplayedConnectionStatus),
+                    "VPN status missing or address duplicated");
+                UnifiedServersTests.Capture(shell, $"windows-my-servers-{theme}.png");
+                Click((RadioButton)shell.FindName("NavRoutes"));
                 model.SwitchRoutingLibrary(true);
                 await Layout(shell);
                 Check(model.UsingRoutingLibrary && !input.IsVisible && rows.IsVisible, "library navigation lost");
@@ -97,6 +106,83 @@ internal static class RoutingEditTests
         Check(await model.SaveAndApplyConfigurationAsync() &&
             RulePlan.Create((await settings.ReadSnapshotAsync()).Config).Routes.Single().RedirectDomains.SequenceEqual(["active.example"]),
             "library routes not restored");
+        foreach (int count in new[] { 0, 3, 16 })
+            await CheckCompactListsAsync(directory, count);
+    }
+
+    private static async Task CheckCompactListsAsync(string directory, int count)
+    {
+        var settings = new ClientConfigService(Path.Combine(directory, $"compact-{count}.json"));
+        var config = new ClientConfig { RoutingLists = new() { Enabled = true, Seeded = true } };
+        string[] names = ["Север", "Восток", "192.0.2.18"];
+        string[] lists = ["Telegram", "OpenAI", "GoogleAI", "Видеосвязь", "Музыка"];
+        int[] sizes = [36, 12, 15, 6, 36];
+        for (int i = 0; i < count; i++)
+        {
+            config.Servers.Add(new ServerEntry
+            {
+                ProfileId = Guid.NewGuid().ToString("N"), ServerIp = $"192.0.2.{i + 16}", Enabled = i % 3 != 2,
+                ConnectionName = count == 3 ? names[i] : i == 0
+                    ? "Рабочий сервер центрального офиса с длинным названием" : $"Сервер {i + 1}"
+            });
+        }
+        for (int i = 0; i < (count == 3 ? lists.Length : count); i++)
+        {
+            var owner = count == 3 ? (i == 2 ? null : config.Servers[i % 2]) : config.Servers[i];
+            var domains = Enumerable.Range(1, count == 3 ? sizes[i] : 1).Select(n => $"office{i}-{n}.example").ToList();
+            bool active = i != 3;
+            if (active) owner?.RedirectDomains.AddRange(domains);
+            config.RoutingLists.Lists.Add(new RouteList
+            {
+                Id = Guid.NewGuid().ToString("D"), Server = owner == null ? null : "vpn:" + owner.ProfileId,
+                Enabled = active, Domains = domains,
+                Name = count == 3 ? lists[i] : i == 0
+                    ? "Рабочие приложения и внутренние сервисы центрального офиса" : $"Список {i + 1}"
+            });
+        }
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        await settings.SaveAsync(config);
+        var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings, dialogs);
+        var window = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            window.Width = count == 3 ? 1120 : window.MinWidth;
+            if (count == 3)
+            {
+                window.Height = 706;
+                model.Servers[0].ConnectionStatus = "Подключён";
+                model.Servers[1].ConnectionStatus = "Подключение…";
+            }
+            window.Show();
+            await InBothThemesAsync(window, async theme =>
+            {
+                Click((RadioButton)window.FindName("NavServers"));
+                await Layout(window);
+                var rows = (ItemsControl)window.FindName("VpnRows");
+                Check(rows.Items.Count == count, "wrong VPN row count");
+                Check(Program.VisualDescendants(rows).OfType<Button>().Count(b => Equals(b.Content, "⋯")) == count,
+                    "VPN actions missing");
+                UnifiedServersTests.Capture(window, $"windows-my-servers-{count}-{theme}.png");
+                Click((RadioButton)window.FindName("NavRoutes"));
+                await Layout(window);
+                var editor = (RoutingEditor)window.FindName("RoutesPanel");
+                var lists = (StackPanel)editor.FindName("ListRows");
+                Check(lists.IsVisible && lists.Children.OfType<Grid>().Any() == (count > 0), "wrong routing list state");
+                UnifiedServersTests.Capture(window, $"windows-routing-{count}-{theme}.png");
+                if (count == 3)
+                {
+                    var hide = (CheckBox)editor.FindName("HideDisabled");
+                    hide.IsChecked = true;
+                    Click(hide);
+                    await Layout(window);
+                    Check(lists.Children.OfType<Grid>().Count() == 4, "disabled route filtering changed");
+                    UnifiedServersTests.Capture(window, $"windows-routing-active-{theme}.png");
+                    hide.IsChecked = false;
+                    Click(hide);
+                }
+            });
+        }
+        finally { window.Close(); }
     }
 
     private static async Task CheckCommonServerAsync(Window window, RoutingEditor editor, MainViewModel model)

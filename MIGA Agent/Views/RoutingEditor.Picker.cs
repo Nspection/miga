@@ -62,7 +62,7 @@ public partial class RoutingEditor
         {
             IsEditable = true, IsTextSearchEnabled = false, StaysOpenOnEdit = true,
             ItemsSource = choices, SelectedItem = initial, ItemContainerStyle = style,
-            MaxDropDownHeight = 160, VerticalAlignment = VerticalAlignment.Center, ToolTip = initial.Label
+            MinHeight = 36, MaxDropDownHeight = 160, VerticalAlignment = VerticalAlignment.Center, ToolTip = initial.Label
         };
         AutomationProperties.SetName(box, name);
         ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);

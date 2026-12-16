@@ -250,7 +250,7 @@ namespace MIGA_Agent.ViewModels
         private bool _hiddenFromRoutes;
 
         [ObservableProperty]
-        [NotifyPropertyChangedFor(nameof(DisplayName))]
+        [NotifyPropertyChangedFor(nameof(DisplayName), nameof(Initial), nameof(AddressPrefix))]
         [NotifyPropertyChangedFor(nameof(SelectionLabel))]
         [NotifyPropertyChangedFor(nameof(TabTitle))]
         private string _connectionName = string.Empty;
@@ -287,7 +287,7 @@ namespace MIGA_Agent.ViewModels
 
 
         [ObservableProperty]
-        [NotifyPropertyChangedFor(nameof(DisplayName))]
+        [NotifyPropertyChangedFor(nameof(DisplayName), nameof(Initial), nameof(AddressPrefix))]
         [NotifyPropertyChangedFor(nameof(SelectionLabel))]
         [NotifyPropertyChangedFor(nameof(TabTitle))]
         private string _serverIp = string.Empty;
@@ -335,6 +335,8 @@ namespace MIGA_Agent.ViewModels
         public string DisplayName =>
             string.IsNullOrWhiteSpace(ConnectionName) ? (string.IsNullOrWhiteSpace(ServerIp) ? "Новый сервер" : ServerIp) : ConnectionName;
 
+        public string Initial => System.Globalization.StringInfo.GetNextTextElement(DisplayName).ToUpperInvariant();
+        public string AddressPrefix => string.IsNullOrWhiteSpace(ServerIp) || DisplayName == ServerIp ? "" : ServerIp + " · ";
         public string SelectionLabel => DisplayName == ServerIp ? DisplayName : $"{DisplayName} · {ServerIp}";
 
         public string TabTitle => Enabled ? DisplayName : DisplayName + " · отключён";

@@ -54,7 +54,7 @@ internal sealed class MigaAddServerWindow : Window
             SpellCheck = { IsEnabled = false }
         };
         var submit = new Button { Content = "Продолжить", Padding = new Thickness(14, 6, 14, 6), IsEnabled = false };
-        var back = new Button { Content = "Назад", Padding = submit.Padding, Margin = new Thickness(8,0,0,0) };
+        var back = new Button { Style = (Style)FindResource("MigaBackButton"), Margin = new Thickness(8,0,0,0) };
         var editor = new StackPanel
         {
             Width = Math.Min(420, Math.Max(100, MaxWidth - 80)),

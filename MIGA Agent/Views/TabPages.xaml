@@ -78,11 +78,72 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style x:Key="CompactRefreshButtonStyle" TargetType="Button" BasedOn="{StaticResource RefreshButtonStyle}">
-        <Setter Property="Width" Value="18"/>
-        <Setter Property="Height" Value="16"/>
-        <Setter Property="FontSize" Value="12"/>
-        <Setter Property="Margin" Value="3,0,0,0"/>
+    <Style x:Key="MigaListCard" TargetType="Border">
+        <Setter Property="Padding" Value="16"/>
+        <Setter Property="CornerRadius" Value="12"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource VpsOutlineBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource SiteCard}"/>
+        <Setter Property="VerticalAlignment" Value="Top"/>
+    </Style>
+    <Style x:Key="MigaListButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusMarker}"/>
+        <Setter Property="Background" Value="{DynamicResource SiteButton}"/>
+        <Setter Property="Foreground" Value="{DynamicResource SiteText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource VpsOutlineBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="11,6"/>
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="7"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SiteHover}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource SiteText}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Surface" Property="Background" Value="{DynamicResource VpsSelectionBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource VpsSelectionTextBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Surface" Property="Opacity" Value="0.55"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="MigaBackButton" TargetType="Button" BasedOn="{StaticResource MigaListButton}">
+        <Setter Property="Content" Value="‹ Назад"/>
+        <Setter Property="MinWidth" Value="88"/>
+        <Setter Property="Height" Value="38"/>
+        <Setter Property="Margin" Value="0,0,16,0"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{DynamicResource SiteAccent}"/>
+    </Style>
+    <Style x:Key="MigaInitial" TargetType="ContentControl">
+        <Setter Property="Width" Value="40"/>
+        <Setter Property="Height" Value="40"/>
+        <Setter Property="Margin" Value="0,0,8,0"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContentControl">
+                    <Border CornerRadius="12" Background="{DynamicResource VpsTintBrush}">
+                        <TextBlock Text="{TemplateBinding Content}" FontSize="18" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource VpsTabBrush}"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <Style x:Key="MigaPageChoice" TargetType="RadioButton">
         <Setter Property="Background" Value="Transparent"/>
