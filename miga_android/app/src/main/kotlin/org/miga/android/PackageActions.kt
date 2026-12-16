@@ -259,6 +259,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (tab == 0) {
             Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !busy && !locked) { Text("Выбрать файл…") }
             OutlinedButton(onClick = ::openText, enabled = !busy && !locked) { Text("Ввести текст") }
+            PortUpdateImport(model, local = true, locked = busy || locked)
         } else {
             val plan = remember(saved) { RoutePlan(saved) }
             if (plan.conflicts.isNotEmpty()) Text("Перед экспортом устраните конфликты маршрутов.", color = MaterialTheme.colorScheme.error)

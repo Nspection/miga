@@ -331,7 +331,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 }
             }
         } }
-        PortUpdateImport(model, directory = true, menuOpen = expandedId != null)
     }
     cards.find { it.id == renaming }?.let { card ->
         var name by remember(card.id) { mutableStateOf(card.name) }
