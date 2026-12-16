@@ -61,7 +61,7 @@ class EndToEndInstrumentation : Instrumentation() {
         val result = Bundle()
         val status = try {
             check(targetContext.packageName == "org.miga.android.e2e")
-            val localFixture = suite == "screenshot20" || suite == "remove-admin-invitation" || suite == "copy-admin-invitation"
+            val localFixture = suite in setOf("screenshot20", "screenshot20-long") || suite == "remove-admin-invitation" || suite == "copy-admin-invitation"
             val config = if (localFixture || suite == "import-admin-invitation" || suite in listOf("dualstack", "socket")) JSONObject() else
                 JSONObject(targetContext.filesDir.resolve("e2e.json").readText())
             val fixture = runBlocking {
@@ -80,7 +80,7 @@ class EndToEndInstrumentation : Instrumentation() {
                     "transport" -> transport(config)
                     "socket" -> DualStackTunnel(this@EndToEndInstrumentation, relayPort).socketCheck(transportMode, resumePath) { stage = it }
                     "dualstack" -> DualStackTunnel(this@EndToEndInstrumentation, relayPort).run(directServer, maximum) { stage = it }
-                    "screenshot20" -> captureServerTabs(checkNotNull(fixture))
+                    "screenshot20", "screenshot20-long" -> captureServerTabs(checkNotNull(fixture))
                     "remove-admin-invitation" -> verifyAdministrationRemoval(checkNotNull(fixture))
                     "copy-admin-invitation" -> verifyAdministrationCopy(checkNotNull(fixture))
                     "import-admin-invitation" -> verifyAdministrationImport(checkNotNull(fixture))
@@ -105,7 +105,9 @@ class EndToEndInstrumentation : Instrumentation() {
         check(store.read().document == null)
         val secrets = KeystoreSecretStore(targetContext)
         val repository = SettingsRepository(store, secrets) { false }
-        val host = "192.0.2.87"
+        val screenshots = suite.startsWith("screenshot20")
+        val longList = suite == "screenshot20-long"
+        val host = if (screenshots) "192.0.2.16" else "192.0.2.87"
         fun encode(bytes: ByteArray) = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         fun invitation(client: Int, address: String = host): InvitationSecret {
             val key = encode(ByteArray(32) { (it + 1).toByte() })
@@ -117,26 +119,32 @@ class EndToEndInstrumentation : Instrumentation() {
             return InvitationSecret("miga2:" + encode(json.toString().toByteArray(Charsets.UTF_8)))
         }
         stage = "seed the route invitation"
-        val route = repository.saveProfile(null, "VPS Route Test", host, "12000", "12000", invitation(1)).profiles.single()
+        val route = repository.saveProfile(null, if (screenshots) "Север" else "VPS Route Test", host, "12000", "12000", invitation(1)).profiles.single()
         stage = "seed the hidden admin invitation"
-        val admin = repository.saveProfile(null, "VPS Admin Test", host, "12000", "12000", invitation(2),
+        val admin = repository.saveProfile(null, if (screenshots) "Север" else "VPS Admin Test", host, "12000", "12000", invitation(2),
             deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true).profiles.single { it.hiddenFromRoutes }
         if (multipleInvitations) repository.saveProfile(null, "VPS Admin Alternate", host, "12000", "12000", invitation(3),
             deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true)
-        if (suite == "screenshot20") {
-            for (index in 1..12) {
-                val address = "192.0.2.${87 + index}"
+        if (screenshots) {
+            val owner = JSONObject().put("id", UUID.randomUUID().toString()).put("name", "Север")
+                .put("host", host).put("user", "root").put("port", 22).put("pin", "fixture")
+                .put("verified", true).put("vpnHost", host)
+                .put("vpnKey", encode(ByteArray(32) { (it + 1).toByte() }))
+            check(targetContext.getSharedPreferences("vps_directory", 0).edit()
+                .putString("servers", JSONArray().put(owner).toString()).commit())
+            val count = if (longList) 30 else 3
+            for (index in 1 until count) {
+                val address = "192.0.2.${16 + index}"
                 val title = when (index) {
                     1 -> "Восток"
-                    2 -> "Мой рабочий сервер для удалённых подключений"
-                    3 -> address
-                    else -> "Сервер $index"
+                    2 -> if (longList) "Мой рабочий сервер для удалённых подключений" else address
+                    else -> "Сервер ${index + 1}"
                 }
                 val saved = repository.saveProfile(null, title, address, "12000", "12000", invitation(1, address))
                 val id = saved.routeProfiles.single { it.address == address }.id
-                if (index % 2 == 1) repository.setServerEnabled(id, false)
-                repository.saveProfile(null, title, address, "12000", "12000", invitation(2, address),
-                    deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true)
+                if (index % 3 == 2) repository.setServerEnabled(id, false)
+                if (index == 1 || longList) repository.saveProfile(null, title, address, "12000", "12000",
+                    invitation(2, address), deviceRequest = UUID.randomUUID().toString(), hiddenAdmin = true)
             }
         }
         stage = "seed the routing rules"
@@ -155,14 +163,17 @@ class EndToEndInstrumentation : Instrumentation() {
             SystemClock.sleep(600)
             val image = checkNotNull(uiAutomation.takeScreenshot())
             try {
-                targetContext.filesDir.resolve("$name.png").outputStream().use {
+                targetContext.filesDir.resolve(name + if (suite == "screenshot20-long") "-long.png" else ".png").outputStream().use {
                     check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
             } finally { image.recycle() }
         }
         stage = "open VPN profiles"
         tap("Серверы")
-        val route = before.routeProfiles.first { it.name == "VPS Route Test" }
+        val route = before.routeProfiles.first { it.name == "Север" }
+        VpnState.updateServerState(route.id, ConnectionState.RUNNING)
+        VpnState.updateServerStats(route.id, org.miga.core.TunnelStats(lastReplyMillis = SystemClock.elapsedRealtime()))
+        VpnState.updateServerState(before.routeProfiles.single { it.name == "Восток" }.id, ConnectionState.CONNECTING)
         waitForText(route.name)
         waitForText("Восток")
         capture("servers20")
@@ -170,8 +181,9 @@ class EndToEndInstrumentation : Instrumentation() {
         waitForText("Поделиться")
         capture("menu20")
         tap("Администрирование")
-        waitForText("Новый сервер")
-        waitForText("VPS Admin Test")
+        waitForText("Импорт приглашения")
+        waitForText("Север")
+        waitForText("Восток")
         capture("admin20")
     }
 
@@ -184,7 +196,7 @@ class EndToEndInstrumentation : Instrumentation() {
         stage = "open the invitation-backed VPS menu"
         tap("Серверы")
         tap("Администрирование")
-        waitForText("Новый сервер")
+        waitForText("Импорт приглашения")
         check(findText(route.name) == null)
         tap("Действия · ${admin.name}")
         check(findText("Открыть в Туннеле") == null)

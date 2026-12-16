@@ -396,7 +396,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     saved?.let { PackageActions(it, applying, model) }
                 }
                 Page.SERVERS -> Column(base.imePadding()) {
-                    VpsHeader("Серверы", back = { pageName = Page.TUNNEL.name }, settings = {
+                    ServerListHeader(back = { pageName = Page.TUNNEL.name }, settings = {
                         settingsReturnPage = Page.SERVERS.name
                         pageName = Page.SETTINGS.name
                     })
@@ -443,7 +443,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.VPS -> Column(base.imePadding()) {
                     if (sshVpsId == null) {
-                        VpsHeader("Серверы", back = { pageName = Page.SERVERS.name }, settings = {
+                        ServerListHeader(back = { pageName = Page.SERVERS.name }, settings = {
                             settingsReturnPage = Page.VPS.name; pageName = Page.SETTINGS.name
                         })
                         VpsTabs(true) { if (!it) pageName = Page.SERVERS.name }
@@ -803,10 +803,13 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
     onRoutes: (String) -> Unit, onDelete: (String, Boolean) -> Unit, onOpen: (String) -> Unit) {
     var expanded by remember { mutableStateOf<String?>(null) }
     BackHandler(expanded != null) { expanded = null }
-    VpsPanel {
-        VpsButton(add, enabled = !applying) { Text("Добавить сервер") }
-        if (saved.routeProfiles.isEmpty()) VpsHint("Нет VPN-профилей. Добавьте сервер по приглашению.")
-        saved.routeProfiles.forEach { profile -> key(profile.id) {
+    ServerListPanel {
+        ServerListButton("Добавить сервер", enabled = !applying, click = add)
+        if (saved.routeProfiles.isEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            VpsHint("Нет VPN-профилей. Добавьте сервер по приглашению.")
+        }
+        saved.routeProfiles.forEachIndexed { index, profile -> key(profile.id) {
             var sharing by remember { mutableStateOf(false) }
             var renaming by remember { mutableStateOf(false) }
             var confirmRemoval by remember { mutableStateOf(false) }
@@ -816,22 +819,15 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
                 profile.requiresInvitation -> stringResource(R.string.invitation_required)
                 server != null && server.refusalReason != 0 -> busyDescription(server.refusalReason, server.retryAfterMs)
                 server != null && server.noResponse -> stringResource(R.string.no_server_reply)
+                server?.state == ConnectionState.CONNECTING -> "Подключение…"
+                server?.state == ConnectionState.RUNNING && server.stats.lastReplyMillis > 0 -> "Подключён"
                 server != null -> connectionLabel(server.state)
                 else -> "Активный"
             }
             val id = profile.id
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    VpsItem(profile.name, if (profile.name == profile.address) state else "${profile.address} · $state",
-                        profile.name.take(1).uppercase(), chevron = false) { onOpen(id) }
-                }
-                Checkbox(profile.enabled, { model.setServerEnabled(id, it) }, enabled = !applying,
-                    modifier = Modifier.semantics { contentDescription = "Активен · ${profile.name}" })
-                VpsButton({ expanded = if (expanded == id) null else id }, modifier = Modifier.size(48.dp)
-                    .semantics { contentDescription = "Действия · ${profile.name}" }, compact = true) {
-                    Text("…", fontSize = 20.sp)
-                }
-            }
+            ServerListRow(profile.name, profile.address, state, divider = index > 0,
+                open = { onOpen(id) }, menu = { expanded = if (expanded == id) null else id },
+                checked = profile.enabled, enabled = !applying, toggle = { model.setServerEnabled(id, it) })
             if (expanded == id) VpsMenu {
                 val directory by model.vpnDirectoryProfiles.collectAsState()
                 val canManage by produceState(false, profile, directory) {

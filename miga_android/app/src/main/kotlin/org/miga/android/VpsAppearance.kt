@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,20 +81,88 @@ internal fun VpsHeader(title: String, back: () -> Unit, settings: (() -> Unit)? 
     }
 }
 
+private val darkList @Composable get() = palette.surface.luminance() < 0.5f
+private val listLine @Composable get() = if (darkList) Color(0xFF36485D) else Color(0xFFCEDBE9)
+private val listAccent @Composable get() = if (darkList) Color(0xFF55C6FF) else Color(0xFF006ABA)
+private val listInk @Composable get() = if (darkList) Color(0xFFFAFAFA) else Color(0xFF102137)
+
+@Composable
+internal fun ServerListHeader(back: () -> Unit, settings: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 6.dp, top = 10.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("Серверы", Modifier.weight(1f).semantics { heading() }, fontSize = 18.sp,
+            fontWeight = FontWeight.Bold, color = listInk)
+        TextButton(back) { Text("‹ Назад", style = smallStyle, color = listAccent) }
+        IconButton(settings, Modifier.semantics { contentDescription = "Настройки" }) {
+            Text("⚙", color = listAccent, fontSize = 17.sp)
+        }
+    }
+}
+
 @Composable
 internal fun VpsTabs(admin: Boolean, select: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().selectableGroup().height(IntrinsicSize.Min)) {
-        listOf("Мои серверы", "Администрирование").forEachIndexed { index, label ->
-            val selected = (index == 1) == admin
-            Box(Modifier.weight(1f).heightIn(min = 48.dp).fillMaxHeight()
-                .selectable(selected, role = Role.Tab) { select(index == 1) }, contentAlignment = Alignment.Center) {
-                Text(label, Modifier.padding(4.dp), style = smallStyle,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) palette.onSecondaryContainer else palette.onSurface, textAlign = TextAlign.Center)
-                HorizontalDivider(Modifier.align(Alignment.BottomCenter), thickness = if (selected) 3.dp else 1.dp,
-                    color = if (selected) palette.primary else palette.outlineVariant)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
+        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = listLine)
+        Row(Modifier.selectableGroup().height(IntrinsicSize.Min).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Мои серверы", "Администрирование").forEachIndexed { index, label ->
+                val selected = (index == 1) == admin
+                Box(Modifier.width(IntrinsicSize.Max).heightIn(min = 48.dp).fillMaxHeight()
+                    .selectable(selected, role = Role.Tab) { select(index == 1) }, contentAlignment = Alignment.Center) {
+                    Text(label, Modifier.padding(horizontal = 8.dp), style = smallStyle, fontWeight = FontWeight.Bold,
+                        color = if (selected) listAccent else listInk)
+                    if (selected) HorizontalDivider(Modifier.align(Alignment.BottomCenter), thickness = 3.dp, color = listAccent)
+                }
             }
         }
+    }
+}
+
+@Composable
+internal fun ServerListPanel(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+        color = if (darkList) Color(0xFF1E2B3A) else Color(0xFFF9FBFE), border = BorderStroke(1.dp, listLine)) {
+        Column(Modifier.padding(13.dp), content = content)
+    }
+}
+
+@Composable
+internal fun ServerListButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true,
+                             primary: Boolean = false, click: () -> Unit) {
+    val background = if (primary) Color(0xFF0875C4) else if (darkList) Color(0xFF233347) else Color(0xFFF4F7FB)
+    Surface(onClick = click, modifier = modifier.heightIn(min = 44.dp), enabled = enabled,
+        shape = RoundedCornerShape(7.dp), color = background,
+        border = if (primary) null else BorderStroke(1.dp, listLine)) {
+        Box(Modifier.padding(horizontal = 9.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = smallStyle, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                color = (if (primary) Color.White else listInk).copy(alpha = if (enabled) 1f else .55f))
+        }
+    }
+}
+
+@Composable
+internal fun ServerListRow(name: String, address: String, status: String, divider: Boolean,
+                           open: () -> Unit, menu: () -> Unit, checked: Boolean? = null,
+                           enabled: Boolean = true, toggle: (Boolean) -> Unit = {}) {
+    if (divider) HorizontalDivider(color = listLine)
+    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClick = open),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(34.dp).background(if (darkList) Color(0xFF193E5C) else Color(0xFFE2F2FF),
+                RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Text(name.take(1).uppercase(), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = listAccent)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(name, style = labelStyle, fontWeight = FontWeight.Bold, color = listInk)
+                Text(if (name == address) status else "$address · $status", style = smallStyle,
+                    color = if (darkList) Color(0xFFC3D1DE) else Color(0xFF486079))
+            }
+        }
+        if (checked != null) Checkbox(checked, toggle, enabled = enabled, colors = CheckboxDefaults.colors(
+            checkedColor = listAccent, checkmarkColor = if (darkList) Color(0xFF233347) else Color.White),
+            modifier = Modifier.semantics { contentDescription = "Активен · $name" })
+        ServerListButton("…", Modifier.width(44.dp).semantics { contentDescription = "Действия · $name" }, click = menu)
     }
 }
 
@@ -123,7 +192,7 @@ internal fun VpsWarning(text: String) {
 }
 
 @Composable
-internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolean = true, green: Boolean = false, chevron: Boolean = true,
+internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolean = true, green: Boolean = false,
                      onClick: () -> Unit) {
     Column {
         Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = onClick)
@@ -138,7 +207,7 @@ internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolea
                 Text(name, style = actionStyle, color = if (enabled) palette.onSurface else palette.onSurfaceVariant)
                 VpsHint(info)
             }
-            if (chevron) Text("›", fontSize = 21.sp, color = palette.onSurfaceVariant)
+            Text("›", fontSize = 21.sp, color = palette.onSurfaceVariant)
         }
         HorizontalDivider(color = palette.outlineVariant)
     }

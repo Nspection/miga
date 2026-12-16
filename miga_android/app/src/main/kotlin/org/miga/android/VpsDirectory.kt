@@ -4,8 +4,6 @@ package org.miga.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
@@ -290,26 +288,26 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
     Column(Modifier.fillMaxWidth().then(contentModifier),
         verticalArrangement = Arrangement.spacedBy(if (administration || siteDetails || serviceDetails) 0.dp else 12.dp)) {
-    if (selectedId == null) VpsPanel {
-        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val action = Modifier.weight(1f).heightIn(min = 48.dp).fillMaxHeight()
-            VpsButton({ edit = "" }, modifier = action, compact = true) {
-                Text("Новый сервер", textAlign = TextAlign.Center)
-            }
-            VpsButton(onImportInvitation, modifier = action, primary = true, compact = true, enabled = canEditProfiles) {
-                Text("Импорт приглашения", textAlign = TextAlign.Center)
-            }
+    if (selectedId == null) ServerListPanel {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ServerListButton("Добавить сервер") { edit = "" }
+            ServerListButton("Импорт приглашения", primary = true, enabled = canEditProfiles, click = onImportInvitation)
         }
-        if (cards.isEmpty()) VpsHint("Нет сохранённых серверов")
+        if (cards.isEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            VpsHint("Нет сохранённых серверов")
+        }
         var expandedId by remember(cards.map { it.id }) { mutableStateOf<String?>(null) }
         BackHandler(enabled = expandedId != null) { expandedId = null }
-        cards.forEach { card -> key(card.id) {
+        cards.forEachIndexed { index, card -> key(card.id) {
             val ssh = currentSsh(card.id, null)
             val description = when {
                 ssh.connection?.serviceActive == false -> "Служба остановлена"
                 ssh.connection != null -> "SSH владельца"
                 ssh.checking -> "Проверяем SSH…"
                 card.id in model.directAdministration -> "Администратор"
+                card.ssh.isNotEmpty() -> "SSH владельца"
+                card.grants.isNotEmpty() -> "Администратор"
                 else -> "Нет подключения"
             }
             val expanded = expandedId == card.id
@@ -318,17 +316,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 onSelect(ssh.endpoint?.id ?: card.id)
                 onNavigate()
             }
-            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        VpsItem(card.name, if (card.address == card.name) description else "${card.address} · $description",
-                            card.name.take(1).uppercase(), chevron = false, onClick = ::open)
-                    }
-                    VpsButton({ expandedId = if (expanded) null else card.id }, modifier = Modifier.size(48.dp)
-                        .semantics { contentDescription = "Действия · ${card.name}" }, compact = true) {
-                        Text("…", fontSize = 20.sp)
-                    }
-                }
+            Column {
+                ServerListRow(card.name, card.address, description, divider = index > 0, open = ::open,
+                    menu = { expandedId = if (expanded) null else card.id })
                 if (expanded) VpsMenu {
                     VpsMenuAction("Открыть управление", click = ::open)
                     VpsMenuAction("Переименовать") { expandedId = null; renaming = card.id }
