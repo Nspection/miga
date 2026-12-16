@@ -152,7 +152,7 @@ internal sealed partial class DownloadSiteWindow
     private readonly TextBlock _homeUpdatesHint = Hint("");
     private Border _homeUpdates = null!;
     private Grid _publicationGrid = null!;
-    private readonly Button _closeSettings = ActionButton("Закрыть");
+    private readonly Button _close = ActionButton("Закрыть");
     private readonly Button _preview = ActionButton("Проверка без изменений");
     private readonly TextBlock _tabSchedule = Hint("");
     private sealed record Draft(string Address, int Channel, int Type, bool Folder)
@@ -532,7 +532,11 @@ internal sealed partial class DownloadSiteWindow
     private void BuildFooter(StackPanel content)
     {
         _cancel.Content = "Прекратить ожидание";
-        _closeSettings.Click += (_, _) => SwitchMode(false);
+        _close.Click += (_, _) =>
+        {
+            if (_advanced.Visibility == Visibility.Visible) SwitchMode(false);
+            else Close();
+        };
         _apply.Tag = _saveSource.Tag = "primary";
         PreviewKeyDown += (_, e) =>
         {
@@ -546,7 +550,7 @@ internal sealed partial class DownloadSiteWindow
         {
             Margin = new Thickness(0,8,0,0),
             HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { _cancel, _apply, _saveSource, _closeSettings }
+            Children = { _cancel, _apply, _saveSource, _close }
         });
         UpdateControls();
     }
@@ -583,13 +587,12 @@ internal sealed partial class DownloadSiteWindow
         _disable.Visibility = Show(_enabled);
         _preview.IsEnabled = _setupV2;
         if (_tabAdvanced.Content is ScrollViewer tools) tools.IsEnabled = !Dirty;
-        _closeSettings.Visibility = Show(advanced);
         var sourceOnly = advanced && !ShouldRefresh && Compatible && Dirty && _baseline is { } original &&
             original.Address == _siteOrigin.Text && original.Type == _siteType.SelectedIndex;
         _apply.Visibility = Show(advanced && !sourceOnly);
         _saveSource.Visibility = Show(sourceOnly);
         _saveSource.Content = "Сохранить настройки";
-        _apply.IsEnabled = _closeSettings.IsEnabled = !_busy;
+        _apply.IsEnabled = _close.IsEnabled = !_busy;
         _toggle.Content = !live && !_verified ? "Проверить снова" : live ? "Полная настройка…" : "Настроить сайт";
         _toggle.Tag = live ? null : "primary";
         _apply.Content = ShouldRefresh ? "Проверить снова" : live ? "Сохранить настройки" : "Установить сайт";
