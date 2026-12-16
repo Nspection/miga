@@ -185,6 +185,8 @@ if [ -z "$update_mode" ]; then
     redirects=$(sysctl -n net.ipv4.conf.all.accept_redirects)
     [ "$redirects" = 0 ] || [ "$redirects" = 1 ]
     created_network_state=0
+    new_rx_unit=0
+    new_rx_helper=0
     network_state=/var/lib/miga/ipv4-before
     [ ! -L "$network_state" ]
     if [ ! -e /etc/miga/config.json ] && [ ! -e /usr/local/miga_server ] && [ ! -e /etc/sysctl.d/90-miga-v2.conf ]; then
@@ -312,6 +314,14 @@ restore() {
     trap - ERR
     printf 'server_install_error stage=%s\n' "$stage" >&2
     systemctl stop miga_server.service || true
+    # Clean up only RX files created by this attempt. Existing installations
+    # and updates retain their own service and helper.
+    if [ "$new_rx_unit" = 1 ] && [ -f /etc/systemd/system/miga-rx-ring.service ]; then
+        systemctl stop miga-rx-ring.service || true
+        systemctl disable miga-rx-ring.service || true
+        rm -f -- /etc/systemd/system/miga-rx-ring.service
+    fi
+    if [ "$new_rx_helper" = 1 ]; then rm -f -- /usr/local/libexec/miga-rx-ring; fi
     previous_v2=0
     if [ -f "$rollback/config" ] && python3 - "$rollback/config" <<'PY'
 import json
@@ -344,8 +354,6 @@ PY
 stage=stop_service
 if [ -z "$update_mode" ]; then trap restore ERR; fi
 if [ "$was_active" -eq 1 ]; then systemctl stop miga_server.service; fi
-stage=rx_ring
-bash "$source_dir/install.sh" --configure-rx-ring
 stage=install_files
 install -m 0755 "$candidate" /usr/local/miga_server.v2.new
 /usr/local/miga_server.v2.new --version >/dev/null 2>&1
@@ -392,6 +400,16 @@ if [ "$(sysctl -n net.ipv4.ip_forward)" != 1 ]; then
         exit "$result"
     }
 fi
+stage=rx_ring
+if [ -z "$update_mode" ]; then
+    if [ ! -e /etc/systemd/system/miga-rx-ring.service ] && [ ! -L /etc/systemd/system/miga-rx-ring.service ]; then
+        new_rx_unit=1
+    fi
+    if [ ! -e /usr/local/libexec/miga-rx-ring ] && [ ! -L /usr/local/libexec/miga-rx-ring ]; then
+        new_rx_helper=1
+    fi
+fi
+bash "$source_dir/install.sh" --configure-rx-ring
 stage=start_service
 systemctl daemon-reload
 systemctl enable miga_server.service

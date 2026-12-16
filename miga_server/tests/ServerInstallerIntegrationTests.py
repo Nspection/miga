@@ -257,6 +257,22 @@ class InstallerIntegrationTests(unittest.TestCase):
                     self.assertEqual(installed['log_level'], 'none')
                     self.assertIn(['ip', 'link', 'show', 'dev', 'ens3'], env.installer_commands)
 
+    def assert_client_can_retry(self, env):
+        from ServerLifecycleRemovalTests import lifecycle
+        with patch.multiple(lifecycle, path=env.path,
+                            unit_details=lambda _: {"LoadState": "not-found", "ActiveState": "inactive"}):
+            self.assertEqual(lifecycle.installation(), ({"status": "clean"}, None))
+
+    def test_rx_failure_cleans_new_helper_before_client_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = IntegratedEnvironment(Path(directory), failure='rx', active=False)
+            for name in env.initial_files:
+                env.path(name).unlink()
+            with self.assertRaises(subprocess.CalledProcessError):
+                env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
+            self.assertIn(['systemctl', 'disable', 'miga-rx-ring.service'], env.installer_commands)
+            self.assert_client_can_retry(env)
+
     def test_rollback_failure_keeps_original_network_state(self):
         with tempfile.TemporaryDirectory() as directory:
             env = IntegratedEnvironment(Path(directory), failure='rollback_sysctl', active=False)
@@ -267,6 +283,7 @@ class InstallerIntegrationTests(unittest.TestCase):
             self.assertIn('rollback_forwarding_failed', env.installer_stderr)
             self.assertEqual(env.path('/var/lib/miga/ipv4-before').read_bytes(), b'0 1\n')
 
+            self.assert_client_can_retry(env)
             env.failure = None
             env.install(('bash', 'install-v2.sh', 'server.example', 'ens3'))
             self.assertEqual(env.forwarding, '1')
