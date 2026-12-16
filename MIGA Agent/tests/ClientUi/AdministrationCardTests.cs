@@ -824,16 +824,43 @@ internal static class AdministrationCardTests
             {
                 var choice = Walk(editor).OfType<RadioButton>().Single(b => Equals(b.Tag, tab));
                 bool menuShown = false;
+                int frame = 0;
+                bool record = Environment.GetEnvironmentVariable("MIGA_TRANSITION_FRAMES") == "1";
+                void CaptureFrame(object? sender, EventArgs args)
+                {
+                    menuShown |= details.IsVisible;
+                    UnifiedServersTests.Capture(window, $"transition-{theme}-{tab}-{frame++:D4}.png");
+                }
+                var reply = access.ReplyAsync;
+                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (theme == "Dark")
+                    access.ReplyAsync = async () => { await gate.Task; return access.Reply!(); };
+                if (record) CompositionTarget.Rendering += CaptureFrame;
                 void Observe(object sender, DependencyPropertyChangedEventArgs args) => menuShown |= details.IsVisible;
                 details.IsVisibleChanged += Observe;
                 try
                 {
+                    if (record) await Task.Delay(140);
                     choice.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    if (theme == "Dark")
+                    {
+                        await Task.Delay(record ? 380 : 80);
+                        Require(editor.IsVisible && !details.IsVisible, "lost section during slow request");
+                        gate.TrySetResult();
+                    }
+                    for (int tick = 0; tick < 100 && !editor.IsEnabled; tick++) await Task.Delay(20);
+                    if (record) await Task.Delay(260);
                     await RenderAsync(window);
                     await RenderAsync(window);
                     Require(!menuShown && editor.IsVisible, "VPS menu flashed entering " + tab);
                 }
-                finally { details.IsVisibleChanged -= Observe; }
+                finally
+                {
+                    gate.TrySetResult();
+                    access.ReplyAsync = reply;
+                    if (record) CompositionTarget.Rendering -= CaptureFrame;
+                    details.IsVisibleChanged -= Observe;
+                }
                 Require(Walk(editor).OfType<RadioButton>().Any(b => Equals(b.Tag, tab) && b.IsChecked == true), "missing " + tab);
                 if (tab == "diagnostics")
                 {
