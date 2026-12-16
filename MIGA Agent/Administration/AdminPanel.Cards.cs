@@ -562,18 +562,25 @@ public partial class AdminPanel
     private async void ImportPortUpdate_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || !ready || Window.GetWindow(this) is not { } owner) return;
-        if (cardProfiles.Count == 0)
+        await ChoosePortProfileAsync(button, owner, null);
+    }
+
+    private async Task ChoosePortProfileAsync(Button button, Window owner, ServerAdministrationCard? card)
+    {
+        var choices = cardProfiles.Where(p => card == null ||
+            string.Equals(p.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (choices.Length == 0)
         {
             dialogs.ShowInfo("Для импорта обновления портов нужен сохранённый профиль.");
             return;
         }
-        if (cardProfiles.Count == 1)
+        if (choices.Length == 1)
         {
-            await ImportPortsAsync(owner, cardProfiles[0]);
+            await ImportPortsAsync(owner, choices[0]);
             return;
         }
         var menu = new ContextMenu { PlacementTarget = button };
-        foreach (var target in cardProfiles)
+        foreach (var target in choices)
         {
             var item = new MenuItem { Header = $"{target.Profile.DisplayName} · {target.Host} · {target.Id[^6..]}" };
             item.Click += async (_, _) => await ImportPortsAsync(owner, target);
@@ -741,8 +748,7 @@ public partial class AdminPanel
         page.Children.Add(header);
         var back = new Button { Content = "‹ Назад", Style = (Style)FindResource("VpsButton") };
         back.Click += (_, _) => editor.Close();
-        header.Children.Add(back);
-        header.Children.Add(new TextBlock { Text = "Управление VPN", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        AdminLayout.Header(header, back, "Управление VPN", card.DisplayName + " · " + card.ChannelLabel);
         var panels = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top };
         page.Children.Add(new ScrollViewer { Content = panels, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         page.SizeChanged += (_, _) => panels.Columns = page.ActualWidth >= 660 ? 2 : 1;
@@ -1092,7 +1098,15 @@ public partial class AdminPanel
                         : throw new ServerAdminAccessException("Для обновления профиля требуется готовый канал администрирования.") : null;
                 await ShowAsync(new OnlineControlPortsWindow(request, channel.Host, apply, channel.ProfileId,
                     () => card.Operations.GetPendingPortId(activeChannel.Initiator),
-                    () => (activeChannel.Host, activeChannel.ProfileId), () => activeChannel.Direct));
+                    () => (activeChannel.Host, activeChannel.ProfileId), () => activeChannel.Direct,
+                    importButton =>
+                    {
+                        importButton.Click += async (_, _) =>
+                        {
+                            if (ReferenceEquals(VpsDetails.Content, card) && importButton.IsVisible)
+                                await ChoosePortProfileAsync(importButton, owner!, card);
+                        };
+                    }));
             }
             else if (section == "diagnostics" && !channel.Supports("management") && channel.Ssh != null)
             {
@@ -1170,20 +1184,15 @@ public partial class AdminPanel
         window.Content = null;
         var frame = new DockPanel();
         TextBlock.SetFontSize(frame, 14);
-        var header = new StackPanel { Margin = new Thickness(16, 12, 16, 0) };
+        frame.SetResourceReference(Panel.BackgroundProperty, "VpsSurfaceBrush");
+        var header = new StackPanel { Margin = new Thickness(20, 22, 20, 0) };
         DockPanel.SetDock(header, Dock.Top);
         frame.Children.Add(header);
         var title = new WrapPanel();
         var back = new Button { Content = "‹ Назад", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 12, 0) };
         back.Click += (_, _) => window.Close();
-        title.Children.Add(back);
-        title.Children.Add(new TextBlock
-        {
-            Text = "Управление сервером", FontSize = 20, FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        AdminLayout.Header(title, back, "Управление сервером", name + " · " + channel.Label);
         header.Children.Add(title);
-        header.Children.Add(new TextBlock { Text = name + " · " + channel.Label, Margin = new Thickness(0, 6, 0, 8) });
         var sections = new WrapPanel();
         header.Children.Add(sections);
         foreach (var (key, caption) in new[] { ("clients", "Приглашения"), ("sessions", "Сеансы"),
@@ -1192,6 +1201,10 @@ public partial class AdminPanel
             if (key == "ports" && channel.Ssh == null && !channel.Supports("control_ports")) continue;
             var tab = new RadioButton { Content = caption, IsChecked = key == section, Margin = new Thickness(0, 0, 18, 6) };
             tab.SetResourceReference(StyleProperty, "MigaPageChoice");
+            if (key == section) tab.SetResourceReference(Control.BackgroundProperty, "VpsTintBrush");
+            tab.FontSize = 14;
+            tab.FontWeight = FontWeights.SemiBold;
+            tab.SetResourceReference(Control.ForegroundProperty, "VpsTabBrush");
             tab.Click += (_, _) =>
             {
                 if (key == section) return;

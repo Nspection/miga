@@ -117,7 +117,24 @@ public sealed class ServerClientsWindow : Window
         var saveSettings = new Button { Content = "Сохранить лимит сервера", Padding = new Thickness(12, 5, 12, 5) };
         saveSettings.Click += async (_, _) => await RunAsync(SaveSettingsAsync);
         settings.Children.Add(saveSettings);
-        var settingsGroup = settings;
+        var settingsGroup = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var summary = new DockPanel();
+        var configure = new Button { Content = "Настроить" };
+        AdminLayout.Action(configure);
+        DockPanel.SetDock(configure, Dock.Right);
+        summary.Children.Add(configure);
+        var total = AdminLayout.Caption("", true);
+        total.SetBinding(TextBlock.TextProperty, new Binding(nameof(TextBox.Text)) { Source = maxSessions, StringFormat = "Общий лимит · {0}" });
+        summary.Children.Add(total);
+        settingsGroup.Children.Add(summary);
+        settingsGroup.Children.Add(settings);
+        settings.Visibility = Visibility.Collapsed;
+        configure.Click += (_, _) =>
+        {
+            bool expand = settings.Visibility != Visibility.Visible;
+            settings.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            configure.Content = expand ? "Свернуть" : "Настроить";
+        };
         Grid.SetRow(settingsGroup, 2);
         root.Children.Add(settingsGroup);
 
@@ -128,13 +145,14 @@ public sealed class ServerClientsWindow : Window
         DockPanel.SetDock(listHeader, Dock.Top);
         list.Children.Add(listHeader);
         var begin = new Button { Content = "Новое приглашение", Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(12, 7, 12, 7) };
-        Accent(begin);
+        AdminLayout.Action(begin, true);
         listHeader.Children.Add(begin);
         var refresh = new Button { Content = "Обновить приглашения", Padding = new Thickness(12, 7, 12, 7) };
         AutomationProperties.SetName(refresh, "Обновить список");
         refresh.Click += async (_, _) => await RunAsync(RefreshAsync);
+        AdminLayout.Action(refresh);
         listHeader.Children.Add(refresh);
-        clients.SetResourceReference(BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+        clients.SetResourceReference(BackgroundProperty, "VpsSurfaceBrush");
         clients.BorderThickness = new Thickness(0);
         clients.ItemTemplate = InvitationTemplate();
         var clientStyle = new Style(typeof(ListBoxItem), TryFindResource(typeof(ListBoxItem)) as Style);
@@ -321,7 +339,7 @@ public sealed class ServerClientsWindow : Window
     private static DataTemplate InvitationTemplate()
     {
         var line = new FrameworkElementFactory(typeof(Border));
-        line.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        line.SetResourceReference(Border.BorderBrushProperty, "VpsOutlineBrush");
         line.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 0, 1));
         line.SetValue(Border.PaddingProperty, new Thickness(10, 12, 10, 12));
         var row = new FrameworkElementFactory(typeof(DockPanel));
@@ -342,10 +360,10 @@ public sealed class ServerClientsWindow : Window
         icon.SetValue(WidthProperty, 38d);
         icon.SetValue(HeightProperty, 38d);
         icon.SetValue(MarginProperty, new Thickness(0, 0, 12, 0));
-        icon.SetResourceReference(Border.BackgroundProperty, "AccentFillColorDefaultBrush");
+        icon.SetResourceReference(Border.BackgroundProperty, "VpsTintBrush");
         var initial = Text(nameof(ClientRow.Initial), true);
         initial.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        initial.SetResourceReference(TextBlock.ForegroundProperty, "TextOnAccentFillColorPrimaryBrush");
+        initial.SetResourceReference(TextBlock.ForegroundProperty, "VpsTabBrush");
         icon.AppendChild(initial);
         row.AppendChild(icon);
         var count = Text(nameof(ClientRow.Count));

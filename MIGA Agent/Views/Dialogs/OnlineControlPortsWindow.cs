@@ -14,11 +14,12 @@ internal sealed class OnlineControlPortsWindow : Window
 
     private const string Scope = "control_ports";
     private readonly StackPanel body = new() { Margin = new Thickness(16) };
-    private readonly TextBox firstPort = new() { Width = 74 };
-    private readonly TextBox lastPort = new() { Width = 74 };
+    private readonly TextBox firstPort = new();
+    private readonly TextBox lastPort = new();
     private readonly TextBlock current = new();
     private readonly NotificationCenter notifications;
     private NotificationEntry? progress;
+    private readonly Button outcome;
     private readonly Button save;
     private readonly Button? apply;
     private readonly Func<JsonElement, Task>? applyProfile;
@@ -32,7 +33,7 @@ internal sealed class OnlineControlPortsWindow : Window
 
     internal OnlineControlPortsWindow(ServerAdminRequest request, string host, Func<JsonElement, Task>? applyProfile,
         string? profileId = null, Func<Guid?>? readPendingOperation = null,
-        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null)
+        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null, Action<Button>? configureImport = null)
     {
         this.request = request;
         this.readPendingOperation = readPendingOperation;
@@ -43,24 +44,30 @@ internal sealed class OnlineControlPortsWindow : Window
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
-        Content = body;
+        Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        MaxHeight = SystemParameters.WorkArea.Height;
         notifications = NotificationHost.Attach(this);
-        body.Children.Add(current);
-        var range = new WrapPanel { Margin = new Thickness(0, 10, 0, 10) };
-        range.Children.Add(new Label { Content = "Первый порт", Target = firstPort, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
-        range.Children.Add(firstPort);
-        range.Children.Add(new Label { Content = "Последний порт", Target = lastPort, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 8, 0) });
-        range.Children.Add(lastPort);
-        body.Children.Add(range);
+        var ports = new StackPanel();
+        body.Children.Add(AdminLayout.Card(ports));
+        ports.Children.Add(AdminLayout.Caption("Управляющие порты UDP", true));
+        ports.Children.Add(current);
+        ports.Children.Add(AdminLayout.Pair(
+            AdminLayout.Field("Первый порт", firstPort, "От 1024"),
+            AdminLayout.Field("Последний порт", lastPort, "До 65535")));
         var actions = new WrapPanel();
-        body.Children.Add(actions);
-        Add(actions, "Обновить", Refresh);
-        Add(actions, "Проверить", async () =>
+        ports.Children.Add(actions);
+        Add(actions, "Проверить диапазон", async () =>
         {
             var result = await request(Guid.Empty, Scope, "check", ReadRange());
             Notify($"Диапазон доступен. Резерв портов для сеансов: {result.GetProperty("available")}.");
         });
-        Add(actions, "Сменить диапазон…", async () =>
+        Add(actions, "По умолчанию", () =>
+        {
+            firstPort.Text = "10000";
+            lastPort.Text = "15000";
+            return Task.CompletedTask;
+        });
+        Add(actions, "Обновить диапазон", async () =>
         {
             var fields = ReadRange();
             fields["revision"] = revision;
@@ -69,6 +76,7 @@ internal sealed class OnlineControlPortsWindow : Window
             if (pendingCommand == null || !pendingCommand.SequenceEqual(fields))
             {
                 pendingCommand = fields;
+                ShowOutcome();
                 pendingId = Guid.NewGuid();
             }
             var response = await request(pendingId!.Value, Scope, "begin", fields);
@@ -81,7 +89,7 @@ internal sealed class OnlineControlPortsWindow : Window
             }
             await WaitForResult(response.GetProperty("id").GetString()!, response);
         });
-        Add(actions, "Проверить исход", async () =>
+        outcome = Add(actions, "Проверить исход", async () =>
         {
             if (pendingId is not Guid id)
             {
@@ -92,7 +100,21 @@ internal sealed class OnlineControlPortsWindow : Window
             }
             await WaitForResult(id.ToString("N"), await ReadStatus(id.ToString("N")));
         });
-        save = Add(actions, "Сохранить пакет…", async () =>
+        outcome.Visibility = Visibility.Collapsed;
+        var packages = new StackPanel();
+        body.Children.Add(AdminLayout.Card(packages));
+        packages.Children.Add(AdminLayout.Caption("Обновление для других устройств", true));
+        packages.Children.Add(AdminLayout.Caption("Передайте подписанный файл .miga-ports на устройства, где сохранён этот сервер."));
+        var files = new WrapPanel();
+        packages.Children.Add(files);
+        if (configureImport != null)
+        {
+            var import = new Button { Content = "Импорт обновления портов", Margin = new Thickness(0, 0, 6, 6) };
+            AdminLayout.Action(import);
+            configureImport(import);
+            files.Children.Add(import);
+        }
+        save = Add(files, "Сохранить пакет…", async () =>
         {
             var picker = new SaveFileDialog
             {
@@ -102,10 +124,12 @@ internal sealed class OnlineControlPortsWindow : Window
             if (picker.ShowDialog(DialogOwner) == true)
                 await File.WriteAllTextAsync(picker.FileName, (await ReadPackage()).GetRawText());
         });
+        save.Visibility = Visibility.Collapsed;
         save.IsEnabled = false;
         if (applyProfile != null)
         {
-            apply = Add(actions, "Обновить профиль", ApplyProfile);
+            apply = Add(files, "Обновить профиль", ApplyProfile);
+            apply.Visibility = Visibility.Collapsed;
             apply.IsEnabled = false;
         }
         var content = (FrameworkElement)Content;
@@ -131,6 +155,8 @@ internal sealed class OnlineControlPortsWindow : Window
     private async Task<JsonElement> ReadStatus(string id) => await request(Guid.Empty, Scope, "status",
         new Dictionary<string, object?> { ["id"] = id });
 
+    private void ShowOutcome() => outcome.Visibility = Visibility.Visible;
+
     private async Task Refresh()
     {
         var result = await request(Guid.Empty, Scope, "get", null);
@@ -144,8 +170,19 @@ internal sealed class OnlineControlPortsWindow : Window
         else if (readPendingOperation != null)
             pendingId = readPendingOperation();
         packageId = result.TryGetProperty("package_id", out var package) ? package.GetString() : null;
+        outcome.Visibility = pendingId == null ? Visibility.Collapsed : Visibility.Visible;
+        UpdatePackageActions();
+    }
+
+    private void UpdatePackageActions()
+    {
+        save.Visibility = packageId == null ? Visibility.Collapsed : Visibility.Visible;
         save.IsEnabled = packageId != null;
-        if (apply != null) apply.IsEnabled = save.IsEnabled && controlEntryTarget().ProfileId != null;
+        if (apply != null)
+        {
+            apply.IsEnabled = save.IsEnabled && controlEntryTarget().ProfileId != null;
+            apply.Visibility = apply.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private async Task WaitForResult(string id, JsonElement result)
@@ -167,8 +204,7 @@ internal sealed class OnlineControlPortsWindow : Window
         if (result.GetProperty("state").GetString() == "committed")
         {
             packageId = id;
-            save.IsEnabled = true;
-            if (apply != null) apply.IsEnabled = controlEntryTarget().ProfileId != null;
+            UpdatePackageActions();
             Notify("Новый диапазон подтверждён. Подписанный пакет готов.");
             await ApplyProfile();
         }
@@ -188,6 +224,7 @@ internal sealed class OnlineControlPortsWindow : Window
     private Button Add(Panel panel, string label, Func<Task> operation)
     {
         var button = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(8, 4, 8, 4) };
+        AdminLayout.Action(button, label == "Проверить диапазон");
         panel.Children.Add(button);
         button.Click += async (_, _) => await Run(operation);
         return button;

@@ -19,7 +19,7 @@ internal sealed class ServerManagementWindow : Window
     private readonly NotificationCenter notifications;
     private readonly TextBlock details = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
     private readonly TextBox dns = new();
-    private readonly TextBox limit = new() { Width = 72, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly TextBox limit = new();
     private readonly ComboBox log = new() { ItemsSource = new[] { "none", "error", "warning", "info", "debug" } };
     private readonly ListBox sessions = new() { DisplayMemberPath = nameof(SessionRow.Display), MinHeight = 96, MaxHeight = 160 };
     private JsonElement settings;
@@ -28,6 +28,7 @@ internal sealed class ServerManagementWindow : Window
     private readonly TextBlock statusReport = Report(), networkReport = Report(), timeReport = Report(), udpReport = Report();
     private static TextBlock Report() => new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
 
+    private Action<List<SessionRow>>? showSessions;
     private sealed record SessionRow(string Id, string Client, string ClientKey, string Protocol, bool Active, bool Self)
     {
         public string Display => $"{(Self ? "Ваш сеанс · " : "")}{Client} · {Protocol} · {(Active ? "активен" : "ожидает подключения")}";
@@ -67,12 +68,8 @@ internal sealed class ServerManagementWindow : Window
         StackPanel Group(string title)
         {
             var content = new StackPanel();
-            var box = new Border { Padding = new Thickness(13), CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 10), Child = content };
-            box.SetResourceReference(Border.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
-            box.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
-            content.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 8) });
+            var box = AdminLayout.Card(content);
+            content.Children.Add(AdminLayout.Caption(title, true));
             tools.Children.Add(box);
             return content;
         }
@@ -94,6 +91,11 @@ internal sealed class ServerManagementWindow : Window
             await this.request(Guid.NewGuid(), "server", "sync_time", null);
             timeReport.Text = "Запрос принят. Нажмите «Проверить время», чтобы узнать результат.";
         });
+        var statusCard = (Border)state.Parent;
+        var clockCard = (Border)clock.Parent;
+        tools.Children.Remove(statusCard);
+        tools.Children.Remove(clockCard);
+        tools.Children.Add(AdminLayout.Pair(statusCard, clockCard));
         var udp = Group("Диагностика UDP");
         var explanation = Report();
         explanation.Text = "Проверка в обоих направлениях не меняет порты службы.";
@@ -244,15 +246,17 @@ internal sealed class ServerManagementWindow : Window
         var sessionActions = new WrapPanel();
         body.Children.Add(sessionActions);
         Add(sessionActions, "Обновить сеансы", ReadSessions);
-        var disconnect = Add(sessionActions, "Отключить сеанс…", async () =>
+        async Task Disconnect(SessionRow row)
         {
-            if (sessions.SelectedItem is not SessionRow row || !CanDisconnect(row) ||
+            if (!CanDisconnect(row) ||
                 !MessageDialog.Confirm(DialogOwner, "Отключить выбранный сеанс?", Title)) return;
             Guid id = Guid.NewGuid();
             if (disconnectSession != null) await disconnectSession(id, row.Id, row.ClientKey);
             else await this.request(id, "session", "disconnect", new Dictionary<string, object?> { ["id"] = row.Id });
             await ReadSessions();
-        });
+        }
+        var disconnect = Add(sessionActions, "Отключить сеанс…", () =>
+            sessions.SelectedItem is SessionRow row ? Disconnect(row) : Task.CompletedTask);
         disconnect.IsEnabled = false;
         disconnect.Visibility = Visibility.Collapsed;
         disconnect.ToolTip = "Свой сеанс можно завершить из карточки сервера или по SSH владельца.";
@@ -266,17 +270,63 @@ internal sealed class ServerManagementWindow : Window
 
         bool CanDisconnect(SessionRow row) => !row.Self && (selfReported || canDisconnectClient?.Invoke(row.ClientKey) != false);
 
+        if (section == ServerManagementSection.Sessions)
+        {
+            var heading = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            body.Children.Remove(sessionHeading);
+            sessions.DisplayMemberPath = "";
+            sessions.MaxHeight = double.PositiveInfinity;
+            sessions.BorderThickness = new Thickness(0);
+            sessions.Background = System.Windows.Media.Brushes.Transparent;
+            ScrollViewer.SetHorizontalScrollBarVisibility(sessions, ScrollBarVisibility.Disabled);
+            body.Children.Remove(sessionActions);
+            DockPanel.SetDock(sessionActions, Dock.Right);
+            heading.Children.Add(sessionActions);
+            sessionHeading.VerticalAlignment = VerticalAlignment.Center;
+            heading.Children.Add(sessionHeading);
+            body.Children.Insert(body.Children.IndexOf(sessions), heading);
+            sessionHeading.FontSize = 18;
+            showSessions = rows =>
+            {
+                sessionHeading.Text = $"Сеансы · {rows.Count}";
+                sessions.Items.Clear();
+                foreach (var row in rows)
+                {
+                    var info = new StackPanel();
+                    info.Children.Add(AdminLayout.Caption(row.Client, true));
+                    info.Children.Add(AdminLayout.Caption((row.Active ? "Активен" : "Ожидает подключения") + " · UDP " + row.Protocol));
+                    if (row.Self) info.Children.Add(AdminLayout.Caption("Ваш сеанс"));
+                    else if (CanDisconnect(row))
+                    {
+                        var button = Add(info, "Отключить", () => Disconnect(row));
+                        button.HorizontalAlignment = HorizontalAlignment.Left;
+                        button.SetResourceReference(Control.ForegroundProperty, "SiteBadIcon");
+                    }
+                    var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+                    sessions.Items.Add(new ListBoxItem { Content = AdminLayout.Card(info),
+                        Template = new ControlTemplate(typeof(ListBoxItem)) { VisualTree = presenter },
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch });
+                }
+            };
+        }
+
         int settingsStart = body.Children.Count;
-        body.Children.Add(new TextBlock { Text = "Настройки службы", FontSize = 17, FontWeight = FontWeights.SemiBold });
-        Field("Сервер DNS (IPv4)", dns);
-        Field("Уровень журналирования", log);
-        Field("Максимум сеансов", limit);
-        body.Children.Add(new TextBlock { Text = "От 1 до 512 · общий лимит сервера. Лимит отдельного приглашения задаётся в разделе «Приглашения».",
-            Margin = new Thickness(0, 6, 0, 6), TextWrapping = TextWrapping.Wrap });
+        var settings = new StackPanel();
+        body.Children.Add(AdminLayout.Card(settings));
+        settings.Children.Add(AdminLayout.Caption("Настройки службы", true));
+        settings.Children.Add(AdminLayout.Field("Сервер DNS (IPv4)", dns, "Например, 1.1.1.1"));
+        settings.Children.Add(AdminLayout.Pair(
+            AdminLayout.Field("Журналирование", log, "Подробность записей на сервере"),
+            AdminLayout.Field("Максимум сеансов", limit, "От 1 до 512 · общий лимит сервера")));
         var settingActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        body.Children.Add(settingActions);
+        settings.Children.Add(settingActions);
+        AdminLayout.Action(Add(settingActions, "Сохранить", SaveSettings), true);
         Add(settingActions, "Обновить настройки", ReadSettings);
-        Add(settingActions, "Применить настройки", SaveSettings);
+        var hint = AdminLayout.Caption("Лимит отдельного приглашения задаётся в разделе «Приглашения».");
+        hint.Margin = new Thickness(0);
+        var note = AdminLayout.Card(hint);
+        note.SetResourceReference(Border.BackgroundProperty, "VpsTintBrush");
+        body.Children.Add(note);
         Closing += (_, args) =>
         {
             if (HasDraft() && !MessageDialog.Confirm(DialogOwner, "Закрыть без сохранения настроек?", Title))
@@ -337,15 +387,10 @@ internal sealed class ServerManagementWindow : Window
     private Button Add(Panel panel, string label, Func<Task> action)
     {
         var button = new Button { Content = label, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 6, 4) };
+        AdminLayout.Action(button);
         panel.Children.Add(button);
         button.Click += async (_, _) => await Run(action);
         return button;
-    }
-
-    private void Field(string label, Control input)
-    {
-        body.Children.Add(new Label { Content = label, Target = input, Margin = new Thickness(0, 10, 0, 4) });
-        body.Children.Add(input);
     }
 
     private async Task Run(Func<Task> operation)
@@ -410,6 +455,12 @@ internal sealed class ServerManagementWindow : Window
             cursor = result.GetProperty("next").GetString();
             if (cursor is not null && (!cursors.Add(cursor) || cursors.Count > 512)) throw new InvalidDataException();
         } while (cursor is not null);
+        if (showSessions != null)
+        {
+            showSessions(rows);
+            details.Text = rows.Count == 0 ? "Открытых сеансов нет." : "";
+            return;
+        }
         sessions.ItemsSource = rows;
         details.Text = rows.Count == 0 ? "Открытых сеансов нет." : $"Сеансов: {rows.Count}.";
     }
