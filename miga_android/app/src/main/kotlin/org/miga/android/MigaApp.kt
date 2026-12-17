@@ -83,10 +83,9 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val splitPrompt by model.splitPrompt.collectAsStateWithLifecycle()
     var exitPrompt by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // MIGA-22: the presentation state is hoisted here so switching pages or returning from
-    // the background never forgets an open card (the card itself is rendered in the content
-    // flow of the current page, right below its heading).
-    val noticeController = remember { UpdateNoticeController() }
+    // MIGA-22: the presentation state (and its confirmed in-memory mark) is owned by the
+    // long-lived coordinator (model.update.notice), not by this composition: switching pages,
+    // returning from the background or recreating the activity never forgets an open card.
     val dark = when (theme) {
         ThemeChoice.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
         ThemeChoice.DARK -> true
@@ -205,7 +204,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val updateNotice: @Composable (Modifier) -> Unit = { noticeModifier ->
         UpdateOfferBanner(
             coordinator = model.update,
-            controller = noticeController,
             dark = dark,
             tunnelActive = tunnelOn(status.phase),
             pageAllowed = noticePageAllowed,

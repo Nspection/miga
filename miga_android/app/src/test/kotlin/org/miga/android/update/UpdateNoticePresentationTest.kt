@@ -128,19 +128,41 @@ class UpdateNoticePresentationTest {
     }
 
     @Test
-    fun rejectedReservationHidesTheLosingShowAndAdoptsTheWinningMark() {
+    fun lateCompetingResultNeverWithdrawsAConfirmedShowOrLowersItsMark() {
+        // Two frames were confirmed: the show is a fact and its instant is the in-memory mark
+        // before any storage result. A late "another show won" outcome may only raise the
+        // mark: it never lowers the later actual show and never hides a card whose frames
+        // were already rendered (the card is closed only by dismiss/key change/eligibility).
         val c = readController(null)
         assertTrue(c.evaluate(key("a"), true, now))
         assertTrue(c.confirmFirstFrames(key("a"), true, now + 50))
+        assertEquals("confirmed frames are recorded synchronously", now + 50, c.lastShownUtcMillis)
+        assertEquals(key("a"), c.openKey)
+        assertNull(c.pendingKey)
+        // Older competing mark: must not lower our later actual show.
         c.onReservationResult(key("a"), UpdateShownReservation.AlreadyShown(now - 1_000), now + 100)
-        assertNull("the losing request must not leave the card visible", c.pendingKey)
-        assertNull(c.openKey)
+        assertEquals(now + 50, c.lastShownUtcMillis)
+        assertEquals(key("a"), c.openKey)
+        assertTrue(c.evaluate(key("a"), true, now + 200))
+        c.dismiss()
         assertNull(c.visibleKey)
-        assertEquals(now - 1_000, c.lastShownUtcMillis)
-        assertFalse(c.evaluate(key("a"), true, now + 200))
-        assertFalse(c.evaluate(key("a"), true, now - 1_000 + day - 1))
-        assertTrue("after 24 h from the winning mark a new admission is allowed",
-            c.evaluate(key("a"), true, now - 1_000 + day))
+        assertFalse(c.evaluate(key("a"), true, now + 50 + day - 1))
+        assertTrue("after 24 h from the confirmed show a new admission is allowed",
+            c.evaluate(key("a"), true, now + 50 + day))
+        assertEquals(key("a"), c.pendingKey)
+
+        // A genuinely NEWER persisted mark (clock rollback or another instance) is adopted,
+        // but it still does not hide the already confirmed presentation.
+        val newer = readController(null)
+        assertTrue(newer.evaluate(key("b"), true, now))
+        assertTrue(newer.confirmFirstFrames(key("b"), true, now))
+        newer.onReservationResult(key("b"), UpdateShownReservation.AlreadyShown(now + 10_000), now + 100)
+        assertEquals(now + 10_000, newer.lastShownUtcMillis)
+        assertEquals(key("b"), newer.openKey)
+        assertTrue(newer.evaluate(key("b"), true, now + 200))
+        newer.dismiss()
+        assertFalse(newer.evaluate(key("b"), true, now + 10_000 + day - 1))
+        assertTrue(newer.evaluate(key("b"), true, now + 10_000 + day))
     }
 
     @Test
@@ -190,16 +212,22 @@ class UpdateNoticePresentationTest {
     }
 
     @Test
-    fun rejectedReservationWithoutACompetingMarkWithdrawsTheCard() {
+    fun lateRejectedResultDoesNotEraseAConfirmedShowOrReopenAnything() {
         val c = readController(null)
         assertTrue(c.evaluate(key("a"), true, now))
         assertTrue(c.confirmFirstFrames(key("a"), true, now))
-        c.onReservationResult(key("a"), UpdateShownReservation.Rejected, now)
-        assertNull(c.openKey)
+        c.onReservationResult(key("a"), UpdateShownReservation.Rejected, now + 100)
+        // The show was confirmed by two real frames; a late storage rejection cannot undo it.
+        assertEquals(now, c.lastShownUtcMillis)
+        assertEquals(key("a"), c.openKey)
+        assertTrue(c.evaluate(key("a"), true, now + 200))
+        c.dismiss()
+        assertNull(c.visibleKey)
+        assertFalse(c.evaluate(key("a"), true, now + 500))
         assertNull(c.pendingKey)
-        assertNull("a rejected offer/operation did not render a reserved presentation", c.lastShownUtcMillis)
-        // The offer became valid again before anything was recorded: normal admission rules.
-        assertTrue(c.evaluate(key("a"), true, now + 500))
+        assertFalse(c.evaluate(key("a"), true, now + day - 1))
+        assertTrue(c.evaluate(key("a"), true, now + day))
+        assertEquals(key("a"), c.pendingKey)
     }
 
     @Test

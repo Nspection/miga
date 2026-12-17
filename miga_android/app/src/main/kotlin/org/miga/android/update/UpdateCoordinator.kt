@@ -148,12 +148,16 @@ internal class UpdateCoordinator(
     /** Verified in-memory proposal for the in-app card; null until a check succeeds. */
     val offer: StateFlow<UpdateOffer?> = mutableOffer.asStateFlow()
     private val lastShown = UpdateLastShownStore(context)
-    private val autoPlanner = UpdateAutoCheckPlanner()
+    /**
+     * Long-lived presentation state of the in-app update card (MIGA-22 D1). It lives as long
+     * as the coordinator (ViewModel/application), not as long as the page composable, so the
+     * confirmed show and its in-memory mark survive page switches, background and
+     * configuration changes.
+     */
+    val notice = UpdateNoticeController()
+    private val noticeOwner = UpdateNoticeOwner(notice, scope, lastShown)
+    private val autoChecks = UpdateAutoCheckSchedule(networkAvailable = { networkAvailableForUpdate() })
     private var sourceGeneration = 0L
-    private var presentationInFlight = false
-    private val recoveryLock = Any()
-    @Volatile private var recoveryAtMs: Long? = null
-    @Volatile private var lastRecoveryAttemptAtMs: Long? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     var tunnel: TunnelControl? = null
@@ -274,26 +278,10 @@ internal class UpdateCoordinator(
     }
 
     private fun automaticTick() {
-        val nowMs = System.currentTimeMillis()
-        val nowSeconds = nowMs / 1000
-        val recovery = recoveryAtMs
-        if (recovery != null && nowMs >= recovery) {
-            if (!autoPlanner.lastWasNetworkFailure) {
-                recoveryAtMs = null
-            } else if (networkAvailableForUpdate()) {
-                recoveryAtMs = null
-                if (!operationInFlight && canStartCheck(preserveInstallResult = true)) {
-                    lastRecoveryAttemptAtMs = nowMs
-                    startCheck(manual = false)
-                }
-            } else {
-                // Wait for Android to validate the restored network before the single retry.
-                recoveryAtMs = nowMs + 500
-            }
-        }
-        if (autoPlanner.isDue(nowSeconds) && !operationInFlight && canStartCheck(preserveInstallResult = true)) {
-            startCheck(manual = false)
-        }
+        autoChecks.automaticTick(
+            canStart = { !operationInFlight && canStartCheck(preserveInstallResult = true) },
+            startAutomatic = { startCheck(manual = false) },
+        )
     }
 
     private fun networkAvailableForUpdate(): Boolean {
@@ -313,7 +301,7 @@ internal class UpdateCoordinator(
                     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) signalNetworkRestored()
             }
             override fun onLost(network: Network) {
-                synchronized(recoveryLock) { recoveryAtMs = null }
+                autoChecks.onNetworkLost()
             }
         }
         try {
@@ -325,14 +313,9 @@ internal class UpdateCoordinator(
     }
 
     private fun signalNetworkRestored() {
-        val now = System.currentTimeMillis()
-        synchronized(recoveryLock) {
-            if (!autoPlanner.lastWasNetworkFailure) return
-            val last = lastRecoveryAttemptAtMs
-            if (last != null && (now < last || now - last < 60_000)) return
-            recoveryAtMs = now + 2000
+        if (autoChecks.signalNetworkRestored()) {
+            Log.i(TAG, "network restored; one update check armed in 2 s")
         }
-        Log.i(TAG, "network restored; one update check armed in 2 s")
     }
 
     /**
@@ -364,44 +347,26 @@ internal class UpdateCoordinator(
     }
 
     /**
-     * Single UI-thread reservation after the card really entered a rendered frame. The
-     * separate DataStore write is atomic; the in-flight flag (main thread only) prevents a
-     * second reserve while the first write is suspended.
+     * MIGA-22 D1: called synchronously by the card right after two real rendered frames.
+     * Validates the current offer/operation context, lets [UpdateNoticeOwner] commit
+     * openKey + lastShownUtcMillis to memory BEFORE any suspension, and hands the DataStore
+     * write to the coordinator's long-lived scope. Dismissal, navigation, background or
+     * install confirmation can cancel the composable's effect (or the whole page) without
+     * losing that mark or re-admitting the same offer. There is a single owner for the
+     * write (this coordinator), and [UpdateLastShownStore.reserve] additionally serializes
+     * and atomically compares the persisted mark so competing grabs never lower it.
      */
-    suspend fun reserveNotificationShown(offerKey: String, nowUtcMillis: Long): UpdateShownReservation {
-        if (presentationInFlight) return UpdateShownReservation.Rejected
-        presentationInFlight = true
-        try {
-            val current = mutableOffer.value ?: return UpdateShownReservation.Rejected
-            if (current.context.key != offerKey || !current.isFreshAt(nowUtcMillis / 1000)) {
-                return UpdateShownReservation.Rejected
-            }
-            if (mutable.value.busy || mutable.value.stage !in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING)) {
-                return UpdateShownReservation.Rejected
-            }
-            return when (val stored = lastShown.read()) {
-                is UpdateLastShownRead.Failed -> {
-                    // The card did render, but the mark is unreadable: do not overwrite
-                    // anything and do not report a competing show. The controller keeps the
-                    // visible frame in memory instead of admitting it again on every tick.
-                    UpdateShownReservation.Unavailable
-                }
-                is UpdateLastShownRead.Known -> {
-                    val mark = stored.atUtcMillis
-                    if (!UpdateReminderRules.isDue(nowUtcMillis, mark)) {
-                        // Another instance/card already persisted a mark that owns the
-                        // interval: this losing presentation must be withdrawn.
-                        UpdateShownReservation.AlreadyShown(mark!!)
-                    } else if (lastShown.recordShown(nowUtcMillis)) {
-                        UpdateShownReservation.Granted
-                    } else {
-                        UpdateShownReservation.Unavailable
-                    }
-                }
-            }
-        } finally {
-            presentationInFlight = false
-        }
+    fun confirmNoticeShown(
+        offerKey: String,
+        eligible: Boolean,
+        nowUtcMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val current = mutableOffer.value
+        val state = mutable.value
+        val valid = current != null && current.context.key == offerKey &&
+            current.isFreshAt(nowUtcMillis / 1000) && !state.busy &&
+            state.stage in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING)
+        return noticeOwner.confirmFirstFrames(offerKey, eligible && valid, nowUtcMillis)
     }
 
     /**
@@ -593,6 +558,8 @@ internal class UpdateCoordinator(
 
     /** Checks the channel manifest of the effective source. A local stand manifest wins. */
     fun check() {
+        // Manual path: never gated by the automatic planner/backoff. While another operation
+        // owns the update flow this is a Busy no-op (not a check outcome, no deadline moves).
         if (operationInFlight) return
         startCheck(manual = true)
     }
@@ -610,46 +577,67 @@ internal class UpdateCoordinator(
                 checkId = it.checkId + 1, manualCheck = manual)
         }
         job = checks.create(scope) {
-            var origin = selected?.origin
-            try {
-                var generation = sourceGeneration
-                val source = checks.serialized {
-                    (selected ?: effectiveSource()).also {
-                        val changed = !UpdateOrigin.sameOrigin(currentSource.origin, it.origin) ||
-                            currentSource.channel != it.channel
-                        if (changed) {
-                            sourceGeneration++
-                            mutableOffer.value = null
-                        }
-                        currentSource = it
-                        generation = sourceGeneration
-                        publish { state -> state.copy(checkOrigin = it.origin) }
-                    }
-                }
-                origin = source.origin
-                val installed = installedApp()
-                val now = System.currentTimeMillis() / 1000
-                val checkVerifier = UpdateVerifier(origin = source.origin)
-                val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
-                checks.serialized {
-                    if (generation != sourceGeneration ||
-                        !UpdateOrigin.sameOrigin(source.origin, currentSource.origin)) {
-                        // A late response from a replaced source must never become the offer.
-                        Log.i(TAG, "stale update check result dropped origin=${source.origin}")
-                    } else {
-                        completeCheck(source, checkVerifier, bytes, installed, now)
-                    }
-                }
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (exception: UpdateException) {
-                checks.serialized { handleCheckFailure(exception, origin) }
-            } catch (exception: Exception) {
-                Log.w(TAG, "update check failed", exception)
-                checks.serialized { fail(UpdateCodes.FETCH, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin) }
-            }
+            // D2: every started check - automatic or manual, with or without a resolved
+            // source origin - registers one attempt here and its outcome is reported exactly
+            // once, also when the body throws before `origin` is known.
+            autoChecks.runAttempt(manual) { executeCheck(selected) }
         }
         job?.start()
+    }
+
+    /**
+     * Body of one started check. Returns the outcome for the automatic schedule (or CANCELLED
+     * when the result was superseded by a newer source check). CancellationException is
+     * rethrown and never swallowed; [startCheck] reports the returned outcome to the
+     * long-lived schedule exactly once, whether or not [origin] was resolved.
+     */
+    private suspend fun executeCheck(selected: UpdateSource?): UpdateCheckOutcome {
+        var origin = selected?.origin
+        try {
+            var generation = sourceGeneration
+            val source = checks.serialized {
+                (selected ?: effectiveSource()).also {
+                    val changed = !UpdateOrigin.sameOrigin(currentSource.origin, it.origin) ||
+                        currentSource.channel != it.channel
+                    if (changed) {
+                        sourceGeneration++
+                        mutableOffer.value = null
+                    }
+                    currentSource = it
+                    generation = sourceGeneration
+                    publish { state -> state.copy(checkOrigin = it.origin) }
+                }
+            }
+            origin = source.origin
+            val installed = installedApp()
+            val now = System.currentTimeMillis() / 1000
+            val checkVerifier = UpdateVerifier(origin = source.origin)
+            val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
+            val applied = checks.serialized {
+                if (generation != sourceGeneration ||
+                    !UpdateOrigin.sameOrigin(source.origin, currentSource.origin)) {
+                    // A late response from a replaced source must never become the offer.
+                    Log.i(TAG, "stale update check result dropped origin=${source.origin}")
+                    false
+                } else {
+                    completeCheck(source, checkVerifier, bytes, installed, now)
+                    true
+                }
+            }
+            return if (applied) UpdateCheckOutcome.SUCCESS else UpdateCheckOutcome.CANCELLED
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: UpdateException) {
+            // handleCheckFailure reports the failure state/last-check, also when origin is
+            // null; the schedule outcome below no longer depends on the origin being known.
+            checks.serialized { handleCheckFailure(exception, origin) }
+            return UpdateCheckOutcome.forFailure(exception.code)
+        } catch (exception: Exception) {
+            Log.w(TAG, "update check failed", exception)
+            val code = UpdateCodes.FETCH
+            checks.serialized { fail(code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin) }
+            return UpdateCheckOutcome.forFailure(code)
+        }
     }
 
     private suspend fun completeCheck(
@@ -702,7 +690,6 @@ internal class UpdateCoordinator(
             )
         }
         mutableOffer.value = UpdateOffer.from(source, result, installed, UpdateDefaults.CHANNEL)
-        autoPlanner.observeSuccess(System.currentTimeMillis() / 1000)
     }
 
     /**
@@ -1050,7 +1037,6 @@ internal class UpdateCoordinator(
         // A completed check that did not produce a new AVAILABLE result annuls the old card
         // proposal; an offline start therefore has no card until a verified manifest arrives.
         mutableOffer.value = null
-        val nowSeconds = System.currentTimeMillis() / 1000
         // Codex round 4: rejecting a new manifest annuls the previously allowed install, so
         // retry / return-from-settings / pre-commit cannot keep using the old APK.
         if (InstallInvalidation.shouldInvalidate(exception.code)) invalidateInstall()
@@ -1061,12 +1047,10 @@ internal class UpdateCoordinator(
                 fail(exception.code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
             }
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
-                if (origin != null) autoPlanner.observeSuccess(nowSeconds)
                 recordCheck(UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, null, mutable.value.installedVersionName, origin)
                 publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
             }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
-                if (origin != null) autoPlanner.observeFailure(nowSeconds, network = false)
                 val revoked = revokedWarning()
                 val paused = pausedWarning()
                 if (PauseRules.isPausedState(exception.code, paused)) {
@@ -1361,11 +1345,10 @@ internal class UpdateCoordinator(
         val wasChecking = phase == UpdateFailurePhase.CHECK
         if (wasChecking) {
             mutableOffer.value = null
-            if (checkOrigin != null) {
-                autoPlanner.observeFailure(System.currentTimeMillis() / 1000,
-                    UpdateAutoCheckRules.isNetworkFailure(code))
-            }
             // Display-only: the source is never changed by a failed check (D9/F-01).
+            // D2: the schedule outcome is reported exactly once by the started attempt
+            // (executeCheck/runAttempt), not from this UI/persistence helper and not only
+            // when the source origin was already resolved.
             recordCheck(
                 if (code == UpdateCodes.CANCELLED) UpdateLastCheckRecord.OUTCOME_CANCELLED
                 else UpdateLastCheckRecord.OUTCOME_FAILED,

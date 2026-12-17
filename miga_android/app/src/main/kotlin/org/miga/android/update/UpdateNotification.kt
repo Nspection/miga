@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 
 /** Separate private DataStore for the installation-wide reminder mark (not update trust state). */
@@ -20,16 +22,25 @@ private val Context.updateNotificationDataStore by preferencesDataStore(name = "
  * successful read can allow the card to be admitted. Cancellation is never swallowed.
  * The read/write lambdas are constructor parameters so JVM tests can exercise the error
  * paths without an Android Context or a real DataStore file.
+ *
+ * [reserve] is the only operation used for the reminder mark of a confirmed show. It is
+ * monotonic (never lowers a newer mark) and is serialized inside this store by a mutex; the
+ * Android implementation additionally performs its read-compare-write inside one DataStore
+ * `edit` transaction ([atomicReserve]), so competing grabs cannot interleave read and write.
  */
 internal class UpdateLastShownStore(
     private val readMark: suspend () -> Long?,
     private val writeMark: suspend (Long) -> Boolean,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val atomicReserve: (suspend (Long) -> UpdateShownReservation)? = null,
 ) {
     constructor(context: Context) : this(
         readMark = { context.readUpdateNotificationMark() },
         writeMark = { atUtcMillis -> context.writeUpdateNotificationMark(atUtcMillis) },
+        atomicReserve = { atUtcMillis -> context.reserveUpdateNotificationMark(atUtcMillis) },
     )
+
+    private val reservationLock = Mutex()
 
     suspend fun read(): UpdateLastShownRead {
         return try {
@@ -53,7 +64,70 @@ internal class UpdateLastShownStore(
         }
     }
 
+    /**
+     * Reserves the interval for a show that already rendered its frames: atomically compares
+     * [atUtcMillis] with the persisted mark and stores it only when it is newer. A newer
+     * persisted mark is never lowered and is returned as [UpdateShownReservation.AlreadyShown].
+     * Read/write errors map to [UpdateShownReservation.Unavailable]; CancellationException is
+     * never swallowed.
+     */
+    suspend fun reserve(atUtcMillis: Long): UpdateShownReservation {
+        return try {
+            reservationLock.withLock {
+                atomicReserve?.invoke(atUtcMillis) ?: reserveSerialized(atUtcMillis)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logUpdateWarning("last-shown reserve failed: ${error.message}")
+            UpdateShownReservation.Unavailable
+        }
+    }
+
+    /** In-process fallback for stores built from plain read/write lambdas (JVM tests). */
+    private suspend fun reserveSerialized(atUtcMillis: Long): UpdateShownReservation {
+        val stored = try {
+            readMark()?.takeIf { it > 0 }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logUpdateWarning("last-shown reserve read failed: ${error.message}")
+            return UpdateShownReservation.Unavailable
+        }
+        val decision = UpdateShownMarkRules.decide(stored, atUtcMillis)
+        if (UpdateShownMarkRules.shouldWrite(stored, atUtcMillis) && !recordShown(atUtcMillis)) {
+            return UpdateShownReservation.Unavailable
+        }
+        return decision
+    }
+
     fun now(): Long = clock()
+}
+
+/**
+ * Compare-and-store decision for a reminder mark (MIGA-22 D1). [candidate] is written only
+ * when it is newer than [stored]; an equal or newer stored mark is kept untouched.
+ *  - no stored mark, or the stored mark is older than 24 h: this show is due -> Granted;
+ *  - an older but still recent stored mark: another show already owned the interval, but the
+ *    later actual show is still recorded (monotonic max) -> AlreadyShown(stored);
+ *  - a stored mark newer than or equal to the candidate (clock rollback / later show):
+ *    nothing is written, the newer mark wins -> AlreadyShown(stored).
+ */
+internal object UpdateShownMarkRules {
+    fun decide(stored: Long?, candidate: Long): UpdateShownReservation {
+        if (stored != null && candidate <= stored) {
+            return UpdateShownReservation.AlreadyShown(stored)
+        }
+        return if (stored != null && !UpdateReminderRules.isDue(candidate, stored)) {
+            UpdateShownReservation.AlreadyShown(stored)
+        } else {
+            UpdateShownReservation.Granted
+        }
+    }
+
+    /** True when [candidate] may replace [stored]: only a strictly newer instant is written. */
+    fun shouldWrite(stored: Long?, candidate: Long): Boolean =
+        stored == null || candidate > stored
 }
 
 /**
@@ -87,23 +161,49 @@ private suspend fun Context.writeUpdateNotificationMark(atUtcMillis: Long): Bool
 }
 
 /**
- * Outcome of the single reservation attempt made after the card really rendered its first
- * frames. The controller must be able to tell a competing show (a persisted mark that makes
- * this presentation not due) apart from a write/read failure where no mark won the race:
- * in the latter case the visible frame is remembered in memory so the same offer is not
- * admitted again on the next 500 ms tick.
+ * Atomic compare-and-store of the reminder mark inside one DataStore `edit` transaction.
+ * The decision is shared with the in-process fallback ([UpdateShownMarkRules]); the stored
+ * value is never lowered, and a read/write failure throws so [UpdateLastShownStore.reserve]
+ * maps it to Unavailable without writing anything.
+ */
+private suspend fun Context.reserveUpdateNotificationMark(atUtcMillis: Long): UpdateShownReservation {
+    val key = longPreferencesKey("last_shown_at_utc_ms")
+    var outcome: UpdateShownReservation = UpdateShownReservation.Unavailable
+    updateNotificationDataStore.edit { preferences ->
+        val stored = preferences[key]?.takeIf { it > 0 }
+        val decision = UpdateShownMarkRules.decide(stored, atUtcMillis)
+        if (UpdateShownMarkRules.shouldWrite(stored, atUtcMillis)) {
+            preferences[key] = atUtcMillis
+        }
+        outcome = decision
+    }
+    return outcome
+}
+
+/**
+ * Outcome of the single persistence attempt made after the card really rendered its first
+ * frames (MIGA-22 D1). The show and its UTC are already committed in memory synchronously at
+ * confirmation, so these late outcomes are monotonic information only: none of them hides,
+ * reopens or resets that confirmed presentation (see UpdateNoticeController).
  */
 internal sealed interface UpdateShownReservation {
-    /** This presentation won and its timestamp was persisted. */
+    /** This presentation won the interval and its timestamp was persisted. */
     data object Granted : UpdateShownReservation
 
-    /** Another show already persisted a mark that makes this presentation not due. */
+    /**
+     * Another show already owned the interval when this one was confirmed. Its mark is
+     * [atUtcMillis] (older than the instant of this show when this show's later instant was
+     * still written as the monotonic maximum; newer when clock rollback/another show won).
+     */
     data class AlreadyShown(val atUtcMillis: Long) : UpdateShownReservation
 
     /** The rendered card could not be persisted (read or write error); no competing mark. */
     data object Unavailable : UpdateShownReservation
 
-    /** The offer/context/operation changed: the caller must not show or reserve this card. */
+    /**
+     * The offer/context/operation was no longer valid for a write. The show had already
+     * happened after two visible frames, so this late result cannot undo it or its mark.
+     */
     data object Rejected : UpdateShownReservation
 }
 

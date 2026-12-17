@@ -191,21 +191,23 @@ internal fun UpdateInstallConfirmationDialog(
  * The single update card rendered in the content flow below the current page heading
  * (MIGA-22 v2 accept: pageHead → noticeSlot → content, never a fixed overlay).
  *
- * The presentation state lives in [controller], which is hoisted to MigaApp so a page switch
- * or a return from the background does not forget an open show. This composable only renders
- * the card at the slot the current page passes in, reads the persisted reminder mark, waits
- * for real frames and asks the coordinator to reserve the timestamp once.
+ * The presentation state lives in [UpdateCoordinator.notice], which belongs to the long-lived
+ * coordinator, so a page switch, background or configuration change does not forget an open
+ * show or its confirmed in-memory mark. This composable only renders the card at the slot the
+ * current page passes in, reads the persisted reminder mark, waits for real frames and asks
+ * the coordinator to confirm the show once. From that confirmation on the DataStore write is
+ * owned by the coordinator's long-lived scope, independent of this composable's effects.
  */
 @Composable
 internal fun UpdateOfferBanner(
     coordinator: UpdateCoordinator,
-    controller: UpdateNoticeController,
     dark: Boolean,
     tunnelActive: Boolean,
     pageAllowed: Boolean,
     onOpenUpdates: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val controller = coordinator.notice
     val offer by coordinator.offer.collectAsStateWithLifecycle()
     val state by coordinator.state.collectAsStateWithLifecycle()
     val lifecycleState = LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -256,13 +258,12 @@ internal fun UpdateOfferBanner(
         withFrameNanos { }
         withFrameNanos { }
         val now = System.currentTimeMillis()
-        if (!controller.confirmFirstFrames(key, eligible, now)) return@LaunchedEffect
-        // The outcome distinguishes a granted write, a competing show that won the
-        // interval, an unavailable (read/write failed) mark and a stale/rejected offer.
-        // The rendered frame is remembered in memory in the unavailable case too, so the
-        // next 500 ms tick cannot admit and try to write the same offer again.
-        val outcome = coordinator.reserveNotificationShown(key, now)
-        controller.onReservationResult(key, outcome, now)
+        // MIGA-22 D1: confirmNoticeShown synchronously commits openKey + lastShownUtcMillis
+        // to memory (no suspension before that) and only then hands the DataStore write to
+        // the coordinator's long-lived scope. Dismiss, background, navigation or install
+        // confirmation may cancel THIS effect right after this line - the confirmed mark,
+        // the write and the no-repeat guarantee stay.
+        coordinator.confirmNoticeShown(key, eligible, now)
     }
 
     val visibleKey = controller.visibleKey
