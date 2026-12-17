@@ -51,6 +51,9 @@
             <Grid DockPanel.Dock="Top" MinHeight="44" Margin="0,0,0,16">
                 <TextBlock Text="Маршрутизация" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
             </Grid>
+            <!-- MIGA-22: the update card stays in the flow under the heading of the visible panel. -->
+            <ContentControl x:Name="ListsNoticeSlot" DockPanel.Dock="Top" Margin="0,0,0,12"
+                            HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False" Visibility="Collapsed"/>
             <Border Style="{StaticResource MigaListCard}">
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
@@ -89,6 +92,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,16" MinHeight="44" LastChildFill="False">
@@ -100,12 +104,14 @@
                           SelectionChanged="ServerBox_SelectionChanged" AutomationProperties.Name="Сервер для правил"/>
             </DockPanel>
         </DockPanel>
-        <WrapPanel Grid.Row="1">
+        <ContentControl x:Name="ManualNoticeSlot" Grid.Row="1" Margin="0,0,0,12"
+                        HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False" Visibility="Collapsed"/>
+        <WrapPanel Grid.Row="2">
             <RadioButton x:Name="ApplicationTab" GroupName="RoutingKinds" Style="{StaticResource MigaPageChoice}" Content="Приложения (0)" Tag="Process" IsChecked="True" Click="Category_Click" Margin="0,0,16,0"/>
             <RadioButton x:Name="DomainTab" GroupName="RoutingKinds" Style="{StaticResource MigaPageChoice}" Content="Домены (0)" Tag="Domain" Click="Category_Click" Margin="0,0,16,0"/>
             <RadioButton x:Name="AddressTab" GroupName="RoutingKinds" Style="{StaticResource MigaPageChoice}" Content="IP (0)" Tag="Ip" Click="Category_Click"/>
         </WrapPanel>
-        <Border Grid.Row="2" Style="{StaticResource TabPageFrame}">
+        <Border Grid.Row="3" Style="{StaticResource TabPageFrame}">
             <Grid x:Name="EditorFields">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>

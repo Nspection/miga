@@ -4,10 +4,14 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <TextBlock Text="Импорт / Экспорт" FontSize="22" FontWeight="Bold" Margin="0,0,0,12"/>
-        <TabControl x:Name="ExchangeTabs" Grid.Row="1" SelectionChanged="Tabs_SelectionChanged">
+        <!-- MIGA-22: in-flow slot under the page heading for the single update card. -->
+        <ContentControl x:Name="UpdateNoticeSlot" Grid.Row="1" Margin="0,0,0,12"
+                        HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False" Visibility="Collapsed"/>
+        <TabControl x:Name="ExchangeTabs" Grid.Row="2" SelectionChanged="Tabs_SelectionChanged">
             <TabItem x:Name="ImportTab" Header="Импорт">
                 <DockPanel Margin="14">
                     <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,12">

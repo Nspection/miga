@@ -44,6 +44,19 @@ internal fun copySelectedApk(input: InputStream, output: OutputStream, expectedS
     if (input.read() != -1) updateFailure(UpdateCodes.SIZE, "selected file exceeds the manifest size")
 }
 
+/**
+ * Reuse decision for an already downloaded APK (MIGA-22 review 4): a cached package is only
+ * reused when its size and SHA-256 match the freshly verified signed manifest. The same
+ * helper is used by the card's cache probe and by confirmDownload, so a suitable cached
+ * package goes straight to verification instead of being downloaded a second time.
+ */
+internal object UpdateCachedArtifact {
+    fun matches(file: File, size: Long, sha256: String, hash: (File) -> String): Boolean {
+        if (!file.isFile || file.length() != size) return false
+        return runCatching { hash(file) == sha256 }.getOrDefault(false)
+    }
+}
+
 internal enum class UpdateStage {
     IDLE,
     CHECKING,
@@ -323,6 +336,27 @@ internal class UpdateCoordinator(
     }
 
     suspend fun lastShownAtUtcMillis(): Long? = lastShown.read()
+
+    /**
+     * True when the package of this exact verified offer is already available locally: either
+     * the in-memory artifact verified by this process, or a cached APK whose size and SHA-256
+     * match the freshly verified signed manifest. The confirmation dialog uses this to show
+     * the mockup's "Пакет уже скачан." wording and "Установить"; confirmDownload performs the
+     * same check and does not download a second time.
+     */
+    suspend fun hasUsableCachedArtifact(offerKey: String): Boolean {
+        val current = mutableOffer.value ?: return false
+        if (current.context.key != offerKey) return false
+        val gate = verified ?: return false
+        if (gate.manifestSha256 != current.manifestSha256) return false
+        val existing = artifact
+        if (existing != null && existing.isFile) return true
+        val release = gate.release
+        val cached = cacheFile(release)
+        return withContext(Dispatchers.IO) {
+            UpdateCachedArtifact.matches(cached, release.size, release.sha256) { UpdateNetwork.hashFile(it) }
+        }
+    }
 
     /**
      * Single UI-thread reservation after the card really entered a rendered frame. The
@@ -670,10 +704,9 @@ internal class UpdateCoordinator(
                     // A verified package from a previous process is reusable only after its
                     // size and SHA-256 match the freshly verified signed manifest.
                     val cached = cacheFile(release)
-                    val matches = cached.isFile && cached.length() == release.size &&
-                        withContext(Dispatchers.IO) {
-                            runCatching { UpdateNetwork.hashFile(cached) == release.sha256 }.getOrDefault(false)
-                        }
+                    val matches = withContext(Dispatchers.IO) {
+                        UpdateCachedArtifact.matches(cached, release.size, release.sha256) { UpdateNetwork.hashFile(it) }
+                    }
                     if (matches) existing = cached else if (cached.isFile) {
                         Log.w(TAG, "ignoring non-matching cached artifact; a new download needs this consent")
                     }

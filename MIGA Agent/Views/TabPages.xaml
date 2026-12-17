@@ -25,6 +25,12 @@
     </ControlTemplate>
     <SolidColorBrush x:Key="MigaPrimaryActionBrush" Color="#075EA8"/>
     <SolidColorBrush x:Key="MigaIconHoverBrush" Color="#261674C5"/>
+    <!-- Light-theme defaults for the MIGA-22 update card; ThemePreference.Apply replaces them
+         with the active theme's (and high-contrast) values. -->
+    <SolidColorBrush x:Key="UpdateNoticeBackgroundBrush" Color="#EAF4FF"/>
+    <SolidColorBrush x:Key="UpdateNoticeBorderBrush" Color="#C8DFF4"/>
+    <SolidColorBrush x:Key="UpdateNoticeIconBackgroundBrush" Color="#DEF0FF"/>
+    <SolidColorBrush x:Key="UpdateNoticeIconForegroundBrush" Color="#075EA8"/>
     <Style x:Key="KeyboardFocusMarker" TargetType="Control">
         <Setter Property="Template">
             <Setter.Value>

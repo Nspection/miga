@@ -1803,6 +1803,98 @@ internal static class UpdaterTests
             "late response of a replaced source is dropped and is not a result");
         cases++;
 
+        // ---- MIGA-22 review 2: notice presentation controller (behaviour, not arithmetic) ---
+        // Fresh offer -> Show; the first rendered frame records the actual show once; later
+        // 1 s ticks / reactivations CONTINUE the open card and must not hide it because its
+        // own frame just wrote the 24 h mark.
+        var notice = new UpdateNoticeController(null);
+        Check(notice.Evaluate("offer-a", true, Now) == UpdateNoticeDecision.Show && notice.WantsVisible &&
+              notice.IsAwaitingFirstFrame && !notice.IsOpen, "fresh offer is admitted and waits for its first frame");
+        Check(notice.Evaluate("offer-a", true, Now.AddMilliseconds(200)) == UpdateNoticeDecision.None &&
+              notice.WantsVisible, "tick before the first frame keeps the admitted card");
+        Check(notice.CommitFirstFrame("offer-a", true, Now.AddMilliseconds(250)) == UpdateNoticeCommitResult.Recorded &&
+              notice.IsOpen && !notice.IsAwaitingFirstFrame && notice.LastShownAtUtc == Now.AddMilliseconds(250),
+            "first rendered frame records the actual show exactly once");
+        var committedAt = notice.LastShownAtUtc!.Value;
+        for (var tick = 1; tick <= 5; tick++)
+            Check(notice.Evaluate("offer-a", true, committedAt.AddMilliseconds(250 * tick)) == UpdateNoticeDecision.None &&
+                  notice.WantsVisible && notice.IsOpen && notice.LastShownAtUtc == committedAt,
+                $"tick {tick} after the first frame continues the open card without a new record");
+        Check(notice.CommitFirstFrame("offer-a", true, committedAt.AddSeconds(1)) == UpdateNoticeCommitResult.None &&
+              notice.LastShownAtUtc == committedAt, "a duplicate frame callback records nothing");
+        Check(notice.Evaluate("offer-a", true, committedAt.AddSeconds(2)) == UpdateNoticeDecision.None &&
+              notice.LastShownAtUtc == committedAt, "window activation continues the open card without a new record");
+        Check(notice.Evaluate("offer-a", true, committedAt.AddHours(23).AddMinutes(59)) == UpdateNoticeDecision.None &&
+              notice.WantsVisible, "still-open card continues at 23:59");
+        notice.Dismiss();
+        Check(!notice.WantsVisible && !notice.IsOpen, "Позже/× closes the card");
+        Check(notice.Evaluate("offer-a", true, committedAt.AddHours(23).AddMinutes(59)) == UpdateNoticeDecision.None &&
+              !notice.WantsVisible, "no new admission at 23:59 after dismissal");
+        Check(notice.Evaluate("offer-a", true, committedAt.AddHours(24).AddSeconds(-1)) == UpdateNoticeDecision.None &&
+              !notice.WantsVisible, "no new admission one second before 24:00");
+        Check(notice.Evaluate("offer-a", true, committedAt.AddHours(24)) == UpdateNoticeDecision.Show &&
+              notice.WantsVisible && notice.IsAwaitingFirstFrame, "new admission exactly at 24:00");
+        Check(notice.CommitFirstFrame("offer-a", true, committedAt.AddHours(24)) == UpdateNoticeCommitResult.Recorded &&
+              notice.LastShownAtUtc == committedAt.AddHours(24), "second presentation records its own show time");
+        cases++;
+
+        // Dismiss/× before the first frame: nothing is recorded and a stale frame callback
+        // cannot commit it later.
+        var early = new UpdateNoticeController(null);
+        Check(early.Evaluate("offer-b", true, Now) == UpdateNoticeDecision.Show, "offer-b admitted");
+        early.Dismiss();
+        Check(early.LastShownAtUtc == null && !early.WantsVisible, "dismiss before the first frame records nothing");
+        Check(early.CommitFirstFrame("offer-b", true, Now.AddMilliseconds(30)) == UpdateNoticeCommitResult.None &&
+              early.LastShownAtUtc == null, "a frame after early dismissal is ignored");
+        Check(early.Evaluate("offer-b", true, Now.AddSeconds(1)) == UpdateNoticeDecision.Show &&
+              early.LastShownAtUtc == null, "a never-rendered offer is still due for a new admission");
+        cases++;
+
+        // A blocker (minimized/dialog/install operation) before the first frame defers without
+        // consuming the reminder; unblocking continues the same admission. A blocker after
+        // the card is open hides it temporarily and continues the presentation afterwards.
+        var blocked = new UpdateNoticeController(null);
+        Check(blocked.Evaluate("offer-c", true, Now) == UpdateNoticeDecision.Show, "offer-c admitted");
+        Check(blocked.CommitFirstFrame("offer-c", false, Now.AddMilliseconds(10)) == UpdateNoticeCommitResult.Deferred &&
+              blocked.LastShownAtUtc == null && blocked.IsAwaitingFirstFrame && !blocked.WantsVisible,
+            "blocked before the first frame defers and records nothing");
+        Check(blocked.Evaluate("offer-c", false, Now.AddMilliseconds(20)) == UpdateNoticeDecision.None &&
+              !blocked.WantsVisible, "still blocked: no card");
+        Check(blocked.Evaluate("offer-c", true, Now.AddMilliseconds(30)) == UpdateNoticeDecision.Show &&
+              blocked.WantsVisible && blocked.IsAwaitingFirstFrame, "unblocking re-renders the pending card");
+        Check(blocked.CommitFirstFrame("offer-c", true, Now.AddMilliseconds(40)) == UpdateNoticeCommitResult.Recorded &&
+              blocked.LastShownAtUtc == Now.AddMilliseconds(40), "first eligible frame records");
+        var blockedShown = blocked.LastShownAtUtc!.Value;
+        Check(blocked.Evaluate("offer-c", false, blockedShown.AddSeconds(1)) == UpdateNoticeDecision.Hide &&
+              !blocked.WantsVisible && blocked.IsOpen && blocked.LastShownAtUtc == blockedShown,
+            "a blocker hides the open card but keeps the open presentation");
+        Check(blocked.Evaluate("offer-c", true, blockedShown.AddSeconds(2)) == UpdateNoticeDecision.Show &&
+              blocked.WantsVisible && blocked.IsOpen && blocked.LastShownAtUtc == blockedShown,
+            "unblocking continues the open card without a second record");
+        cases++;
+
+        // Changing the offer context ends the presentation; the next offer is never admitted
+        // inside the 24 h interval, and a stale frame of the replaced offer commits nothing.
+        var changed = new UpdateNoticeController(Now);
+        Check(changed.Evaluate("offer-x", true, Now.AddHours(23).AddMinutes(59)) == UpdateNoticeDecision.None &&
+              !changed.WantsVisible, "context controller is not due yet");
+        var dueAt = Now.AddHours(24);
+        Check(changed.Evaluate("offer-x", true, dueAt) == UpdateNoticeDecision.Show, "due offer admitted");
+        Check(changed.CommitFirstFrame("offer-x", true, dueAt) == UpdateNoticeCommitResult.Recorded, "offer-x open");
+        Check(changed.Evaluate("offer-y", true, dueAt.AddSeconds(1)) == UpdateNoticeDecision.None &&
+              changed.OfferKey == null && !changed.WantsVisible && changed.LastShownAtUtc == dueAt,
+            "a different context ends the open card and is not admitted inside 24 h");
+        Check(changed.CommitFirstFrame("offer-x", true, dueAt.AddSeconds(2)) == UpdateNoticeCommitResult.None,
+            "stale frame of the replaced offer records nothing");
+        Check(changed.Evaluate("offer-y", true, dueAt.AddHours(24)) == UpdateNoticeDecision.Show &&
+              changed.OfferKey == "offer-y", "the new context is admitted when the 24 h interval elapses");
+        var pendingChange = new UpdateNoticeController(null);
+        pendingChange.Evaluate("offer-p", true, Now);
+        Check(pendingChange.Evaluate("offer-q", true, Now.AddMilliseconds(10)) == UpdateNoticeDecision.Show &&
+              pendingChange.OfferKey == "offer-q" && pendingChange.IsAwaitingFirstFrame,
+            "context change before the first frame admits the new offer instead of the old one");
+        cases++;
+
         Console.WriteLine($"MIGA-22 notification tests: {cases} case groups passed");
         return cases;
     }

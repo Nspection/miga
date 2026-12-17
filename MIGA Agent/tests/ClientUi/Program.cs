@@ -111,6 +111,21 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--update-notice", var noticeOutputDirectory])
+                {
+                    // MIGA-22 review fix: real MainWindow in-flow layout + show-controller ticks.
+                    // All test data stays inside the isolated repository (Build/test-tmp).
+                    var repositoryRoot = new DirectoryInfo(AppContext.BaseDirectory);
+                    while (repositoryRoot != null && !File.Exists(Path.Combine(repositoryRoot.FullName, "miga.slnx")))
+                        repositoryRoot = repositoryRoot.Parent;
+                    if (repositoryRoot == null) throw new Exception("repository root was not found above " + AppContext.BaseDirectory);
+                    directory = Directory.CreateDirectory(Path.Combine(repositoryRoot.FullName, "Build", "test-tmp",
+                        "update-notice-" + Guid.NewGuid().ToString("N")));
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    await UpdateNoticeUiTests.RunAsync(directory.FullName, noticeOutputDirectory);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--invitation-protocol"])
                 {
                     await QuickVpsTests.CheckInvitationProtocolAsync();

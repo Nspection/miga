@@ -1,8 +1,11 @@
 package org.miga.android.update
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,27 +29,150 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.currentStateAsState
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+/** Accessible names of the update card actions (MIGA-22 review 5). */
+internal object UpdateNoticeTexts {
+    const val CARD_LABEL = "Обновление MIGA"
+    const val CLOSE_LABEL = "Закрыть карточку обновления"
+    const val INSTALL_LABEL = "Установить обновление"
+    const val LATER_LABEL = "Напомнить позже"
+}
+
+/** Layout constants that are part of the accessibility contract of the card. */
+internal object UpdateNoticeDimensions {
+    /** Minimum touch target of the × close button (review 5; Material 48 dp guidance). */
+    const val CLOSE_TOUCH_TARGET_DP = 48
+    const val ICON_TILE_DP = 31
+    const val ICON_TILE_CORNER_DP = 7
+}
+
 /**
- * The single non-modal update card above the current section (MIGA-22 B1–B3). It exists only
- * while the activity is RESUMED, the verified offer belongs to the current context, no
- * operation/permission/system installer is active, and the installation-wide 24 h reminder
- * interval has elapsed. The presentation timestamp is reserved on the UI coroutine after the
- * card has entered a real Compose frame; a hidden/background detection reserves nothing.
+ * The confirm action of the in-app card (review 4). It closes the card, switches to the
+ * standard Updates screen and only then hands this exact offer context to the coordinator,
+ * so progress, permission, errors, cancel and retry are visible there with no manual search.
+ * Kept as a plain function so the order and the forwarded context are covered by JVM tests.
+ */
+internal fun confirmUpdateFromCard(
+    controller: UpdateNoticeController,
+    offerKey: String,
+    onOpenUpdates: () -> Unit,
+    confirmDownload: (String?) -> Unit,
+) {
+    controller.dismiss()
+    onOpenUpdates()
+    confirmDownload(offerKey)
+}
+
+/** Accepted v2 mockup palette for the update card (light and dark). */
+internal data class UpdateNoticeColors(
+    val tint: Color,
+    val line: Color,
+    val tile: Color,
+    val accent: Color,
+)
+
+internal object UpdateNoticePalette {
+    fun colors(dark: Boolean): UpdateNoticeColors = if (dark) UpdateNoticeColors(
+        tint = Color(0xFF1A324A),
+        line = Color(0xFF315578),
+        tile = Color(0xFF203B53),
+        accent = Color(0xFF69BAFF),
+    ) else UpdateNoticeColors(
+        tint = Color(0xFFEAF4FF),
+        line = Color(0xFFC8DFF4),
+        tile = Color(0xFFDEF0FF),
+        accent = Color(0xFF075EA8),
+    )
+}
+
+/**
+ * Texts of the install confirmation shared by the card and the standard "Обновления" screen
+ * (UpdateSection.kt) so both confirmations agree with MIGA-22-v2.html:179, including the
+ * warning that an active tunnel is stopped by the installation.
+ */
+internal object UpdateConfirmTexts {
+    const val CACHED = "Пакет уже скачан."
+    const val CLOSING = "MIGA закроется на время установки."
+    const val TUNNEL = "Туннель отключится."
+    const val KEEP = "Настройки, правила и списки сохранятся."
+    const val CANCEL = "Отмена"
+
+    fun title(versionName: String): String = "Обновить MIGA до $versionName?"
+
+    fun confirmLabel(cached: Boolean): String = if (cached) "Установить" else "Скачать и установить"
+
+    fun lines(sizeBytes: Long, tunnelActive: Boolean, cached: Boolean): List<String> = buildList {
+        if (cached) {
+            add(CACHED)
+            add(CLOSING)
+        } else {
+            add("Файл ${UpdateTexts.megabytes(sizeBytes)}. $CLOSING")
+        }
+        if (tunnelActive) add(TUNNEL)
+        add(KEEP)
+    }
+}
+
+/**
+ * The single install confirmation dialog used by the update card and by the standard
+ * Updates screen. [cached] means the verified APK is already present locally.
  */
 @Composable
-internal fun UpdateOfferBanner(coordinator: UpdateCoordinator, pageAllowed: Boolean, modifier: Modifier = Modifier) {
+internal fun UpdateInstallConfirmationDialog(
+    versionName: String,
+    sizeBytes: Long,
+    tunnelActive: Boolean,
+    cached: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(UpdateConfirmTexts.title(versionName)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                UpdateConfirmTexts.lines(sizeBytes, tunnelActive, cached).forEach { Text(it) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(UpdateConfirmTexts.confirmLabel(cached)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(UpdateConfirmTexts.CANCEL) } },
+    )
+}
+
+/**
+ * The single update card rendered in the content flow below the current page heading
+ * (MIGA-22 v2 accept: pageHead → noticeSlot → content, never a fixed overlay).
+ *
+ * The presentation state lives in [controller], which is hoisted to MigaApp so a page switch
+ * or a return from the background does not forget an open show. This composable only renders
+ * the card at the slot the current page passes in, reads the persisted reminder mark, waits
+ * for real frames and asks the coordinator to reserve the timestamp once.
+ */
+@Composable
+internal fun UpdateOfferBanner(
+    coordinator: UpdateCoordinator,
+    controller: UpdateNoticeController,
+    dark: Boolean,
+    tunnelActive: Boolean,
+    pageAllowed: Boolean,
+    onOpenUpdates: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val offer by coordinator.offer.collectAsStateWithLifecycle()
     val state by coordinator.state.collectAsStateWithLifecycle()
     val lifecycleState = LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -58,106 +184,131 @@ internal fun UpdateOfferBanner(coordinator: UpdateCoordinator, pageAllowed: Bool
             delay(500)
         }
     }
-    var lastShown by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(offer?.context?.key) { lastShown = coordinator.lastShownAtUtcMillis() }
-    LaunchedEffect(resumed) { if (resumed) lastShown = coordinator.lastShownAtUtcMillis() }
+
+    // (1) The reminder mark must be read before anything can be admitted: a slow DataStore
+    // read after a restart is not "no mark" (review 3).
+    LaunchedEffect(coordinator) {
+        controller.onStoredMarkRead(coordinator.lastShownAtUtcMillis(), System.currentTimeMillis())
+    }
+    // (2) Returning to the foreground re-reads the persisted mark; a late newer mark cancels
+    // only a not-yet-reserved show (the controller never hides an already-open one).
+    LaunchedEffect(resumed) {
+        if (resumed) controller.onStoredMarkObserved(coordinator.lastShownAtUtcMillis(), System.currentTimeMillis())
+    }
 
     val activeOffer = offer
     val fresh = activeOffer?.isFreshAt(nowMs / 1000) == true
-    val contextAllowed = activeOffer != null && fresh && pageAllowed && resumed &&
-        state.stage in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING)
-    val due = UpdateReminderRules.isDue(nowMs, lastShown)
-    var shownOffer by remember { mutableStateOf<UpdateOffer?>(null) }
-    var reservedKey by remember { mutableStateOf<String?>(null) }
-    val visible = contextAllowed && activeOffer != null &&
-        shownOffer?.context?.key == activeOffer?.context?.key
+    val offerKey = if (fresh) activeOffer?.context?.key else null
+    val eligible = offerKey != null && pageAllowed && resumed &&
+        state.stage in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING) && !state.busy
 
-    // A request to start showing: set the card state first, then wait for real frames before
-    // reserving the timestamp. Keys change cancels a pending reservation safely.
-    LaunchedEffect(activeOffer?.context?.key, contextAllowed, due) {
-        val target = activeOffer ?: return@LaunchedEffect
-        if (!contextAllowed || !due) return@LaunchedEffect
-        if (shownOffer?.context?.key != target.context.key) shownOffer = target
-        if (reservedKey == target.context.key) return@LaunchedEffect
+    LaunchedEffect(offerKey, eligible, controller.readComplete, controller.lastShownUtcMillis, nowMs) {
+        controller.evaluate(offerKey, eligible, nowMs)
+    }
+
+    val pendingKey = controller.pendingKey
+    LaunchedEffect(pendingKey, offerKey, eligible) {
+        val key = pendingKey ?: return@LaunchedEffect
+        if (!eligible || offerKey != key) return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
         val now = System.currentTimeMillis()
-        if (coordinator.reserveNotificationShown(target.context.key, now)) {
-            lastShown = now
-            reservedKey = target.context.key
-        } else {
-            // Do not keep retrying a reservation that lost the race; pick up a persisted mark.
-            lastShown = coordinator.lastShownAtUtcMillis()
-        }
+        if (!controller.confirmFirstFrames(key, eligible, now)) return@LaunchedEffect
+        val granted = coordinator.reserveNotificationShown(key, now)
+        val storedAfter = if (granted) now else coordinator.lastShownAtUtcMillis()
+        controller.onReservationResult(key, granted, storedAfter, now)
     }
 
-    if (visible && activeOffer != null) {
-        var confirm by remember(activeOffer.context.key) { mutableStateOf(false) }
-        val dismiss = {
-            shownOffer = null
-            reservedKey = null
-            // Once the card leaves this presentation, the same offer may only return after
-            // the 24 h installation-wide limit.
+    val visibleKey = controller.visibleKey
+    val visibleOffer = activeOffer?.takeIf { eligible && visibleKey != null && it.context.key == visibleKey }
+    if (visibleOffer != null) {
+        val key = visibleOffer.context.key
+        var confirm by remember(key) { mutableStateOf(false) }
+        var cached by remember(key) { mutableStateOf(false) }
+        LaunchedEffect(key, confirm) {
+            if (confirm) cached = coordinator.hasUsableCachedArtifact(key)
         }
+        val dismiss = { controller.dismiss() }
+        val palette = UpdateNoticePalette.colors(dark)
         Surface(
-            modifier = modifier.fillMaxWidth().zIndex(3f),
+            modifier = modifier.fillMaxWidth(),
             shape = RoundedCornerShape(13.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = palette.tint,
+            border = BorderStroke(1.dp, palette.line),
             shadowElevation = 0.dp,
         ) {
             Column(Modifier.padding(start = 10.dp, top = 8.dp, end = 8.dp, bottom = 7.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("↻", color = MaterialTheme.colorScheme.primary, fontSize = 19.sp)
-                    Spacer(Modifier.size(8.dp))
+                    Box(
+                        Modifier.size(UpdateNoticeDimensions.ICON_TILE_DP.dp)
+                            .clip(RoundedCornerShape(UpdateNoticeDimensions.ICON_TILE_CORNER_DP.dp))
+                            .background(palette.tile),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "↻",
+                            color = palette.accent,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clearAndSetSemantics { },
+                        )
+                    }
+                    Spacer(Modifier.size(9.dp))
                     Text(
-                        "Доступна MIGA ${activeOffer.versionName}",
+                        "Доступна MIGA ${visibleOffer.versionName}",
                         modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    IconButton(onClick = dismiss, modifier = Modifier.size(32.dp)) {
-                        Text("×", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(
+                        onClick = dismiss,
+                        modifier = Modifier.size(UpdateNoticeDimensions.CLOSE_TOUCH_TARGET_DP.dp).semantics {
+                            contentDescription = UpdateNoticeTexts.CLOSE_LABEL
+                        },
+                    ) {
+                        // The decorative glyph is hidden from accessibility; the button name is
+                        // the clear contentDescription above, and the touch target is 48 dp.
+                        Text(
+                            "×",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clearAndSetSemantics { },
+                        )
                     }
                 }
                 Row(
-                    Modifier.padding(start = 27.dp),
+                    Modifier.padding(start = 40.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Button(
                         onClick = { confirm = true },
                         shape = RoundedCornerShape(18.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     ) { Text("Установить") }
-                    TextButton(onClick = dismiss, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 11.dp)) {
-                        Text("Позже")
-                    }
+                    TextButton(
+                        onClick = dismiss,
+                        contentPadding = PaddingValues(horizontal = 11.dp),
+                    ) { Text("Позже") }
                 }
             }
         }
         if (confirm) {
-            AlertDialog(
-                onDismissRequest = { confirm = false },
-                title = { Text("Обновить MIGA до ${activeOffer.versionName}?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Файл ${UpdateTexts.megabytes(activeOffer.artifactSize)}. MIGA закроется на время установки.")
-                        Text("Настройки, правила и списки сохранятся.")
-                    }
+            UpdateInstallConfirmationDialog(
+                versionName = visibleOffer.versionName,
+                sizeBytes = visibleOffer.artifactSize,
+                tunnelActive = tunnelActive,
+                cached = cached,
+                onConfirm = {
+                    confirm = false
+                    // Consent belongs to this exact offer context; the coordinator refuses it
+                    // if the source/version/manifest/artifact context changed in between.
+                    // The card is only the entry point: the standard Updates screen opens
+                    // before the download state is published (MIGA-22 v2:231–236).
+                    confirmUpdateFromCard(controller, key, onOpenUpdates) { coordinator.confirmDownload(it) }
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirm = false
-                        // Consent belongs to this exact offer context; the coordinator refuses
-                        // it if the source/version/manifest/artifact context changed in between.
-                        shownOffer = null
-                        reservedKey = null
-                        coordinator.confirmDownload(activeOffer.context.key)
-                    }) { Text("Скачать и установить") }
-                },
-                dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
+                onDismiss = { confirm = false },
             )
         }
     }

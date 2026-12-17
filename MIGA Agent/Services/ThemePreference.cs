@@ -119,6 +119,17 @@ internal static class ThemePreference
         Banner("New","fff8e6","e9d296","885700","ffcc66");
         Banner("Ok","ecf8ed","bcddc0","19652c","76ce6a");
         Banner("Bad","fff1f0","f1c1bb","a91c19","ff9898");
+        // MIGA-22 v2 update card: tinted surface, tint border and an icon tile with the
+        // accent glyph (accepted mockup: light #eaf4ff/#c8dff4/#def0ff/#075ea8,
+        // dark #1a324a/#315578/#203b53/#69baff).
+        resources["UpdateNoticeBackgroundBrush"] = highContrast ? SystemColors.WindowBrush :
+            new SolidColorBrush(light ? Color.FromRgb(0xEA, 0xF4, 0xFF) : Color.FromRgb(0x1A, 0x32, 0x4A));
+        resources["UpdateNoticeBorderBrush"] = highContrast ? SystemColors.WindowTextBrush :
+            new SolidColorBrush(light ? Color.FromRgb(0xC8, 0xDF, 0xF4) : Color.FromRgb(0x31, 0x55, 0x78));
+        resources["UpdateNoticeIconBackgroundBrush"] = highContrast ? SystemColors.HighlightBrush :
+            new SolidColorBrush(light ? Color.FromRgb(0xDE, 0xF0, 0xFF) : Color.FromRgb(0x20, 0x3B, 0x53));
+        resources["UpdateNoticeIconForegroundBrush"] = highContrast ? SystemColors.HighlightTextBrush :
+            new SolidColorBrush(light ? Color.FromRgb(0x07, 0x5E, 0xA8) : Color.FromRgb(0x69, 0xBA, 0xFF));
         resources["MigaPrimaryTextBrush"] = highContrast ? SystemColors.HighlightTextBrush : Brushes.White;
         resources["MigaPrimaryHoverBrush"] = highContrast ? SystemColors.HighlightBrush :
             new SolidColorBrush(Color.FromRgb(5, 78, 139));

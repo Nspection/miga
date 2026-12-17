@@ -44,12 +44,23 @@ public partial class RoutingEditor : UserControl
         if (IsVisible) RefreshServers();
     }
 
+    /// <summary>Slot of the update card in the panel that is currently visible (MIGA-22).</summary>
+    internal System.Windows.Controls.ContentControl? UpdateNoticeSlot =>
+        ListsPanel.Visibility == Visibility.Visible ? ListsNoticeSlot :
+        ManualPanel.Visibility == Visibility.Visible ? ManualNoticeSlot : null;
+
+    /// <summary>Raised when the visible panel (and therefore the notice slot) changes.</summary>
+    internal event Action? UpdateNoticeSlotChanged;
+
+    private void NotifyNoticeSlotChanged() => UpdateNoticeSlotChanged?.Invoke();
+
     private void ModelChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MainViewModel.UsingRoutingLibrary))
         {
             ListsPanel.Visibility = _model!.UsingRoutingLibrary ? Visibility.Visible : Visibility.Collapsed;
             ManualPanel.Visibility = _model.UsingRoutingLibrary ? Visibility.Collapsed : Visibility.Visible;
+            NotifyNoticeSlotChanged();
             RefreshServers();
         }
         else if (IsVisible && e.PropertyName == nameof(MainViewModel.RouteClientProfiles)) RefreshServers();
@@ -60,6 +71,7 @@ public partial class RoutingEditor : UserControl
         ListFilter.Clear();
         ManualPanel.Visibility = Visibility.Collapsed;
         ListsPanel.Visibility = Visibility.Visible;
+        NotifyNoticeSlotChanged();
         _requestedProfile = profileKey;
         ResetInput();
         if (IsVisible) RefreshServers();
@@ -74,6 +86,7 @@ public partial class RoutingEditor : UserControl
         {
             ManualPanel.Visibility = Visibility.Visible;
             ListsPanel.Visibility = Visibility.Collapsed;
+            NotifyNoticeSlotChanged();
         }
         var selected = ServerBox.SelectedItem as ServerTabViewModel;
         var servers = _model?.RouteClientProfiles.ToArray() ?? [];

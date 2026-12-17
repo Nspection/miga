@@ -83,6 +83,10 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val splitPrompt by model.splitPrompt.collectAsStateWithLifecycle()
     var exitPrompt by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // MIGA-22: the presentation state is hoisted here so switching pages or returning from
+    // the background never forgets an open card (the card itself is rendered in the content
+    // flow of the current page, right below its heading).
+    val noticeController = remember { UpdateNoticeController() }
     val dark = when (theme) {
         ThemeChoice.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
         ThemeChoice.DARK -> true
@@ -197,6 +201,23 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     LaunchedEffect(status.phase, status.message) {
         if (status.phase == Phase.UNAVAILABLE) snack.showSnackbar(startFailed)
     }
+    val noticePageAllowed = !exitPrompt && !splitPrompt && !conflictPrompt
+    val updateNotice: @Composable (Modifier) -> Unit = { noticeModifier ->
+        UpdateOfferBanner(
+            coordinator = model.update,
+            controller = noticeController,
+            dark = dark,
+            tunnelActive = tunnelOn(status.phase),
+            pageAllowed = noticePageAllowed,
+            onOpenUpdates = {
+                // After consent in the card open the standard Updates screen and make sure its
+                // top (progress/permission/errors) is visible without a manual search.
+                pageName = Page.UPDATES.name
+                scope.launch { updateScroll.scrollTo(0) }
+            },
+            modifier = noticeModifier,
+        )
+    }
     MaterialTheme(colorScheme = colors) {
         if (exitPrompt) AlertDialog(onDismissRequest = { exitPrompt = false },
             title = { Text("Применить изменения перед выходом?") },
@@ -293,7 +314,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             } else when (page) {
                 Page.TUNNEL -> CenteredTunnelPage(base, onSettings = {
                     settingsReturnPage = Page.TUNNEL.name; pageName = Page.SETTINGS.name
-                }) {
+                }, notice = { updateNotice(Modifier.fillMaxWidth().padding(top = 8.dp)) }) {
                     val incompatible = status.phase in activePhases && status.servers.values.any { it.revision == -1 }
                     val changedProtocol = incompatible && saved?.protocolLimit != ProtocolLimit.V30
                     if (incompatible && !changedProtocol) {
@@ -384,6 +405,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.PRIMARY_SERVER -> PageColumn(base) {
                     Header("Основной сервер", onBack = { pageName = Page.TUNNEL.name })
+                    updateNotice(Modifier.fillMaxWidth())
                     saved?.let { settings ->
                         PrimaryServerPicker(settings, !applying && (!locked || tunnelOn(status.phase))) { profile ->
                             if (settings.primaryVpnProfile?.id != profile.id)
@@ -394,6 +416,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.TRANSFER -> PageColumn(base) {
                     Header(pageTitle(page), onSettings = { settingsReturnPage = page.name; pageName = Page.SETTINGS.name })
+                    updateNotice(Modifier.fillMaxWidth())
                     saved?.let { PackageActions(it, applying, model) }
                 }
                 Page.SERVERS -> Column(base.imePadding()) {
@@ -401,6 +424,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         settingsReturnPage = Page.SERVERS.name
                         pageName = Page.SETTINGS.name
                     })
+                    updateNotice(Modifier.fillMaxWidth().padding(start = 13.dp, end = 13.dp, top = 8.dp))
                     VpsTabs(false) { administration ->
                         if (administration) { sshVpsId = null; pageName = Page.VPS.name }
                     }
@@ -425,6 +449,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.SERVER_DETAILS -> PageColumn(base) {
                     Header(selectedServer?.name ?: "Настройки сервера", onBack = { pageName = Page.SERVERS.name })
+                    updateNotice(Modifier.fillMaxWidth())
                     val settings = saved
                     val profile = selectedServer
                     if (settings != null && profile != null) key(profile.id) {
@@ -447,6 +472,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         ServerListHeader(back = { pageName = Page.SERVERS.name }, settings = {
                             settingsReturnPage = Page.VPS.name; pageName = Page.SETTINGS.name
                         })
+                        updateNotice(Modifier.fillMaxWidth().padding(start = 13.dp, end = 13.dp, top = 8.dp))
                         VpsTabs(true) { if (!it) pageName = Page.SERVERS.name }
                     }
                     val settings = saved
@@ -461,6 +487,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.ROUTES -> Column(base.imePadding().padding(horizontal = 15.dp, vertical = 12.dp)) {
                     Header(pageTitle(page), onSettings = { settingsReturnPage = Page.ROUTES.name; pageName = Page.SETTINGS.name })
+                    updateNotice(Modifier.fillMaxWidth())
                     if (saved == null) Text(stringResource(R.string.settings_unavailable))
                     else if (!manualOpen || saved!!.routeProfiles.isEmpty()) {
                         RuleListsScreen(saved!!, model, catalog, applying, directAvailable, listsFilter, { listsFilter = it },
@@ -528,6 +555,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.SETTINGS -> PageColumn(base) {
                     Header(pageTitle(page), onBack = { pageName = settingsReturnPage })
+                    updateNotice(Modifier.fillMaxWidth())
                     RulesSource(applying)
                     var themeMenu by remember { mutableStateOf(false) }
                     var connectionDetails by rememberSaveable { mutableStateOf(false) }
@@ -630,6 +658,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.ABOUT -> PageColumn(base) {
                     Header(pageTitle(page), onBack = { pageName = Page.SETTINGS.name })
+                    updateNotice(Modifier.fillMaxWidth())
                     VariantPanel {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(stringResource(R.string.version,
@@ -647,6 +676,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 }
                 Page.DIAGNOSTICS -> PageColumn(base) {
                     Header(pageTitle(page), onBack = { pageName = Page.SETTINGS.name })
+                    updateNotice(Modifier.fillMaxWidth())
                     VariantPanel {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Состояние", style = MaterialTheme.typography.titleMedium)
@@ -657,13 +687,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     JournalControls()
                 }
             }
-            UpdateOfferBanner(
-                coordinator = model.update,
-                pageAllowed = page != Page.UPDATES && page != Page.UPDATE_SOURCE &&
-                    editor == Editor.NONE && !invitationEditor &&
-                    !exitPrompt && !splitPrompt && !conflictPrompt,
-                modifier = Modifier.align(Alignment.TopCenter).padding(start = 14.dp, end = 14.dp, top = 62.dp),
-            )
             }
         }
     }
@@ -720,9 +743,11 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
 }
 
 @Composable private fun CenteredTunnelPage(modifier: Modifier, onSettings: () -> Unit,
+                                           notice: @Composable () -> Unit = {},
                                            content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.padding(horizontal = 15.dp, vertical = 12.dp)) {
         Header(stringResource(R.string.tunnel_page_title), onSettings = onSettings)
+        notice()
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val viewportHeight = maxHeight
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())

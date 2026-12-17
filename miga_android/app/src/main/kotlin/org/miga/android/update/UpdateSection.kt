@@ -362,20 +362,15 @@ internal fun UpdateSection(
     if (showConfirm) {
         val release = state.release
         if (release != null) {
-            AlertDialog(
-                onDismissRequest = { showConfirm = false },
-                title = { Text(UpdateTexts.confirmTitle(release)) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Файл ${UpdateTexts.megabytes(release.size)}. MIGA закроется на время установки.")
-                        if (tunnelActive) Text("Туннель отключится.")
-                        Text("Настройки, правила и списки сохранятся.")
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showConfirm = false; coordinator.confirmDownload() }) { Text("Скачать и установить") }
-                },
-                dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("Отмена") } },
+            // The same dialog body as the in-app card (MIGA-22 review 5): active-tunnel warning,
+            // cached-package wording and button labels come from one shared implementation.
+            UpdateInstallConfirmationDialog(
+                versionName = release.versionName,
+                sizeBytes = release.size,
+                tunnelActive = tunnelActive,
+                cached = state.artifactReady,
+                onConfirm = { showConfirm = false; coordinator.confirmDownload() },
+                onDismiss = { showConfirm = false },
             )
         }
     }

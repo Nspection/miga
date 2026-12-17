@@ -149,6 +149,8 @@ namespace MIGA_Agent.Views
             if (section == "Share") _ = SharePanel.RefreshAsync();
             if (section == "Tunnel" && DataContext is MainViewModel model && model.Initialization.IsCompletedSuccessfully)
                 _ = model.RefreshHomeAsync();
+            // Move the single update card into this section's in-flow notice slot at once.
+            QueueUpdateCardRefresh();
         }
 
         private void OpenProtocolSettings_Click(object sender, RoutedEventArgs e)
