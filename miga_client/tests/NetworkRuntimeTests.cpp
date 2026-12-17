@@ -176,6 +176,65 @@ void UnicodeProcessRules() {
     assert(config.Process("probe-\xD0\x96-OTHER.exe") == config.ById(2));
     assert(config.Process("probe-\xD0\x96.exe") == nullptr);
 }
+void DnsReuseTests() {
+    DnsClassifier dns; PacketBufferPool pool; auto config = ConfigurationFixture();
+    config.servers.resize(1);
+    config.servers[0].rules.domainRules = {"example.com"};
+    config.Index();
+    auto now = Clock::now();
+    auto packet = DnsPacket(1234, false);
+    // Exhaust the FIFO once, retiring each transaction before its ID can be reused.
+    for (uint32_t i = 0; i < 65536; ++i) {
+        const auto request = dns.Query(packet, config, "unrelated.exe", pool, now);
+        assert(request.size() == 1 && Read16(request.front().packet.bytes->data() + 28) == i);
+        now += std::chrono::seconds(31);
+        dns.Cleanup(now);
+    }
+    auto next = DnsPacket(4321, false);
+    Write16(next.bytes->data() + 20, 53001);
+    assert(next.view.Read(next.bytes->data(), next.bytes->size()));
+    auto reused = dns.Query(next, config, "unrelated.exe", pool, now);
+    assert(reused.size() == 1 && Read16(reused.front().packet.bytes->data() + 28) == 0);
+    assert(!dns.Response(DnsPacket(0, true, {0xcb007180}), 1, config, now));
+    assert(!dns.Select(config, "unrelated.exe", 0xcb007180, now));
+    auto direct = dns.Response(DnsPacket(0, true, {0xcb007181}), 0, config, now);
+    assert(direct && Read16(direct->bytes->data() + 28) == 0);
+    assert(dns.Select(config, "unrelated.exe", 0xcb007181, now) == config.ById(1));
+    auto response = DnsPacket(0, true, {0xcb007182});
+    Write16(response.bytes->data() + 22, 53001);
+    assert(response.view.Read(response.bytes->data(), response.bytes->size()));
+    auto valid = dns.Response(response, 1, config, now);
+    assert(valid && Read16(valid->bytes->data() + 28) == 4321);
+
+    // A forced query and a classified query can share the tuple, question and application ID.
+    FlowRoute forced{FlowRoute::Kind::Tunnel, 1};
+    auto raw = dns.Query(packet, config, {}, pool, now, forced);
+    auto classified = dns.Query(packet, config, {}, pool, now);
+    assert(raw.size() == 1 && classified.size() == 1);
+    const auto rawId = Read16(raw[0].packet.bytes->data() + 28);
+    const auto classifiedId = Read16(classified[0].packet.bytes->data() + 28);
+    assert(rawId != classifiedId);
+    assert(!dns.Response(DnsPacket(rawId, true, {0xcb007183}), 2, config, now));
+    auto pass = dns.Response(DnsPacket(rawId, true, {0xcb007183}), 1, config, now);
+    assert(pass && Read16(pass->bytes->data() + 28) == 1234);
+    assert(!dns.Select(config, "unrelated.exe", 0xcb007183, now));
+    assert(!dns.Response(DnsPacket(rawId, true, {0xcb007184}), 1, config, now));
+    auto learned = dns.Response(DnsPacket(classifiedId, true, {0xcb007185}), 1, config, now);
+    assert(learned && Read16(learned->bytes->data() + 28) == 1234);
+    assert(dns.Select(config, "unrelated.exe", 0xcb007185, now) == config.ById(1));
+    auto synthetic = DnsPacket(7890, false);
+    Write32(synthetic.bytes->data() + 16, 0xc6120001);
+    assert(synthetic.view.Read(synthetic.bytes->data(), synthetic.bytes->size()));
+    FlowRoute translated{FlowRoute::Kind::Tunnel, 1, 0xcb007101};
+    auto wire = dns.Query(synthetic, config, {}, pool, now, translated);
+    assert(wire.size() == 1 && wire[0].route.translatedIp == translated.translatedIp);
+    auto restored = dns.Response(DnsPacket(Read16(wire[0].packet.bytes->data() + 28), true), 1, config, now);
+    assert(restored && restored->view.tuple.localIp == 0xc6120001 &&
+        Read32(restored->bytes->data() + 12) == 0xc6120001 && Read16(restored->bytes->data() + 28) == 7890);
+    auto pending = dns.Query(packet, config, {}, pool, now, forced);
+    ++config.version;
+    assert(!dns.Response(DnsPacket(Read16(pending[0].packet.bytes->data() + 28), true), 1, config, now));
+}
 void DnsTests() {
     DnsClassifier dns; PacketBufferPool pool; auto config = ConfigurationFixture();
     const auto now = Clock::now();
@@ -270,6 +329,11 @@ void DnsTests() {
     assert(config.Process("CHROME.EXE")->transport->id == 1);
     assert(!dns.Response(DnsPacket(oldId, true, {0xcb007201}), 1, config, now));
     assert(!dns.Translate(0xcb007181, 2, now + std::chrono::seconds(30)));
+    const auto late = now + std::chrono::seconds(31);
+    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007181}), 1, config, late));
+    dns.Cleanup(late);
+    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007181}), 1, config, late));
+    assert(!dns.Select(config, "unrelated.exe", 0xcb007181, late));
     assert(dns.Response(DnsPacket(7777, true, {0xcb007201}), 0, config, now));
     assert(dns.Select(config, "other.exe", 0xcb007201, now)->transport->id == 2);
     assert(dns.Select(config, "unrelated.exe", 0xcb007201, now)->transport->id == 1);
@@ -798,6 +862,7 @@ struct NetworkRuntimeTests {
         DualStackSessionTests(logger, source);
         UnicodeProcessRules();
         DnsTests();
+        DnsReuseTests();
         ReloadTests(logger, source);
         NoActiveServersTests(logger, source);
         LocalDnsTests(logger, source);
@@ -1084,7 +1149,7 @@ struct NetworkRuntimeTests {
     static void LocalDnsTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
         auto query = DnsPacket(1234, false);
-        const uint32_t resolver = 0xc0a80001;
+        uint32_t resolver = 0xc0a80001;
         Write32(query.bytes->data() + 16, resolver);
         assert(WinDivertHelperCalcChecksums(query.bytes->data(), static_cast<UINT>(query.bytes->size()), nullptr, 0));
         assert(query.view.Read(query.bytes->data(), query.bytes->size()));
@@ -1106,7 +1171,7 @@ struct NetworkRuntimeTests {
         Pump(*runtime);
         assert(submissions.size() == before + 3);
 
-        const auto reply = [&](size_t serverId, const std::vector<uint8_t>& outer, uint32_t answer) {
+        const auto reply = [&](size_t serverId, const std::vector<uint8_t>& outer, uint32_t answer, bool reload = false) {
             const auto* server = rules->ById(serverId);
             const auto state = Native(server->transport->session).Snapshot();
             assert(Read32(outer.data() + 16) == ntohl(server->transport->destination));
@@ -1129,6 +1194,15 @@ struct NetworkRuntimeTests {
                     Receive(*runtime, outerReply);
                     return true;
                 }));
+            if (reload) {
+                std::function<void()> action;
+                assert(runtime->classifierCommands.Pop(action));
+                action();
+                auto updated = std::make_shared<Configuration>(*rules);
+                ++updated->version;
+                runtime->config = updated;
+                runtime->published.store(updated);
+            }
             Pump(*runtime);
         };
         reply(1, submissions[before + 2], 0xcb007120);
@@ -1150,6 +1224,39 @@ struct NetworkRuntimeTests {
         Receive(*runtime, query);
         Pump(*runtime);
         assert(submissions.size() == before + 6 && Read32(submissions[before + 4].data() + 16) == 0xc6336401);
+        runtime->dns.Cleanup(Clock::now() + std::chrono::seconds(31));
+        reply(1, submissions[before + 4], 0xcb007141);
+        assert(submissions.size() == before + 6);
+        assert(!runtime->dns.Select(*rules, "unrelated.exe", 0xcb007141, Clock::now()));
+
+        query = DnsPacket(4567, false);
+        query.address.Timestamp = 204;
+        resolver = query.view.tuple.remoteIp;
+        auto owner = Identity(1204, "miga_diagnostics.exe");
+        runtime->diagnostics.Configure(owner, 1, true);
+        runtime->diagnostics.registrations_.insert((17u << 16) | 53000u);
+        runtime->diagnostics.MarkPort(17, 53000);
+        runtime->directory.Observe(query.view.tuple,
+            std::make_shared<const SocketOwner>(SocketOwner{owner, 41, 203}), Clock::now());
+        assert(runtime->directory.Find(query.view.tuple, query.address.Timestamp, false, Clock::now())->owner->process == owner);
+        Receive(*runtime, query);
+        Pump(*runtime);
+        assert(submissions.size() == before + 7);
+        runtime->diagnostics.Configure(owner, 1, false);
+        Receive(*runtime, query);
+        Pump(*runtime);
+        assert(submissions.size() == before + 9);
+        reply(1, submissions[before + 6], 0xcb007142);
+        assert(submissions.size() == before + 10 && Read16(submissions.back().data() + 28) == 4567);
+        assert(!runtime->dns.Select(*rules, "unrelated.exe", 0xcb007142, Clock::now()));
+        reply(2, submissions[before + 7], 0xcb007143);
+        assert(submissions.size() == before + 11 && Read16(submissions.back().data() + 28) == 4567);
+        assert(runtime->dns.Select(*rules, "unrelated.exe", 0xcb007143, Clock::now()) == rules->ById(2));
+        Receive(*runtime, query);
+        Pump(*runtime);
+        assert(submissions.size() == before + 13);
+        reply(2, submissions[before + 11], 0xcb007144, true);
+        assert(submissions.size() == before + 13);
     }
     static void BootstrapDnsTests(Logger& logger, ConfigManager& source) {
         assert(Impl::BootstrapHosts("# comment\r\n198.18.0.1 vps.example\r\n::1 vps.example\r\n"

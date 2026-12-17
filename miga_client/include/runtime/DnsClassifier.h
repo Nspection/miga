@@ -24,7 +24,7 @@ public:
     const Server* Select6(const Configuration& config, const std::string& process, const Ip6& ip, Clock::time_point now, const char** reason);
     uint32_t Translate(uint32_t ip, size_t server, Clock::time_point now) const;
     std::vector<Output> Query(const Packet& packet, const Configuration& config, const std::string& process,
-        PacketBufferPool& pool, Clock::time_point now);
+        PacketBufferPool& pool, Clock::time_point now, std::optional<FlowRoute> passthrough = {});
     std::optional<Packet> Response(Packet packet, size_t serverId, const Configuration& config, Clock::time_point now);
     void Cleanup(Clock::time_point now);
     void Clear();
@@ -39,6 +39,8 @@ private:
         uint16_t original = 0, type = 0;
         uint64_t version = 0;
         size_t primary = 0;
+        bool passthrough = false;
+        uint32_t originalResolver = 0;
         std::string question;
         SocketTuple tuple;
         Clock::time_point expires;

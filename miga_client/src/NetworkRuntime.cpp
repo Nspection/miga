@@ -837,6 +837,17 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
             if (const auto* server = dns.Select6(*current, {}, packet.view.tuple.remote6, now, &decision.reason))
                 decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
         }
+        // A forced DNS route can share a socket with classified queries. Track it by ID too.
+        if (!dnsQuery && !current->fullRoutingServerId && !decision.resolutionPending &&
+            decision.route.kind == FlowRoute::Kind::Tunnel && packet.view.tuple.protocol == 17 &&
+            packet.view.tuple.remotePort == 53) {
+            // Opaque UDP/53 still needs normal flow tracking, including reverse address translation.
+            DnsMessage message;
+            if (message.Read(packet) && !message.response) {
+                dnsQuery = true;
+                dnsOutput = dns.Query(packet, *current, processName, buffers, now, decision.route);
+            }
+        }
         if (processName.empty() && owner && logger->isEnabled(LOGGER_LEVEL_DEBUG))
             processName = owner->owner->process->Name();
         networkCommands.Push([this, key, decision, dnsQuery, dnsOutput = std::move(dnsOutput),
@@ -919,7 +930,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         return;
     }
     if (dnsQuery) {
-        decision.owner->activity->Touch(Millis(Clock::now()));
+        if (decision.owner) decision.owner->activity->Touch(Millis(Clock::now()));
         auto query = Take(group);
         for (auto& item : output) {
             if (measure) {
@@ -1302,12 +1313,12 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
     }
     if (legacyDnsResponse) {
         Packet packet{buffers.Copy(inner, decoded.length), address, decoded, Clock::now(), capturedAt, false, true};
-            if (!classifierCommands.TryPush([this, packet = std::move(packet), serverId]() mutable {
+        if (!classifierCommands.TryPush([this, packet = std::move(packet), serverId]() mutable {
             auto active = published.load();
             if (!active || active->fullRoutingServerId || !active->ById(serverId)) return;
             auto response = dns.Response(std::move(packet), serverId, *active, Clock::now());
-            if (response) networkCommands.Push([this, packet = std::move(*response), serverId]() mutable {
-                if (config->fullRoutingServerId || !config->ById(serverId)) return;
+            if (response) networkCommands.Push([this, packet = std::move(*response), serverId, version = active->version]() mutable {
+                if (config->version != version || config->fullRoutingServerId || !config->ById(serverId)) return;
                 flows.Inbound(packet.view, packet.address.Timestamp, serverId, Clock::now());
                 Send(packet, {}, true);
             });

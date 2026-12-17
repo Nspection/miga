@@ -156,16 +156,18 @@ uint32_t DnsClassifier::Translate(uint32_t ip, size_t server, Clock::time_point 
 }
 
 std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, const Configuration& config, const std::string& process,
-    PacketBufferPool& pool, Clock::time_point now) {
+    PacketBufferPool& pool, Clock::time_point now, std::optional<FlowRoute> passthrough) {
     Reconfigure(config);
     DnsMessage message;
-    const auto* primary = config.Process(process);
+    const auto* primary = passthrough ? config.ById(passthrough->serverId) : config.Process(process);
     if (!message.Read(packet) || message.response) {
+        if (passthrough) return {{packet, *passthrough}};
         if (PrivateIpv4(packet.view.tuple.remoteIp)) return {{packet, {}}};
         const auto* target = packet.view.tuple.ipv6 ? Select6(config, process, packet.view.tuple.remote6, now, nullptr)
             : Select(config, process, packet.view.tuple.remoteIp, now);
         return {{packet, target ? FlowRoute{FlowRoute::Kind::Tunnel, target->transport->id, 0} : FlowRoute{}}};
     }
+    if (passthrough && !primary) return {};
     if (!primary) primary = config.Domain(message.question);
     if (!primary) return {{packet, {}}};
     auto group = std::make_shared<Group>();
@@ -174,6 +176,13 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
     group->primary = primary->transport->id;
     group->version = config.version;
     group->type = message.type;
+    if (passthrough) {
+        group->passthrough = true;
+        if (passthrough->translatedIp) {
+            group->originalResolver = group->tuple.remoteIp;
+            group->tuple.remoteIp = passthrough->translatedIp;
+        }
+    }
     std::vector<Output> result;
     const auto append = [&](const Server& server) {
         const auto id = Allocate(now);
@@ -187,6 +196,10 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
     };
     append(*primary);
     if (result.empty()) return {};
+    if (passthrough) {
+        result.front().route = *passthrough;
+        return result;
+    }
     for (const auto& server : config.servers) if (server.transport->id != primary->transport->id) append(server);
     return result;
 }
@@ -195,8 +208,10 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
     Reconfigure(config);
     DnsMessage message;
     if (!message.Read(packet) || !message.response) return packet;
-    auto found = queries_.find(message.id);
-    if (serverId && found != queries_.end()) {
+    if (serverId) {
+        // Once Cleanup retires a rewritten ID, its reply must never become a direct DNS observation.
+        const auto found = queries_.find(message.id);
+        if (found == queries_.end()) return {};
         auto& query = found->second;
         auto& group = *query.group;
         const auto reversed = packet.view.IncomingTuple();
@@ -204,6 +219,14 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
             group.version != config.version || message.type != group.type || message.question != group.question ||
             group.answers.contains(serverId)) return {};
         group.answers[serverId] = {message.addresses, now};
+        if (group.passthrough) {
+            Write16(packet.bytes->data() + packet.view.header + 8, group.original);
+            if (group.originalResolver) {
+                Write32(packet.bytes->data() + 12, group.originalResolver);
+                packet.view.tuple.localIp = group.originalResolver;
+            }
+            return packet;
+        }
         const auto actual = group.answers.find(group.primary);
         if (actual != group.answers.end()) {
             for (const auto& answer : group.answers) {
