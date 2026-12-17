@@ -46,6 +46,11 @@ if (args is [] or ["--updater-only"])
     await MIGA_Agent.Tests.UpdaterTests.RunAsync();
     if (args.Length != 0) return;
 }
+if (args is ["--notification-only"])
+{
+    await MIGA_Agent.Tests.UpdaterTests.RunNotificationTestsAsync();
+    return;
+}
 var testVersion = new ServerProtocol("test");
 var alternate = new ProtocolCatalog(new ProtocolDescriptor("test:", [testVersion],
     value => new(value[5..], 1234, 1234) { Protocol = testVersion }, _ => true, _ => false));

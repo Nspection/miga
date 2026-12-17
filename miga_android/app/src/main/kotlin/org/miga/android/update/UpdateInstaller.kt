@@ -125,9 +125,11 @@ internal class UpdatePending(context: Context) {
         val acceptedAt: Long,
         val sequence: Long,
         val toVersionCode: Long,
+        val offerKey: String? = null,
     )
 
-    fun save(artifact: File, manifestBytes: ByteArray, acceptedAt: Long, sequence: Long, toVersionCode: Long) {
+    fun save(artifact: File, manifestBytes: ByteArray, acceptedAt: Long, sequence: Long, toVersionCode: Long,
+             offerKey: String? = null) {
         val saved = runCatching {
             manifestFile.parentFile?.mkdirs()
             val target = android.util.AtomicFile(manifestFile)
@@ -139,12 +141,13 @@ internal class UpdatePending(context: Context) {
                 target.failWrite(stream)
                 throw e
             }
-            preferences.edit()
+            val edit = preferences.edit()
                 .putString("artifact", artifact.absolutePath)
                 .putLong("accepted_at", acceptedAt)
                 .putLong("sequence", sequence)
                 .putLong("to_version_code", toVersionCode)
-                .commit()
+            if (offerKey == null) edit.remove("offer_key") else edit.putString("offer_key", offerKey)
+            edit.commit()
         }.getOrDefault(false)
         if (!saved) updateFailure(UpdateCodes.STORAGE, "cannot persist update")
     }
@@ -168,6 +171,7 @@ internal class UpdatePending(context: Context) {
             acceptedAt = preferences.getLong("accepted_at", 0),
             sequence = preferences.getLong("sequence", 0),
             toVersionCode = preferences.getLong("to_version_code", 0),
+            offerKey = preferences.getString("offer_key", null),
         )
     }
 

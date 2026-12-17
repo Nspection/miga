@@ -22,6 +22,7 @@ namespace MIGA_Agent.Views
         internal bool IsInstalling => installing && !closing;
         private bool closing;
         private bool restartRequired;
+        private bool operationHeld;
 
         private void ClearOffer()
         {
@@ -40,6 +41,8 @@ namespace MIGA_Agent.Views
             this.model = model;
             RefreshHeader();
             RestoreRetainedAttempt();
+            if (coordinator.CurrentOffer is { } offer && offer.IsFreshAt(DateTimeOffset.UtcNow))
+                ShowAvailable(offer.Candidate);
             // The 24 h scheduler runs in the background; the window must show its result and
             // never start a second check (single-flight gate, review P2).
             coordinator.CheckFinished += OnBackgroundCheckFinished;
@@ -75,6 +78,22 @@ namespace MIGA_Agent.Views
                 }
                 if (!coordinator.CheckGate.IsBusy) SetCheckEnabled(true);
             }));
+        }
+
+        /// <summary>
+        /// Entry from the in-app update card. It uses the same single window, same verified
+        /// candidate and the same confirmation/download/verification/install pipeline as the
+        /// settings page; an active operation is never duplicated.
+        /// </summary>
+        internal void BeginInstallFromNotification(UpdateOffer offer)
+        {
+            if (installing || closing || restartRequired || coordinator.IsInstallOperationInProgress ||
+                downloadCancellation != null) return;
+            var current = coordinator.CurrentOffer;
+            if (current == null || current.Context.Key != offer.Context.Key ||
+                !current.IsFreshAt(DateTimeOffset.UtcNow)) return;
+            ShowAvailable(current.Candidate);
+            _ = BeginInstallFlowAsync(current.Candidate);
         }
 
         private void ShowChecking()
@@ -226,7 +245,8 @@ namespace MIGA_Agent.Views
 
         private async Task RunCheckAsync(bool manual)
         {
-            if (installing || restartRequired) return;
+            if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
+                downloadCancellation != null) return;
             if (coordinator.CheckGate.IsBusy)
             {
                 // A background/manual check is already running: stay single-flight and show it.
@@ -322,9 +342,35 @@ namespace MIGA_Agent.Views
             UpdateDialog.Info(this, $"Что нового в {value.Windows.ProductVersion}", text, "Закрыть");
         }
 
-        private async void InstallButton_Click(object sender, RoutedEventArgs e)
+        private void InstallButton_Click(object sender, RoutedEventArgs e)
         {
-            if (installing || restartRequired || candidate is not { } selected) return;
+            if (candidate is not { } selected) return;
+            _ = BeginInstallFlowAsync(selected);
+        }
+
+        private bool IsSameCurrentOffer(UpdateOfferContext expected)
+        {
+            var current = coordinator.CurrentOffer;
+            if (current == null) return false;
+            var actual = UpdateOfferContext.Windows(current.Candidate, coordinator.Installed,
+                coordinator.CurrentSource, coordinator.Options.Channel);
+            return string.Equals(actual.Key, expected.Key, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The single install flow for the settings page and the in-app card. It takes the
+        /// operation gate synchronously after the user's confirmation and before the first
+        /// await; all later duplicate entries are refused until completion, failure or safe
+        /// cancellation.
+        /// </summary>
+        private async Task BeginInstallFlowAsync(UpdateCandidate selected)
+        {
+            if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
+                downloadCancellation != null || !IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
+                    coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel)))
+                return;
+            var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
+                coordinator.CurrentSource, coordinator.Options.Channel);
             // The retained error card stays visible until the user really starts a new
             // attempt: cancelling the confirmation must not erase the 1602/1603 state.
             var tunnel = coordinator.Preflight.ReadTunnelServices();
@@ -333,6 +379,11 @@ namespace MIGA_Agent.Views
                     UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot),
                     UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton))
                 return;
+            if (!IsSameCurrentOffer(expected))
+            {
+                StatusText.Text = UpdateTexts.OfferChanged;
+                return;
+            }
 
             var space = coordinator.Preflight.CheckFreeSpace(selected);
             if (!space.Ok)
@@ -341,9 +392,16 @@ namespace MIGA_Agent.Views
                 return;
             }
 
+            if (!coordinator.TryBeginInstallOperation())
+            {
+                StatusText.Text = UpdateTexts.OperationInProgress;
+                return;
+            }
+            operationHeld = true;
             // A fresh attempt supersedes the retained one; the marker is rewritten by Launch.
             HideErrorActions();
             downloadCancellation = new CancellationTokenSource();
+            var token = downloadCancellation.Token;
             InstallButton.Visibility = Visibility.Collapsed;
             DetailsButton.IsEnabled = false;
             SetCheckEnabled(false);
@@ -354,19 +412,30 @@ namespace MIGA_Agent.Views
             StatusText.Text = UpdateTexts.Downloading(0, selected.Artifact.Size);
             try
             {
+                if (!IsSameCurrentOffer(expected))
+                    throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
                 var progress = new Progress<UpdateDownloadProgress>(value =>
                 {
                     if (value.Total > 0) Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
                     StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
                 });
-                package = await coordinator.DownloadAsync(selected, progress, downloadCancellation.Token);
+                package = await coordinator.DownloadAsync(selected, progress, token);
                 CancelDownloadButton.Visibility = Visibility.Collapsed;
                 Progress.IsIndeterminate = true;
                 StatusText.Text = UpdateTexts.Verifying;
                 await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
                 Progress.IsIndeterminate = false;
                 Progress.Value = 100;
-                await InstallAsync(selected, package, downloadCancellation.Token);
+                // B5: the signed manifest / applicability / revocation state is checked
+                // again right before the verified bytes (including a cached package) may
+                // reach the installer. A changed offer, revocation or expiry aborts safely.
+                if (!await RevalidateBeforeInstallerAsync(expected, token))
+                {
+                    package = null;
+                    ResetDownloadUi(selected);
+                    return;
+                }
+                await InstallAsync(selected, package, token);
             }
             catch (OperationCanceledException)
             {
@@ -392,7 +461,46 @@ namespace MIGA_Agent.Views
             {
                 downloadCancellation?.Dispose();
                 downloadCancellation = null;
+                if (operationHeld)
+                {
+                    operationHeld = false;
+                    coordinator.EndInstallOperation();
+                }
             }
+        }
+
+        /// <summary>
+        /// Re-fetches and verifies metadata immediately before installer hand-off. Busy is not
+        /// treated as a result; the check is retried after the other check finishes. Only the
+        /// same complete offer context (platform, source, channel, installed/target version,
+        /// manifest signer and SHA-256, artifact kind and size) may continue.
+        /// </summary>
+        private async Task<bool> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, CancellationToken token)
+        {
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                while (coordinator.CheckGate.IsBusy) await Task.Delay(100, token);
+                var result = await coordinator.CheckAsync(token);
+                if (result.Status == UpdateCheckStatus.Busy) continue;
+                if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } fresh)
+                {
+                    UpdateLog.Warn($"pre-install revalidation stopped status={result.Status} " +
+                                   $"code={result.Failure?.WireCode ?? "OK"}");
+                    StatusText.Text = result.Failure?.UserText ?? UpdateTexts.Stale;
+                    return false;
+                }
+                var actual = UpdateOfferContext.Windows(fresh, coordinator.Installed,
+                    coordinator.CurrentSource, coordinator.Options.Channel);
+                if (actual.Key != expected.Key)
+                {
+                    UpdateLog.Warn("pre-install revalidation: offer context changed; installation refused");
+                    StatusText.Text = UpdateTexts.OfferChanged;
+                    return false;
+                }
+                return true;
+            }
+            StatusText.Text = "Не удалось подтвердить актуальность обновления. Повторите попытку.";
+            return false;
         }
 
         private void ResetDownloadUi(UpdateCandidate selected)
@@ -608,7 +716,14 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async void RetryButton_Click(object sender, RoutedEventArgs e)
         {
-            if (installing || restartRequired) return;
+            if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
+                downloadCancellation != null) return;
+            if (!coordinator.TryBeginInstallOperation())
+            {
+                StatusText.Text = UpdateTexts.OperationInProgress;
+                return;
+            }
+            operationHeld = true;
             ClearOffer();
             var retained = UpdateMarkerStore.Read(coordinator.Options);
             RetryButton.IsEnabled = false;
@@ -624,8 +739,14 @@ namespace MIGA_Agent.Views
             try
             {
                 var token = downloadCancellation.Token;
+                while (coordinator.CheckGate.IsBusy) await Task.Delay(100, token);
                 var result = await coordinator.CheckAsync(token);
                 RefreshHeader();
+                if (result.Status == UpdateCheckStatus.Busy)
+                {
+                    FinishRetry(null, UpdateTexts.OperationInProgress);
+                    return;
+                }
                 if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
                 {
                     FinishRetry(null,
@@ -697,6 +818,11 @@ namespace MIGA_Agent.Views
                 CancelDownloadButton.Visibility = Visibility.Collapsed;
                 downloadCancellation?.Dispose();
                 downloadCancellation = null;
+                if (operationHeld)
+                {
+                    operationHeld = false;
+                    coordinator.EndInstallOperation();
+                }
             }
         }
 

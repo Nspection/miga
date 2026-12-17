@@ -262,7 +262,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
             }
         ) { padding ->
-            val base = Modifier.fillMaxSize().padding(padding)
+            Box(Modifier.fillMaxSize().padding(padding)) {
+            val base = Modifier.fillMaxSize()
             if (invitationEditor && saved != null) {
                 fun leave() { editingId = null; onFileConsumed(); editorName = Editor.NONE.name }
                 BackHandler { leave() }
@@ -655,6 +656,14 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
                     JournalControls()
                 }
+            }
+            UpdateOfferBanner(
+                coordinator = model.update,
+                pageAllowed = page != Page.UPDATES && page != Page.UPDATE_SOURCE &&
+                    editor == Editor.NONE && !invitationEditor &&
+                    !exitPrompt && !splitPrompt && !conflictPrompt,
+                modifier = Modifier.align(Alignment.TopCenter).padding(start = 14.dp, end = 14.dp, top = 62.dp),
+            )
             }
         }
     }

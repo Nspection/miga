@@ -55,6 +55,10 @@ namespace MIGA_Agent.Updater
         private readonly PackageDownloader downloader;
         private readonly IUpdateSourceStore sourceStore;
         private readonly UpdateLastCheckStore lastCheck;
+        private readonly object offerLock = new();
+        private UpdateOffer? currentOffer;
+        private long sourceGeneration;
+        private int installOperationBusy;
 
         public UpdateCoordinator(UpdateOptions options, IUpdateStateStore? store = null, HttpMessageHandler? handler = null,
             IUpdateSourceStore? sourceStore = null, UpdateLastCheckStore? lastCheck = null)
@@ -104,11 +108,67 @@ namespace MIGA_Agent.Updater
         /// <summary>Raised after every completed check (including Busy-free results).</summary>
         public event Action<UpdateCheckResult>? CheckFinished;
 
+        /// <summary>Raised when the verified in-memory proposal appears, changes or is withdrawn.</summary>
+        public event Action? OfferChanged;
+
         /// <summary>Effective source after the D3 priority (saved choice &gt; seed &gt; official).</summary>
         public UpdateSource CurrentSource { get; private set; }
         internal string EffectiveOrigin => UpdateSourceResolver.Resolve(sourceStore, Options).Origin;
 
         public UpdateLastCheck? LastCheck => lastCheck.Read();
+
+        /// <summary>
+        /// The verified proposal available in this process. It is re-checked against the
+        /// current source, channel and installed version on every read; no on-disk status
+        /// can recreate it after a restart.
+        /// </summary>
+        public UpdateOffer? CurrentOffer
+        {
+            get
+            {
+                UpdateOffer? offer;
+                lock (offerLock) offer = currentOffer;
+                return offer != null && offer.MatchesContext(CurrentSource, Installed, Options.Channel) ? offer : null;
+            }
+        }
+
+        /// <summary>
+        /// One update operation from the user's consent through download, verification,
+        /// installer hand-off, failure or safe cancellation. The first caller wins before
+        /// its first await; every later entry from the card or settings is refused.
+        /// </summary>
+        public bool IsInstallOperationInProgress => Volatile.Read(ref installOperationBusy) == 1;
+
+        public bool TryBeginInstallOperation() => Interlocked.CompareExchange(ref installOperationBusy, 1, 0) == 0;
+
+        public void EndInstallOperation() => Interlocked.Exchange(ref installOperationBusy, 0);
+
+        private long SourceGeneration
+        {
+            get { lock (offerLock) return sourceGeneration; }
+        }
+
+        private void SetOffer(UpdateOffer offer)
+        {
+            var changed = false;
+            lock (offerLock)
+            {
+                changed = currentOffer?.Context.Key != offer.Context.Key;
+                currentOffer = offer;
+            }
+            if (changed) OfferChanged?.Invoke();
+        }
+
+        public void ClearCurrentOffer()
+        {
+            var had = false;
+            lock (offerLock)
+            {
+                had = currentOffer != null;
+                currentOffer = null;
+            }
+            if (had) OfferChanged?.Invoke();
+        }
 
         /// <summary>Explicit user change (only after a successful preflight by the caller).</summary>
         public void SaveSiteSource(string origin)
@@ -157,9 +217,21 @@ namespace MIGA_Agent.Updater
 
         private void RefreshSource(string why)
         {
-            CurrentSource = UpdateSourceResolver.Resolve(sourceStore, Options);
+            var next = UpdateSourceResolver.Resolve(sourceStore, Options);
+            var changed = !UpdateOrigin.SameOrigin(next.Origin, CurrentSource.Origin) ||
+                          next.ManifestUri != CurrentSource.ManifestUri;
+            lock (offerLock)
+            {
+                if (changed)
+                {
+                    sourceGeneration++;
+                    currentOffer = null;
+                }
+                CurrentSource = next;
+            }
             UpdateLog.Info($"update source changed ({why}): {CurrentSource.Origin} " +
                            $"kind={CurrentSource.Kind} priority={CurrentSource.Priority}");
+            if (changed) OfferChanged?.Invoke();
         }
 
         /// <summary>Re-reads the stored choice/seed, e.g. after the installer seed appeared.</summary>
@@ -193,9 +265,11 @@ namespace MIGA_Agent.Updater
         {
             RefreshSource("check");
             var source = CurrentSource;
+            var generation = SourceGeneration;
             if (StateFailure is { } stateFailure)
             {
                 var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, stateFailure);
+                ClearCurrentOffer();
                 lastCheck.RecordResult(failed, source);
                 CheckFinished?.Invoke(failed);
                 return failed;
@@ -205,28 +279,43 @@ namespace MIGA_Agent.Updater
                 var manifest = await fetcher.FetchAsync(source.ManifestUri, source.Origin, cancellationToken)
                     .ConfigureAwait(false);
                 var candidate = Verifier.Verify(manifest, installed, source.Origin) with { Envelope = manifest, SourceOrigin = source.Origin };
+                if (!StillCurrent(source, installed, generation))
+                {
+                    UpdateLog.Info("superseded check result discarded");
+                    return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
+                }
                 UpdateLog.Info($"manifest verified sequence={candidate.Payload.Sequence} key={candidate.SigningKeyId} " +
                                $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind} " +
                                $"installed_revoked={candidate.InstalledReleaseRevoked} source={source.Origin}");
                 var available = new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
+                var offer = UpdateOffer.Create(candidate, installed, source, Options.Channel)
+                            ?? throw new InvalidOperationException("offer context missing");
+                SetOffer(offer);
                 lastCheck.RecordResult(available, source);
                 CheckFinished?.Invoke(available);
                 return available;
             }
             catch (UpdateFailure failure) when (failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
             {
+                if (!StillCurrent(source, installed, generation))
+                    return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
                 // F-05: "manifest is not newer" and "no package for this platform" are
                 // normal no-update outcomes, not errors. The UI must show UpToDate.
                 UpdateLog.Info($"no update {failure.WireCode}: {failure.Message}");
                 var upToDate = new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
+                ClearCurrentOffer();
                 lastCheck.RecordResult(upToDate, source);
                 CheckFinished?.Invoke(upToDate);
                 return upToDate;
             }
             catch (UpdateFailure failure)
             {
+                if (!StillCurrent(source, installed, generation) &&
+                    failure.WireCode is not ("UPD_SEQUENCE" or "UPD_SEQUENCE_CONFLICT" or "UPD_REVOKED_INSTALLED"))
+                    return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
                 UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
                 var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, failure);
+                ClearCurrentOffer();
                 lastCheck.RecordResult(failed, source);
                 CheckFinished?.Invoke(failed);
                 return failed;
@@ -240,9 +329,21 @@ namespace MIGA_Agent.Updater
                 UpdateLog.Error("check failed", error);
                 var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
                     new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error));
+                ClearCurrentOffer();
                 lastCheck.RecordResult(failed, source);
                 return failed;
             }
+        }
+
+        private bool StillCurrent(UpdateSource source, InstalledProduct installed, long generation)
+        {
+            lock (offerLock)
+            {
+                if (generation != sourceGeneration) return false;
+            }
+            if (!UpdateOrigin.SameOrigin(CurrentSource.Origin, source.Origin)) return false;
+            return string.Equals(Installed.ReleaseVersion ?? "", installed.ReleaseVersion ?? "",
+                StringComparison.Ordinal);
         }
 
         /// <summary>

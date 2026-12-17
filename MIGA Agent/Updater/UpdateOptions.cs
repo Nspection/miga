@@ -53,6 +53,14 @@ namespace MIGA_Agent.Updater
         public string UpdatesRoot { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "updates");
 
+        /// <summary>
+        /// Per-user reminder mark for the in-app update card. It is deliberately outside the
+        /// channel UpdatesRoot and outside last-check.json / trusted update state.
+        /// </summary>
+        public string LastShownPath { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MIGA", "update-notification", "last-shown.json");
+
         public string BackupRoot { get; init; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MIGA", "backup");
 

@@ -22,6 +22,14 @@ internal static class UpdaterTests
     private static readonly DateTimeOffset Now = new(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
     private const string KeyId = "stage1-client-test-2026a";
 
+    /// <summary>Focused MIGA-22 run for environments where the ACL/process checks are not available.</summary>
+    public static async Task RunNotificationTestsAsync()
+    {
+        using var fixture = new Fixture();
+        var cases = await NotificationTestsAsync(fixture);
+        Console.WriteLine($"MIGA-22 focused notification run: {cases} case groups passed");
+    }
+
     public static async Task RunAsync()
     {
         using var fixture = new Fixture();
@@ -1075,8 +1083,9 @@ internal static class UpdaterTests
 
         cases += DownloaderTestsAsync(fixture).GetAwaiter().GetResult();
         cases += Miga1SourceTests(fixture);
+        cases += NotificationTestsAsync(fixture).GetAwaiter().GetResult();
         Console.WriteLine($"Updater core: {cases} cases passed (manifest, policy, state, MSI identity, args, marker, " +
-                          "recovery, preflight, v2 source/scheduler)");
+                          "recovery, preflight, v2 source/scheduler, in-app update offer/reminder)");
         return;
     }
 
@@ -1165,25 +1174,24 @@ internal static class UpdaterTests
         cases++;
 
         var clockNow = Now;
-        var freshStore = new UpdateLastCheckStore(Path.Combine(fixture.NewRoot(), "last-check.json"));
-        var freshSchedule = new UpdateCheckSchedule(freshStore, () => clockNow);
-        Check(freshSchedule.IsDue(), "no last-check at all: the startup check is due");
+        var freshPlanner = new UpdateAutoCheckPlanner();
+        Check(freshPlanner.IsDue(clockNow), "no last-check at all: the startup check is due");
         lastCheck.Record(stored with { CheckedAt = Now.AddHours(-1) });
-        Check(!new UpdateCheckSchedule(lastCheck, () => clockNow).IsDue(),
-            "a check less than 24 h old is not repeated at startup");
+        Check(new UpdateAutoCheckPlanner().IsDue(clockNow),
+            "MIGA-22 B4: fresh last-check stores only a status; startup verifies metadata again");
         lastCheck.Record(stored with { CheckedAt = Now.AddHours(-25) });
-        var schedule = new UpdateCheckSchedule(lastCheck, () => clockNow);
-        Check(schedule.IsDue(), "a check older than 24 h is due at startup");
-        Check(schedule.TryBegin(out var lease) && lease != null, "first check takes the single-flight lease");
-        Check(!schedule.TryBegin(out _), "a second check is refused while the first is running");
-        lease!.Dispose();
-        Check(!schedule.IsDue(), "after an attempt the next automatic check is 24 h later");
+        var schedule = new UpdateAutoCheckPlanner();
+        Check(schedule.IsDue(clockNow), "a check older than 24 h is due at startup");
+        schedule.Observe(new UpdateCheckResult(UpdateCheckStatus.UpToDate, new InstalledProduct("1.3.35", null, "test"),
+            null, null), clockNow);
+        Check(!schedule.IsDue(clockNow), "after a successful check the next automatic check is 24 h later");
         clockNow = Now.AddHours(23);
-        Check(!schedule.IsDue(), "23 h after the attempt the check is not due");
+        Check(!schedule.IsDue(clockNow), "23 h after the attempt the check is not due");
         clockNow = Now.AddHours(24).AddMinutes(1);
-        Check(schedule.IsDue(), "24 h after the attempt the check is due again");
-        schedule.NoteManualCheck();
-        Check(!schedule.IsDue(), "a manual check resets the 24 h timer");
+        Check(schedule.IsDue(clockNow), "24 h after the attempt the check is due again");
+        schedule.Observe(new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, new InstalledProduct("1.3.35", null, "test"),
+            fixture.Verify(fixture.Manifest()), null), clockNow);
+        Check(!schedule.IsDue(clockNow), "a completed manual check resets the 24 h timer");
         cases++;
 
         // The display-only file never votes on trust: deleting it cannot change the sequence.
@@ -1614,6 +1622,207 @@ internal static class UpdaterTests
         return cases;
     }
 
+    /// <summary>
+    /// MIGA-22: installation-wide reminder mark, offer/consent identity, verified-only
+    /// offers, context-change cancellation and the 1/5/15/60 minute automatic schedule.
+    /// Live UI/tray/restore and real installer runs are intentionally not simulated here.
+    /// </summary>
+    private static async Task<int> NotificationTestsAsync(Fixture fixture)
+    {
+        var cases = 0;
+        void Check(bool condition, string what)
+        {
+            if (!condition) throw new Exception(what);
+        }
+
+        // ---- installation-wide reminder: absolute UTC, 24 h from the actual show ----------
+        Check(UpdateNotificationRules.IsReminderDue(Now, null), "first offer is due");
+        Check(!UpdateNotificationRules.IsReminderDue(Now.AddHours(23).AddMinutes(59), Now),
+            "23:59 is still snoozed");
+        Check(UpdateNotificationRules.IsReminderDue(Now.AddHours(24), Now), "24:00 is due");
+        Check(!UpdateNotificationRules.IsReminderDue(Now.AddHours(-2), Now),
+            "a clock moved backwards never shortens the wait");
+        Check(UpdateNotificationRules.NextReminderDue(Now) == Now.AddHours(24),
+            "the reminder deadline is absolute UTC");
+        cases++;
+
+        var root = fixture.NewRoot();
+        var options = fixture.Options(root);
+        var manifest = fixture.Manifest();
+        var candidate = fixture.Verify(manifest, options);
+        var installed = fixture.Installed(options);
+        var source = new UpdateSource(UpdateSourceKind.Site, "HTTPS://Site.Example/", UpdateSourcePriority.Selected,
+            options.Channel);
+        var context = UpdateOfferContext.Windows(candidate, installed, source, options.Channel);
+        Check(context.Platform == "windows" && context.Source == "https://site.example" &&
+              context.Channel == "qa" && context.InstalledVersion == "1.3.35" &&
+              context.TargetVersion == "1.3.36" && context.SigningKeyId == candidate.SigningKeyId &&
+              context.ManifestSha256 == candidate.ManifestSha256 && context.ArtifactKind == "msi" &&
+              context.ArtifactSize == candidate.Artifact.Size, "normalized offer context fields");
+        Check(context.Key != (context with { Source = "https://other.example" }).Key &&
+              context.Key != (context with { Channel = "stable" }).Key &&
+              context.Key != (context with { InstalledVersion = "1.3.34" }).Key &&
+              context.Key != (context with { TargetVersion = "1.3.37" }).Key &&
+              context.Key != (context with { SigningKeyId = "other-key" }).Key &&
+              context.Key != (context with { ManifestSha256 = new string('f', 64) }).Key &&
+              context.Key != (context with { ArtifactKind = "msp" }).Key &&
+              context.Key != (context with { ArtifactSize = context.ArtifactSize + 1 }).Key,
+            "every offer/consent component changes the key");
+        var offer = UpdateOffer.Create(candidate, installed, source, options.Channel);
+        Check(offer != null && offer.MatchesContext(source, installed, options.Channel) &&
+              !offer.MatchesContext(source with { Origin = "https://other.example" }, installed, options.Channel),
+            "offer context is bound to the current source");
+        Check(offer!.IsFreshAt(Now.AddHours(23).AddMinutes(59)) && !offer.IsFreshAt(Now.AddHours(24).AddSeconds(1)) &&
+              !offer.IsFreshAt(Now.AddSeconds(-1)), "offer reuse is at most 24 h and not fresh after clock rollback");
+        var shortLived = candidate with
+        {
+            Payload = candidate.Payload with { NotBefore = Now.AddMinutes(-1), NotAfter = Now.AddMinutes(5) }
+        };
+        var shortOffer = UpdateOffer.Create(shortLived, installed, source, options.Channel)!;
+        Check(shortOffer.IsFreshAt(Now.AddMinutes(5).AddMinutes(10)) &&
+              !shortOffer.IsFreshAt(Now.AddMinutes(5).AddMinutes(10).AddSeconds(1)),
+            "offer reuse honours the signed not_after with verifier skew");
+        cases++;
+
+        // last-shown lives outside channel UpdatesRoot/last-check and is atomic/private JSON.
+        var shown = UpdateLastShownStore.Create(options);
+        Check(shown.FilePath.StartsWith(Path.Combine(root, "user"), StringComparison.Ordinal) &&
+              !shown.FilePath.StartsWith(options.UpdatesRoot, StringComparison.Ordinal) &&
+              shown.FilePath != options.LastCheckPath, "last-shown is outside channel UpdatesRoot and last-check");
+        Check(shown.Read() == null, "last-shown starts empty");
+        Check(shown.RecordShown(Now), "last-shown records");
+        Check(UpdateLastShownStore.Create(options).Read() == Now, "last-shown survives a new store instance");
+        File.WriteAllText(shown.FilePath, "{");
+        Check(shown.Read() == null, "corrupt last-shown is ignored, never trusted");
+        Check(shown.RecordShown(Now.AddHours(24)), "last-shown overwrites atomically");
+        Check(UpdateLastShownStore.Create(options).Read() == Now.AddHours(24), "overwritten last-shown roundtrips");
+        Check(Directory.GetFiles(Path.GetDirectoryName(shown.FilePath)!).All(path => !path.EndsWith(".tmp")),
+            "no temporary last-shown files remain");
+        var interactive = UpdateOptions.CreateDefault();
+        Check(interactive.LastShownPath.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                  StringComparison.Ordinal) &&
+              !interactive.LastShownPath.StartsWith(interactive.UpdatesRoot, StringComparison.Ordinal),
+            "release reminder mark is in per-user LocalAppData outside the channel UpdatesRoot");
+        cases++;
+
+        // ---- automatic schedule: startup, daily anchor, network retry ladder -------------
+        var success = new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
+        var networkFailure = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
+            new UpdateFailure("UPD_SOURCE_UNREACHABLE", "offline"));
+        var busy = new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
+        var planner = new UpdateAutoCheckPlanner();
+        Check(planner.IsDue(Now), "startup always verifies metadata again");
+        planner.Observe(busy, Now);
+        Check(planner.IsDue(Now) && planner.ConsecutiveNetworkFailures == 0, "Busy is not a result");
+        planner.Observe(success, Now);
+        Check(!planner.IsDue(Now.AddHours(24).AddSeconds(-1)) && planner.IsDue(Now.AddHours(24)),
+            "success anchors the 24 h daily interval");
+        var delays = new[] { 1, 5, 15, 60, 60 };
+        var at = Now;
+        foreach (var minutes in delays)
+        {
+            at = at.AddMinutes(1);
+            planner.Observe(networkFailure, at);
+            Check(planner.NextCheckAt(at) == at.AddMinutes(minutes), $"network retry after {minutes} minutes");
+            Check(!planner.IsDue(at.AddMinutes(minutes).AddSeconds(-1)) &&
+                  planner.IsDue(at.AddMinutes(minutes)), $"retry deadline {minutes}");
+        }
+        Check(planner.ConsecutiveNetworkFailures == 5, "network retry counter continues at 60 minutes");
+        var busyAt = at.AddSeconds(20);
+        var failuresBeforeBusy = planner.ConsecutiveNetworkFailures;
+        var deadlineBeforeBusy = planner.NextCheckAt(busyAt);
+        planner.Observe(busy, busyAt);
+        Check(planner.ConsecutiveNetworkFailures == failuresBeforeBusy && planner.NextCheckAt(busyAt) == deadlineBeforeBusy,
+            "Busy changes neither failure counter nor any deadline");
+        cases++;
+
+        // A failure never advances the daily anchor; the original daily deadline still fires.
+        var anchored = new UpdateAutoCheckPlanner();
+        anchored.Observe(success, Now);
+        var lateFailure = Now.AddDays(1).AddSeconds(-30);
+        for (var i = 0; i < 4; i++) anchored.Observe(networkFailure, lateFailure);
+        Check(anchored.DailyAnchor == Now, "network failures do not move the daily anchor");
+        Check(anchored.NextCheckAt(lateFailure) == Now.AddDays(1),
+            "the original daily deadline is not postponed by failure retries");
+        Check(!anchored.IsDue(Now.AddHours(-1)), "clock moved backwards does not make the check due");
+        var nonNetwork = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
+            new UpdateFailure("UPD_STATE", "state"));
+        var other = new UpdateAutoCheckPlanner();
+        other.Observe(success, Now);
+        other.Observe(nonNetwork, Now.AddMinutes(10));
+        Check(other.DailyAnchor == Now && !other.LastWasNetworkFailure && other.ConsecutiveNetworkFailures == 0,
+            "a non-network failure is not placed on the fast network retry ladder");
+        cases++;
+
+        // ---- verified offer in memory: no disk status can recreate it ---------------------
+        var liveOptions = fixture.Options(fixture.NewRoot());
+        using var live = new UpdateCoordinator(liveOptions, fixture.Store(liveOptions),
+            new BytesHandler(manifest), new InMemoryUpdateSourceStore(),
+            new UpdateLastCheckStore(Path.Combine(liveOptions.UpdatesRoot, "last-check.json")));
+        Check(live.CurrentOffer == null, "no offer before a verified fetch even with empty last-check");
+        var first = await live.CheckAsync(CancellationToken.None);
+        Check(first.Status == UpdateCheckStatus.UpdateAvailable && first.Candidate != null &&
+              live.CurrentOffer?.Candidate.Windows.ProductVersion == "1.3.36",
+            "verified background result becomes the in-memory offer");
+        var firstKey = live.CurrentOffer!.Context.Key;
+        Check(live.TryBeginInstallOperation() && !live.TryBeginInstallOperation(),
+            "only one install operation can be captured");
+        live.EndInstallOperation();
+        Check(live.TryBeginInstallOperation(), "operation gate is released after failure/cancel");
+        live.EndInstallOperation();
+        live.SaveSiteSource("https://mirror.example.org");
+        Check(live.CurrentOffer == null, "changing the source immediately hides the old offer");
+        var moved = await live.CheckAsync(CancellationToken.None);
+        Check(moved.Status == UpdateCheckStatus.UpdateAvailable && live.CurrentOffer != null &&
+              live.CurrentOffer.Context.Source == "https://mirror.example.org" &&
+              live.CurrentOffer.Context.Key != firstKey && live.CurrentOffer.Context.TargetVersion == "1.3.36",
+            "the next verified manifest has a new offer/consent key");
+        cases++;
+
+        var upOptions = fixture.Options(fixture.NewRoot());
+        using var upToDateCoordinator = new UpdateCoordinator(upOptions, fixture.Store(upOptions),
+            new BytesHandler(fixture.Manifest(productVersion: "1.3.35")), new InMemoryUpdateSourceStore(),
+            new UpdateLastCheckStore(Path.Combine(upOptions.UpdatesRoot, "last-check.json")));
+        var none = await upToDateCoordinator.CheckAsync(CancellationToken.None);
+        Check(none.Status == UpdateCheckStatus.UpToDate && upToDateCoordinator.CurrentOffer == null,
+            "no newer version means no in-memory offer/card");
+        cases++;
+
+        // A late response from a source that was replaced while fetching is discarded.
+        var lateOptions = fixture.Options(fixture.NewRoot());
+        var gate = new GatedHandler(manifest);
+        using var late = new UpdateCoordinator(lateOptions, fixture.Store(lateOptions), gate,
+            new InMemoryUpdateSourceStore(),
+            new UpdateLastCheckStore(Path.Combine(lateOptions.UpdatesRoot, "last-check.json")));
+        var pending = late.CheckAsync(CancellationToken.None);
+        await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        late.SaveSiteSource("https://mirror.example.org");
+        gate.Release.TrySetResult(true);
+        var superseded = await pending;
+        Check(superseded.Status == UpdateCheckStatus.Busy && late.CurrentOffer == null && late.LastCheck == null,
+            "late response of a replaced source is dropped and is not a result");
+        cases++;
+
+        Console.WriteLine($"MIGA-22 notification tests: {cases} case groups passed");
+        return cases;
+    }
+
+    private sealed class GatedHandler(byte[] data) : HttpMessageHandler
+    {
+        public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Started.TrySetResult(true);
+            await Release.Task.WaitAsync(cancellationToken);
+            var content = new ByteArrayContent(data);
+            content.Headers.ContentLength = data.Length;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }
+    }
+
     private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -1921,7 +2130,8 @@ internal static class UpdaterTests
         public UpdateOptions Options(string baseRoot, string channel = "qa", string installedVersion = "1.3.35",
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
             string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
-            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? busyTimeout = null) => new()
+            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? busyTimeout = null,
+            string? lastShownPath = null) => new()
         {
             Channel = channel,
             TrustKeyringJson = keyring ?? this.keyring,
@@ -1939,7 +2149,8 @@ internal static class UpdaterTests
             InstalledVersionOverride = installedVersion,
             PendingRebootOverride = pendingReboot ?? false,
             HardenDownloadStaging = false,
-            AllowNonStandardHttpsPort = false
+            AllowNonStandardHttpsPort = false,
+            LastShownPath = lastShownPath ?? Path.Combine(baseRoot, "user", "update-notification", "last-shown.json")
         };
 
         public FileUpdateStateStore Store(UpdateOptions options) =>

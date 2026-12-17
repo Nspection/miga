@@ -13,47 +13,42 @@ namespace MIGA_Agent.Views
         private readonly UpdateCoordinator? _updateCoordinator;
         private UpdateCheckScheduler? _updateScheduler;
 
-        /// <summary>
-        /// D8: the daily check runs at startup and every 24 h while MIGA is open. It never
-        /// downloads, never opens a window and never changes the source on failure.
-        /// </summary>
-        private UpdateCheckSchedule? _updateSchedule;
-
         private void StartUpdateScheduler()
         {
             if (_updateCoordinator == null || _updateScheduler != null) return;
-            _updateSchedule = new UpdateCheckSchedule(UpdateLastCheckStore.Create(_updateCoordinator.Options));
-            _updateScheduler = new UpdateCheckScheduler(_updateCoordinator, _updateSchedule, _ =>
-            {
-                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshUpdateEntry));
-                return Task.CompletedTask;
-            });
-            // Any completed check (manual or automatic) restarts the 24 h interval.
+            _updateScheduler = new UpdateCheckScheduler(_updateCoordinator);
+            // Any completed non-Busy check updates the shared schedule; a manual check is
+            // still available at any time and is never blocked by the reminder cooldown.
             _updateCoordinator.CheckFinished += OnCoordinatorCheckFinished;
+            _updateCoordinator.OfferChanged += OnCoordinatorOfferChanged;
+            InitializeUpdateCard();
             _updateScheduler.Start();
         }
 
         private void OnCoordinatorCheckFinished(UpdateCheckResult result)
         {
             if (result.Status == UpdateCheckStatus.Busy) return;
-            _updateSchedule?.NoteManualCheck();
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshUpdateEntry));
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                RefreshUpdateEntry();
+                RefreshUpdateCard();
+            }));
+        }
+
+        private void OnCoordinatorOfferChanged()
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(OnCoordinatorOfferChanged));
+                return;
+            }
+            RefreshUpdateCard();
         }
 
         private void OpenUpdates_Click(object sender, RoutedEventArgs e)
         {
-            if (DataContext is not MainViewModel model || _updateCoordinator == null) return;
-            foreach (Window owned in OwnedWindows)
-            {
-                if (owned is not UpdateWindow) continue;
-                if (owned.WindowState == WindowState.Minimized) owned.WindowState = WindowState.Normal;
-                owned.Activate();
-                return;
-            }
-            var window = new UpdateWindow(_updateCoordinator, model) { Owner = this };
-            window.Closed += (_, _) => RefreshUpdateEntry();
-            window.Show();
-            RefreshUpdateEntry();
+            if (_updateCoordinator == null) return;
+            OpenOrActivateUpdateWindow();
         }
 
         internal bool AdminBlocksUpdate => _adminPanel?.BlocksUpdate == true;
@@ -86,10 +81,13 @@ namespace MIGA_Agent.Views
         private void StopUpdateScheduler()
         {
             if (_updateCoordinator != null)
+            {
                 _updateCoordinator.CheckFinished -= OnCoordinatorCheckFinished;
+                _updateCoordinator.OfferChanged -= OnCoordinatorOfferChanged;
+            }
+            DisposeUpdateCard();
             _updateScheduler?.Dispose();
             _updateScheduler = null;
-            _updateSchedule = null;
         }
     }
 }

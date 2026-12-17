@@ -1,6 +1,9 @@
 package org.miga.android.update
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -128,6 +131,17 @@ internal class UpdateCoordinator(
 ) {
     private val mutable = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = mutable.asStateFlow()
+    private val mutableOffer = MutableStateFlow<UpdateOffer?>(null)
+    /** Verified in-memory proposal for the in-app card; null until a check succeeds. */
+    val offer: StateFlow<UpdateOffer?> = mutableOffer.asStateFlow()
+    private val lastShown = UpdateLastShownStore(context)
+    private val autoPlanner = UpdateAutoCheckPlanner()
+    private var sourceGeneration = 0L
+    private var presentationInFlight = false
+    private val recoveryLock = Any()
+    @Volatile private var recoveryAtMs: Long? = null
+    @Volatile private var lastRecoveryAttemptAtMs: Long? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     var tunnel: TunnelControl? = null
         set(value) {
@@ -142,6 +156,8 @@ internal class UpdateCoordinator(
     private var drainingDownload = false
     private var verified: VerifiedUpdate? = null
     private var artifact: File? = null
+    /** Offer context the user confirmed and the artifact/session belongs to. */
+    private var acceptedOfferKey: String? = null
     private var localManifest: ByteArray? = null
     /** Authenticated envelope bytes kept for the pre-handoff re-check (R3). */
     private var manifestBytes: ByteArray? = null
@@ -227,18 +243,104 @@ internal class UpdateCoordinator(
     @Volatile private var currentSource: UpdateSource =
         UpdateSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN, UpdateSourcePriority.DEFAULT)
 
-    /** D8: due at process start and then every 24 h while the app process is alive. */
+    /**
+     * B4: startup is always verified again (last-check is only display state), then the
+     * planner drives the 24 h daily interval and the 1/5/15/60 min network retry ladder.
+     * A single wall-clock loop also notices clock changes in either direction.
+     */
     fun startAutomaticChecks() {
         if (autoJob?.isActive == true) return
+        registerNetworkRecovery()
         autoJob = scope.launch {
             initialization.join()
             while (isActive) {
-                val last = lastCheckRecord()
-                if (!operationInFlight && canStartCheck(preserveInstallResult = true) && UpdateCheckSchedule.isDue(last, Instant.now())) {
+                automaticTick()
+                delay(500)
+            }
+        }
+    }
+
+    private fun automaticTick() {
+        val nowMs = System.currentTimeMillis()
+        val nowSeconds = nowMs / 1000
+        val recovery = recoveryAtMs
+        if (recovery != null && nowMs >= recovery) {
+            if (!autoPlanner.lastWasNetworkFailure) {
+                recoveryAtMs = null
+            } else if (networkAvailableForUpdate()) {
+                recoveryAtMs = null
+                if (!operationInFlight && canStartCheck(preserveInstallResult = true)) {
+                    lastRecoveryAttemptAtMs = nowMs
                     startCheck(manual = false)
                 }
-                delay(UpdateCheckSchedule.INTERVAL_SECONDS * 1000L)
+            } else {
+                // Wait for Android to validate the restored network before the single retry.
+                recoveryAtMs = nowMs + 500
             }
+        }
+        if (autoPlanner.isDue(nowSeconds) && !operationInFlight && canStartCheck(preserveInstallResult = true)) {
+            startCheck(manual = false)
+        }
+    }
+
+    private fun networkAvailableForUpdate(): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun registerNetworkRecovery() {
+        if (networkCallback != null || BuildConfig.APPLICATION_ID != UpdateDefaults.PACKAGE_NAME) return
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { signalNetworkRestored() }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) signalNetworkRestored()
+            }
+            override fun onLost(network: Network) {
+                synchronized(recoveryLock) { recoveryAtMs = null }
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (error: Exception) {
+            Log.w(TAG, "network recovery callback unavailable: ${error.message}")
+        }
+    }
+
+    private fun signalNetworkRestored() {
+        val now = System.currentTimeMillis()
+        synchronized(recoveryLock) {
+            if (!autoPlanner.lastWasNetworkFailure) return
+            val last = lastRecoveryAttemptAtMs
+            if (last != null && (now < last || now - last < 60_000)) return
+            recoveryAtMs = now + 2000
+        }
+        Log.i(TAG, "network restored; one update check armed in 2 s")
+    }
+
+    suspend fun lastShownAtUtcMillis(): Long? = lastShown.read()
+
+    /**
+     * Single UI-thread reservation after the card really entered a rendered frame. The
+     * separate DataStore write is atomic; the in-flight flag (main thread only) prevents a
+     * second reserve while the first write is suspended.
+     */
+    suspend fun reserveNotificationShown(offerKey: String, nowUtcMillis: Long): Boolean {
+        if (presentationInFlight) return false
+        presentationInFlight = true
+        try {
+            val current = mutableOffer.value ?: return false
+            if (current.context.key != offerKey || !current.isFreshAt(nowUtcMillis / 1000)) return false
+            if (mutable.value.busy || mutable.value.stage !in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING)) return false
+            val stored = lastShown.read()
+            if (!UpdateReminderRules.isDue(nowUtcMillis, stored)) return false
+            return lastShown.recordShown(nowUtcMillis)
+        } finally {
+            presentationInFlight = false
         }
     }
 
@@ -316,7 +418,12 @@ internal class UpdateCoordinator(
                     persistSource(kind, origin, sourceStore::resolve, save)
                 }
                 result.actual?.let { source ->
-                    val changed = currentSource != source
+                    val changed = !UpdateOrigin.sameOrigin(currentSource.origin, source.origin) ||
+                        currentSource.channel != source.channel
+                    if (changed) {
+                        sourceGeneration++
+                        mutableOffer.value = null
+                    }
                     currentSource = source
                     if (result.saved && (changed || result.attempted)) checkSelectedSource(source)
                 }
@@ -395,6 +502,8 @@ internal class UpdateCoordinator(
                     is InstallEvent.Succeeded -> {
                         activeSessionId = null
                         pending.clear()
+                        acceptedOfferKey = null
+                        mutableOffer.value = null
                         val installed = currentInstalled()
                         publish {
                             it.copy(
@@ -443,9 +552,17 @@ internal class UpdateCoordinator(
         job = checks.create(scope) {
             var origin = selected?.origin
             try {
+                var generation = sourceGeneration
                 val source = checks.serialized {
                     (selected ?: effectiveSource()).also {
+                        val changed = !UpdateOrigin.sameOrigin(currentSource.origin, it.origin) ||
+                            currentSource.channel != it.channel
+                        if (changed) {
+                            sourceGeneration++
+                            mutableOffer.value = null
+                        }
                         currentSource = it
+                        generation = sourceGeneration
                         publish { state -> state.copy(checkOrigin = it.origin) }
                     }
                 }
@@ -455,7 +572,13 @@ internal class UpdateCoordinator(
                 val checkVerifier = UpdateVerifier(origin = source.origin)
                 val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
                 checks.serialized {
-                    completeCheck(source, checkVerifier, bytes, installed, now)
+                    if (generation != sourceGeneration ||
+                        !UpdateOrigin.sameOrigin(source.origin, currentSource.origin)) {
+                        // A late response from a replaced source must never become the offer.
+                        Log.i(TAG, "stale update check result dropped origin=${source.origin}")
+                    } else {
+                        completeCheck(source, checkVerifier, bytes, installed, now)
+                    }
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -518,16 +641,43 @@ internal class UpdateCoordinator(
                 } else it.revokedWarning,
             )
         }
+        mutableOffer.value = UpdateOffer.from(source, result, installed, UpdateDefaults.CHANNEL)
+        autoPlanner.observeSuccess(System.currentTimeMillis() / 1000)
     }
 
-    /** Resolves the artifact if needed, then hands it to PackageInstaller. */
-    fun confirmDownload() {
+    /**
+     * Resolves the artifact if needed, then hands it to PackageInstaller. [expectedOfferKey]
+     * is the context the user actually confirmed from the card; a changed context or a
+     * changed offer at any point of the operation aborts it without installing the old file.
+     */
+    fun confirmDownload(expectedOfferKey: String? = null) {
         val release = verified?.release ?: return
+        val currentOffer = mutableOffer.value
+        if (expectedOfferKey != null && currentOffer?.context?.key != expectedOfferKey) return
         if (activeSessionId != null || job?.isActive == true) return
-        val existing = artifact
+        if (mutable.value.busy || mutable.value.stage in setOf(
+                UpdateStage.DOWNLOADING, UpdateStage.VERIFYING, UpdateStage.INSTALLING,
+                UpdateStage.WAITING_USER, UpdateStage.NEEDS_PERMISSION, UpdateStage.SUCCEEDED,
+            )) return
+        if (localManifest == null && currentOffer == null) return
+        val expectedKey = currentOffer?.context?.key
+        acceptedOfferKey = if (localManifest == null) expectedKey else null
         job = scope.launch {
             var downloading = false
             try {
+                var existing = artifact?.takeIf { it.isFile }
+                if (existing == null && localManifest == null) {
+                    // A verified package from a previous process is reusable only after its
+                    // size and SHA-256 match the freshly verified signed manifest.
+                    val cached = cacheFile(release)
+                    val matches = cached.isFile && cached.length() == release.size &&
+                        withContext(Dispatchers.IO) {
+                            runCatching { UpdateNetwork.hashFile(cached) == release.sha256 }.getOrDefault(false)
+                        }
+                    if (matches) existing = cached else if (cached.isFile) {
+                        Log.w(TAG, "ignoring non-matching cached artifact; a new download needs this consent")
+                    }
+                }
                 var file = existing
                 if (file == null || !file.isFile) {
                     if (localManifest != null) {
@@ -555,6 +705,10 @@ internal class UpdateCoordinator(
                     RevalidationReason.RETRY_CACHED
                 }
                 val gate = revalidateBeforeInstall(file, reason)
+                if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
+                    resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
+                    return@launch
+                }
                 // F-04/R2.4: record the sequence only after revalidation and identity passed.
                 // A failed download or hash stays retryable with the same manifest.
                 stateStore.write(
@@ -604,11 +758,16 @@ internal class UpdateCoordinator(
     /** Called when the user returns from the "install unknown apps" settings screen. */
     fun onResumed() {
         activeSessionId?.let { reconcileSession(it) }
-        if (!permissionReturn.consume()) return
-        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
-        if (!installer.canInstallPackages()) return
-        val file = artifact ?: return
-        if (leavePrompt()) startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
+        // B1/B5: session and permission continuation are evaluated before any offer/card can
+        // be presented. A pending permission/install stage is never treated as AVAILABLE.
+        if (permissionReturn.consume() && mutable.value.stage == UpdateStage.NEEDS_PERMISSION &&
+            installer.canInstallPackages()) {
+            val file = artifact
+            if (file != null && leavePrompt()) startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
+        }
+        // Real return from background wakes the same single automatic schedule. It re-checks
+        // only when there is no fresh verified in-memory offer; a valid one is reused.
+        if (initialization.isCompleted) automaticTick()
     }
 
     /**
@@ -694,6 +853,8 @@ internal class UpdateCoordinator(
 
     fun consumeSuccess() {
         clearPendingInstall()
+        mutableOffer.value = null
+        acceptedOfferKey = null
         publish { it.copy(stage = UpdateStage.IDLE, successVersionName = null) }
     }
 
@@ -827,6 +988,10 @@ internal class UpdateCoordinator(
     }
 
     private suspend fun handleCheckFailure(exception: UpdateException, origin: String?) {
+        // A completed check that did not produce a new AVAILABLE result annuls the old card
+        // proposal; an offline start therefore has no card until a verified manifest arrives.
+        mutableOffer.value = null
+        val nowSeconds = System.currentTimeMillis() / 1000
         // Codex round 4: rejecting a new manifest annuls the previously allowed install, so
         // retry / return-from-settings / pre-commit cannot keep using the old APK.
         if (InstallInvalidation.shouldInvalidate(exception.code)) invalidateInstall()
@@ -837,10 +1002,12 @@ internal class UpdateCoordinator(
                 fail(exception.code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
             }
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
+                if (origin != null) autoPlanner.observeSuccess(nowSeconds)
                 recordCheck(UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, null, mutable.value.installedVersionName, origin)
                 publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
             }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
+                if (origin != null) autoPlanner.observeFailure(nowSeconds, network = false)
                 val revoked = revokedWarning()
                 val paused = pausedWarning()
                 if (PauseRules.isPausedState(exception.code, paused)) {
@@ -890,6 +1057,8 @@ internal class UpdateCoordinator(
         verified = null
         artifact?.delete()
         artifact = null
+        acceptedOfferKey = null
+        mutableOffer.value = null
         manifestBytes = null
         acceptedAt = 0
         pending.clear()
@@ -969,6 +1138,10 @@ internal class UpdateCoordinator(
      */
     private suspend fun revalidateBeforeInstall(file: File, reason: RevalidationReason): VerifiedUpdate {
         if (!file.isFile) updateFailure(UpdateCodes.MISSING_APK, "saved APK is missing")
+        val expectedKey = acceptedOfferKey
+        if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
+            updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before install")
+        }
         val bytes = manifestBytes ?: localManifest
             ?: updateFailure(UpdateCodes.STATE, "verified manifest is unavailable")
         val installed = installedApp()
@@ -1045,7 +1218,8 @@ internal class UpdateCoordinator(
     private fun savePendingInstall(file: File) {
         val bytes = manifestBytes ?: localManifest ?: return
         val release = verified?.release ?: return
-        pending.save(file, bytes, acceptedAt, verified?.payload?.sequence ?: 0, release.versionCode)
+        pending.save(file, bytes, acceptedAt, verified?.payload?.sequence ?: 0, release.versionCode,
+            offerKey = acceptedOfferKey ?: mutableOffer.value?.context?.key)
     }
 
     /**
@@ -1072,6 +1246,13 @@ internal class UpdateCoordinator(
         acceptedAt = record.acceptedAt
         artifact = record.artifact
         if (activeSessionId != null) return
+        val restoredSource = runCatching { effectiveSource() }.getOrNull() ?: currentSource
+        currentSource = restoredSource
+        // A pending continuation belongs to the offer context the user confirmed. Source or
+        // version changes while awaiting permission must not install the old package.
+        acceptedOfferKey = null
+        mutableOffer.value = null
+        verifier = UpdateVerifier(origin = restoredSource.origin)
         try {
             verified = revalidateBeforeInstall(record.artifact, RevalidationReason.RETRY_CACHED)
         } catch (e: CancellationException) {
@@ -1079,6 +1260,18 @@ internal class UpdateCoordinator(
         } catch (e: Exception) {
             resetHandoff((e as? UpdateException)?.code ?: UpdateCodes.STATE, e.message)
             return
+        }
+        val restoredOffer = verified?.let { gate ->
+            val apps = installed ?: currentInstalled()
+            if (apps == null) null else UpdateOffer.from(restoredSource, gate, apps, UpdateDefaults.CHANNEL)
+        }
+        if (record.offerKey != null && restoredOffer?.context?.key != record.offerKey) {
+            resetHandoff(UpdateCodes.VERIFICATION_STALE, "pending offer context changed")
+            return
+        }
+        if (restoredOffer != null) {
+            mutableOffer.value = restoredOffer
+            if (record.offerKey != null) acceptedOfferKey = record.offerKey
         }
         publish {
             it.copy(
@@ -1108,6 +1301,11 @@ internal class UpdateCoordinator(
     ) {
         val wasChecking = phase == UpdateFailurePhase.CHECK
         if (wasChecking) {
+            mutableOffer.value = null
+            if (checkOrigin != null) {
+                autoPlanner.observeFailure(System.currentTimeMillis() / 1000,
+                    UpdateAutoCheckRules.isNetworkFailure(code))
+            }
             // Display-only: the source is never changed by a failed check (D9/F-01).
             recordCheck(
                 if (code == UpdateCodes.CANCELLED) UpdateLastCheckRecord.OUTCOME_CANCELLED
@@ -1136,6 +1334,8 @@ internal class UpdateCoordinator(
         val installed = currentInstalled()
         when (stored.stage) {
             UpdateMarker.STAGE_SUCCEEDED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
+                mutableOffer.value = null
+                acceptedOfferKey = null
                 publish {
                     it.copy(
                         stage = UpdateStage.SUCCEEDED, busy = false,
@@ -1154,6 +1354,8 @@ internal class UpdateCoordinator(
             }
             UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
                 pending.clear()
+                mutableOffer.value = null
+                acceptedOfferKey = null
                 publish { it.copy(stage = UpdateStage.SUCCEEDED, busy = false, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
                 marker.clear()
             } else if (stored.sessionId > 0 && installer.sessionState(stored.sessionId, stored.status) != InstallSessionState.GONE) {

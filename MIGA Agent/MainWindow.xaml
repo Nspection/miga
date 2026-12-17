@@ -679,6 +679,47 @@
                             </Border>
                         </StackPanel>
                     </ScrollViewer>
+        <Border x:Name="UpdateNoticeCard" Visibility="Collapsed" VerticalAlignment="Top"
+                HorizontalAlignment="Stretch" Margin="24,70,24,0" Padding="11,8" CornerRadius="8"
+                BorderThickness="1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" Panel.ZIndex="5"
+                AutomationProperties.Name="Обновление MIGA">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="↻" FontSize="18" Foreground="{DynamicResource MigaBrandBrush}"
+                           VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBlock x:Name="UpdateNoticeText" Grid.Column="1" FontSize="14" FontWeight="SemiBold"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="UpdateNoticeInstallButton" Content="Установить" MinHeight="32" MinWidth="96"
+                            Margin="0,0,6,0" Padding="12,5" FontWeight="SemiBold"
+                            Click="UpdateNoticeInstall_Click" AutomationProperties.Name="Установить обновление">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource ShellActionStyle}">
+                                <Setter Property="Template" Value="{StaticResource PrimaryActionTemplate}"/>
+                                <Setter Property="Background" Value="{DynamicResource MigaPrimaryActionBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource MigaPrimaryTextBrush}"/>
+                                <Setter Property="Margin" Value="0,0,6,0"/>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button x:Name="UpdateNoticeLaterButton" Content="Позже" MinHeight="32" MinWidth="64"
+                            Margin="0" Padding="10,5" Background="Transparent" BorderThickness="0"
+                            Foreground="{DynamicResource MigaBrandBrush}"
+                            Click="UpdateNoticeLater_Click" AutomationProperties.Name="Напомнить позже"/>
+                    <Button x:Name="UpdateNoticeCloseButton" Content="✕" MinHeight="32" MinWidth="30" Width="30"
+                            Margin="2,0,0,0" Padding="0" Background="Transparent" BorderThickness="0"
+                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                            Click="UpdateNoticeLater_Click" AutomationProperties.Name="Закрыть карточку обновления"
+                            ToolTip="Закрыть"/>
+                </StackPanel>
+            </Grid>
+        </Border>
         <views:NotificationHost x:Name="Notifications"/>
             </Grid>
         </Grid>
