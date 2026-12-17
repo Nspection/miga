@@ -23,6 +23,51 @@
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
+    <!-- Card-local v2 action templates (MIGA-22 review 4). They use their own DynamicResource
+         brushes so the notice card in dark/light/High Contrast follows the accepted mockup
+         without changing MigaPrimaryActionBrush used by the rest of the application. -->
+    <ControlTemplate x:Key="UpdateNoticePrimaryTemplate" TargetType="Button">
+        <Border x:Name="Surface" CornerRadius="4" Padding="{TemplateBinding Padding}"
+                Background="{TemplateBinding Background}" BorderThickness="1"
+                BorderBrush="Transparent" SnapsToDevicePixels="True">
+            <ContentPresenter RecognizesAccessKey="True"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource UpdateNoticePrimaryHoverBrush}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource UpdateNoticePrimaryPressedBrush}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource UpdateNoticePrimaryFocusBrush}"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+    <ControlTemplate x:Key="UpdateNoticeQuietTemplate" TargetType="Button">
+        <Border x:Name="Surface" CornerRadius="4" Padding="{TemplateBinding Padding}"
+                Background="{TemplateBinding Background}" BorderThickness="1"
+                BorderBrush="Transparent" SnapsToDevicePixels="True">
+            <ContentPresenter RecognizesAccessKey="True"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource UpdateNoticeQuietHoverBrush}"/>
+                <Setter Property="Foreground" Value="{DynamicResource UpdateNoticeQuietHoverForegroundBrush}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource UpdateNoticeQuietPressedBrush}"/>
+                <Setter Property="Foreground" Value="{DynamicResource UpdateNoticeQuietHoverForegroundBrush}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource UpdateNoticeQuietFocusBrush}"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
     <SolidColorBrush x:Key="MigaPrimaryActionBrush" Color="#075EA8"/>
     <SolidColorBrush x:Key="MigaIconHoverBrush" Color="#261674C5"/>
     <!-- Light-theme defaults for the MIGA-22 update card; ThemePreference.Apply replaces them
@@ -31,6 +76,19 @@
     <SolidColorBrush x:Key="UpdateNoticeBorderBrush" Color="#C8DFF4"/>
     <SolidColorBrush x:Key="UpdateNoticeIconBackgroundBrush" Color="#DEF0FF"/>
     <SolidColorBrush x:Key="UpdateNoticeIconForegroundBrush" Color="#075EA8"/>
+    <!-- Card-local v2 action palette. Light values match the accepted mockup's Windows
+         .device; ThemePreference.Apply replaces them for Dark (accent #69BAFF etc.) and
+         High Contrast (system colours). -->
+    <SolidColorBrush x:Key="UpdateNoticePrimaryBackgroundBrush" Color="#075EA8"/>
+    <SolidColorBrush x:Key="UpdateNoticePrimaryForegroundBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="UpdateNoticePrimaryHoverBrush" Color="#084E85"/>
+    <SolidColorBrush x:Key="UpdateNoticePrimaryPressedBrush" Color="#043865"/>
+    <SolidColorBrush x:Key="UpdateNoticePrimaryFocusBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="UpdateNoticeQuietForegroundBrush" Color="#075EA8"/>
+    <SolidColorBrush x:Key="UpdateNoticeQuietHoverBrush" Color="#DEF0FF"/>
+    <SolidColorBrush x:Key="UpdateNoticeQuietHoverForegroundBrush" Color="#075EA8"/>
+    <SolidColorBrush x:Key="UpdateNoticeQuietPressedBrush" Color="#C8DFF4"/>
+    <SolidColorBrush x:Key="UpdateNoticeQuietFocusBrush" Color="#075EA8"/>
     <Style x:Key="KeyboardFocusMarker" TargetType="Control">
         <Setter Property="Template">
             <Setter.Value>

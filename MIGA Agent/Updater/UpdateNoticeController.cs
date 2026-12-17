@@ -18,16 +18,23 @@ namespace MIGA_Agent.Updater
         Deferred = 1,
         /// <summary>The card was really rendered: persist <see cref="UpdateNoticeController.LastShownAtUtc"/>.</summary>
         Recorded = 2,
-        /// <summary>The admission is no longer valid (context changed or the reminder is not due).</summary>
+        /// <summary>The admission is no longer valid (context changed, failed read or the reminder is not due).</summary>
         Hide = 3
     }
 
     /// <summary>
-    /// Pure presentation controller for the in-app update notice (MIGA-22 review 2).
+    /// Pure presentation controller for the in-app update notice (MIGA-22 review 2, 4).
     /// It separates continuing an already-open presentation from admitting a new one:
-    ///  - <see cref="Evaluate"/> admits a fresh offer only when the 24 h reminder is due;
+    ///  - <see cref="Evaluate"/> admits a fresh offer only when the persisted reminder mark
+    ///    was read successfully and the 24 h interval elapsed;
+    ///  - a failed read (corrupt/unreadable last-shown.json) is not an empty history: new
+    ///    admissions stay blocked until a later read succeeds (manual update is unaffected);
     ///  - an open card (first frame committed) is continued by later ticks/activations and is
-    ///    not re-gated by the mark that its own first frame just wrote;
+    ///    not re-gated by the mark that its own first frame just wrote, nor hidden by a
+    ///    later read error;
+    ///  - observations only ever raise the known mark: a late older/null read never undoes a
+    ///    newer write made by this window (the first-frame in-memory mark also covers a
+    ///    failed <see cref="UpdateLastShownStore.RecordShown"/>);
     ///  - a temporary blocker (minimized window, dialog, install operation) hides the card but
     ///    keeps the admission, so the same presentation comes back when unblocked without a
     ///    second "shown" record;
@@ -38,6 +45,7 @@ namespace MIGA_Agent.Updater
     public sealed class UpdateNoticeController
     {
         private DateTimeOffset? lastShownAtUtc;
+        private bool markKnown;
         private string? offerKey;
         private bool awaitingFirstFrame;
         private bool open;
@@ -46,10 +54,20 @@ namespace MIGA_Agent.Updater
         public UpdateNoticeController(DateTimeOffset? lastShownAtUtc = null)
         {
             this.lastShownAtUtc = lastShownAtUtc;
+            markKnown = true;
+        }
+
+        public UpdateNoticeController(UpdateStoredMark storedMark)
+        {
+            ApplyMark(storedMark, out var known);
+            markKnown = known;
         }
 
         /// <summary>The persisted mark observed at startup, or the last recorded presentation.</summary>
         public DateTimeOffset? LastShownAtUtc => lastShownAtUtc;
+
+        /// <summary>True when the most recent mark read produced a definite answer.</summary>
+        public bool IsMarkKnown => markKnown;
 
         /// <summary>Offer key the current admission/presentation belongs to.</summary>
         public string? OfferKey => offerKey;
@@ -61,6 +79,45 @@ namespace MIGA_Agent.Updater
 
         /// <summary>True while the card should be visible according to the last evaluation.</summary>
         public bool WantsVisible => wantVisible;
+
+        /// <summary>
+        /// Applies a new observation of the persisted mark (startup read, a periodic re-read
+        /// or a window-presence re-read).
+        ///  - Present raises the known mark (an older value never lowers a newer in-memory one);
+        ///  - Missing is a known "no mark": it never clears a newer in-memory mark;
+        ///  - Unreadable makes the history unknown again: new admissions are blocked until a
+        ///    later successful read, but an open presentation is not destroyed.
+        /// A pending (not yet rendered) admission is reconsidered by the next
+        /// <see cref="Evaluate"/> call using the same rules as any other evaluation.
+        /// </summary>
+        public void ObserveStoredMark(UpdateStoredMark mark, DateTimeOffset nowUtc)
+        {
+            ApplyMark(mark, out var known);
+            markKnown = known;
+        }
+
+        private void ApplyMark(UpdateStoredMark mark, out bool known)
+        {
+            switch (mark.Status)
+            {
+                case UpdateStoredMarkStatus.Present:
+                    known = true;
+                    if (mark.LastShownAtUtc is { } value && (lastShownAtUtc is null || value > lastShownAtUtc.Value))
+                        lastShownAtUtc = value;
+                    break;
+                case UpdateStoredMarkStatus.Missing:
+                    known = true;
+                    // No mark on disk. Never clear a newer mark already known in memory (e.g.
+                    // the first-frame mark whose RecordShown failed): that would re-admit the
+                    // same card before the 24 h interval.
+                    break;
+                default:
+                    // Unreadable/corrupt is not the same as absent. Keep the last known value
+                    // (monotonic observations) but block new admissions until a good read.
+                    known = false;
+                    break;
+            }
+        }
 
         /// <summary>
         /// Applies one evaluation of the current state.
@@ -92,9 +149,9 @@ namespace MIGA_Agent.Updater
 
             if (this.offerKey == null)
             {
-                // New admission: only after the persisted mark is known and the 24 h
-                // installation-wide interval elapsed.
-                if (!UpdateNotificationRules.IsReminderDue(nowUtc, lastShownAtUtc))
+                // New admission: only after a successful read of the persisted mark and the
+                // 24 h installation-wide interval elapsed. A failed/corrupt read blocks it.
+                if (!markKnown || !UpdateNotificationRules.IsReminderDue(nowUtc, lastShownAtUtc))
                 {
                     var wasVisible = wantVisible;
                     wantVisible = false;
@@ -105,6 +162,14 @@ namespace MIGA_Agent.Updater
                 open = false;
                 wantVisible = true;
                 return UpdateNoticeDecision.Show;
+            }
+
+            if (awaitingFirstFrame && (!markKnown || !UpdateNotificationRules.IsReminderDue(nowUtc, lastShownAtUtc)))
+            {
+                // The pending admission is no longer valid (a newer mark arrived, or the
+                // reminder mark became unreadable before the first frame): withdraw it
+                // without recording anything. The card is re-admitted later only when due.
+                return Reset(wantVisible);
             }
 
             // Same offer: a pending first frame stays visible; an open presentation is
@@ -122,7 +187,8 @@ namespace MIGA_Agent.Updater
         /// Called for the first rendered frame of the admitted card. Re-validates the same
         /// inputs as <see cref="Evaluate"/>. Returns <see cref="UpdateNoticeCommitResult.Recorded"/>
         /// exactly once per admitted presentation; the caller then persists the current UTC
-        /// instant as the actual show time.
+        /// instant as the actual show time. The instant stays in memory even if that write
+        /// fails, so the same card is not re-admitted before its 24 h interval.
         /// </summary>
         public UpdateNoticeCommitResult CommitFirstFrame(string? offerKey, bool presentationAllowed, DateTimeOffset nowUtc)
         {
@@ -144,9 +210,10 @@ namespace MIGA_Agent.Updater
                 return UpdateNoticeCommitResult.Deferred;
             }
 
-            if (!UpdateNotificationRules.IsReminderDue(nowUtc, lastShownAtUtc))
+            if (!markKnown || !UpdateNotificationRules.IsReminderDue(nowUtc, lastShownAtUtc))
             {
-                // A persisted mark (or another window) owns the interval now.
+                // A persisted mark (or another window) owns the interval now, or the history
+                // is unreadable: nothing is recorded and the pending admission is withdrawn.
                 Reset(wantVisible);
                 return UpdateNoticeCommitResult.Hide;
             }

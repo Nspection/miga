@@ -6,13 +6,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
- * Presentation state machine for the single in-app update card (MIGA-22 review 3).
+ * Presentation state machine for the single in-app update card (MIGA-22 review 3, 4).
  *
  * Invariants:
- *  - nothing is admitted before the persisted reminder mark has been read: a slow DataStore
- *    read after a restart is not the same as "no mark" (the initial null must not allow a show);
+ *  - nothing is admitted before the persisted reminder mark has been read successfully: a
+ *    slow DataStore read is not "no mark", and a failed read is never an empty history;
  *  - a late mark that makes the reminder not due cancels a pending (not yet reserved) show;
- *  - a rejected reservation cancels the losing show and picks up the mark that won the race;
+ *  - observations only ever raise the known mark: an older/null read started before a
+ *    reservation (or arriving after dismissal) never undoes a newer write;
+ *  - a rejected reservation caused by a competing show cancels the losing card and adopts
+ *    the mark that won the race;
+ *  - a visible frame whose mark could not be persisted is remembered in memory: the same
+ *    card stays open (no flicker, no write loop) and is not re-admitted on the next tick;
  *  - an already reserved/open show is continued (also after its own first frame wrote the
  *    mark) and is never hidden by that mark or by a rejection of another presentation;
  *  - a different offer key ends the presentation; loss of page/lifecycle eligibility only
@@ -24,7 +29,7 @@ import androidx.compose.runtime.setValue
  */
 @Stable
 internal class UpdateNoticeController {
-    /** True only after the first read of the persisted mark has completed. */
+    /** True after the most recent read of the persisted mark completed successfully. */
     var readComplete by mutableStateOf(false)
         private set
     var lastShownUtcMillis by mutableStateOf<Long?>(null)
@@ -34,34 +39,56 @@ internal class UpdateNoticeController {
     var pendingKey by mutableStateOf<String?>(null)
         private set
 
-    /** Offer whose first frame was rendered and whose DataStore reservation succeeded. */
+    /** Offer whose first frame was rendered and whose presentation stays open. */
     var openKey by mutableStateOf<String?>(null)
         private set
 
     /** Key of the card that should be rendered right now (pending or open). */
     val visibleKey: String? get() = openKey ?: pendingKey
 
-    /** Completes the first DataStore read. Before this [evaluate] never admits anything. */
-    fun onStoredMarkRead(value: Long?, nowUtcMillis: Long) {
-        readComplete = true
-        applyStoredMark(value, nowUtcMillis)
-    }
+    /** First successful read. `null` means the store was read and holds no mark yet. */
+    fun onStoredMarkRead(value: Long?, nowUtcMillis: Long) =
+        onStoredMarkRead(UpdateLastShownRead.Known(value), nowUtcMillis)
+
+    fun onStoredMarkRead(result: UpdateLastShownRead, nowUtcMillis: Long) =
+        applyReadResult(result, nowUtcMillis)
 
     /**
      * A later observation of the persisted mark (return to foreground, re-entered page).
-     * It never un-reads the mark and never hides a successfully opened card.
+     * It never removes a newer mark known in this process and never hides an open card.
      */
-    fun onStoredMarkObserved(value: Long?, nowUtcMillis: Long) {
-        if (!readComplete) readComplete = true
-        applyStoredMark(value, nowUtcMillis)
+    fun onStoredMarkObserved(value: Long?, nowUtcMillis: Long) =
+        onStoredMarkObserved(UpdateLastShownRead.Known(value), nowUtcMillis)
+
+    fun onStoredMarkObserved(result: UpdateLastShownRead, nowUtcMillis: Long) =
+        applyReadResult(result, nowUtcMillis)
+
+    private fun applyReadResult(result: UpdateLastShownRead, nowUtcMillis: Long) {
+        when (result) {
+            is UpdateLastShownRead.Known -> {
+                readComplete = true
+                applyStoredMark(result.atUtcMillis, nowUtcMillis)
+            }
+            UpdateLastShownRead.Failed -> {
+                // Unknown history is not an empty history. New admissions stay blocked until
+                // a later read succeeds; the already known (in-memory) mark is not erased.
+                readComplete = false
+            }
+        }
     }
 
     private fun applyStoredMark(value: Long?, nowUtcMillis: Long) {
-        lastShownUtcMillis = value
+        if (value != null) {
+            val current = lastShownUtcMillis
+            // Monotonic: a slow read that started before our own reservation (or a stale
+            // file value observed after dismissal) may be older than the mark we already
+            // know. It must never roll the 24 h interval back.
+            if (current == null || value > current) lastShownUtcMillis = value
+        }
         val pending = pendingKey
-        if (pending != null && !UpdateReminderRules.isDue(nowUtcMillis, value)) {
-            // The mark belongs to a presentation that was actually made (another instance won
-            // or a slow read arrived): the not-yet-confirmed card must not stay visible.
+        if (pending != null && !UpdateReminderRules.isDue(nowUtcMillis, lastShownUtcMillis)) {
+            // The mark belongs to a presentation that was actually made (another instance
+            // won or a slow read arrived): the not-yet-confirmed card must not stay visible.
             pendingKey = null
         }
     }
@@ -83,19 +110,23 @@ internal class UpdateNoticeController {
             openKey = null
         }
         if (openKey == offerKey) {
-            // Already reserved: continue the open presentation even though the mark written by
-            // its own first frame makes "due" false. Only loss of eligibility hides it.
+            // Already reserved (or a visible frame whose write failed): continue the open
+            // presentation even though the mark written by its own first frame makes
+            // "due" false. Only loss of eligibility hides it.
             return eligible
         }
         if (pendingKey == offerKey) {
             if (!eligible) return false
             if (!readComplete || !UpdateReminderRules.isDue(nowUtcMillis, lastShownUtcMillis)) {
+                // A failed read means the history is unknown: the pending card must not be
+                // shown (and is re-admitted only after a successful read and a due check).
                 pendingKey = null
                 return false
             }
             return true
         }
-        // New admission: only after the persisted mark is known and the interval is due.
+        // New admission: only after the persisted mark was read successfully and the
+        // installation-wide interval elapsed.
         if (!eligible || !readComplete) return false
         if (!UpdateReminderRules.isDue(nowUtcMillis, lastShownUtcMillis)) return false
         pendingKey = offerKey
@@ -105,7 +136,8 @@ internal class UpdateNoticeController {
     /**
      * Called after the card has been part of two real frames. Returns true only when the show
      * is still admitted, so the caller may call reserveNotificationShown. Anything else
-     * (key change, late mark, lost eligibility) cancels the pending show and returns false.
+     * (key change, late mark, failed read, lost eligibility) cancels the pending show and
+     * returns false.
      */
     fun confirmFirstFrames(key: String, eligible: Boolean, nowUtcMillis: Long): Boolean {
         if (pendingKey != key) return false
@@ -117,34 +149,56 @@ internal class UpdateNoticeController {
     }
 
     /**
-     * Result of coordinator.reserveNotificationShown(key, now). A granted reservation opens
-     * the card; a rejected one cancels the losing show and picks up the persisted mark that
-     * won the race. An already opened card is never reset by a rejected/slow read.
+     * Result of coordinator.reserveNotificationShown(key, now).
+     *  - Granted opens the card and remembers the written instant;
+     *  - AlreadyShown (a competing presentation won) cancels the losing card and adopts the
+     *    persisted mark that makes it not due;
+     *  - Unavailable means the card's visible frames could not be persisted and no mark won:
+     *    the frame is remembered in memory, the same card stays open and no new admission
+     *    (and therefore no new write attempt) happens on the following ticks;
+     *  - Rejected means the offer/context/operation is no longer valid: withdraw it.
+     * An already opened card is never reset by a rejected/slow read.
      */
-    fun onReservationResult(key: String, granted: Boolean, storedAfter: Long?, nowUtcMillis: Long) {
-        if (granted) {
-            if (pendingKey == key) {
-                pendingKey = null
-                openKey = key
-                lastShownUtcMillis = nowUtcMillis
-            } else if (storedAfter != null && storedAfter > (lastShownUtcMillis ?: Long.MIN_VALUE)) {
-                // The show was canceled while the write was in flight (key change or late
-                // mark): do not open it, but remember the mark that was actually written.
-                lastShownUtcMillis = storedAfter
-            } else if (storedAfter == null && pendingKey == null && openKey == null) {
-                lastShownUtcMillis = nowUtcMillis
+    fun onReservationResult(key: String, outcome: UpdateShownReservation, nowUtcMillis: Long) {
+        when (outcome) {
+            UpdateShownReservation.Granted -> {
+                if (pendingKey == key) {
+                    pendingKey = null
+                    openKey = key
+                }
+                // A write may have succeeded even if the show was canceled while in flight
+                // (key change or a late mark): do not open it, but remember the mark.
+                raiseMark(nowUtcMillis)
             }
-            return
-        }
-        if (pendingKey == key) pendingKey = null
-        if (storedAfter != null) {
-            lastShownUtcMillis = storedAfter
-            val pending = pendingKey
-            if (pending != null && !UpdateReminderRules.isDue(nowUtcMillis, storedAfter)) pendingKey = null
+            is UpdateShownReservation.AlreadyShown -> {
+                if (pendingKey == key) pendingKey = null
+                raiseMark(outcome.atUtcMillis)
+                val pending = pendingKey
+                if (pending != null && !UpdateReminderRules.isDue(nowUtcMillis, lastShownUtcMillis)) {
+                    pendingKey = null
+                }
+            }
+            UpdateShownReservation.Unavailable -> {
+                if (pendingKey == key) {
+                    // Two real frames were visible: count the show in memory so the next
+                    // 500 ms tick cannot admit the same offer again (no flicker/write loop).
+                    pendingKey = null
+                    openKey = key
+                    raiseMark(nowUtcMillis)
+                }
+            }
+            UpdateShownReservation.Rejected -> {
+                if (pendingKey == key) pendingKey = null
+            }
         }
     }
 
-    /** "Позже" / ×: ends this presentation; the mark written at the first frame stays. */
+    private fun raiseMark(value: Long) {
+        val current = lastShownUtcMillis
+        if (current == null || value > current) lastShownUtcMillis = value
+    }
+
+    /** "Позже" / ×: ends this presentation; the mark of the rendered frames stays. */
     fun dismiss() {
         pendingKey = null
         openKey = null

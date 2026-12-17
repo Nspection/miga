@@ -14,33 +14,97 @@ private val Context.updateNotificationDataStore by preferencesDataStore(name = "
 /**
  * Android-side persistence of lastShownAtUtc. It is deliberately in its own DataStore and
  * outside miga_update (trusted counters/witnesses) and the last-check record.
+ *
+ * A failure to read is not the same thing as "there is no mark": [read] returns
+ * [UpdateLastShownRead.Failed] for any error (e.g. a corrupt preferences file) and only a
+ * successful read can allow the card to be admitted. Cancellation is never swallowed.
+ * The read/write lambdas are constructor parameters so JVM tests can exercise the error
+ * paths without an Android Context or a real DataStore file.
  */
 internal class UpdateLastShownStore(
-    private val context: Context,
+    private val readMark: suspend () -> Long?,
+    private val writeMark: suspend (Long) -> Boolean,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val key = longPreferencesKey("last_shown_at_utc_ms")
+    constructor(context: Context) : this(
+        readMark = { context.readUpdateNotificationMark() },
+        writeMark = { atUtcMillis -> context.writeUpdateNotificationMark(atUtcMillis) },
+    )
 
-    suspend fun read(): Long? {
-        val stored = context.updateNotificationDataStore.data.first()[key] ?: return null
-        return stored.takeIf { it > 0 }
+    suspend fun read(): UpdateLastShownRead {
+        return try {
+            UpdateLastShownRead.Known(readMark()?.takeIf { it > 0 })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logUpdateWarning("last-shown read failed: ${error.message}")
+            UpdateLastShownRead.Failed
+        }
     }
 
     suspend fun recordShown(atUtcMillis: Long): Boolean {
         return try {
-            context.updateNotificationDataStore.edit { preferences ->
-                preferences[key] = atUtcMillis
-            }
-            true
+            writeMark(atUtcMillis)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            android.util.Log.w("MigaUpdate", "last-shown write failed: ${error.message}")
+            logUpdateWarning("last-shown write failed: ${error.message}")
             false
         }
     }
 
     fun now(): Long = clock()
+}
+
+/**
+ * Logging must never change the outcome of a store operation. `android.util.Log` is a stub
+ * that throws in plain JVM unit tests, so a failed diagnostic call is ignored there.
+ */
+private fun logUpdateWarning(message: String) {
+    try {
+        android.util.Log.w("MigaUpdate", message)
+    } catch (_: RuntimeException) {
+        // JVM unit tests have no Android logging backend; the error state is still returned.
+    }
+}
+
+/** A successful DataStore read: [atUtcMillis] is null when no show has been persisted yet. */
+internal sealed interface UpdateLastShownRead {
+    data class Known(val atUtcMillis: Long?) : UpdateLastShownRead
+
+    /** The reminder mark could not be read. Never treat this as an empty history. */
+    data object Failed : UpdateLastShownRead
+}
+
+private suspend fun Context.readUpdateNotificationMark(): Long? =
+    updateNotificationDataStore.data.first()[longPreferencesKey("last_shown_at_utc_ms")]
+
+private suspend fun Context.writeUpdateNotificationMark(atUtcMillis: Long): Boolean {
+    updateNotificationDataStore.edit { preferences ->
+        preferences[longPreferencesKey("last_shown_at_utc_ms")] = atUtcMillis
+    }
+    return true
+}
+
+/**
+ * Outcome of the single reservation attempt made after the card really rendered its first
+ * frames. The controller must be able to tell a competing show (a persisted mark that makes
+ * this presentation not due) apart from a write/read failure where no mark won the race:
+ * in the latter case the visible frame is remembered in memory so the same offer is not
+ * admitted again on the next 500 ms tick.
+ */
+internal sealed interface UpdateShownReservation {
+    /** This presentation won and its timestamp was persisted. */
+    data object Granted : UpdateShownReservation
+
+    /** Another show already persisted a mark that makes this presentation not due. */
+    data class AlreadyShown(val atUtcMillis: Long) : UpdateShownReservation
+
+    /** The rendered card could not be persisted (read or write error); no competing mark. */
+    data object Unavailable : UpdateShownReservation
+
+    /** The offer/context/operation changed: the caller must not show or reserve this card. */
+    data object Rejected : UpdateShownReservation
 }
 
 /**

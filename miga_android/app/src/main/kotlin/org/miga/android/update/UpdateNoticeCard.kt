@@ -2,6 +2,8 @@ package org.miga.android.update
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,6 +62,8 @@ internal object UpdateNoticeDimensions {
     const val CLOSE_TOUCH_TARGET_DP = 48
     const val ICON_TILE_DP = 31
     const val ICON_TILE_CORNER_DP = 7
+    /** Delay between reminder-mark read attempts after a failed/corrupt read. */
+    const val READ_RETRY_DELAY_MILLIS = 3_000L
 }
 
 /**
@@ -86,6 +91,20 @@ internal data class UpdateNoticeColors(
     val accent: Color,
 )
 
+/**
+ * Colours of the two card actions from the accepted mockup's `.device.android` CSS:
+ * the primary button uses `--accent`/`--on` and `--accent-hover` while pressed, the quiet
+ * "Позже" uses `--accent` and `--select` as its pressed background. For Android light the
+ * mockup overrides the generic light accent with #1674C5 and select with #E6F3FF.
+ */
+internal data class UpdateNoticeActionColors(
+    val primaryBackground: Color,
+    val primaryForeground: Color,
+    val primaryPressed: Color,
+    val quietForeground: Color,
+    val quietPressedBackground: Color,
+)
+
 internal object UpdateNoticePalette {
     fun colors(dark: Boolean): UpdateNoticeColors = if (dark) UpdateNoticeColors(
         tint = Color(0xFF1A324A),
@@ -95,8 +114,22 @@ internal object UpdateNoticePalette {
     ) else UpdateNoticeColors(
         tint = Color(0xFFEAF4FF),
         line = Color(0xFFC8DFF4),
-        tile = Color(0xFFDEF0FF),
-        accent = Color(0xFF075EA8),
+        tile = Color(0xFFE6F3FF),
+        accent = Color(0xFF1674C5),
+    )
+
+    fun actions(dark: Boolean): UpdateNoticeActionColors = if (dark) UpdateNoticeActionColors(
+        primaryBackground = Color(0xFF69BAFF),
+        primaryForeground = Color(0xFF102237),
+        primaryPressed = Color(0xFF9ED5FF),
+        quietForeground = Color(0xFF69BAFF),
+        quietPressedBackground = Color(0xFF203B53),
+    ) else UpdateNoticeActionColors(
+        primaryBackground = Color(0xFF1674C5),
+        primaryForeground = Color(0xFFFFFFFF),
+        primaryPressed = Color(0xFF0B62AC),
+        quietForeground = Color(0xFF1674C5),
+        quietPressedBackground = Color(0xFFE6F3FF),
     )
 }
 
@@ -186,14 +219,24 @@ internal fun UpdateOfferBanner(
     }
 
     // (1) The reminder mark must be read before anything can be admitted: a slow DataStore
-    // read after a restart is not "no mark" (review 3).
-    LaunchedEffect(coordinator) {
-        controller.onStoredMarkRead(coordinator.lastShownAtUtcMillis(), System.currentTimeMillis())
+    // read after a restart is not "no mark" (review 3). A failed/corrupt read is returned as
+    // Failed (never thrown into this LaunchedEffect, so it cannot crash the main thread); it
+    // also is not an empty history, so admission stays blocked and the read is retried with
+    // a delay until a successful read happens. Manual update paths do not depend on it.
+    LaunchedEffect(coordinator, controller.readComplete) {
+        if (controller.readComplete) return@LaunchedEffect
+        while (isActive && !controller.readComplete) {
+            controller.onStoredMarkRead(coordinator.readLastShownMark(), System.currentTimeMillis())
+            if (!controller.readComplete) delay(UpdateNoticeDimensions.READ_RETRY_DELAY_MILLIS)
+        }
     }
     // (2) Returning to the foreground re-reads the persisted mark; a late newer mark cancels
-    // only a not-yet-reserved show (the controller never hides an already-open one).
+    // only a not-yet-reserved show (the controller never hides an already-open one and
+    // never lets an older/null observation undo a newer write).
     LaunchedEffect(resumed) {
-        if (resumed) controller.onStoredMarkObserved(coordinator.lastShownAtUtcMillis(), System.currentTimeMillis())
+        if (resumed) {
+            controller.onStoredMarkObserved(coordinator.readLastShownMark(), System.currentTimeMillis())
+        }
     }
 
     val activeOffer = offer
@@ -214,9 +257,12 @@ internal fun UpdateOfferBanner(
         withFrameNanos { }
         val now = System.currentTimeMillis()
         if (!controller.confirmFirstFrames(key, eligible, now)) return@LaunchedEffect
-        val granted = coordinator.reserveNotificationShown(key, now)
-        val storedAfter = if (granted) now else coordinator.lastShownAtUtcMillis()
-        controller.onReservationResult(key, granted, storedAfter, now)
+        // The outcome distinguishes a granted write, a competing show that won the
+        // interval, an unavailable (read/write failed) mark and a stale/rejected offer.
+        // The rendered frame is remembered in memory in the unavailable case too, so the
+        // next 500 ms tick cannot admit and try to write the same offer again.
+        val outcome = coordinator.reserveNotificationShown(key, now)
+        controller.onReservationResult(key, outcome, now)
     }
 
     val visibleKey = controller.visibleKey
@@ -230,6 +276,7 @@ internal fun UpdateOfferBanner(
         }
         val dismiss = { controller.dismiss() }
         val palette = UpdateNoticePalette.colors(dark)
+        val actions = UpdateNoticePalette.actions(dark)
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = RoundedCornerShape(13.dp),
@@ -282,13 +329,35 @@ internal fun UpdateOfferBanner(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    // Colours of the actions themselves (review: only tint/glyph were checked
+                    // before). The primary action uses the mockup's accent/on pair and the
+                    // accent-hover fill while pressed; the quiet action uses accent text and
+                    // the mockup's select fill while pressed.
+                    val installInteraction = remember(key) { MutableInteractionSource() }
+                    val installPressed by installInteraction.collectIsPressedAsState()
+                    val laterInteraction = remember(key) { MutableInteractionSource() }
+                    val laterPressed by laterInteraction.collectIsPressedAsState()
                     Button(
                         onClick = { confirm = true },
+                        interactionSource = installInteraction,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (installPressed) actions.primaryPressed else actions.primaryBackground,
+                            contentColor = actions.primaryForeground,
+                        ),
                         shape = RoundedCornerShape(18.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     ) { Text("Установить") }
                     TextButton(
                         onClick = dismiss,
+                        interactionSource = laterInteraction,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (laterPressed) actions.quietPressedBackground else Color.Transparent,
+                            contentColor = actions.quietForeground,
+                        ),
+                        modifier = Modifier.background(
+                            if (laterPressed) actions.quietPressedBackground else Color.Transparent,
+                            RoundedCornerShape(18.dp),
+                        ),
                         contentPadding = PaddingValues(horizontal = 11.dp),
                     ) { Text("Позже") }
                 }

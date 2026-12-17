@@ -93,7 +93,11 @@ namespace MIGA_Agent.Views
             if (current == null || current.Context.Key != offer.Context.Key ||
                 !current.IsFreshAt(DateTimeOffset.UtcNow)) return;
             ShowAvailable(current.Candidate);
-            _ = BeginInstallFlowAsync(current.Candidate);
+            // The in-app card asked for the standard confirmation itself and only calls this
+            // after the user accepted it. Do not ask a second time; all other checks below
+            // (current offer/context, free space, single operation gate, revalidation before
+            // installer hand-off) still apply unchanged.
+            _ = BeginInstallFlowAsync(current.Candidate, alreadyConfirmed: true);
         }
 
         private void ShowChecking()
@@ -363,7 +367,7 @@ namespace MIGA_Agent.Views
         /// await; all later duplicate entries are refused until completion, failure or safe
         /// cancellation.
         /// </summary>
-        private async Task BeginInstallFlowAsync(UpdateCandidate selected)
+        private async Task BeginInstallFlowAsync(UpdateCandidate selected, bool alreadyConfirmed = false)
         {
             if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
                 downloadCancellation != null || !IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
@@ -371,14 +375,17 @@ namespace MIGA_Agent.Views
                 return;
             var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
                 coordinator.CurrentSource, coordinator.Options.Channel);
-            // The retained error card stays visible until the user really starts a new
-            // attempt: cancelling the confirmation must not erase the 1602/1603 state.
-            var tunnel = coordinator.Preflight.ReadTunnelServices();
-            var pendingReboot = InstalledRelease.PendingReboot();
-            if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
-                    UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot),
-                    UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton))
-                return;
+            if (!alreadyConfirmed)
+            {
+                // The retained error card stays visible until the user really starts a new
+                // attempt: cancelling the confirmation must not erase the 1602/1603 state.
+                var tunnel = coordinator.Preflight.ReadTunnelServices();
+                var pendingReboot = InstalledRelease.PendingReboot();
+                if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
+                        UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot),
+                        UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton))
+                    return;
+            }
             if (!IsSameCurrentOffer(expected))
             {
                 StatusText.Text = UpdateTexts.OfferChanged;

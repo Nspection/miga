@@ -20,6 +20,13 @@ namespace MIGA_Agent.Views
     /// </summary>
     public partial class MainWindow
     {
+        /// <summary>Bounded retries for a first-frame mark whose RecordShown failed.</summary>
+        private static readonly TimeSpan[] UpdateRecordRetryDelays =
+        {
+            TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30),
+            TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10)
+        };
+
         private UpdateLastShownStore? _updateLastShown;
         private UpdateNoticeController? _updateCardController;
         private DispatcherTimer? _updateCardTimer;
@@ -28,12 +35,18 @@ namespace MIGA_Agent.Views
         private bool _updateCardRefreshQueued;
         private bool _updateCardFramePending;
         private ContentControl? _updateCardSlot;
+        private DateTimeOffset? _updateRecordPendingAt;
+        private DateTimeOffset _updateRecordRetryAt;
+        private int _updateRecordRetryCount;
+        private bool _updateInstallPromptActive;
 
         private void InitializeUpdateCard()
         {
             if (_updateCardInitialized || _updateCoordinator == null) return;
             _updateCardInitialized = true;
             _updateLastShown = UpdateLastShownStore.Create(_updateCoordinator.Options);
+            // A corrupt/unreadable last-shown.json is not "no mark": the controller starts
+            // with an unknown history and blocks new admissions until a read succeeds.
             _updateCardController = new UpdateNoticeController(_updateLastShown.Read());
             _updateCardSlot = UpdateNoticeCard.Parent as ContentControl;
             if (_updateCardSlot != null) _updateCardSlot.Visibility = UpdateNoticeCard.Visibility;
@@ -76,11 +89,34 @@ namespace MIGA_Agent.Views
             QueueUpdateCardRefresh();
         }
 
-        private void OnUpdateCardVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e) =>
+        private void OnUpdateCardVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
             QueueUpdateCardRefresh();
+            if (IsVisible) NotifyUpdatePresence();
+        }
 
-        /// <summary>StateChanged/Activated are coalesced through Dispatcher with ContentRendered.</summary>
-        private void OnUpdateCardPresenceEvent(object? sender, EventArgs e) => QueueUpdateCardRefresh();
+        /// <summary>
+        /// StateChanged/Activated are coalesced through Dispatcher with ContentRendered.
+        /// Restoring the window from the taskbar activates it: the same automatic scheduler
+        /// is woken through OnPresenceWake (it reuses a fresh verified offer, otherwise runs
+        /// a check only when the backoff/daily deadline says it is due).
+        /// </summary>
+        private void OnUpdateCardPresenceEvent(object? sender, EventArgs e)
+        {
+            QueueUpdateCardRefresh();
+            NotifyUpdatePresence();
+        }
+
+        private void NotifyUpdatePresence()
+        {
+            if (_updateScheduler == null || _updateCoordinator == null) return;
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            var offer = _updateCoordinator.CurrentOffer;
+            var reusable = offer != null && offer.IsFreshAt(DateTimeOffset.UtcNow) &&
+                offer.MatchesContext(_updateCoordinator.CurrentSource, _updateCoordinator.Installed,
+                    _updateCoordinator.Options.Channel);
+            _updateScheduler.OnPresenceWake(reusable);
+        }
 
         private void QueueUpdateCardRefresh()
         {
@@ -123,6 +159,13 @@ namespace MIGA_Agent.Views
             if (!_updateCardInitialized || _updateCoordinator == null || _updateCardController == null) return;
             EnsureUpdateCardHosted();
             var now = DateTimeOffset.UtcNow;
+            // Re-read the persisted mark (startup, ticks, activation). The controller only
+            // raises the known mark and never lets an older/null read undo this window's
+            // first-frame mark; an unreadable file blocks new admissions without hiding an
+            // already open card.
+            if (_updateLastShown != null)
+                _updateCardController.ObserveStoredMark(_updateLastShown.Read(), now);
+            RetryPendingUpdateRecord(now);
             var allowed = IsUpdateCardPresentationAllowed();
             var offer = CurrentValidUpdateOffer(now);
             var decision = _updateCardController.Evaluate(offer?.Context.Key, allowed, now);
@@ -141,6 +184,38 @@ namespace MIGA_Agent.Views
                 // deferred frame or a slot move that raced a refresh): re-show the same offer.
                 ShowUpdateCard(offer);
             }
+        }
+
+        /// <summary>
+        /// A rendered frame whose RecordShown failed is already counted in memory by the
+        /// controller. Try a bounded number of delayed writes of that same instant so a
+        /// transient failure does not lose the persisted 24 h reminder mark; never write in
+        /// a tight loop and never rewrite a newer presentation's timestamp.
+        /// </summary>
+        private void RetryPendingUpdateRecord(DateTimeOffset now)
+        {
+            if (_updateRecordPendingAt is not { } pending || _updateLastShown == null) return;
+            // Never overwrite a newer mark (e.g. another instance showed the card after our
+            // failed write and its timestamp has been observed): that would roll the 24 h
+            // interval back. Only the newest known presentation may be persisted.
+            if (_updateCardController?.LastShownAtUtc is { } known && known > pending)
+            {
+                _updateRecordPendingAt = null;
+                _updateRecordRetryCount = 0;
+                return;
+            }
+            if (_updateRecordRetryCount >= UpdateRecordRetryDelays.Length) return;
+            if (now < _updateRecordRetryAt) return;
+            if (_updateLastShown.RecordShown(pending))
+            {
+                _updateRecordPendingAt = null;
+                _updateRecordRetryCount = 0;
+                UpdateLog.Info("update notice shown-frame timestamp persisted after retry");
+                return;
+            }
+            _updateRecordRetryCount++;
+            _updateRecordRetryAt = now +
+                UpdateRecordRetryDelays[Math.Min(_updateRecordRetryCount, UpdateRecordRetryDelays.Length - 1)];
         }
 
         /// <summary>
@@ -228,14 +303,33 @@ namespace MIGA_Agent.Views
                 case UpdateNoticeCommitResult.Recorded:
                     // Exactly one record per admitted presentation, written for the frame
                     // that really rendered. An open card is continued afterwards without
-                    // re-checking this freshly written mark.
-                    _updateLastShown?.RecordShown(now);
+                    // re-checking this freshly written mark. The controller already keeps
+                    // this instant in memory; a failed write must not lose it or admit the
+                    // same offer again on a tick.
+                    RecordUpdateNoticeShown(now);
                     break;
                 case UpdateNoticeCommitResult.Deferred:
                 case UpdateNoticeCommitResult.Hide:
                     SetUpdateCardVisible(false);
                     break;
             }
+        }
+
+        private void RecordUpdateNoticeShown(DateTimeOffset shownAt)
+        {
+            if (_updateLastShown?.RecordShown(shownAt) == true)
+            {
+                _updateRecordPendingAt = null;
+                _updateRecordRetryCount = 0;
+                return;
+            }
+            // R2: RecordShown(false) is a real failure. Schedule a bounded, delayed retry of
+            // the same actual show instant; the in-memory mark already prevents a repeat in
+            // this process.
+            _updateRecordPendingAt = shownAt;
+            _updateRecordRetryCount = 0;
+            _updateRecordRetryAt = shownAt + UpdateRecordRetryDelays[0];
+            UpdateLog.Warn("update notice shown but last-shown timestamp could not be written; bounded retry scheduled");
         }
 
         private void HideUpdateCard()
@@ -260,14 +354,50 @@ namespace MIGA_Agent.Views
                 ActivateExistingUpdateWindow();
                 return;
             }
-            var offer = _updateCoordinator.CurrentOffer;
-            if (offer == null || _updateCardController.OfferKey == null ||
-                !string.Equals(offer.Context.Key, _updateCardController.OfferKey, StringComparison.Ordinal) ||
-                !offer.IsFreshAt(DateTimeOffset.UtcNow)) return;
+            // The modal confirmation runs a nested dispatcher loop. A second click (double
+            // click or repeated programmatic raise) must never open a second prompt or a
+            // second install flow while the first one is still being decided.
+            if (_updateInstallPromptActive) return;
+            UpdateOffer? offer = null;
+            _updateInstallPromptActive = true;
+            try
+            {
+                offer = CurrentValidUpdateOffer(DateTimeOffset.UtcNow);
+                if (offer == null || _updateCardController.OfferKey == null ||
+                    !string.Equals(offer.Context.Key, _updateCardController.OfferKey, StringComparison.Ordinal))
+                    return;
+                var tunnel = _updateCoordinator.Preflight.ReadTunnelServices();
+                var pendingReboot = InstalledRelease.PendingReboot();
+                if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(offer.Candidate.Windows.ProductVersion),
+                        UpdateTexts.ConfirmMessage(offer.Candidate.Artifact.Size, tunnel.TunnelActive, pendingReboot),
+                        UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton))
+                {
+                    // Cancel or closing the confirmation: stay on the current screen, keep
+                    // the same card and its original first-frame mark, download nothing.
+                    return;
+                }
+            }
+            finally
+            {
+                _updateInstallPromptActive = false;
+            }
+
+            // Consent is valid only for the exact offer that was confirmed: the source,
+            // channel, installed/target version, manifest key/hash or artifact kind/size may
+            // have changed while the modal confirmation was open. Check the key again before
+            // the card is dismissed and the standard process is opened.
+            var accepted = CurrentValidUpdateOffer(DateTimeOffset.UtcNow);
+            if (accepted == null || offer == null ||
+                !string.Equals(accepted.Context.Key, offer.Context.Key, StringComparison.Ordinal)) return;
+            if (_updateCoordinator.IsInstallOperationInProgress) return;
+            // Only now, after consent, the card leaves the screen and the standard update
+            // window opens. Its BeginInstallFromNotification skips the duplicate prompt but
+            // keeps the single-operation gate, free-space check, offer revalidation and the
+            // pre-installer revalidation unchanged.
             HideUpdateCard();
             var window = OpenOrActivateUpdateWindow();
             if (window == null) return;
-            window.BeginInstallFromNotification(offer);
+            window.BeginInstallFromNotification(accepted);
         }
 
         private void ActivateExistingUpdateWindow()

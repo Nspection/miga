@@ -335,7 +335,12 @@ internal class UpdateCoordinator(
         Log.i(TAG, "network restored; one update check armed in 2 s")
     }
 
-    suspend fun lastShownAtUtcMillis(): Long? = lastShown.read()
+    /**
+     * One read attempt of the reminder mark. A failure is returned as
+     * [UpdateLastShownRead.Failed]; it is not an empty history and the caller must not
+     * admit a card from it. Only CancellationException escapes.
+     */
+    suspend fun readLastShownMark(): UpdateLastShownRead = lastShown.read()
 
     /**
      * True when the package of this exact verified offer is already available locally: either
@@ -363,16 +368,37 @@ internal class UpdateCoordinator(
      * separate DataStore write is atomic; the in-flight flag (main thread only) prevents a
      * second reserve while the first write is suspended.
      */
-    suspend fun reserveNotificationShown(offerKey: String, nowUtcMillis: Long): Boolean {
-        if (presentationInFlight) return false
+    suspend fun reserveNotificationShown(offerKey: String, nowUtcMillis: Long): UpdateShownReservation {
+        if (presentationInFlight) return UpdateShownReservation.Rejected
         presentationInFlight = true
         try {
-            val current = mutableOffer.value ?: return false
-            if (current.context.key != offerKey || !current.isFreshAt(nowUtcMillis / 1000)) return false
-            if (mutable.value.busy || mutable.value.stage !in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING)) return false
-            val stored = lastShown.read()
-            if (!UpdateReminderRules.isDue(nowUtcMillis, stored)) return false
-            return lastShown.recordShown(nowUtcMillis)
+            val current = mutableOffer.value ?: return UpdateShownReservation.Rejected
+            if (current.context.key != offerKey || !current.isFreshAt(nowUtcMillis / 1000)) {
+                return UpdateShownReservation.Rejected
+            }
+            if (mutable.value.busy || mutable.value.stage !in setOf(UpdateStage.AVAILABLE, UpdateStage.CHECKING)) {
+                return UpdateShownReservation.Rejected
+            }
+            return when (val stored = lastShown.read()) {
+                is UpdateLastShownRead.Failed -> {
+                    // The card did render, but the mark is unreadable: do not overwrite
+                    // anything and do not report a competing show. The controller keeps the
+                    // visible frame in memory instead of admitting it again on every tick.
+                    UpdateShownReservation.Unavailable
+                }
+                is UpdateLastShownRead.Known -> {
+                    val mark = stored.atUtcMillis
+                    if (!UpdateReminderRules.isDue(nowUtcMillis, mark)) {
+                        // Another instance/card already persisted a mark that owns the
+                        // interval: this losing presentation must be withdrawn.
+                        UpdateShownReservation.AlreadyShown(mark!!)
+                    } else if (lastShown.recordShown(nowUtcMillis)) {
+                        UpdateShownReservation.Granted
+                    } else {
+                        UpdateShownReservation.Unavailable
+                    }
+                }
+            }
         } finally {
             presentationInFlight = false
         }

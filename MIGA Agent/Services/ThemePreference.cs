@@ -119,17 +119,9 @@ internal static class ThemePreference
         Banner("New","fff8e6","e9d296","885700","ffcc66");
         Banner("Ok","ecf8ed","bcddc0","19652c","76ce6a");
         Banner("Bad","fff1f0","f1c1bb","a91c19","ff9898");
-        // MIGA-22 v2 update card: tinted surface, tint border and an icon tile with the
-        // accent glyph (accepted mockup: light #eaf4ff/#c8dff4/#def0ff/#075ea8,
-        // dark #1a324a/#315578/#203b53/#69baff).
-        resources["UpdateNoticeBackgroundBrush"] = highContrast ? SystemColors.WindowBrush :
-            new SolidColorBrush(light ? Color.FromRgb(0xEA, 0xF4, 0xFF) : Color.FromRgb(0x1A, 0x32, 0x4A));
-        resources["UpdateNoticeBorderBrush"] = highContrast ? SystemColors.WindowTextBrush :
-            new SolidColorBrush(light ? Color.FromRgb(0xC8, 0xDF, 0xF4) : Color.FromRgb(0x31, 0x55, 0x78));
-        resources["UpdateNoticeIconBackgroundBrush"] = highContrast ? SystemColors.HighlightBrush :
-            new SolidColorBrush(light ? Color.FromRgb(0xDE, 0xF0, 0xFF) : Color.FromRgb(0x20, 0x3B, 0x53));
-        resources["UpdateNoticeIconForegroundBrush"] = highContrast ? SystemColors.HighlightTextBrush :
-            new SolidColorBrush(light ? Color.FromRgb(0x07, 0x5E, 0xA8) : Color.FromRgb(0x69, 0xBA, 0xFF));
+        // MIGA-22 v2 update card (surface, tint border, icon tile, glyph and the two action
+        // buttons) in the accepted light/dark palette and with system colours in High Contrast.
+        ApplyUpdateNoticePalette(resources, highContrast, light);
         resources["MigaPrimaryTextBrush"] = highContrast ? SystemColors.HighlightTextBrush : Brushes.White;
         resources["MigaPrimaryHoverBrush"] = highContrast ? SystemColors.HighlightBrush :
             new SolidColorBrush(Color.FromRgb(5, 78, 139));
@@ -146,6 +138,57 @@ internal static class ThemePreference
         useDarkFrame = suffix == "Dark";
         foreach (var window in application.Windows.OfType<Window>().ToArray())
             ApplyWindowFrame(window);
+    }
+
+    /// <summary>
+    /// The update card's own palette (MIGA-22 v2). It is deliberately card-local: the global
+    /// MigaPrimary*/MigaBrand brushes used by the rest of the application are not changed.
+    ///  - light (Windows .device): accent #075EA8, on #FFFFFF, accent-hover #084E85,
+    ///    select #DEF0FF; the quiet action is #075EA8 on #EAF4FF and hovers on #DEF0FF;
+    ///  - dark (.device.dark): accent #69BAFF, on #102237, accent-hover #9ED5FF,
+    ///    select #203B53 (the previous #008CFF on #1A324A was only 3.87:1);
+    ///  - High Contrast: system Window/WindowText/Highlight/HighlightText brushes.
+    /// </summary>
+    internal static void ApplyUpdateNoticePalette(ResourceDictionary resources, bool highContrast, bool light)
+    {
+        SolidColorBrush Brush(byte r, byte g, byte b) => new(Color.FromRgb(r, g, b));
+        resources["UpdateNoticeBackgroundBrush"] = highContrast ? SystemColors.WindowBrush :
+            light ? Brush(0xEA, 0xF4, 0xFF) : Brush(0x1A, 0x32, 0x4A);
+        resources["UpdateNoticeBorderBrush"] = highContrast ? SystemColors.WindowTextBrush :
+            light ? Brush(0xC8, 0xDF, 0xF4) : Brush(0x31, 0x55, 0x78);
+        resources["UpdateNoticeIconBackgroundBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0xDE, 0xF0, 0xFF) : Brush(0x20, 0x3B, 0x53);
+        resources["UpdateNoticeIconForegroundBrush"] = highContrast ? SystemColors.HighlightTextBrush :
+            light ? Brush(0x07, 0x5E, 0xA8) : Brush(0x69, 0xBA, 0xFF);
+
+        // Primary action ("Установить"): dark theme must use the v2 pair #69BAFF/#102237
+        // (hover #9ED5FF), not the generic #075EA8/white; light keeps #075EA8/white with the
+        // v2 accent-hover #084E85. The pressed value is a slightly deeper accent; the focus
+        // border uses the action's own foreground which contrasts with the accent fill.
+        resources["UpdateNoticePrimaryBackgroundBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0x07, 0x5E, 0xA8) : Brush(0x69, 0xBA, 0xFF);
+        resources["UpdateNoticePrimaryForegroundBrush"] = highContrast ? SystemColors.HighlightTextBrush :
+            light ? Brushes.White : Brush(0x10, 0x22, 0x37);
+        resources["UpdateNoticePrimaryHoverBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0x08, 0x4E, 0x85) : Brush(0x9E, 0xD5, 0xFF);
+        resources["UpdateNoticePrimaryPressedBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0x04, 0x38, 0x65) : Brush(0x5A, 0xA8, 0xE8);
+        resources["UpdateNoticePrimaryFocusBrush"] = highContrast ? SystemColors.HighlightTextBrush :
+            light ? Brushes.White : Brush(0x10, 0x22, 0x37);
+
+        // Quiet action ("Позже"): accent text on the card tint; hover/pressed fills from
+        // --select. In High Contrast the foreground and hover caption switch to the system
+        // Highlight/HighlightText pair so the button is not #008CFF on a system surface.
+        resources["UpdateNoticeQuietForegroundBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0x07, 0x5E, 0xA8) : Brush(0x69, 0xBA, 0xFF);
+        resources["UpdateNoticeQuietHoverBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0xDE, 0xF0, 0xFF) : Brush(0x20, 0x3B, 0x53);
+        resources["UpdateNoticeQuietHoverForegroundBrush"] = highContrast ? SystemColors.HighlightTextBrush :
+            light ? Brush(0x07, 0x5E, 0xA8) : Brush(0x69, 0xBA, 0xFF);
+        resources["UpdateNoticeQuietPressedBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0xC8, 0xDF, 0xF4) : Brush(0x24, 0x41, 0x5A);
+        resources["UpdateNoticeQuietFocusBrush"] = highContrast ? SystemColors.HighlightBrush :
+            light ? Brush(0x07, 0x5E, 0xA8) : Brush(0x69, 0xBA, 0xFF);
     }
 
     private static void ApplyWindowFrame(Window window)

@@ -1689,13 +1689,34 @@ internal static class UpdaterTests
         Check(shown.FilePath.StartsWith(Path.Combine(root, "user"), StringComparison.Ordinal) &&
               !shown.FilePath.StartsWith(options.UpdatesRoot, StringComparison.Ordinal) &&
               shown.FilePath != options.LastCheckPath, "last-shown is outside channel UpdatesRoot and last-check");
-        Check(shown.Read() == null, "last-shown starts empty");
+        var empty = shown.Read();
+        Check(empty.Status == UpdateStoredMarkStatus.Missing && empty.LastShownAtUtc == null && empty.IsKnown,
+            "last-shown starts with a known missing mark");
         Check(shown.RecordShown(Now), "last-shown records");
-        Check(UpdateLastShownStore.Create(options).Read() == Now, "last-shown survives a new store instance");
+        var persisted = UpdateLastShownStore.Create(options).Read();
+        Check(persisted.Status == UpdateStoredMarkStatus.Present && persisted.LastShownAtUtc == Now,
+            "last-shown survives a new store instance");
         File.WriteAllText(shown.FilePath, "{");
-        Check(shown.Read() == null, "corrupt last-shown is ignored, never trusted");
+        var corrupt = shown.Read();
+        Check(corrupt.Status == UpdateStoredMarkStatus.Unreadable && corrupt.LastShownAtUtc == null && !corrupt.IsKnown,
+            "corrupt last-shown is Unreadable, not the empty history that would allow an early show");
+        foreach (var invalid in new[] { "[]", "{\"schema\":1}", "{\"lastShownAtUtc\":\"not-a-date\"}", "{\"lastShownAtUtc\":123}" })
+        {
+            File.WriteAllText(shown.FilePath, invalid);
+            Check(shown.Read().Status == UpdateStoredMarkStatus.Unreadable,
+                "malformed last-shown is Unreadable: " + invalid);
+        }
+        File.Delete(shown.FilePath);
+        Directory.CreateDirectory(shown.FilePath);
+        Check(shown.Read().Status == UpdateStoredMarkStatus.Unreadable,
+            "an unreadable path (directory) at last-shown is not reported as missing");
+        Directory.Delete(shown.FilePath);
+        Check(shown.Read().Status == UpdateStoredMarkStatus.Missing,
+            "after deleting the corrupt store the mark is again a known missing value");
         Check(shown.RecordShown(Now.AddHours(24)), "last-shown overwrites atomically");
-        Check(UpdateLastShownStore.Create(options).Read() == Now.AddHours(24), "overwritten last-shown roundtrips");
+        var overwritten = UpdateLastShownStore.Create(options).Read();
+        Check(overwritten.Status == UpdateStoredMarkStatus.Present && overwritten.LastShownAtUtc == Now.AddHours(24),
+            "overwritten last-shown roundtrips");
         Check(Directory.GetFiles(Path.GetDirectoryName(shown.FilePath)!).All(path => !path.EndsWith(".tmp")),
             "no temporary last-shown files remain");
         var interactive = UpdateOptions.CreateDefault();
@@ -1895,6 +1916,174 @@ internal static class UpdaterTests
             "context change before the first frame admits the new offer instead of the old one");
         cases++;
 
+        // ---- R2/R3: failed/absent/unreadable persisted mark vs the in-memory frame ------
+        var unreadableNotice = new UpdateNoticeController(UpdateStoredMark.Unreadable);
+        Check(!unreadableNotice.IsMarkKnown, "unreadable stored mark starts as unknown history");
+        Check(unreadableNotice.Evaluate("offer-u", true, Now) == UpdateNoticeDecision.None &&
+              !unreadableNotice.WantsVisible && unreadableNotice.OfferKey == null,
+            "corrupt last-shown.json never admits the card");
+        unreadableNotice.ObserveStoredMark(UpdateStoredMark.Missing, Now.AddSeconds(1));
+        Check(unreadableNotice.IsMarkKnown, "a later successful read makes the history known");
+        Check(unreadableNotice.Evaluate("offer-u", true, Now.AddSeconds(1)) == UpdateNoticeDecision.Show &&
+              unreadableNotice.IsAwaitingFirstFrame, "after a successful read the reminder is admitted");
+
+        var unreadableBeforeFrame = new UpdateNoticeController((DateTimeOffset?)null);
+        Check(unreadableBeforeFrame.Evaluate("offer-v", true, Now) == UpdateNoticeDecision.Show, "offer-v admitted");
+        unreadableBeforeFrame.ObserveStoredMark(UpdateStoredMark.Unreadable, Now.AddMilliseconds(10));
+        Check(unreadableBeforeFrame.Evaluate("offer-v", true, Now.AddMilliseconds(20)) == UpdateNoticeDecision.Hide &&
+              !unreadableBeforeFrame.WantsVisible && unreadableBeforeFrame.OfferKey == null,
+            "a failed read before the first frame withdraws the pending card");
+        Check(unreadableBeforeFrame.CommitFirstFrame("offer-v", true, Now.AddMilliseconds(30)) == UpdateNoticeCommitResult.None &&
+              unreadableBeforeFrame.LastShownAtUtc == null,
+            "nothing is recorded after the admission was withdrawn by a failed read");
+
+        var openNotice = new UpdateNoticeController((DateTimeOffset?)null);
+        Check(openNotice.Evaluate("offer-w", true, Now) == UpdateNoticeDecision.Show, "offer-w admitted");
+        var openAt = Now.AddMilliseconds(50);
+        Check(openNotice.CommitFirstFrame("offer-w", true, openAt) == UpdateNoticeCommitResult.Recorded, "offer-w recorded");
+        openNotice.ObserveStoredMark(UpdateStoredMark.Unreadable, openAt.AddSeconds(1));
+        Check(openNotice.Evaluate("offer-w", true, openAt.AddSeconds(2)) == UpdateNoticeDecision.None &&
+              openNotice.WantsVisible && openNotice.IsOpen && openNotice.LastShownAtUtc == openAt,
+            "an already-open card is not hidden by a later unreadable read");
+        cases++;
+
+        // R2: the first-frame mark lives in memory even when RecordShown fails. A later
+        // re-read that is missing/older must not lower it or re-admit the same offer early.
+        var recordFailed = new UpdateNoticeController((DateTimeOffset?)null);
+        Check(recordFailed.Evaluate("offer-r", true, Now) == UpdateNoticeDecision.Show, "offer-r admitted");
+        var frameAt = Now.AddMilliseconds(75);
+        Check(recordFailed.CommitFirstFrame("offer-r", true, frameAt) == UpdateNoticeCommitResult.Recorded &&
+              recordFailed.LastShownAtUtc == frameAt, "the visible frame is remembered in memory");
+        recordFailed.ObserveStoredMark(UpdateStoredMark.Missing, frameAt.AddSeconds(1));
+        Check(recordFailed.LastShownAtUtc == frameAt && recordFailed.IsMarkKnown,
+            "a missing file (failed RecordShown) does not undo the frame remembered in memory");
+        for (var tick = 1; tick <= 20; tick++)
+            Check(recordFailed.Evaluate("offer-r", true, frameAt.AddSeconds(tick)) == UpdateNoticeDecision.None &&
+                  recordFailed.WantsVisible && recordFailed.IsOpen && recordFailed.LastShownAtUtc == frameAt,
+                $"tick {tick} after the failed RecordShown keeps the open card without re-admission");
+        recordFailed.Dismiss();
+        Check(recordFailed.Evaluate("offer-r", true, frameAt.AddHours(23).AddMinutes(59)) == UpdateNoticeDecision.None &&
+              !recordFailed.WantsVisible, "no repeated show inside 24 h after the in-memory frame");
+        Check(recordFailed.Evaluate("offer-r", true, frameAt.AddHours(24)) == UpdateNoticeDecision.Show,
+            "after 24 h the in-memory frame permits a new admission");
+
+        var observedOlder = new UpdateNoticeController((DateTimeOffset?)null);
+        Check(observedOlder.Evaluate("offer-s", true, Now) == UpdateNoticeDecision.Show, "offer-s admitted");
+        var writeAt = Now.AddSeconds(1);
+        Check(observedOlder.CommitFirstFrame("offer-s", true, writeAt) == UpdateNoticeCommitResult.Recorded, "offer-s recorded");
+        observedOlder.ObserveStoredMark(UpdateStoredMark.Present(writeAt.AddHours(-2)), writeAt.AddSeconds(1));
+        Check(observedOlder.LastShownAtUtc == writeAt,
+            "an older persisted mark observed after a newer write never rolls the interval back");
+        observedOlder.Dismiss();
+        Check(observedOlder.Evaluate("offer-s", true, writeAt.AddHours(23).AddMinutes(59)) == UpdateNoticeDecision.None &&
+              !observedOlder.WantsVisible, "the newer in-memory write still owns the 24 h interval");
+        Check(observedOlder.Evaluate("offer-s", true, writeAt.AddHours(24)) == UpdateNoticeDecision.Show,
+            "a new admission is due only 24 h after the newest write");
+        cases++;
+
+        // A present but older persisted value observed before the first frame is adopted
+        // by Evaluate and cancels the pending admission without recording anything.
+        var pendingOlder = new UpdateNoticeController((DateTimeOffset?)null);
+        Check(pendingOlder.Evaluate("offer-t", true, Now) == UpdateNoticeDecision.Show, "offer-t admitted");
+        pendingOlder.ObserveStoredMark(UpdateStoredMark.Present(Now.AddMinutes(-5)), Now.AddMilliseconds(100));
+        Check(pendingOlder.Evaluate("offer-t", true, Now.AddMilliseconds(200)) == UpdateNoticeDecision.Hide &&
+              !pendingOlder.WantsVisible && pendingOlder.OfferKey == null && pendingOlder.LastShownAtUtc == Now.AddMinutes(-5),
+            "a newer persisted mark cancels the pending admission and becomes the anchor");
+        cases++;
+
+        // ---- R4: OnPresenceWake is effective (and reusable-offer/due aware) ---------------
+        var wakeRoot = fixture.NewRoot();
+        var wakeOptions = fixture.Options(wakeRoot);
+        var wakeHandler = new CountingUnreachableHandler();
+        using (var wakeCoordinator = new UpdateCoordinator(wakeOptions, fixture.Store(wakeOptions),
+                   wakeHandler, new InMemoryUpdateSourceStore(),
+                   new UpdateLastCheckStore(Path.Combine(wakeRoot, "last-check.json"))))
+        using (var notStarted = new UpdateCheckScheduler(wakeCoordinator,
+                   clock: () => Now, networkAvailable: () => true,
+                   tickInterval: TimeSpan.FromMilliseconds(20), recoveryDelay: TimeSpan.FromMilliseconds(100)))
+        {
+            notStarted.OnPresenceWake(hasReusableOffer: true);
+            Check(wakeHandler.Calls == 0 && notStarted.PresenceWakeSignals == 1,
+                "a reusable fresh offer: presence wake does not run another check");
+            notStarted.OnPresenceWake(hasReusableOffer: false);
+            Check(SpinWait.SpinUntil(() => wakeHandler.Calls == 1, 5000),
+                "presence wake without a reusable offer runs the due startup check");
+            Check(SpinWait.SpinUntil(() => !notStarted.Planner.InitialCheckDue, 3000),
+                "the wake check is a completed result");
+            notStarted.OnPresenceWake(hasReusableOffer: false);
+            Thread.Sleep(150);
+            Check(wakeHandler.Calls == 1 && notStarted.PresenceWakeSignals == 3,
+                "a presence wake while the backoff/daily deadline is not due runs no check and no retry loop");
+        }
+        cases++;
+
+        // ---- R5: restored-network recovery is not lost while the gate is busy / link unstable
+        var recoverRoot = fixture.NewRoot();
+        var recoverOptions = fixture.Options(recoverRoot);
+        var recoverHandler = new CountingUnreachableHandler();
+        var fakeNow = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+        var linkAvailable = true;
+        using (var recoverCoordinator = new UpdateCoordinator(recoverOptions, fixture.Store(recoverOptions),
+                   recoverHandler, new InMemoryUpdateSourceStore(),
+                   new UpdateLastCheckStore(Path.Combine(recoverRoot, "last-check.json"))))
+        using (var recovering = new UpdateCheckScheduler(recoverCoordinator,
+                   clock: () => fakeNow, networkAvailable: () => linkAvailable,
+                   tickInterval: TimeSpan.FromMilliseconds(20), recoveryDelay: TimeSpan.FromMilliseconds(100)))
+        {
+            recovering.Start();
+            Check(SpinWait.SpinUntil(() => recoverHandler.Calls == 1 && recovering.Planner.LastWasNetworkFailure, 8000),
+                "the first automatic check fails on the network and arms the normal backoff");
+            var failureAt = fakeNow;
+            Check(recovering.Planner.RetryAt == failureAt.AddMinutes(1),
+                "the failed check keeps the 1 minute network retry deadline");
+            Thread.Sleep(150); // ticks with no recovery armed / not due: no new request
+            Check(recoverHandler.Calls == 1, "no tight retry loop after the network failure");
+
+            // Network restored: arm the one recovery attempt, but hold the shared gate (as a
+            // concurrent manual check would). The recovery must survive until the gate frees.
+            recovering.NotifyNetworkRestored();
+            Check(recoverCoordinator.CheckGate.TryBegin(), "the shared gate is held like another check");
+            fakeNow = fakeNow.AddSeconds(2); // well past the 100 ms recovery delay
+            Thread.Sleep(400); // many 20 ms ticks while the gate is busy
+            Check(recoverHandler.Calls == 1, "a busy gate must not lose or bypass the recovery check");
+            recoverCoordinator.CheckGate.End();
+            Check(SpinWait.SpinUntil(() => recoverHandler.Calls == 2, 8000),
+                "after the gate is released the armed recovery runs exactly one check");
+            Check(SpinWait.SpinUntil(() => recovering.Planner.ConsecutiveNetworkFailures == 2, 5000),
+                "the recovery check result reaches the planner");
+            var afterRecovery = fakeNow;
+            Check(recovering.Planner.RetryAt == afterRecovery.AddMinutes(5),
+                "the failed recovery uses the normal 2nd-failure backoff, not a loop");
+            Thread.Sleep(300);
+            Check(recoverHandler.Calls == 2, "no immediate repeated check after the recovery also failed");
+
+            // A later restoration while the link is NOT stable at the recovery time: the
+            // recovery stays armed and fires only once networkAvailable() is true again.
+            fakeNow = fakeNow.AddMinutes(2); // past the one-minute signal suppression
+            recovering.NotifyNetworkRestored();
+            fakeNow = fakeNow.AddSeconds(1);
+            linkAvailable = false;
+            Thread.Sleep(400); // recovery time passed, link down: must not lose it or call
+            Check(recoverHandler.Calls == 2, "no check is sent while the link is unavailable");
+            linkAvailable = true;
+            Check(SpinWait.SpinUntil(() => recoverHandler.Calls == 3, 8000),
+                "the recovery armed during the unstable link fires when the link is available again");
+            Check(SpinWait.SpinUntil(() => recovering.Planner.ConsecutiveNetworkFailures == 3, 5000),
+                "the third network failure is observed");
+            var afterUnstable = fakeNow;
+            Check(recovering.Planner.RetryAt == afterUnstable.AddMinutes(15),
+                "the third failure uses the 15 minute backoff");
+            Thread.Sleep(300);
+            Check(recoverHandler.Calls == 3, "no retry loop after the unstable-link recovery");
+
+            // A presence wake with no reusable offer and the normal backoff not due does not
+            // bypass the backoff.
+            recovering.OnPresenceWake(hasReusableOffer: false);
+            Thread.Sleep(150);
+            Check(recoverHandler.Calls == 3, "presence wake respects the network backoff deadline");
+        }
+        cases++;
+
         Console.WriteLine($"MIGA-22 notification tests: {cases} case groups passed");
         return cases;
     }
@@ -1927,6 +2116,20 @@ internal static class UpdaterTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken) =>
             throw new HttpRequestException("no route to host");
+    }
+
+    private sealed class CountingUnreachableHandler : HttpMessageHandler
+    {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref calls);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref calls);
+            throw new HttpRequestException("no route to host");
+        }
     }
 
     private static RecoveryStartResult StartWithSimulatedReadiness(Fixture fixture, TimeSpan launchDelay,

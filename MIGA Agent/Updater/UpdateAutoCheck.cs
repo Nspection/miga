@@ -105,6 +105,9 @@ namespace MIGA_Agent.Updater
         private readonly UpdateCoordinator coordinator;
         private readonly Func<DateTimeOffset> clock;
         private readonly Func<bool> networkAvailable;
+        private readonly TimeSpan tickInterval;
+        private readonly TimeSpan recoveryDelay;
+        private static readonly TimeSpan RecoverySignalInterval = TimeSpan.FromMinutes(1);
         private readonly Timer timer;
         private readonly object gate = new();
         private readonly UpdateAutoCheckPlanner planner = new();
@@ -114,13 +117,16 @@ namespace MIGA_Agent.Updater
         private DateTimeOffset? recoveryAt;
         private DateTimeOffset? lastRecoverySignalAt;
         private UpdateCheckResult? lastResult;
+        private int presenceWakeSignals;
 
         public UpdateCheckScheduler(UpdateCoordinator coordinator, Func<DateTimeOffset>? clock = null,
-            Func<bool>? networkAvailable = null)
+            Func<bool>? networkAvailable = null, TimeSpan? tickInterval = null, TimeSpan? recoveryDelay = null)
         {
             this.coordinator = coordinator;
             this.clock = clock ?? (() => DateTimeOffset.UtcNow);
             this.networkAvailable = networkAvailable ?? (() => NetworkInterface.GetIsNetworkAvailable());
+            this.tickInterval = tickInterval ?? TimeSpan.FromSeconds(1);
+            this.recoveryDelay = recoveryDelay ?? TimeSpan.FromSeconds(2);
             timer = new Timer(_ => Tick(), null, Timeout.Infinite, Timeout.Infinite);
             coordinator.CheckFinished += OnCheckFinished;
         }
@@ -134,6 +140,9 @@ namespace MIGA_Agent.Updater
         {
             get { lock (gate) return planner; }
         }
+
+        /// <summary>Number of presence-wake notifications delivered (window restored/activated).</summary>
+        internal int PresenceWakeSignals => Volatile.Read(ref presenceWakeSignals);
 
         public DateTimeOffset NextCheckAt
         {
@@ -149,7 +158,7 @@ namespace MIGA_Agent.Updater
             if (Volatile.Read(ref disposed) != 0) return;
             if (Interlocked.Exchange(ref started, 1) != 0) return;
             NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
-            timer.Change(0, 1000);
+            timer.Change(0, Math.Max(1, (int)Math.Ceiling(tickInterval.TotalMilliseconds)));
         }
 
         /// <summary>
@@ -159,6 +168,7 @@ namespace MIGA_Agent.Updater
         /// </summary>
         public void OnPresenceWake(bool hasReusableOffer)
         {
+            Interlocked.Increment(ref presenceWakeSignals);
             if (hasReusableOffer || Volatile.Read(ref disposed) != 0) return;
             DateTimeOffset now;
             bool due;
@@ -186,31 +196,57 @@ namespace MIGA_Agent.Updater
         {
             if (Volatile.Read(ref disposed) != 0) return;
             DateTimeOffset now;
-            bool run = false;
+            bool recoveryReady = false;
+            bool due = false;
             lock (gate)
             {
                 now = clock();
-                if (recoveryAt is { } recovery && now >= recovery)
+                if (recoveryAt is { } recovery)
                 {
-                    recoveryAt = null;
-                    // Stable connectivity is checked again at the end of the two-second window.
-                    if (planner.LastWasNetworkFailure && networkAvailable()) run = true;
+                    if (!planner.LastWasNetworkFailure)
+                    {
+                        // A later check already answered the recovery (e.g. a manual success).
+                        recoveryAt = null;
+                    }
+                    else if (now >= recovery && networkAvailable())
+                    {
+                        // The recovery is consumed only by RunCheckAsync once it actually
+                        // starts a check. A busy gate, an in-flight scheduler check or a
+                        // temporarily unavailable link keeps it armed for the next tick.
+                        recoveryReady = true;
+                    }
+                    // Link not available yet: keep the armed recovery. Each tick re-checks
+                    // networkAvailable(); no check/network request is sent while it is down.
                 }
-                if (!run && planner.IsDue(now)) run = true;
+                due = planner.IsDue(now);
             }
-            if (run) _ = RunCheckAsync();
+            if (recoveryReady) _ = RunCheckAsync(consumeRecovery: true);
+            else if (due) _ = RunCheckAsync();
         }
 
-        private async Task RunCheckAsync()
+        private async Task RunCheckAsync(bool consumeRecovery = false)
         {
             if (Volatile.Read(ref disposed) != 0) return;
             if (Interlocked.Exchange(ref running, 1) == 1) return;
             try
             {
                 // Busy is not a result and is never handed to the planner. The next tick will
-                // try again without moving the daily or retry deadline.
+                // try again without moving the daily or retry deadline. A still-armed
+                // recovery is kept by Tick when the gate is busy.
                 if (coordinator.CheckGate.IsBusy) return;
+                if (consumeRecovery) lock (gate) { recoveryAt = null; }
                 var result = await coordinator.CheckAsync(CancellationToken.None).ConfigureAwait(false);
+                if (result.Status == UpdateCheckStatus.Busy && consumeRecovery)
+                {
+                    // Lost the race for the shared gate after consuming the recovery (a
+                    // manual check started in between). Re-arm it once so the restoration
+                    // is not lost; the planner's normal deadlines take over afterwards.
+                    lock (gate)
+                    {
+                        if (planner.LastWasNetworkFailure && recoveryAt is null)
+                            recoveryAt = clock() + recoveryDelay;
+                    }
+                }
                 if (result.Status != UpdateCheckStatus.Busy)
                 {
                     lock (gate) lastResult = result;
@@ -232,24 +268,37 @@ namespace MIGA_Agent.Updater
         private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs args)
         {
             if (Volatile.Read(ref disposed) != 0) return;
+            if (!args.IsAvailable)
+            {
+                // A link that flaps during the two-second stability window must not lose an
+                // already armed recovery: Tick keeps it and fires only once networkAvailable()
+                // is true again. There is no check while the link is down.
+                return;
+            }
+            NotifyNetworkRestored();
+        }
+
+        /// <summary>
+        /// A network-restored signal (also callable from isolated tests): after a network
+        /// failure arm exactly one recovery attempt after the configured delay; repeated
+        /// availability signals are suppressed for one minute. Recovery stays armed while
+        /// the gate is busy, a scheduler check is running, or the link is not available yet.
+        /// </summary>
+        public void NotifyNetworkRestored()
+        {
+            if (Volatile.Read(ref disposed) != 0) return;
             bool schedule = false;
             lock (gate)
             {
-                if (!args.IsAvailable)
-                {
-                    // The link was not stable for the full two seconds.
-                    recoveryAt = null;
-                    return;
-                }
                 if (!planner.LastWasNetworkFailure) return;
                 var now = clock();
                 if (lastRecoverySignalAt is { } last &&
-                    (now < last || now - last < TimeSpan.FromMinutes(1))) return;
+                    (now < last || now - last < RecoverySignalInterval)) return;
                 lastRecoverySignalAt = now;
-                recoveryAt = now + TimeSpan.FromSeconds(2);
+                recoveryAt = now + recoveryDelay;
                 schedule = true;
             }
-            if (schedule) UpdateLog.Info("network restored; one update check armed in 2 s");
+            if (schedule) UpdateLog.Info($"network restored; one update check armed in {recoveryDelay.TotalSeconds:0.#} s");
         }
 
         public void Dispose()

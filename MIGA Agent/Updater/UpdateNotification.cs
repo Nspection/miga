@@ -84,6 +84,31 @@ namespace MIGA_Agent.Updater
     }
 
     /// <summary>
+    /// What one read of the reminder mark observed. A missing file is a legitimate "no mark
+    /// yet"; a corrupt/unreadable file is <see cref="Unreadable"/> and must never be treated
+    /// as an empty history (that would allow an early reminder after a restart).
+    /// </summary>
+    public enum UpdateStoredMarkStatus
+    {
+        Missing = 0,
+        Present = 1,
+        Unreadable = 2
+    }
+
+    public readonly record struct UpdateStoredMark(UpdateStoredMarkStatus Status, DateTimeOffset? LastShownAtUtc)
+    {
+        public static UpdateStoredMark Missing => new(UpdateStoredMarkStatus.Missing, null);
+
+        public static UpdateStoredMark Unreadable => new(UpdateStoredMarkStatus.Unreadable, null);
+
+        public static UpdateStoredMark Present(DateTimeOffset lastShownAtUtc) =>
+            new(UpdateStoredMarkStatus.Present, lastShownAtUtc.ToUniversalTime());
+
+        /// <summary>True when the read produced a definite answer (missing or a value).</summary>
+        public bool IsKnown => Status != UpdateStoredMarkStatus.Unreadable;
+    }
+
+    /// <summary>
     /// Per-user installation-wide reminder mark: %LocalAppData%\MIGA\update-notification\last-shown.json.
     /// It is outside the channel UpdatesRoot, last-check.json and every trusted update file.
     /// The file is a display preference only and is written atomically (temp + replace).
@@ -105,28 +130,30 @@ namespace MIGA_Agent.Updater
 
         public string FilePath => path;
 
-        public DateTimeOffset? Read()
+        public UpdateStoredMark Read()
         {
             lock (gate)
             {
                 try
                 {
-                    if (!File.Exists(path)) return null;
+                    if (!File.Exists(path) && !Directory.Exists(path)) return UpdateStoredMark.Missing;
                     using var document = JsonDocument.Parse(File.ReadAllBytes(path));
                     var root = document.RootElement;
-                    if (root.ValueKind != JsonValueKind.Object) return null;
+                    if (root.ValueKind != JsonValueKind.Object) return UpdateStoredMark.Unreadable;
                     if (!root.TryGetProperty("lastShownAtUtc", out var text) || text.ValueKind != JsonValueKind.String)
-                        return null;
+                        return UpdateStoredMark.Unreadable;
                     if (!DateTimeOffset.TryParse(text.GetString(), CultureInfo.InvariantCulture,
-                            DateTimeStyles.RoundtripKind, out var parsed)) return null;
+                            DateTimeStyles.RoundtripKind, out var parsed)) return UpdateStoredMark.Unreadable;
                     // Reject obviously invalid values and always return a UTC instant.
-                    if (parsed == DateTimeOffset.MinValue || parsed == DateTimeOffset.MaxValue) return null;
-                    return parsed.ToUniversalTime();
+                    if (parsed == DateTimeOffset.MinValue || parsed == DateTimeOffset.MaxValue)
+                        return UpdateStoredMark.Unreadable;
+                    return UpdateStoredMark.Present(parsed);
                 }
                 catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException
                                                   or FormatException or ArgumentException)
                 {
-                    return null;
+                    UpdateLog.Warn("last-shown read failed: " + error.Message);
+                    return UpdateStoredMark.Unreadable;
                 }
             }
         }
