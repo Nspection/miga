@@ -2375,18 +2375,537 @@ internal static class UpdaterTests
         }
         cases++;
 
+        // ================= MIGA-22 review 7: B-WIN-FAIL-ACCOUNTING =====================
+        // A check that really started must produce exactly one non-Busy outcome that the
+        // planner observes: UPD_INTERNAL from a malformed envelope, an unexpected exception
+        // escaping CheckAsync, an exception before the ordinary publication and a failing
+        // subscriber must neither be lost (tight tick loop) nor be accounted twice.
+
+        // ---- R9: HTML instead of a signed envelope -> one UPD_INTERNAL outcome, then 24 h --
+        {
+            var htmlRoot = fixture.NewRoot();
+            var htmlOptions = fixture.Options(htmlRoot);
+            var htmlBody = Encoding.UTF8.GetBytes("<!doctype html><html><body>service maintenance</body></html>");
+            var htmlHandler = new MutableBytesHandler(htmlBody, "text/html");
+            var htmlNow = new DateTimeOffset(2026, 12, 19, 9, 0, 0, TimeSpan.Zero);
+            var htmlEvents = 0;
+            UpdateCheckResult? htmlLast = null;
+            using var htmlCoordinator = new UpdateCoordinator(htmlOptions, fixture.Store(htmlOptions), htmlHandler,
+                new InMemoryUpdateSourceStore(),
+                new UpdateLastCheckStore(Path.Combine(htmlRoot, "last-check.json")));
+            htmlCoordinator.CheckFinished += result =>
+            {
+                if (result.Status == UpdateCheckStatus.Busy) return;
+                Interlocked.Increment(ref htmlEvents);
+                htmlLast = result;
+            };
+            using var htmlScheduler = new UpdateCheckScheduler(htmlCoordinator, () => htmlNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            htmlScheduler.Start();
+            Check(SpinWait.SpinUntil(() => htmlEvents == 1, 8000),
+                "HTML instead of a signed envelope: one check outcome is published");
+            Check(htmlHandler.Calls == 1 && htmlScheduler.CompletedOutcomes == 1,
+                "HTML: exactly one request and one accounted outcome");
+            Check(htmlLast is { Status: UpdateCheckStatus.Failed } && htmlLast.Failure?.WireCode == "UPD_INTERNAL",
+                "HTML is the generic UPD_INTERNAL failure");
+            Check(htmlCoordinator.LastCheck is { Outcome: UpdateLastCheck.OutcomeFailed, WireCode: "UPD_INTERNAL" },
+                "the display-only last-check records the UPD_INTERNAL outcome");
+            Check(!htmlScheduler.Planner.LastWasNetworkFailure &&
+                  htmlScheduler.Planner.ConsecutiveNetworkFailures == 0 &&
+                  htmlScheduler.Planner.LastCompletedAt == htmlNow,
+                "UPD_INTERNAL is not a network failure and completes the attempt at the current clock");
+            Check(htmlScheduler.Planner.RetryAt == htmlNow.AddHours(24) &&
+                  !htmlScheduler.Planner.IsDue(htmlNow.AddHours(24).AddMilliseconds(-1)) &&
+                  htmlScheduler.Planner.IsDue(htmlNow.AddHours(24)),
+                "a non-network failure permits exactly the next daily attempt");
+            Check(htmlScheduler.LastResult is { Status: UpdateCheckStatus.Failed } htmlResult &&
+                  htmlResult.Failure?.WireCode == "UPD_INTERNAL" && htmlResult.Candidate == null,
+                "the scheduler exposes the single failed result");
+            Thread.Sleep(400);
+            Check(htmlHandler.Calls == 1 && htmlEvents == 1 && htmlScheduler.CompletedOutcomes == 1,
+                "many ticks without a new request, event or accounting entry");
+            htmlNow = htmlNow.AddHours(24);
+            Check(SpinWait.SpinUntil(() => htmlHandler.Calls == 2 && htmlEvents == 2, 8000),
+                "the next daily check runs once when the admissible deadline arrives");
+            Check(htmlScheduler.CompletedOutcomes == 2 &&
+                  htmlScheduler.Planner.RetryAt == htmlNow.AddHours(24),
+                "the second UPD_INTERNAL anchors the following daily deadline");
+            Thread.Sleep(200);
+            Check(htmlHandler.Calls == 2 && htmlEvents == 2,
+                "no loop after the daily retry");
+            cases++;
+        }
+
+        // ---- R10: a throwing handler is one network failure and follows 1/5/15/60 ----------
+        {
+            var ladderRoot = fixture.NewRoot();
+            var ladderOptions = fixture.Options(ladderRoot);
+            var ladderHandler = new CountingUnreachableHandler();
+            var ladderNow = new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero);
+            var ladderEvents = 0;
+            using var ladderCoordinator = new UpdateCoordinator(ladderOptions, fixture.Store(ladderOptions), ladderHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(ladderRoot, "last-check.json")));
+            ladderCoordinator.CheckFinished += result =>
+            {
+                if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref ladderEvents);
+            };
+            using var ladderScheduler = new UpdateCheckScheduler(ladderCoordinator, () => ladderNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            ladderScheduler.Start();
+            Check(SpinWait.SpinUntil(() =>
+                    ladderHandler.Calls == 1 && ladderEvents == 1 && ladderScheduler.CompletedOutcomes == 1, 8000),
+                "a throwing handler is one completed network failure");
+            Check(ladderScheduler.LastResult is { Status: UpdateCheckStatus.Failed } ladderFirst &&
+                  ladderFirst.Failure?.WireCode == "UPD_SOURCE_UNREACHABLE" &&
+                  ladderScheduler.Planner.LastWasNetworkFailure &&
+                  ladderScheduler.Planner.ConsecutiveNetworkFailures == 1 &&
+                  ladderScheduler.Planner.RetryAt == ladderNow.AddMinutes(1),
+                "throwing handler: UPD_SOURCE_UNREACHABLE with the first 1 minute retry");
+            Thread.Sleep(200);
+            Check(ladderHandler.Calls == 1 && ladderScheduler.CompletedOutcomes == 1,
+                "a throwing handler is not retried before its deadline");
+            var ladderSteps = new (int Expected, int Advance)[] { (5, 1), (15, 5), (60, 15), (60, 60) };
+            var ladderFailures = 1;
+            foreach (var (expected, advance) in ladderSteps)
+            {
+                ladderNow = ladderNow.AddMinutes(advance);
+                Check(SpinWait.SpinUntil(() =>
+                        ladderHandler.Calls == ladderFailures + 1 && ladderScheduler.CompletedOutcomes == ladderFailures + 1, 8000),
+                    $"network retry after {advance} minutes is requested once");
+                ladderFailures++;
+                Check(ladderScheduler.Planner.ConsecutiveNetworkFailures == ladderFailures &&
+                      ladderScheduler.Planner.RetryAt == ladderNow.AddMinutes(expected),
+                    $"throwing handler: next network retry in {expected} minutes");
+                Thread.Sleep(150);
+                Check(ladderHandler.Calls == ladderFailures && ladderEvents == ladderFailures,
+                    $"no second request or event for the {advance} minute retry");
+            }
+            cases++;
+        }
+
+        // ---- R11: an exception before the ordinary publication keeps the real outcome -------
+        {
+            var lcRoot = fixture.NewRoot();
+            var lcOptions = fixture.Options(lcRoot);
+            var lcHandler = new MutableBytesHandler(fixture.Manifest());
+            var lcNow = new DateTimeOffset(2026, 12, 19, 11, 0, 0, TimeSpan.Zero);
+            var lcEvents = 0;
+            UpdateCheckResult? lcLast = null;
+            using var lcCoordinator = new UpdateCoordinator(lcOptions, fixture.Store(lcOptions), lcHandler,
+                new InMemoryUpdateSourceStore(),
+                new UpdateLastCheckStore(Path.Combine(lcRoot, "last-check.json"),
+                    () => throw new InvalidOperationException("last-check clock failed")));
+            lcCoordinator.CheckFinished += result =>
+            {
+                if (result.Status == UpdateCheckStatus.Busy) return;
+                Interlocked.Increment(ref lcEvents);
+                lcLast = result;
+            };
+            using var lcScheduler = new UpdateCheckScheduler(lcCoordinator, () => lcNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            lcScheduler.Start();
+            Check(SpinWait.SpinUntil(() => lcEvents == 1, 8000),
+                "an exception before the ordinary outcome publication still publishes one outcome");
+            Check(lcHandler.Calls == 1 && lcScheduler.CompletedOutcomes == 1 && lcLast != null &&
+                  lcLast.Status == UpdateCheckStatus.UpdateAvailable &&
+                  lcLast.Candidate?.Windows.ProductVersion == "1.3.36",
+                "the verified update stays available when the display-only last-check clock throws");
+            Check(lcCoordinator.CurrentOffer != null && lcCoordinator.LastCheck == null,
+                "the verified offer is published; the failed display-only write leaves no last-check");
+            Check(lcScheduler.Planner.DailyAnchor == lcNow && lcScheduler.Planner.RetryAt == null &&
+                  !lcScheduler.Planner.IsDue(lcNow.AddHours(24).AddMilliseconds(-1)) &&
+                  lcScheduler.Planner.IsDue(lcNow.AddHours(24)),
+                "a successful outcome failed only in its side display write anchors the 24 h interval");
+            Thread.Sleep(400);
+            Check(lcHandler.Calls == 1 && lcEvents == 1 && lcScheduler.CompletedOutcomes == 1,
+                "many ticks after the failing display write: no repeated request, event or accounting");
+            cases++;
+        }
+
+        // ---- R12: a throwing CheckFinished subscriber is isolated and accounted once ---------
+        {
+            var subRoot = fixture.NewRoot();
+            var subOptions = fixture.Options(subRoot);
+            var subHandler = new MutableBytesHandler(fixture.Manifest());
+            var subNow = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+            var throwingCalls = 0;
+            var laterCalls = 0;
+            UpdateCheckResult? laterLast = null;
+            using var subCoordinator = new UpdateCoordinator(subOptions, fixture.Store(subOptions), subHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(subRoot, "last-check.json")));
+            subCoordinator.CheckFinished += _ =>
+            {
+                Interlocked.Increment(ref throwingCalls);
+                throw new InvalidOperationException("subscriber failed");
+            };
+            using var subScheduler = new UpdateCheckScheduler(subCoordinator, () => subNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            subCoordinator.CheckFinished += result =>
+            {
+                Interlocked.Increment(ref laterCalls);
+                laterLast = result;
+            };
+            subScheduler.Start();
+            Check(SpinWait.SpinUntil(() => subScheduler.CompletedOutcomes == 1 && laterCalls == 1, 8000),
+                "a throwing CheckFinished subscriber does not prevent the scheduler or later subscribers");
+            Check(throwingCalls == 1 && laterCalls == 1 && subHandler.Calls == 1,
+                "each CheckFinished subscriber is called exactly once and the request is made once");
+            Check(laterLast?.Status == UpdateCheckStatus.UpdateAvailable && subCoordinator.CurrentOffer != null &&
+                  subCoordinator.LastCheck?.Outcome == UpdateLastCheck.OutcomeAvailable,
+                "the real verified outcome is kept: the subscriber exception does not become UPD_INTERNAL");
+            Check(subScheduler.Planner.DailyAnchor == subNow && subScheduler.Planner.RetryAt == null,
+                "the single outcome anchors the 24 h interval");
+            Thread.Sleep(400);
+            Check(throwingCalls == 1 && laterCalls == 1 && subHandler.Calls == 1 &&
+                  subScheduler.CompletedOutcomes == 1,
+                "the throwing subscriber creates no retry loop and no duplicate event");
+            cases++;
+        }
+
+        // ---- R13: a throwing OfferChanged subscriber does not change the check outcome ------
+        {
+            var ofRoot = fixture.NewRoot();
+            var ofOptions = fixture.Options(ofRoot);
+            var ofHandler = new MutableBytesHandler(fixture.Manifest());
+            var ofNow = new DateTimeOffset(2026, 12, 19, 12, 30, 0, TimeSpan.Zero);
+            var offerSubscriberCalls = 0;
+            var ofEvents = 0;
+            UpdateCheckResult? ofLast = null;
+            using var ofCoordinator = new UpdateCoordinator(ofOptions, fixture.Store(ofOptions), ofHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(ofRoot, "last-check.json")));
+            ofCoordinator.OfferChanged += () =>
+            {
+                Interlocked.Increment(ref offerSubscriberCalls);
+                throw new InvalidOperationException("offer subscriber failed");
+            };
+            ofCoordinator.CheckFinished += result =>
+            {
+                if (result.Status == UpdateCheckStatus.Busy) return;
+                Interlocked.Increment(ref ofEvents);
+                ofLast = result;
+            };
+            using var ofScheduler = new UpdateCheckScheduler(ofCoordinator, () => ofNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            ofScheduler.Start();
+            Check(SpinWait.SpinUntil(() => ofEvents == 1, 8000),
+                "a throwing OfferChanged subscriber does not lose the check outcome");
+            Check(ofHandler.Calls == 1 && offerSubscriberCalls == 1 && ofScheduler.CompletedOutcomes == 1 &&
+                  ofLast?.Status == UpdateCheckStatus.UpdateAvailable && ofCoordinator.CurrentOffer != null,
+                "the verified offer and its single event survive the failing offer notification");
+            Check(ofScheduler.Planner.DailyAnchor == ofNow && ofScheduler.Planner.RetryAt == null,
+                "the offer subscriber exception is not a failure outcome");
+            Thread.Sleep(400);
+            Check(ofHandler.Calls == 1 && ofEvents == 1 && ofScheduler.CompletedOutcomes == 1,
+                "no loop after the offer subscriber exception");
+            cases++;
+        }
+
+        // ---- R14: an exception outside the old try (source refresh) becomes one outcome ------
+        {
+            var stRoot = fixture.NewRoot();
+            var stOptions = fixture.Options(stRoot);
+            var stHandler = new MutableBytesHandler(Encoding.UTF8.GetBytes("never fetched"), "text/html");
+            var stStore = new ThrowingReadSourceStore();
+            var stNow = new DateTimeOffset(2026, 12, 19, 13, 0, 0, TimeSpan.Zero);
+            var stEvents = 0;
+            UpdateCheckResult? stLast = null;
+            using var stCoordinator = new UpdateCoordinator(stOptions, fixture.Store(stOptions), stHandler, stStore,
+                new UpdateLastCheckStore(Path.Combine(stRoot, "last-check.json")));
+            stCoordinator.CheckFinished += result =>
+            {
+                if (result.Status == UpdateCheckStatus.Busy) return;
+                Interlocked.Increment(ref stEvents);
+                stLast = result;
+            };
+            using var stScheduler = new UpdateCheckScheduler(stCoordinator, () => stNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            stStore.ThrowOnReadSelection = true;
+            stScheduler.Start();
+            Check(SpinWait.SpinUntil(() => stEvents == 1, 8000),
+                "a source-store exception before the guarded fetch still becomes one outcome");
+            Check(stStore.ThrowCount == 1 && stHandler.Calls == 0 && stScheduler.CompletedOutcomes == 1 &&
+                  stLast?.Status == UpdateCheckStatus.Failed && stLast.Failure?.WireCode == "UPD_INTERNAL",
+                "the outside-try store exception is accounted once as UPD_INTERNAL without any HTTP request");
+            Check(!stScheduler.Planner.LastWasNetworkFailure &&
+                  stScheduler.Planner.RetryAt == stNow.AddHours(24),
+                "the outside-try failure moves the next check to the normal 24 h deadline");
+            Thread.Sleep(400);
+            Check(stStore.ThrowCount == 1 && stEvents == 1 && stScheduler.CompletedOutcomes == 1 &&
+                  stHandler.Calls == 0,
+                "no repeated check after the outside-try failure");
+            cases++;
+        }
+
+        // ---- R15: an exception escaping CheckAsync on the recovery attempt is one failure ----
+        {
+            var rcRoot = fixture.NewRoot();
+            var rcOptions = fixture.Options(rcRoot);
+            var rcHandler = new CountingUnreachableHandler();
+            var rcNow = new DateTimeOffset(2026, 12, 19, 14, 0, 0, TimeSpan.Zero);
+            var rcEvents = 0;
+            var rcThrown = 0;
+            var throwOnRecovery = false;
+            using var rcCoordinator = new UpdateCoordinator(rcOptions, fixture.Store(rcOptions), rcHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(rcRoot, "last-check.json")));
+            rcCoordinator.CheckFinished += result =>
+            {
+                if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref rcEvents);
+            };
+            using var rcScheduler = new UpdateCheckScheduler(rcCoordinator, () => rcNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100),
+                token =>
+                {
+                    if (throwOnRecovery)
+                    {
+                        Interlocked.Increment(ref rcThrown);
+                        throw new InvalidOperationException("unexpected check failure");
+                    }
+                    return rcCoordinator.CheckAsync(token);
+                });
+            rcScheduler.Start();
+            Check(SpinWait.SpinUntil(() =>
+                    rcHandler.Calls == 1 && rcEvents == 1 && rcScheduler.Planner.LastWasNetworkFailure, 8000),
+                "the startup network failure is observed before the throwing recovery");
+            Check(rcScheduler.CompletedOutcomes == 1 && rcScheduler.Planner.RetryAt == rcNow.AddMinutes(1),
+                "the startup network failure is accounted once with the 1 minute ladder");
+            rcNow = rcNow.AddSeconds(30);
+            throwOnRecovery = true;
+            rcScheduler.ObserveNetworkAvailability(false);
+            rcScheduler.ObserveNetworkAvailability(true);
+            Check(rcScheduler.RecoveryArmedAt == rcNow.AddMilliseconds(100),
+                "the restored network arms one recovery check at the stability deadline");
+            rcNow = rcNow.AddMilliseconds(100);
+            Check(SpinWait.SpinUntil(() => rcScheduler.CompletedOutcomes == 2, 8000),
+                "the recovery attempt that throws out of CheckAsync is accounted once");
+            Check(rcThrown == 1 && rcHandler.Calls == 1 && rcEvents == 1,
+                "the throwing recovery produces no HTTP request and no extra event");
+            Check(rcScheduler.LastResult is { Status: UpdateCheckStatus.Failed } rcLast &&
+                  rcLast.Failure?.WireCode == "UPD_INTERNAL" &&
+                  !rcScheduler.Planner.LastWasNetworkFailure &&
+                  rcScheduler.Planner.ConsecutiveNetworkFailures == 0 &&
+                  rcScheduler.Planner.RetryAt == rcNow.AddHours(24),
+                "the escaping exception is one non-network UPD_INTERNAL outcome, not an endless recovery");
+            Check(rcScheduler.RecoveryArmedAt == null,
+                "the consumed recovery is not restored on top of the accounted failure");
+            Thread.Sleep(400);
+            Check(rcThrown == 1 && rcHandler.Calls == 1 && rcScheduler.CompletedOutcomes == 2,
+                "no recovery retry loop after the throwing attempt");
+            rcScheduler.ObserveNetworkAvailability(true);
+            Thread.Sleep(100);
+            Check(rcThrown == 1 && rcScheduler.RecoveryArmedAt == null,
+                "duplicate availability does not re-arm a recovery after the accounted failure");
+            cases++;
+        }
+
+        // ---- R16: a manual check inside the 24 h deferral is never gated --------------------
+        {
+            var mcRoot = fixture.NewRoot();
+            var mcOptions = fixture.Options(mcRoot);
+            var mcHandler = new MutableBytesHandler(
+                Encoding.UTF8.GetBytes("<html>not a manifest</html>"), "text/html");
+            var mcNow = new DateTimeOffset(2026, 12, 19, 15, 0, 0, TimeSpan.Zero);
+            var mcEvents = 0;
+            UpdateCheckResult? mcLast = null;
+            using var mcCoordinator = new UpdateCoordinator(mcOptions, fixture.Store(mcOptions), mcHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(mcRoot, "last-check.json")));
+            mcCoordinator.CheckFinished += result =>
+            {
+                if (result.Status == UpdateCheckStatus.Busy) return;
+                Interlocked.Increment(ref mcEvents);
+                mcLast = result;
+            };
+            using var mcScheduler = new UpdateCheckScheduler(mcCoordinator, () => mcNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            mcScheduler.Start();
+            Check(SpinWait.SpinUntil(() => mcEvents == 1 && mcScheduler.CompletedOutcomes == 1, 8000) &&
+                  mcHandler.Calls == 1 && mcScheduler.Planner.RetryAt == mcNow.AddHours(24),
+                "after UPD_INTERNAL the automatic retry is deferred by 24 h");
+            var failedAt = mcNow;
+            mcNow = failedAt.AddMinutes(5);
+            mcHandler.Data = fixture.Manifest();
+            mcHandler.MediaType = null;
+            var manual = await mcCoordinator.CheckAsync(CancellationToken.None);
+            Check(manual.Status == UpdateCheckStatus.UpdateAvailable && mcHandler.Calls == 2 &&
+                  mcEvents == 2 && mcScheduler.CompletedOutcomes == 2 && mcLast?.Status == UpdateCheckStatus.UpdateAvailable,
+                "a manual check inside the 24 h deferral is not gated and is accounted once");
+            Check(mcScheduler.Planner.DailyAnchor == mcNow && mcScheduler.Planner.RetryAt == null &&
+                  mcScheduler.Planner.NextCheckAt(mcNow) == mcNow.AddHours(24),
+                "the manual success anchors the next automatic check 24 h from now");
+            mcNow = failedAt.AddHours(24);
+            Thread.Sleep(250);
+            Check(mcHandler.Calls == 2,
+                "the superseded earlier deadline does not start an automatic check");
+            mcNow = failedAt.AddMinutes(5).AddHours(24);
+            Check(SpinWait.SpinUntil(() => mcHandler.Calls == 3 && mcEvents == 3, 8000),
+                "the automatic check runs at the deadline anchored by the manual success");
+            Check(mcScheduler.CompletedOutcomes == 3 && mcScheduler.Planner.DailyAnchor == mcNow,
+                "the manual-anchored automatic outcome is accounted once");
+            cases++;
+        }
+
+        // ---- R17: Busy, a stale context and normal cancellation are not error outcomes ------
+        {
+            var busyRoot = fixture.NewRoot();
+            var busyOptions = fixture.Options(busyRoot);
+            var busyHandler = new MutableBytesHandler(fixture.Manifest());
+            var busyNow = new DateTimeOffset(2026, 12, 19, 16, 0, 0, TimeSpan.Zero);
+            var busyEvents = 0;
+            using var busyCoord = new UpdateCoordinator(busyOptions, fixture.Store(busyOptions), busyHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(busyRoot, "last-check.json")));
+            busyCoord.CheckFinished += result =>
+            {
+                if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref busyEvents);
+            };
+            using var busySch = new UpdateCheckScheduler(busyCoord, () => busyNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            Check(busyCoord.CheckGate.TryBegin(), "the shared gate can be held like a manual check");
+            busySch.Start();
+            Thread.Sleep(250);
+            Check(busyHandler.Calls == 0 && busyEvents == 0 && busySch.CompletedOutcomes == 0 &&
+                  busySch.Planner.InitialCheckDue && busySch.LastResult == null,
+                "Busy is not an outcome: no request, event, accounting or deadline change");
+            busyCoord.CheckGate.End();
+            Check(SpinWait.SpinUntil(() =>
+                    busyHandler.Calls == 1 && busyEvents == 1 && busySch.CompletedOutcomes == 1, 8000),
+                "after the gate is released the due check runs once and is accounted once");
+            Check(busySch.Planner.DailyAnchor == busyNow && busySch.Planner.RetryAt == null,
+                "the single post-Busy outcome anchors the daily interval");
+            cases++;
+        }
+
+        {
+            var staleRoot = fixture.NewRoot();
+            var staleOptions = fixture.Options(staleRoot);
+            var staleHandler = new GatedHandler(fixture.Manifest());
+            var staleNow = new DateTimeOffset(2026, 12, 19, 17, 0, 0, TimeSpan.Zero);
+            var staleEvents = 0;
+            UpdateCheckResult? staleLast = null;
+            using var staleCoord = new UpdateCoordinator(staleOptions, fixture.Store(staleOptions), staleHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(staleRoot, "last-check.json")));
+            staleCoord.CheckFinished += result =>
+            {
+                if (result.Status == UpdateCheckStatus.Busy) return;
+                Interlocked.Increment(ref staleEvents);
+                staleLast = result;
+            };
+            using var staleSch = new UpdateCheckScheduler(staleCoord, () => staleNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            staleSch.Start();
+            Check(staleHandler.Started.Task.Wait(5000), "the startup check is held in flight");
+            staleCoord.SaveSiteSource("https://mirror.example.org");
+            staleHandler.Release.TrySetResult(true);
+            Check(SpinWait.SpinUntil(() => staleSch.CompletedOutcomes == 1 && staleEvents == 1, 8000),
+                "the superseded Busy result is not an outcome: the next check on the new source is accounted once");
+            Check(staleHandler.Calls == 2 && staleLast?.Status == UpdateCheckStatus.UpdateAvailable &&
+                  staleLast.Candidate != null && staleSch.Planner.DailyAnchor == staleNow &&
+                  !staleSch.Planner.LastWasNetworkFailure,
+                "a stale context does not become an error; the fresh check result is the single outcome");
+            Thread.Sleep(200);
+            Check(staleHandler.Calls == 2 && staleEvents == 1 && staleSch.CompletedOutcomes == 1,
+                "no duplicate outcome or request after the stale context result");
+            cases++;
+        }
+
+        {
+            var cancelRoot = fixture.NewRoot();
+            var cancelOptions = fixture.Options(cancelRoot);
+            var cancelHandler = new GatedHandler(fixture.Manifest());
+            var cancelNow = new DateTimeOffset(2026, 12, 19, 18, 0, 0, TimeSpan.Zero);
+            var cancelEvents = 0;
+            using var cancelCoord = new UpdateCoordinator(cancelOptions, fixture.Store(cancelOptions), cancelHandler,
+                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(cancelRoot, "last-check.json")));
+            cancelCoord.CheckFinished += result =>
+            {
+                if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref cancelEvents);
+            };
+            using var cancelScheduler = new UpdateCheckScheduler(cancelCoord, () => cancelNow, () => true,
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
+            using (var cancelCts = new CancellationTokenSource())
+            {
+                var cancelPending = cancelCoord.CheckAsync(cancelCts.Token);
+                Check(cancelHandler.Started.Task.Wait(5000), "the manual check is in flight");
+                cancelCts.Cancel();
+                try
+                {
+                    _ = await cancelPending;
+                    throw new Exception("a cancelled check must not produce a result");
+                }
+                catch (OperationCanceledException) { }
+            }
+            Check(cancelEvents == 0 && cancelCoord.LastCheck == null &&
+                  cancelScheduler.CompletedOutcomes == 0 && cancelScheduler.Planner.InitialCheckDue,
+                "normal cancellation is not an error outcome, not an event and does not move the schedule");
+            Check(!cancelCoord.CheckGate.IsBusy, "the cancelled check releases the shared gate");
+            cancelHandler.Release.TrySetResult(true);
+            var afterCancel = await cancelCoord.CheckAsync(CancellationToken.None);
+            Check(afterCancel.Status == UpdateCheckStatus.UpdateAvailable && cancelEvents == 1 &&
+                  cancelScheduler.CompletedOutcomes == 1 && cancelScheduler.Planner.DailyAnchor == cancelNow,
+                "a normal check after the cancellation is accounted once as the real outcome");
+            cases++;
+        }
+
         Console.WriteLine($"MIGA-22 notification tests: {cases} case groups passed");
         return cases;
     }
 
+    private sealed class MutableBytesHandler(byte[] data, string? mediaType = null) : HttpMessageHandler
+    {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref calls);
+        public byte[] Data { get; set; } = data;
+        public string? MediaType { get; set; } = mediaType;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref calls);
+            var content = new ByteArrayContent(Data);
+            content.Headers.ContentLength = Data.Length;
+            if (MediaType != null)
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(MediaType);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    /// <summary>Source store that can be switched to throw on the check-time refresh (outside
+    /// the guarded fetch) after the coordinator has been constructed.</summary>
+    private sealed class ThrowingReadSourceStore : IUpdateSourceStore
+    {
+        private readonly InMemoryUpdateSourceStore inner = new();
+        private int throwCount;
+
+        public bool ThrowOnReadSelection;
+        public int ThrowCount => Volatile.Read(ref throwCount);
+
+        public UpdateSourceChoice? ReadSelection()
+        {
+            if (ThrowOnReadSelection)
+            {
+                Interlocked.Increment(ref throwCount);
+                throw new InvalidOperationException("update source store is unavailable");
+            }
+            return inner.ReadSelection();
+        }
+
+        public UpdateSourceChoice? ReadSeed() => inner.ReadSeed();
+        public void SaveSite(string origin) => inner.SaveSite(origin);
+        public void SaveOfficial() => inner.SaveOfficial();
+        public void SaveAdoptedSeed(string origin) => inner.SaveAdoptedSeed(origin);
+    }
+
     private sealed class GatedHandler(byte[] data) : HttpMessageHandler
     {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref calls);
         public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref calls);
             Started.TrySetResult(true);
             await Release.Task.WaitAsync(cancellationToken);
             var content = new ByteArrayContent(data);

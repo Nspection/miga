@@ -156,7 +156,7 @@ namespace MIGA_Agent.Updater
                 changed = currentOffer?.Context.Key != offer.Context.Key;
                 currentOffer = offer;
             }
-            if (changed) OfferChanged?.Invoke();
+            if (changed) PublishOfferChanged();
         }
 
         public void ClearCurrentOffer()
@@ -167,7 +167,66 @@ namespace MIGA_Agent.Updater
                 had = currentOffer != null;
                 currentOffer = null;
             }
-            if (had) OfferChanged?.Invoke();
+            if (had) PublishOfferChanged();
+        }
+
+        /// <summary>
+        /// B-WIN-FAIL-ACCOUNTING: a failing subscriber is not a check outcome. Every
+        /// subscriber is called once; an exception from one is logged and neither prevents
+        /// the other subscribers from seeing the same result nor turns it into another one.
+        /// </summary>
+        private void PublishCheckFinished(UpdateCheckResult result)
+        {
+            var handlers = CheckFinished;
+            if (handlers == null) return;
+            foreach (var handler in handlers.GetInvocationList())
+            {
+                try { ((Action<UpdateCheckResult>)handler)(result); }
+                catch (Exception error)
+                {
+                    UpdateLog.Warn("check-finished subscriber failed: " + Describe(error));
+                }
+            }
+        }
+
+        /// <summary>
+        /// The in-memory offer change notification is isolated the same way: a failure while
+        /// offering or withdrawing the proposal must not change the verified outcome of the
+        /// check that produced it.
+        /// </summary>
+        private void PublishOfferChanged()
+        {
+            var handlers = OfferChanged;
+            if (handlers == null) return;
+            foreach (var handler in handlers.GetInvocationList())
+            {
+                try { ((Action)handler)(); }
+                catch (Exception error)
+                {
+                    UpdateLog.Warn("offer-changed subscriber failed: " + Describe(error));
+                }
+            }
+        }
+
+        private static string Describe(Exception error)
+        {
+            try { return error.GetType().Name + ": " + error.Message; }
+            catch { return error.GetType().Name; }
+        }
+
+        /// <summary>
+        /// D8: last-check is display-only and must never break a completed check. The store
+        /// already handles its own I/O errors; this also contains an unexpected failure in
+        /// its injected clock or path, which used to abort the whole check before the
+        /// outcome could be published.
+        /// </summary>
+        private void RecordLastCheck(UpdateCheckResult result, UpdateSource source)
+        {
+            try { lastCheck.RecordResult(result, source); }
+            catch (Exception error)
+            {
+                UpdateLog.Warn("last-check write failed: " + Describe(error));
+            }
         }
 
         /// <summary>Explicit user change (only after a successful preflight by the caller).</summary>
@@ -231,7 +290,7 @@ namespace MIGA_Agent.Updater
             }
             UpdateLog.Info($"update source changed ({why}): {CurrentSource.Origin} " +
                            $"kind={CurrentSource.Kind} priority={CurrentSource.Priority}");
-            if (changed) OfferChanged?.Invoke();
+            if (changed) PublishOfferChanged();
         }
 
         /// <summary>Re-reads the stored choice/seed, e.g. after the installer seed appeared.</summary>
@@ -263,62 +322,73 @@ namespace MIGA_Agent.Updater
         private async Task<UpdateCheckResult> CheckCoreAsync(InstalledProduct installed,
             CancellationToken cancellationToken)
         {
-            RefreshSource("check");
-            var source = CurrentSource;
+            UpdateSource source = CurrentSource;
             var generation = SourceGeneration;
-            if (StateFailure is { } stateFailure)
+            try
             {
-                var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, stateFailure);
-                ClearCurrentOffer();
-                lastCheck.RecordResult(failed, source);
-                CheckFinished?.Invoke(failed);
-                return failed;
+                RefreshSource("check");
+                source = CurrentSource;
+                generation = SourceGeneration;
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                // B-WIN-FAIL-ACCOUNTING: this refresh used to live outside the guarded
+                // region, so an unexpected store failure escaped CheckAsync and the
+                // scheduler never learned a non-Busy outcome. It is an UPD_INTERNAL
+                // failure like any other and is completed/published exactly once below.
+                UpdateLog.Error("check failed", error);
+                return CompleteCheck(installed, source, UpdateCheckStatus.Failed, null,
+                    new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error), null);
+            }
+            if (StateFailure is { } stateFailure)
+                return CompleteCheck(installed, source, UpdateCheckStatus.Failed, null, stateFailure, null);
+
+            var status = UpdateCheckStatus.Busy;
+            UpdateCandidate? candidate = null;
+            UpdateFailure? failure = null;
+            UpdateOffer? offer = null;
             try
             {
                 var manifest = await fetcher.FetchAsync(source.ManifestUri, source.Origin, cancellationToken)
                     .ConfigureAwait(false);
-                var candidate = Verifier.Verify(manifest, installed, source.Origin) with { Envelope = manifest, SourceOrigin = source.Origin };
+                var verified = Verifier.Verify(manifest, installed, source.Origin) with
+                {
+                    Envelope = manifest, SourceOrigin = source.Origin
+                };
                 if (!StillCurrent(source, installed, generation))
                 {
                     UpdateLog.Info("superseded check result discarded");
                     return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
                 }
-                UpdateLog.Info($"manifest verified sequence={candidate.Payload.Sequence} key={candidate.SigningKeyId} " +
-                               $"target={candidate.Windows.ProductVersion} kind={candidate.Artifact.Kind} " +
-                               $"installed_revoked={candidate.InstalledReleaseRevoked} source={source.Origin}");
-                var available = new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, installed, candidate, null);
-                var offer = UpdateOffer.Create(candidate, installed, source, Options.Channel)
-                            ?? throw new InvalidOperationException("offer context missing");
-                SetOffer(offer);
-                lastCheck.RecordResult(available, source);
-                CheckFinished?.Invoke(available);
-                return available;
+                UpdateLog.Info($"manifest verified sequence={verified.Payload.Sequence} key={verified.SigningKeyId} " +
+                               $"target={verified.Windows.ProductVersion} kind={verified.Artifact.Kind} " +
+                               $"installed_revoked={verified.InstalledReleaseRevoked} source={source.Origin}");
+                offer = UpdateOffer.Create(verified, installed, source, Options.Channel)
+                        ?? throw new InvalidOperationException("offer context missing");
+                candidate = verified;
+                status = UpdateCheckStatus.UpdateAvailable;
             }
-            catch (UpdateFailure failure) when (failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
+            catch (UpdateFailure updateFailure) when (updateFailure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
             {
                 if (!StillCurrent(source, installed, generation))
                     return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
                 // F-05: "manifest is not newer" and "no package for this platform" are
                 // normal no-update outcomes, not errors. The UI must show UpToDate.
-                UpdateLog.Info($"no update {failure.WireCode}: {failure.Message}");
-                var upToDate = new UpdateCheckResult(UpdateCheckStatus.UpToDate, installed, null, null);
-                ClearCurrentOffer();
-                lastCheck.RecordResult(upToDate, source);
-                CheckFinished?.Invoke(upToDate);
-                return upToDate;
+                UpdateLog.Info($"no update {updateFailure.WireCode}: {updateFailure.Message}");
+                status = UpdateCheckStatus.UpToDate;
             }
-            catch (UpdateFailure failure)
+            catch (UpdateFailure updateFailure)
             {
                 if (!StillCurrent(source, installed, generation) &&
-                    failure.WireCode is not ("UPD_SEQUENCE" or "UPD_SEQUENCE_CONFLICT" or "UPD_REVOKED_INSTALLED"))
+                    updateFailure.WireCode is not ("UPD_SEQUENCE" or "UPD_SEQUENCE_CONFLICT" or "UPD_REVOKED_INSTALLED"))
                     return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
-                UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
-                var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null, failure);
-                ClearCurrentOffer();
-                lastCheck.RecordResult(failed, source);
-                CheckFinished?.Invoke(failed);
-                return failed;
+                UpdateLog.Warn($"check failed {updateFailure.WireCode}: {updateFailure.Message}");
+                failure = updateFailure;
+                status = UpdateCheckStatus.Failed;
             }
             catch (OperationCanceledException)
             {
@@ -327,12 +397,34 @@ namespace MIGA_Agent.Updater
             catch (Exception error)
             {
                 UpdateLog.Error("check failed", error);
-                var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, installed, null,
-                    new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error));
-                ClearCurrentOffer();
-                lastCheck.RecordResult(failed, source);
-                return failed;
+                // B-WIN-FAIL-ACCOUNTING: UPD_INTERNAL is a real Failed outcome like any
+                // other. The outcome is final here and is completed/published exactly once
+                // after this block (it used to return without any CheckFinished).
+                failure = new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error);
+                status = UpdateCheckStatus.Failed;
             }
+
+            // Outcome is final here. Offer, last-check and the event are applied exactly once
+            // outside the guarded region: a failure while notifying subscribers can neither
+            // be mistaken for a second check outcome nor prevent the published result.
+            return CompleteCheck(installed, source, status, candidate, failure, offer);
+        }
+
+        /// <summary>
+        /// B-WIN-FAIL-ACCOUNTING: single completion point for one started check. It updates or
+        /// withdraws the in-memory offer, records the display-only last-check and notifies
+        /// every CheckFinished subscriber once. Each step is isolated, so none of them can
+        /// throw away the result or cause a second completion.
+        /// </summary>
+        private UpdateCheckResult CompleteCheck(InstalledProduct installed, UpdateSource source,
+            UpdateCheckStatus status, UpdateCandidate? candidate, UpdateFailure? failure, UpdateOffer? offer)
+        {
+            if (status == UpdateCheckStatus.UpdateAvailable && offer != null) SetOffer(offer);
+            else ClearCurrentOffer();
+            var result = new UpdateCheckResult(status, installed, candidate, failure);
+            RecordLastCheck(result, source);
+            PublishCheckFinished(result);
+            return result;
         }
 
         private bool StillCurrent(UpdateSource source, InstalledProduct installed, long generation)

@@ -125,15 +125,29 @@ namespace MIGA_Agent.Updater
         private long completedOutcomes;
         private UpdateCheckResult? lastResult;
         private int presenceWakeSignals;
+        private readonly Func<CancellationToken, Task<UpdateCheckResult>>? checkOverride;
 
         public UpdateCheckScheduler(UpdateCoordinator coordinator, Func<DateTimeOffset>? clock = null,
             Func<bool>? networkAvailable = null, TimeSpan? tickInterval = null, TimeSpan? recoveryDelay = null)
+            : this(coordinator, clock, networkAvailable, tickInterval, recoveryDelay, null)
+        {
+        }
+
+        /// <summary>
+        /// Test seam (the application always uses the constructor above): lets a regression
+        /// supply a check that throws out of CheckAsync, so the scheduler's exactly-once
+        /// outcome accounting can be exercised without changing production transport code.
+        /// </summary>
+        internal UpdateCheckScheduler(UpdateCoordinator coordinator, Func<DateTimeOffset>? clock,
+            Func<bool>? networkAvailable, TimeSpan? tickInterval, TimeSpan? recoveryDelay,
+            Func<CancellationToken, Task<UpdateCheckResult>>? checkOverride)
         {
             this.coordinator = coordinator;
             this.clock = clock ?? (() => DateTimeOffset.UtcNow);
             this.networkAvailable = networkAvailable ?? (() => NetworkInterface.GetIsNetworkAvailable());
             this.tickInterval = tickInterval ?? TimeSpan.FromSeconds(1);
             this.recoveryDelay = recoveryDelay ?? TimeSpan.FromSeconds(2);
+            this.checkOverride = checkOverride;
             timer = new Timer(_ => Tick(), null, Timeout.Infinite, Timeout.Infinite);
             coordinator.CheckFinished += OnCheckFinished;
         }
@@ -150,6 +164,12 @@ namespace MIGA_Agent.Updater
 
         /// <summary>Number of presence-wake notifications delivered (window restored/activated).</summary>
         internal int PresenceWakeSignals => Volatile.Read(ref presenceWakeSignals);
+
+        /// <summary>Diagnostics/tests: number of non-Busy outcomes observed by the planner.</summary>
+        public long CompletedOutcomes
+        {
+            get { lock (gate) return completedOutcomes; }
+        }
 
         public DateTimeOffset NextCheckAt
         {
@@ -212,26 +232,47 @@ namespace MIGA_Agent.Updater
         private void OnCheckFinished(UpdateCheckResult result)
         {
             if (result.Status == UpdateCheckStatus.Busy) return;
-            lock (gate)
-            {
-                planner.Observe(result, clock());
-                completedOutcomes++;
-                lastResult = result;
-                if (!planner.LastWasNetworkFailure)
-                {
-                    recoveryAt = null;
-                    restorationPending = false;
-                }
-                else if (recoveryAt == null && restorationPending && availableSince != null)
-                {
-                    // A validation that started during the in-flight check answers this
-                    // network failure. Its two seconds are counted from that confirmation,
-                    // not from the result; without such a restoration the ladder takes over.
-                    ArmRecoveryLocked();
-                }
-            }
+            lock (gate) AccountOutcomeLocked(result);
             UpdateLog.Info($"automatic/handled check finished status={result.Status} " +
-                           $"code={result.Failure?.WireCode ?? "OK"} source={coordinator.CurrentSource.Origin}");
+                           $"code={result.Failure?.WireCode ?? "OK"} source={SafeOrigin()}");
+        }
+
+        /// <summary>
+        /// The single place where a non-Busy outcome reaches the planner. The CheckFinished
+        /// event normally calls it; when an exception escapes CheckAsync (or a returned
+        /// result was not announced by the event) RunCheckAsync calls the very same method
+        /// once for the synthetic UPD_INTERNAL outcome. completedOutcomes is the epoch that
+        /// keeps those two paths from accounting the same attempt twice.
+        /// </summary>
+        private void AccountOutcomeLocked(UpdateCheckResult result)
+        {
+            planner.Observe(result, clock());
+            completedOutcomes++;
+            lastResult = result;
+            if (!planner.LastWasNetworkFailure)
+            {
+                recoveryAt = null;
+                restorationPending = false;
+            }
+            else if (recoveryAt == null && restorationPending && availableSince != null)
+            {
+                // A validation that started during the in-flight check answers this
+                // network failure. Its two seconds are counted from that confirmation,
+                // not from the result; without such a restoration the ladder takes over.
+                ArmRecoveryLocked();
+            }
+        }
+
+        private InstalledProduct InstalledSnapshot()
+        {
+            try { return coordinator.Installed; }
+            catch (Exception) { return new InstalledProduct(null, null, "unavailable"); }
+        }
+
+        private string SafeOrigin()
+        {
+            try { return coordinator.CurrentSource.Origin; }
+            catch (Exception) { return "unknown"; }
         }
 
         private void Tick()
@@ -295,39 +336,90 @@ namespace MIGA_Agent.Updater
                 // try again without moving the daily or retry deadline. A still-armed
                 // recovery is kept by Tick when the gate is busy.
                 if (coordinator.CheckGate.IsBusy) return;
-                if (consumeRecovery)
+                lock (gate)
                 {
-                    lock (gate)
+                    if (consumeRecovery)
                     {
                         consumedRecovery = recoveryAt;
                         recoveryAt = null;
                         restorationPending = false;
                         consumed = consumedRecovery != null;
-                        outcomeEpoch = completedOutcomes;
                     }
+                    // Epoch of the outcome counter for this attempt. CheckFinished increments
+                    // it before CheckAsync returns, so after the await we can tell whether
+                    // the event path already accounted the result of this attempt.
+                    outcomeEpoch = completedOutcomes;
                 }
-                var result = await coordinator.CheckAsync(CancellationToken.None).ConfigureAwait(false);
-                if (result.Status == UpdateCheckStatus.Busy && consumed)
+                UpdateCheckResult result;
+                try
                 {
-                    // Lost the race for the shared gate after consuming the recovery (a
-                    // manual check started in between). Busy is not a result: restore the
-                    // ready attempt at its original instant instead of restarting its two
-                    // second stability window. The next tick starts it when the gate is free.
+                    result = await (checkOverride ?? coordinator.CheckAsync)(CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Normal cancellation is not a result and not an error: no planner
+                    // observation, no failure, no retry. A consumed recovery stays pending
+                    // at its original instant for the next tick.
                     RestoreConsumedRecovery(consumed, consumedRecovery, outcomeEpoch);
+                    return;
                 }
-                if (result.Status != UpdateCheckStatus.Busy)
+                catch (Exception error)
                 {
-                    lock (gate) lastResult = result;
+                    // B-WIN-FAIL-ACCOUNTING: an exception that escaped CheckAsync is a
+                    // completed check without a returned result. Account exactly one
+                    // non-network UPD_INTERNAL failure for it, so the planner moves to its
+                    // normal next deadline instead of retrying the same due attempt on
+                    // every tick forever. If an outcome was already observed for this
+                    // attempt (completedOutcomes changed) it must not be accounted twice.
+                    UpdateLog.Warn("automatic update check failed: " + error.Message);
+                    var accountedHere = false;
+                    lock (gate)
+                    {
+                        if (completedOutcomes == outcomeEpoch)
+                        {
+                            var failed = new UpdateCheckResult(UpdateCheckStatus.Failed, InstalledSnapshot(), null,
+                                new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error));
+                            AccountOutcomeLocked(failed);
+                            accountedHere = true;
+                        }
+                    }
+                    if (accountedHere)
+                        UpdateLog.Info($"automatic/handled check finished status={UpdateCheckStatus.Failed} " +
+                                       $"code=UPD_INTERNAL source={SafeOrigin()}");
+                    else
+                        RestoreConsumedRecovery(consumed, consumedRecovery, outcomeEpoch);
+                    return;
                 }
-            }
-            catch (OperationCanceledException)
-            {
-                RestoreConsumedRecovery(consumed, consumedRecovery, outcomeEpoch);
-            }
-            catch (Exception error)
-            {
-                RestoreConsumedRecovery(consumed, consumedRecovery, outcomeEpoch);
-                UpdateLog.Warn("automatic update check failed: " + error.Message);
+                if (result.Status == UpdateCheckStatus.Busy)
+                {
+                    if (consumed)
+                    {
+                        // Lost the race for the shared gate after consuming the recovery (a
+                        // manual check started in between). Busy is not a result: restore the
+                        // ready attempt at its original instant instead of restarting its two
+                        // second stability window. The next tick starts it when the gate is free.
+                        RestoreConsumedRecovery(consumed, consumedRecovery, outcomeEpoch);
+                    }
+                    return;
+                }
+                var accountedFromResult = false;
+                lock (gate)
+                {
+                    // The CheckFinished event is the normal accounting path. If a real result
+                    // was returned without being announced by the event, account that
+                    // returned result once here instead; never both (the epoch changed when
+                    // the event was delivered).
+                    if (completedOutcomes == outcomeEpoch)
+                    {
+                        AccountOutcomeLocked(result);
+                        accountedFromResult = true;
+                    }
+                    lastResult = result;
+                }
+                if (accountedFromResult)
+                    UpdateLog.Info($"automatic/handled check finished status={result.Status} " +
+                                   $"code={result.Failure?.WireCode ?? "OK"} source={SafeOrigin()}");
             }
             finally
             {
