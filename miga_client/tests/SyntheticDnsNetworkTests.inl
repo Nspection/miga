@@ -104,6 +104,52 @@
             return dnsAddress(id);
         };
 
+        // Drop direct DNS. A same-owner static interval cannot change a domain route.
+        for (int scenario = 0; scenario < 3; ++scenario) {
+            auto cfg = *runtime->config;
+            cfg.version += 10 + scenario;
+            cfg.servers[0].rules.wildcardDomainSuffixes = {"discord.com"};
+            if (scenario) cfg.servers[scenario - 1].rules.staticIPRule.ipRanges = {{shared, shared}};
+            cfg.Index();
+            auto& resolverUnderTest = runtime->syntheticDns;
+            auto& pool = runtime->buffers;
+            SyntheticDnsResolver::Outputs out;
+            const auto now = Clock::now();
+            auto request = dns(BuildSyntheticDnsQuery("discord.com", 1, 123), {17, 0xc0000201, 53000, resolver, 53}, true);
+            assert(resolverUnderTest.Query(request, cfg, pool, now, out));
+            auto vpn = std::find_if(out.begin(), out.end(), [](const auto& item) {return item.route.serverId == 1;});
+            assert(vpn != out.end());
+            auto reply = answer(*vpn->packet.bytes, shared);
+            uint32_t wake = 0;
+            resolverUnderTest.Response(reply, 1, cfg, pool, now, out, wake);
+            DnsMessage learned;
+            assert(learned.Read(out.back().packet) && !learned.addresses.empty());
+            auto syn = MakePacket(true, 53210);
+            Write32(syn.bytes->data() + 16, learned.addresses.front().first);
+            readPacket(syn);
+            RouteDecision decision;
+            resolverUnderTest.Route(syn, cfg, "", pool, now, decision, out);
+            fprintf(stderr, "scenario=%d pending=%d owner=%zu\n", scenario, int(decision.resolutionPending), decision.route.serverId);
+            assert(scenario == 2 ? decision.resolutionPending : decision.route.serverId == 1);
+            using namespace std::chrono_literals;
+            out.clear();
+            if (scenario != 2) {
+                assert(resolverUnderTest.Query(request, cfg, pool, now + 10s, out));
+                DnsMessage cached;
+                assert(out.size() == 1 && cached.Read(out.front().packet) && cached.response);
+                assert(cached.addresses.size() == 1 && cached.addresses[0].second == 50);
+                out.clear();
+                RouteDecision stale;
+                resolverUnderTest.Route(syn, cfg, "", pool, now + 60s, stale, out);
+                assert(stale.resolutionPending && out.size() == 1 && out.front().route.serverId == 1);
+            } else {
+                resolverUnderTest.Cleanup(now + 2s, cfg, pool, out);
+                assert(out.size() == 2); // direct and the other VPS have not answered
+                resolverUnderTest.Cleanup(now + 4s, cfg, pool, out);
+                assert(out.size() == 2);
+            }
+        }
+
         const auto directIp = learn(directName, 1000);
         auto before = submissions.size();
         const auto repeated = BuildSyntheticDnsQuery(directName, 1, 1002);
@@ -239,9 +285,11 @@
         auto& rules = split->servers[0].rules;
         const auto previousRules = rules;
         rules.staticIPRule.ipRanges = {{real, real}};
+        split->Index(); split->processes.clear();
         receive(other(1, local, real, 8, 101));
         assert(submissions.size() == before);
         rules.staticIPRule.ipRanges.clear();
+        split->Index(); split->processes.clear();
         receive(other(1, local, real, 8, 102));
         assert(submissions.size() == before + 1);
         Packet echo6{};
@@ -257,9 +305,11 @@
         Ip6 ip6{};
         std::copy_n(data6 + 24, 16, ip6.begin());
         rules.staticIPRule.ranges6 = {{ip6, ip6}};
+        split->Index(); split->processes.clear();
         receive(echo6);
         assert(submissions.size() == before + 1);
         rules.staticIPRule.ranges6.clear();
+        split->Index(); split->processes.clear();
         receive(echo6);
         assert(submissions.size() == before + 2);
         rules = previousRules;

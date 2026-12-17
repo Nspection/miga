@@ -25,7 +25,8 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                                val primaryProfile: String,
                                val created: Long, val order: Long, val legs: MutableList<Leg>,
                                var primary: TimedAddresses? = null, var delivered: Boolean = false,
-                               val auxiliary: MutableMap<String, TimedAddresses> = mutableMapOf())
+                               val auxiliary: MutableMap<String, TimedAddresses> = mutableMapOf(),
+                               val wire: ByteArray? = null)
     private data class Record(val domain: String, val profile: String, val generation: Long,
                               val exposedIp: IpAddress, val actualIp: IpAddress?, val deadline: Long,
                               val waiting: Boolean = false, val conflict: Boolean = false,
@@ -70,10 +71,22 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
     fun query(packet: Ipv4Packet, servers: Map<String, Long>, selectedProfile: String? = primaryProfile): List<Send>? {
         if (packet.protocol != 17 || packet.destinationPort != 53) return null
         val offset = packet.headerLength + 8
-        val dns = DnsParser.parse(packet.bytes.copyOfRange(offset, packet.bytes.size))
+        val wire = packet.bytes.copyOfRange(offset, packet.bytes.size)
+        return queryParsed(packet, servers, selectedProfile, wire, DnsParser.parse(wire))
+    }
+
+    @Synchronized
+    internal fun queryParsed(packet: Ipv4Packet, servers: Map<String, Long>, selectedProfile: String?,
+                            wire: ByteArray, dns: DnsMessage?): List<Send>? {
         if (dns == null || dns.response || dns.truncated) { totals = totals.copy(malformed = totals.malformed + 1); return emptyList() }
         prune()
         if (selectedProfile == null) return null
+        val key = FlowKey.from(packet)
+        val now = clock.elapsedMillis()
+        // Collapse bursts only. A later retransmit must recover a lost response.
+        if (pending.any { row -> !row.delivered && row.key == key && row.primaryProfile == selectedProfile &&
+            now - row.created < 250 && wire.contentEquals(row.wire) && row.legs.size == servers.size &&
+            row.legs.all { servers[it.id] == it.generation } }) return emptyList()
         if (pending.size >= maxPending || selectedProfile !in servers) {
             totals = totals.copy(limits = totals.limits + 1); return emptyList()
         }
@@ -90,8 +103,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             if (candidate == null) { totals = totals.copy(limits = totals.limits + 1); return emptyList() }
             legs.add(Leg(id, servers.getValue(id), candidate!!))
         }
-        pending.add(Pending(FlowKey.from(packet), dns.question, dns.id, selectedProfile,
-            clock.elapsedMillis(), ++nextOrder, legs))
+        pending.add(Pending(key, dns.question, dns.id, selectedProfile, now, ++nextOrder, legs, wire = wire))
         totals = totals.copy(auxiliary = totals.auxiliary + legs.size - 1)
         return legs.map { leg -> Send(leg.id, leg.generation, PacketRewrite.dnsId(packet, leg.wireId)) }
     }
@@ -108,6 +120,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
         if (request == null) { totals = totals.copy(stale = totals.stale + 1); return Answer(null, false) }
         if (dns.truncated || dns.rcode != 0) {
             if (profile == request.primaryProfile && !request.delivered) {
+                pending.remove(request)
                 request.delivered = true; totals = totals.copy(completed = totals.completed + 1)
                 return Answer(PacketRewrite.dnsId(packet, request.originalId), true)
             }
@@ -128,11 +141,13 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             request.auxiliary.forEach { (id, addresses) ->
                 val leg = request.legs.first { it.id == id }; save(request, id, leg.generation, addresses)
             }
+            if (request.auxiliary.size + 1 == request.legs.size) pending.remove(request)
             return Answer(PacketRewrite.dnsId(packet, request.originalId), true)
         }
         if (profile in request.auxiliary) { totals = totals.copy(stale = totals.stale + 1); return Answer(null, false) }
         request.auxiliary[profile] = TimedAddresses(dns.addresses, clock.elapsedMillis())
         if (request.primary != null) save(request, profile, generation, request.auxiliary.getValue(profile))
+        if (request.delivered && request.auxiliary.size + 1 == request.legs.size) pending.remove(request)
         return Answer(null, true)
     }
 

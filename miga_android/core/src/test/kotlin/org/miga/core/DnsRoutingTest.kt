@@ -67,6 +67,36 @@ class DnsRoutingTest {
             dst = 0x0afe5302, srcPort = 53, dstPort = 12345), send.profileId, send.generation)!!
     }
 
+    @Test fun benchmarkDomainResponseAndLookup() {
+        val folder = System.getenv("MIGA_BENCH") ?: return
+        val patterns = java.io.File(folder, "patterns.txt").readLines()
+        val rules = DomainRuleSet(patterns.mapIndexed { i, pattern -> DomainRule("$i", "primary", pattern) },
+            skipConflicts = true)
+        var now = 0L
+        val routing = DnsRouting({ now }, rules, "primary")
+        val profiles = mapOf("primary" to 1L)
+        val samples = LongArray(10000)
+        val thread = java.lang.management.ManagementFactory.getThreadMXBean()
+        val cpu = thread.currentThreadCpuTime
+        val start = System.nanoTime()
+        for (i in samples.indices) {
+            now += 100
+            val t = System.nanoTime()
+            val sends = resolve(routing, profiles, i, listOf(0x08080808), domain = "discord.com")
+            val route = routing.lookup(0x08080808, null, profiles)
+            samples[i] = System.nanoTime() - t
+            assertEquals(1, sends.size)
+            assertEquals(DnsRouting.Lookup.Match("primary", 0x08080808), route)
+        }
+        val elapsed = System.nanoTime() - start
+        val cpuMs = (thread.currentThreadCpuTime - cpu) / 1e6
+        val heap = java.lang.management.ManagementFactory.getMemoryMXBean().heapMemoryUsage.used
+        samples.sort()
+        java.io.File(folder, "dns-jvm.txt").writeText(
+            "samples=${samples.size} ns=${samples[5000]}/${samples[9500]} cpu_ms=$cpuMs " +
+                "queries_per_second=${samples.size * 1e9 / elapsed} heap=$heap")
+    }
+
     @Test fun aaaaUsesDomainProfileAndFullAddress() {
         val servers = mapOf("primary" to 1L, "secondary" to 2L)
         val routing = DnsRouting({ 1000 }, DomainRuleSet(listOf(
@@ -456,6 +486,17 @@ class DnsRoutingTest {
         primary(12346, 0x0b0b0b0b)
         assertEquals(DnsRouting.Lookup.Match("secondary", 0x09090909),
             routing.lookup(0x0b0b0b0b, null, mapOf("primary" to 1, "secondary" to 2)))
+    }
+
+    @Test fun duplicateUdpBurstAllowsRetryAndRespectsGeneration() {
+        var now = 1000L
+        val routing = DnsRouting({ now }, DomainRuleSet(emptyList()), "one")
+        val packet = udp(dns(7, false))
+        assertEquals(1, routing.query(packet, mapOf("one" to 1))!!.size)
+        assertTrue(routing.query(packet, mapOf("one" to 1))!!.isEmpty())
+        assertEquals(1, routing.query(packet, mapOf("one" to 2))!!.size)
+        now += 1000
+        assertEquals(1, routing.query(packet, mapOf("one" to 2))!!.size)
     }
 
     @Test fun oldGenerationAndTimedOutRepliesCannotPopulateNewSession() {

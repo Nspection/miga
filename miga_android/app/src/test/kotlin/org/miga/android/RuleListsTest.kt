@@ -18,6 +18,35 @@ class RuleListsTest {
         ipv4Rules = listOf(SavedIpv4Rule(id(), one.id, "9.9.9.1-9.9.9.10")),
         domainRules = listOf(SavedDomainRule(id(), one.id, "*.example.org")), library = library)
 
+    @Test fun catalogMatrix() {
+        val folder = System.getenv("MIGA_BENCH") ?: return
+        val rows = org.json.JSONArray(java.io.File(folder, "all.json").readText())
+        val lists = (2..4).map { id ->
+            val row = rows.getJSONObject(id - 1)
+            RuleCatalog.parse("https://45.90.16.221", """{"lists":[$row]}""", id.toLong()).single().list!!
+        }
+        assertTrue(lists.all { it.version == 3L })
+        var library = RuleLibrary(lists, mode = RoutesMode.LISTS)
+        val log = java.io.File(folder, "matrix-android.txt")
+        log.writeText("mask domains intervals\n")
+        for (mask in listOf(1, 2, 4, 3, 5, 6, 7, 0, 7)) {
+            lists.forEachIndexed { i, list -> library = library.assign(one.id, list.id, mask and (1 shl i) != 0) }
+            val config = SavedSettings(profiles = listOf(one), activeProfileId = one.id, library = library)
+            val restored = SettingsCodec.decode(SettingsCodec.encode(config))
+            assertEquals(library, restored.library)
+            val plan = RoutePlan(restored)
+            assertTrue(plan.conflicts.isEmpty())
+            val names = DomainRuleSet(plan.domains.map { DomainRule(it.id, it.profileId, it.pattern) }, skipConflicts = true)
+            val ips = org.miga.core.StaticIpv4RuleSet(plan.ips.map {
+                org.miga.core.StaticIpv4Rule(it.id, it.profileId, org.miga.core.Ipv4Interval.parse(it.expression))
+            })
+            assertEquals(if (mask and 4 != 0) one.id else null, names.profileFor("discord.com"))
+            assertEquals(if (mask and 4 != 0) one.id else null, ips.profileFor(0x5b69c001))
+            assertNull(names.profileFor("outside.invalid"))
+            log.appendText("$mask ${plan.domains.size} ${plan.ips.size}\n")
+        }
+    }
+
     @Test fun catalogUsesDefaultOnlyWhenNoSourceIsConfigured() {
         assertEquals("https://45.90.16.221", RuleCatalog.resolveSource(null))
         assertEquals("https://45.90.16.221", RuleCatalog.resolveSource(""))

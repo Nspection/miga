@@ -815,6 +815,23 @@ class MultiTunnelEngineTest {
         } finally { engine.close() }
     }
 
+    @Test fun domainOnlyQueryGoesToItsOwnerWithoutFanout() {
+        val device = Device()
+        val primary = Transport()
+        val secondary = Transport()
+        val engine = MultiTunnelEngine(device, { 11 }, emptyMap(), "one", { 1000 },
+            { _, _, _ -> }, { _, _ -> }, allowDirect = true,
+            domainRules = DomainRuleSet(listOf(DomainRule("rule", "two", "*.example.com"))))
+        engine.start()
+        try {
+            engine.attach(server("one", 1, primary, 0x08080808, 6000))
+            engine.attach(server("two", 2, secondary, 0x09090909, 7000))
+            device.input.add(packet(0x0afe5302, 0x01010101, 12345, 53, payload = dns(42, false)))
+            assertNotNull(secondary.output.poll(2, TimeUnit.SECONDS))
+            assertNull(primary.output.poll(100, TimeUnit.MILLISECONDS))
+        } finally { engine.close() }
+    }
+
     @Test fun dnsAuxiliaryBeforePrimaryRoutesAndRewritesPinnedFlow() {
         val device = Device(); val primary = Transport(); val auxiliary = Transport()
         val engine = MultiTunnelEngine(device, { flow -> if (flow.destinationPort == 53) 12 else 11 },

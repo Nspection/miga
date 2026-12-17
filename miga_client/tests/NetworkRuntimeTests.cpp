@@ -8,6 +8,7 @@ static miga::v2::ProtocolV2Session& Native(const std::shared_ptr<miga::runtime::
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <fstream>
 #include <filesystem>
 #include <stdexcept>
 
@@ -178,6 +179,17 @@ void UnicodeProcessRules() {
 void DnsTests() {
     DnsClassifier dns; PacketBufferPool pool; auto config = ConfigurationFixture();
     const auto now = Clock::now();
+    auto boundaries = config;
+    auto& first = boundaries.servers[0].rules.staticIPRule;
+    auto& otherRules = boundaries.servers[1].rules.staticIPRule;
+    first.ipRanges = {{0, 2}, {3, 4}, {7, 10}};
+    otherRules.ipRanges = {{12, UINT32_MAX}};
+    boundaries.Index();
+    assert(boundaries.ipv4.size() == 3 && boundaries.Static(4) == boundaries.ById(1));
+    assert(!boundaries.Static(5) && !boundaries.Static(11) && boundaries.Static(UINT32_MAX) == boundaries.ById(2));
+    otherRules.ipRanges.front().startIP = 9;
+    boundaries.Index();
+    assert(boundaries.Static(9) == boundaries.ById(1) && boundaries.Static(11) == boundaries.ById(2));
     auto requests = dns.Query(DnsPacket(1234, false), config, "chrome.exe", pool, now);
     assert(requests.size() == 2);
     auto other = dns.Query(DnsPacket(1234, false), config, "unrelated.exe", pool, now);
@@ -185,6 +197,9 @@ void DnsTests() {
     const auto primaryId = Read16(requests[0].packet.bytes->data() + 28);
     const auto secondaryId = Read16(requests[1].packet.bytes->data() + 28);
     assert(primaryId != secondaryId);
+    auto wrongType = DnsPacket(primaryId, true, {0xcb007110});
+    Write16(wrongType.bytes->data() + wrongType.bytes->size() - 20, 28);
+    assert(!dns.Response(wrongType, 1, config, now));
     assert(!dns.Response(DnsPacket(secondaryId, true, {0xcb007120, 0xcb007121}), 2, config, now));
     auto response = dns.Response(DnsPacket(primaryId, true, {0xcb007110, 0xcb007111}), 1, config, now);
     assert(response && Read16(response->bytes->data() + 28) == 1234);
@@ -195,10 +210,12 @@ void DnsTests() {
     assert(!dns.Translate(0xcb007110, 2, now + std::chrono::seconds(61)));
     config.servers[0].rules.wildcardDomainSuffixes = {"example.com"};
     config.servers[1].rules.domainRules = {"chat.example.com"};
+    config.Index();
     assert(!config.Domain("chat.example.com"));
     assert(config.Domain("mail.example.com") == &config.servers[0]);
     config.servers[0].rules.wildcardDomainSuffixes.clear();
     config.servers[1].rules.domainRules = {"example.com"};
+    config.Index();
     auto aaaa = DnsPacket(5566, true, {0});
     auto& bytes = *aaaa.bytes;
     const auto rr = bytes.size() - 16;
@@ -225,6 +242,7 @@ void DnsTests() {
     assert(dns.Response(DnsPacket(5555, true, {0xcb007130}), 0, config, now));
     assert(dns.Select(config, "unrelated.exe", 0xcb007130, now)->transport->id == 2);
     config.servers[1].rules.domainRules.clear();
+    config.Index();
     assert(!dns.Select(config, "unrelated.exe", 0xcb007130, now));
     auto malformed = DnsPacket(1, false);
     (*malformed.bytes)[40] = 0xc0; (*malformed.bytes)[41] = 12;
@@ -238,19 +256,25 @@ void DnsTests() {
         {0xcb007190}), 2, config, now + std::chrono::seconds(20)));
     assert(dns.Translate(0xcb007181, 2, now + std::chrono::seconds(30)) == 0xcb007190);
     assert(!dns.Translate(0xcb007181, 2, now + std::chrono::seconds(61)));
+    auto pending = dns.Query(DnsPacket(2468, false), config, "chrome.exe", pool, now);
+    const auto oldId = Read16(pending[0].packet.bytes->data() + 28);
     config.servers[1].rules.processRules.push_back("chrome.exe");
     config.servers[0].rules.staticIPRule.ipRanges = {{0xcb007200, 0xcb0072ff}};
     config.servers[0].rules.wildcardDomainSuffixes = {"example.com"};
     config.servers[1].rules.domainRules = {"chat.example.com"};
+    config.Index();
     assert(!config.Domain("chat.example.com"));
     assert(config.Domain("mail.example.com") == &config.servers[0]);
     config.servers[0].rules.wildcardDomainSuffixes.clear();
     config.servers[1].rules.domainRules = {"example.com"}; config.Index(); ++config.version;
     assert(config.Process("CHROME.EXE")->transport->id == 1);
+    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007201}), 1, config, now));
+    assert(!dns.Translate(0xcb007181, 2, now + std::chrono::seconds(30)));
     assert(dns.Response(DnsPacket(7777, true, {0xcb007201}), 0, config, now));
     assert(dns.Select(config, "other.exe", 0xcb007201, now)->transport->id == 2);
     assert(dns.Select(config, "unrelated.exe", 0xcb007201, now)->transport->id == 1);
     config.servers[0].rules.staticIPRule.ipRanges.clear();
+    config.Index();
     assert(dns.Select(config, "unrelated.exe", 0xcb007201, now)->transport->id == 2);
     std::swap(config.servers[0], config.servers[1]); config.Index(); ++config.version;
     assert(config.Process("chrome.exe")->transport->id == 2);
@@ -1744,8 +1768,14 @@ struct NetworkRuntimeTests {
     }
 };
 
+#include "RouteIndexBenchmark.inl"
+
 int main(int argc, char** argv) {
     assert(miga::v2::Initialize());
+    if (argc == 3 && std::string_view(argv[1]) == "--route-index") {
+        RouteIndexBenchmark(argv[2]);
+        return 0;
+    }
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";

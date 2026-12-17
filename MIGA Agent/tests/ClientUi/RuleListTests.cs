@@ -45,6 +45,12 @@ internal static class RuleListTests
         Check(Ipv6Range.TryParse("2001:db8::7/126", out var prefix) && prefix.ToString() == "2001:db8::4-2001:db8::7");
         Check(!Ipv6Range.TryParse("2001:db8::1/129", out _) && !Ipv6Range.TryParse("2001:db8::2-2001:db8::1", out _));
         Check(!Ipv6Range.TryParse("2001:db8::1-8.8.8.8", out _));
+        var compact = RulePlan.Create(new ClientConfig { Servers = [
+            new ServerEntry { RedirectIps = ["1.1.1.1-1.1.1.5", "1.1.1.3", "1.1.1.6", "1.1.1.8"],
+                RedirectDomains = ["a.example.org", "*.b.example.org", "*.example.org", "example.org"] }
+        ] });
+        Check(compact.Routes.Single().RedirectIps.SequenceEqual(["1.1.1.1-1.1.1.6", "1.1.1.8"]));
+        Check(compact.Routes.Single().RedirectDomains.SequenceEqual(["*.example.org"]));
         var dual = RulePlan.Create(new ClientConfig { Servers = [
             new ServerEntry { RedirectIps = ["2001:db8::/126", "8.8.8.8"] },
             new ServerEntry { RedirectIps = ["2001:db8::2-2001:db8::5"] }
@@ -117,12 +123,38 @@ internal static class RuleListTests
         Check(RulePlan.Create(config).Warnings.Count == 0);
         a.Binding = a.Binding with { Manual = false };
         Check(RulePlan.Create(config).Routes[0].RedirectProcesses.SequenceEqual(["one.exe"]));
+        if (Environment.GetEnvironmentVariable("MIGA_BENCH") is { } folder) CatalogMatrix(folder);
         CompositionTests.Limits();
         Console.WriteLine("Rule lists passed");
     }
 
-    private static void Check(bool ok)
+    private static void CatalogMatrix(string folder)
     {
-        if (!ok) throw new Exception("Rule list assertion failed");
+        var rows = JsonSerializer.Deserialize<RuleCatalog.Result[]>(File.ReadAllBytes(Path.Combine(folder, "all.json")),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var lists = rows.Where(row => row.Id is 2 or 3 or 4).OrderBy(row => row.Id)
+            .Select(row => row.ToList(RuleCatalog.DefaultSource)).ToList();
+        Check(lists.Count == 3 && lists.All(list => list.Version == 3));
+        var server = new ServerEntry { ProfileId = "a", ServerIp = "example.org", ConnectionName = "A" };
+        var config = new ClientConfig { Servers = [server], RuleLists = lists, RoutingState = new(1, true, true) };
+        foreach (int mask in new[] { 1, 2, 4, 3, 5, 6, 7, 0, 7 })
+        {
+            for (int i = 0; i < lists.Count; ++i) server.Binding.Lists[lists[i].Id] = (mask & (1 << i)) != 0;
+            var encoded = RulePlan.Encode(config, new());
+            var restored = ClientConfigCodec.Decode(System.Text.Encoding.UTF8.GetString(encoded), out _);
+            Check(restored.RuleLists.Count == 3 && RulePlan.Encode(restored, new()).SequenceEqual(encoded));
+            var plan = RulePlan.Create(restored);
+            var route = plan.Routes.Single();
+            Check(plan.Warnings.Count == 0);
+            Check(route.RedirectDomains.Contains("*.discord.com") == ((mask & 4) != 0));
+            Check((route.RedirectIps.Count > 0) == (mask != 0));
+            File.WriteAllBytes(Path.Combine(folder, $"matrix-{mask}.json"), encoded);
+            Console.WriteLine($"v3 mask={mask} domains={route.RedirectDomains.Count} ip={route.RedirectIps.Count}");
+        }
+    }
+
+    private static void Check(bool ok, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+    {
+        if (!ok) throw new Exception($"Rule list assertion failed at line {line}");
     }
 }

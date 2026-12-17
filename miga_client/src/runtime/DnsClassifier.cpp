@@ -98,10 +98,10 @@ void DnsClassifier::Reconfigure(const Configuration& config) {
     }
     dynamic_.swap(updated); dynamicDeadlines_.Clear();
     for (const auto& item : dynamic_) dynamicDeadlines_.Set(item.first, item.second.expires);
-    for (auto it = translations_.begin(); it != translations_.end();) {
-        if (!config.ById(it->first.server)) {translationDeadlines_.Erase(it->first); it = translations_.erase(it);}
-        else ++it;
-    }
+    // Keep the exposed addresses for active domain rules, but never reuse a
+    // translation learned through a previous assignment or transport.
+    translations_.clear();
+    translationDeadlines_.Clear();
 }
 
 const Server* DnsClassifier::Select(const Configuration& config, const std::string& process, uint32_t ip, Clock::time_point now, const char** reason) {
@@ -110,10 +110,11 @@ const Server* DnsClassifier::Select(const Configuration& config, const std::stri
         if (reason) *reason = "process_rule";
         return server;
     }
-    for (const auto& server : config.servers) if (server.rules.staticIPRule.matches(ip)) {
+    if (const auto* server = config.Static(ip)) {
         if (reason) *reason = "static_ip_rule";
-        return &server;
+        return server;
     }
+    if (dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({ip, server.transport->id});
         if (found != dynamic_.end() && found->second.expires > now) {
@@ -134,10 +135,11 @@ const Server* DnsClassifier::Select6(const Configuration& config, const std::str
         if (reason) *reason = "process_rule";
         return server;
     }
-    for (const auto& server : config.servers) if (server.rules.staticIPRule.matches6(ip)) {
+    if (const auto* server = config.Static(ip)) {
         if (reason) *reason = "static_ip_rule";
-        return &server;
+        return server;
     }
+    if (dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({0, server.transport->id, ip});
         if (found != dynamic_.end() && found->second.expires > now && config.Domain(found->second.question) == &server) {
@@ -170,6 +172,8 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
     group->original = message.id; group->question = message.question; group->tuple = packet.view.tuple;
     group->expires = now + std::chrono::seconds(30);
     group->primary = primary->transport->id;
+    group->version = config.version;
+    group->type = message.type;
     std::vector<Output> result;
     const auto append = [&](const Server& server) {
         const auto id = Allocate(now);
@@ -197,7 +201,8 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
         auto& group = *query.group;
         const auto reversed = packet.view.IncomingTuple();
         if (group.expires <= now || query.server != serverId || !Exact(group.tuple, reversed) ||
-            message.question != group.question) return {};
+            group.version != config.version || message.type != group.type || message.question != group.question ||
+            group.answers.contains(serverId)) return {};
         group.answers[serverId] = {message.addresses, now};
         const auto actual = group.answers.find(group.primary);
         if (actual != group.answers.end()) {

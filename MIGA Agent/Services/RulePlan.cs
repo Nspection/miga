@@ -118,22 +118,31 @@ internal sealed class RulePlan
             else Warn(app, owners);
         foreach (var (domain, owners) in domains)
         {
-            foreach (var i in owners) plan.Routes[i].RedirectDomains.Add(domain);
+            var covered = new HashSet<int>();
             var matches = new HashSet<int>(owners);
             foreach (var suffix in Wildcards(domain))
-                if (domains.TryGetValue(suffix, out var also)) matches.UnionWith(also);
+                if (domains.TryGetValue(suffix, out var also))
+                {
+                    matches.UnionWith(also);
+                    if (!suffix.Equals(domain, StringComparison.OrdinalIgnoreCase)) covered.UnionWith(also);
+                }
+            foreach (var i in owners)
+                if (!covered.Contains(i)) plan.Routes[i].RedirectDomains.Add(domain);
             if (matches.Count > 1) Warn(domain, matches);
         }
         var current = new Dictionary<int, int>();
-        BigInteger previous = 0;
+        BigInteger previous = 0, runStart = 0;
+        int lastOwner = -1;
         foreach (var (point, changes) in bounds)
         {
-            if (current.Count > 0)
+            int owner = current.Count == 1 ? current.Keys.First() : -1;
+            if (lastOwner != owner)
             {
-                var interval = previous == point - 1 ? Address(previous) : $"{Address(previous)}-{Address(point - 1)}";
-                if (current.Count == 1) plan.Routes[current.Keys.First()].RedirectIps.Add(interval);
-                else Warn(interval, current.Keys);
+                if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, previous));
+                runStart = previous;
+                lastOwner = owner;
             }
+            if (current.Count > 1) Warn(Interval(previous, point), current.Keys);
             foreach (var (server, delta) in changes)
             {
                 current[server] = current.GetValueOrDefault(server) + delta;
@@ -141,7 +150,11 @@ internal sealed class RulePlan
             }
             previous = point;
         }
+        if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, previous));
         return plan;
+
+        static string Interval(BigInteger start, BigInteger end) =>
+            start == end - 1 ? Address(start) : $"{Address(start)}-{Address(end - 1)}";
 
         static HashSet<int> Owners(Dictionary<string, HashSet<int>> map, string value) =>
             map.TryGetValue(value, out var found) ? found : map[value] = [];

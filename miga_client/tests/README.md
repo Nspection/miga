@@ -36,3 +36,32 @@ Profile pipe delivery regression (Windows, isolated unique pipe, no installed se
     miga_client\tests\run-v2-profile-pipe-tests.cmd
 
 Runs the production profile server loop with a test pipe name and test-user ACL. Checks delayed reads after the server closes its handle, repeated listeners, a disconnected peer, and bounded stop while waiting for a request or connection. It does not load or save real profiles.
+
+## Catalog routing regression (MIGA-21)
+
+Run from the repository root. Set the process environment variable `MIGA_BENCH` to
+the absolute path of an isolated writable test directory. Place `all.json` there,
+a JSON array of public universal catalog entries in ascending ID order (1–7,
+versions 3, 3, 3, 3, 2, 2, 2). Each entry is the complete `lists[0]` from
+the catalog detail response, without import receipts. The tests need no credentials.
+
+1. Run `python tests/prepare-route-index.py "$env:MIGA_BENCH"`.
+2. Run `dotnet run --project "MIGA Agent/tests/ClientUi" -c Release -- --rule-lists`.
+   This writes the applied configurations for the three singletons, pairs,
+   triple, all disabled and re-enabled. Mask bits 0, 1 and 2 select IDs 2, 3 and 4.
+3. Build the network test as in `run-tests.cmd`, then run
+   `Build/tests/network-runtime-tests.exe --route-index "$env:MIGA_BENCH"`.
+   This reads the Agent output through ConfigManager using a test endpoint.
+   The table compares original per-server search, suffix hashes and a reversed
+   label trie for alternating hits and misses. IP timings use batches of 100.
+4. In `miga_android`, run `./gradlew.bat :core:test :app:testDebugUnitTest`.
+   Read `matrix-android.txt`, `jvm.txt` and `dns-jvm.txt` in the test directory.
+   The DNS test uses generated UDP packets and a simulated clock. Heap usage
+   is a snapshot of the test process. Timing is host-dependent.
+
+Sizes 1,426 and 3,918 use the captured lists. Larger sets extend the three
+lists with deterministic synthetic entries only in the in-memory index tests.
+The three-owner benchmark distributes individual rules, not whole lists.
+Use `MIGA_BASE=1` when running the same JVM index probe against the original
+quadratic implementation to omit the 50k and 100k cases. These tests do not
+verify actual browser rendering, network egress, or installer compatibility.

@@ -39,33 +39,43 @@ object DomainNames {
 }
 
 class DomainRuleSet(rules: List<DomainRule>, skipConflicts: Boolean = false) {
-    private val rows = rules.toList()
-    fun isNotEmpty(): Boolean = rows.isNotEmpty()
+    private val exact = HashMap<String, String>()
+    private val masks = HashMap<String, String>()
+    private val ambiguous = HashSet<String>()
+    fun isNotEmpty() = exact.isNotEmpty() || masks.isNotEmpty()
 
     init {
-        require(rows.map { it.id }.toSet().size == rows.size) { "Duplicate domain rule ID" }
-        require(rows.all { DomainNames.pattern(it.pattern) == it.pattern }) { "Noncanonical domain rule" }
-        if (!skipConflicts) for (i in rows.indices) for (j in i + 1 until rows.size) {
-            val a = rows[i]; val b = rows[j]
-            require(a.pattern != b.pattern) { "Duplicate domain rule" }
-            if (a.profileId != b.profileId) require(!DomainNames.overlap(a.pattern, b.pattern)) {
-                "Domain rules for different profiles overlap"
+        require(rules.map { it.id }.toSet().size == rules.size) { "Duplicate domain rule ID" }
+        // Insert parents first. A covering mask makes a same-owner child redundant.
+        val seen = HashSet<String>()
+        for (rule in rules.sortedBy { it.pattern.removePrefix("*.").length * 2 +
+            if (it.pattern.startsWith("*.")) 0 else 1 }) {
+            val pattern = rule.pattern
+            require(DomainNames.pattern(pattern) == pattern) { "Noncanonical domain rule" }
+            require(skipConflicts || seen.add(pattern)) { "Duplicate domain rule" }
+            val name = pattern.removePrefix("*.")
+            val table = if (pattern.startsWith("*.")) masks else exact
+            val inherited = owner(name)
+            if (inherited == rule.profileId) continue
+            require(skipConflicts || inherited == null) { "Domain rules for different profiles overlap" }
+            if (table.put(name, rule.profileId) != null) ambiguous.add(pattern)
+        }
+    }
+
+    fun profileFor(domain: String): String? = if (isNotEmpty()) owner(DomainNames.normalize(domain)) else null
+
+    private fun owner(name: String): String? {
+        if (name in ambiguous) return null
+        var owner = exact[name]
+        var suffix = name
+        while (true) {
+            masks[suffix]?.let {
+                if (owner != null && owner != it || ambiguous.isNotEmpty() && "*.$suffix" in ambiguous) return null
+                owner = it
             }
+            val dot = suffix.indexOf('.')
+            if (dot < 0) return owner
+            suffix = suffix.substring(dot + 1)
         }
     }
-
-    fun profileFor(domain: String): String? {
-        if (rows.isEmpty()) return null
-        val name = DomainNames.normalize(domain)
-        var owner: String? = null
-        for (rule in rows) {
-            val wildcard = rule.pattern.startsWith("*.")
-            val suffix = rule.pattern.removePrefix("*.")
-            if (name != suffix && !(wildcard && name.endsWith(".$suffix"))) continue
-            if (owner != null && owner != rule.profileId) return null
-            owner = rule.profileId
-        }
-        return owner
-    }
-
 }

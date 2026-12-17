@@ -56,6 +56,7 @@ private:
         uint8_t responseCode = 3;
     };
     struct Answer {
+        Clock::time_point expires;
         std::vector<uint32_t> addresses;
         uint32_t ttl = 0;
         uint16_t responseCode = 0;

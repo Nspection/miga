@@ -190,7 +190,7 @@ void SyntheticDnsResolver::QueueQuery(const QueryState& state, PacketBufferPool&
 
 const SyntheticDnsResolver::Answer* SyntheticDnsResolver::Resolve(const Key& key, const Packet& origin,
     PacketBufferPool& buffers, Clock::time_point now, Outputs& outputs, uint32_t wakeAddress) {
-    if (const auto answer = cache_.find(key); answer != cache_.end()) return &answer->second;
+    if (const auto answer = cache_.find(key); answer != cache_.end() && now < answer->second.expires) return &answer->second;
     StartQuery(key, origin, buffers, now, outputs, wakeAddress);
     return nullptr;
 }
@@ -261,10 +261,24 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
             else
                 lookup.responseCode = 2;
         };
-        start(replyServer);
-        if (replyServer) start(0);
-        for (const auto& server : config.servers) {
-            if (server.transport->id != replyServer) start(server.transport->id);
+        const auto* domain = config.Domain(*normalized);
+        if (domain && config.processes.empty() && !config.NeedsDirectLookup(domain)) {
+            key.server = domain->transport->id;
+            const auto cached = cache_.find(key);
+            if (cached != cache_.end() && cached->second.ttl && !cached->second.addresses.empty() &&
+                cached->second.expires > now) {
+                const auto ttl = std::chrono::duration_cast<std::chrono::seconds>(cached->second.expires - now);
+                const auto ip = store_.FindOrAllocate(key.name);
+                Reply(packet, BuildSyntheticDnsAnswer(*question, ip, ip ? 0 : 2, uint32_t(ttl.count())), buffers, outputs);
+                lookups_.erase(found);
+                return true;
+            }
+            start(domain->transport->id);
+        } else {
+            start(replyServer);
+            if (replyServer) start(0);
+            for (const auto& server : config.servers)
+                if (server.transport->id != replyServer) start(server.transport->id);
         }
         if (lookup.pendingServers.empty()) {
             lookups_.erase(found);
@@ -296,13 +310,14 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
     if (!server && !serverOverride) server = config.Process(process);
     if (!server && !serverOverride) {
         const auto* domain = config.Domain(*name);
-        for (const auto& candidate : config.servers) {
-            if (candidate.rules.staticIPRule.ipRanges.empty()) continue;
+        if (config.NeedsDirectLookup(domain)) {
             const auto* direct = Resolve({*name, 0, upstream, packet.view.tuple.localIp}, packet, buffers, now, outputs, ip);
             if (!direct) {decision.resolutionPending = true; return;}
-            if (std::any_of(direct->addresses.begin(), direct->addresses.end(), [&](uint32_t address) {
-                return Public(address) && candidate.rules.staticIPRule.matches(address);
-            })) {server = &candidate; break;}
+            for (auto address : direct->addresses) {
+                if (!Public(address)) continue;
+                const auto* candidate = config.Static(address);
+                if (candidate && (!server || candidate < server)) server = candidate;
+            }
         }
         if (!server) server = domain;
     }
@@ -343,6 +358,8 @@ void SyntheticDnsResolver::Response(const Packet& packet, size_t server, const C
     if (answer.responseCode == 3 && logger_)
         logger_->log(LOGGER_LEVEL_WARNING, "synthetic_dns_nxdomain name=" + LogValue(message->name) +
             " server_id=" + std::to_string(server));
+    // Give pending packet retries a bounded handoff for TTL zero. Never replay it to DNS clients.
+    answer.expires = now + std::chrono::seconds((std::max)(1u, answer.ttl));
     Complete(state.key, &answer, buffers, outputs);
     wakeAddress = state.wakeAddress;
     if (cache_.size() >= maxCachedAnswers) cache_.erase(cache_.begin());

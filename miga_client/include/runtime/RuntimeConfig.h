@@ -32,6 +32,18 @@ struct Configuration {
     uint32_t dnsResolverReservedThrough = 0xc613ffff;
     bool hasDomainRules = false;
     size_t fullRoutingServerId = 0;
+    template<class Address> struct Interval {
+        Address first, last;
+        size_t owner;
+    };
+    std::vector<Interval<uint32_t>> ipv4;
+    std::vector<Interval<Ip6>> ipv6;
+    size_t soleV4Owner = size_t(-1);
+    bool overlapping4 = false, overlapping6 = false;
+    std::unordered_map<std::string, size_t> exact, masks;
+    bool NeedsDirectLookup(const Server* domain) const;
+    const Server* Static(uint32_t ip) const;
+    const Server* Static(const Ip6& ip) const;
     void Index();
     static std::string Lower(std::string value);
     const Server* Process(const std::string& name) const;

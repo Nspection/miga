@@ -329,7 +329,8 @@ class MultiTunnelEngine(
         if (fullProfileId != null && !PublicRoutes.isPublic(key.destination)) return
         if (fullProfileId == null && packet.protocol == 17 && key.destinationPort == 53 &&
             key.destinationIp == DNS_ADDRESS) {
-            val message = DnsParser.parse(packet.bytes.copyOfRange(packet.headerLength + 8, packet.bytes.size))
+            val wire = packet.bytes.copyOfRange(packet.headerLength + 8, packet.bytes.size)
+            val message = DnsParser.parse(wire)
             if (message == null || message.response || message.truncated) return
             val uid = try { owner.ownerUid(key) } catch (_: Exception) { -1 }
             if (uid < 0 || uid in uidProfiles && uidProfiles[uid] == null) return
@@ -344,8 +345,13 @@ class MultiTunnelEngine(
                 }
                 return
             }
-            val servers = synchronized(lock) { active.mapValues { it.value.server.generation } }
-            val sends = dnsRouting.query(packet, servers, selected) ?: emptyList()
+            // Auxiliary answers translate exposed addresses for application assignments.
+            // Without those assignments only the selected domain owner can consume an answer.
+            val servers = synchronized(lock) {
+                if (uidProfiles.isEmpty()) mapOf(selected to (active[selected]?.server?.generation ?: return))
+                else active.mapValues { it.value.server.generation }
+            }
+            val sends = dnsRouting.queryParsed(packet, servers, selected, wire, message) ?: emptyList()
             for (send in sends) {
                 val server = synchronized(lock) { active[send.profileId]?.server?.takeIf { it.generation == send.generation } }
                     ?: continue

@@ -36,7 +36,8 @@ private:
     struct MappingHash { size_t operator()(const MappingKey& key) const; };
     struct Group {
         struct Answer {std::vector<std::pair<uint32_t, uint32_t>> addresses; Clock::time_point received;};
-        uint16_t original = 0;
+        uint16_t original = 0, type = 0;
+        uint64_t version = 0;
         size_t primary = 0;
         std::string question;
         SocketTuple tuple;
