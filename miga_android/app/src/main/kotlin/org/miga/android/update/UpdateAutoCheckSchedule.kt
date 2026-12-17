@@ -73,6 +73,14 @@ internal class UpdateAutoCheckSchedule(
     private val lock = Any()
     private val planner = UpdateAutoCheckPlanner()
     private var recoveryAtMs: Long? = null
+    /**
+     * Instant the last validated-network signal was accepted and the recovery was armed
+     * (MIGA-22 P2). It is recorded at arming time, not at the actual start, so repeated
+     * validated callbacks inside the one-minute suppression window are ignored and cannot
+     * move an already planned recovery.
+     */
+    private var lastRecoverySignalAtMs: Long? = null
+    /** Instant the pending recovery was actually admitted and its check started (MIGA-22 B-1). */
     private var lastRecoveryAttemptAtMs: Long? = null
     private var nextAttemptId = 0L
     private val openAttempts = mutableSetOf<Long>()
@@ -94,34 +102,51 @@ internal class UpdateAutoCheckSchedule(
     /**
      * One tick of the 500 ms wall-clock loop used by [UpdateCoordinator.startAutomaticChecks]:
      *  - an armed network-recovery attempt (2 s after Android reported validated connectivity)
-     *    starts once, with the normal start gates, and is consumed only when it fires;
+     *    starts once, with the normal start gates. The armed recovery is cleared only after
+     *    [startAutomatic] reports that the check was really started (B-1): a Busy gate or a
+     *    refused start keeps it pending for the next tick, and a failed start is not a
+     *    recovery attempt;
      *  - otherwise the planner decides: startup is due, then the 24 h daily anchor and the
      *    bounded network retry ladder;
      *  - at most one check starts per tick; a Busy gate ([canStart] false) is not an outcome:
      *    nothing is observed and the next tick re-evaluates the same unchanged state.
+     *
+     * [startAutomatic] returns true only when a check attempt was actually registered
+     * (UpdateCoordinator.startCheck has its own admission gate that may still refuse after
+     * [canStart] returned true). A refused start leaves the recovery armed and records no
+     * recovery attempt.
      */
-    fun automaticTick(canStart: () -> Boolean, startAutomatic: () -> Unit) {
+    fun automaticTick(canStart: () -> Boolean, startAutomatic: () -> Boolean) {
         var start = false
+        var recoveryStart = false
+        var recoveryCandidate: Long? = null
         synchronized(lock) {
             val nowMs = clock()
+            if (recoveryAtMs != null && !planner.lastWasNetworkFailure) {
+                // Another real outcome already answered the recovery (e.g. a manual success).
+                recoveryAtMs = null
+            }
             val recovery = recoveryAtMs
-            if (recovery != null && nowMs >= recovery) {
-                if (!planner.lastWasNetworkFailure) {
-                    recoveryAtMs = null
-                } else if (networkAvailable()) {
-                    recoveryAtMs = null
-                    if (canStart()) {
-                        lastRecoveryAttemptAtMs = nowMs
-                        start = true
-                    }
-                } else {
-                    // Wait for Android to validate the restored network before the retry.
-                    recoveryAtMs = nowMs + 500
+            // Link not validated yet: keep the armed recovery. Each tick re-checks
+            // networkAvailable(); no check is sent while the link is down.
+            val recoveryReady = recovery != null && nowMs >= recovery && networkAvailable()
+            if (recoveryReady || planner.isDue(nowMs / 1000)) {
+                if (canStart()) {
+                    start = true
+                    recoveryStart = recoveryReady
+                    recoveryCandidate = recovery
                 }
             }
-            if (!start && planner.isDue(nowMs / 1000) && canStart()) start = true
         }
-        if (start) startAutomatic()
+        if (!start) return
+        val started = startAutomatic()
+        if (started && recoveryStart) {
+            synchronized(lock) {
+                // Consume the pending recovery only now that the check really started.
+                if (recoveryAtMs == recoveryCandidate) recoveryAtMs = null
+                lastRecoveryAttemptAtMs = clock()
+            }
+        }
     }
 
     /** Registers a started check so its outcome can be accounted exactly once. */
@@ -147,6 +172,9 @@ internal class UpdateAutoCheckSchedule(
             UpdateCheckOutcome.FAILED_OTHER -> planner.observeFailure(nowSeconds, network = false)
             UpdateCheckOutcome.CANCELLED, UpdateCheckOutcome.BUSY -> Unit
         }
+        // A real outcome that ends the network-failure state makes the pending recovery
+        // unnecessary (e.g. a manual check succeeded while the automatic gate was busy).
+        if (!planner.lastWasNetworkFailure) recoveryAtMs = null
         true
     }
 
@@ -172,21 +200,45 @@ internal class UpdateAutoCheckSchedule(
 
     /**
      * Android reported validated connectivity. After a network failure arm exactly one
-     * recovery attempt 2 s later; further signals within one minute of the last recovery
-     * attempt are suppressed. Returns true when a recovery was armed (for the coordinator log).
+     * recovery attempt 2 s later. The suppression instant is recorded when the signal is
+     * accepted, not at the actual start (P2): repeated validated callbacks within one minute
+     * are ignored and never move an already planned recovery. A real loss resets that
+     * suppression ([onNetworkLost]) so the next real restoration may arm a fresh 2 s window.
+     * A qualified new signal while a recovery is already armed keeps the earliest instant.
+     * Returns true only when a new recovery was armed (for the coordinator log).
      */
     fun signalNetworkRestored(): Boolean = synchronized(lock) {
         if (!planner.lastWasNetworkFailure) return false
+        if (recoveryAtMs != null) return false
         val now = clock()
-        val last = lastRecoveryAttemptAtMs
-        if (last != null && (now < last || now - last < 60_000)) return false
-        recoveryAtMs = now + 2_000
+        val last = lastRecoverySignalAtMs
+        if (last != null && (now < last || now - last < RECOVERY_SIGNAL_INTERVAL_MS)) return false
+        lastRecoverySignalAtMs = now
+        recoveryAtMs = now + RECOVERY_DELAY_MS
         true
     }
 
-    /** The link was lost: drop an armed (not yet consumed) recovery. */
-    fun onNetworkLost() = synchronized(lock) { recoveryAtMs = null }
+    /**
+     * The link was lost: drop an armed (not yet consumed) recovery and forget the signal
+     * suppression, so the next validated signal after this real loss may arm a fresh 2 s
+     * recovery. Without a loss, validated duplicates stay suppressed for one minute.
+     */
+    fun onNetworkLost() = synchronized(lock) {
+        recoveryAtMs = null
+        lastRecoverySignalAtMs = null
+    }
 
     /** Test/diagnostics view of the armed recovery instant. */
     val recoveryArmedAtMs: Long? get() = synchronized(lock) { recoveryAtMs }
+
+    /** Test/diagnostics view of the instant the last validated-network signal was accepted. */
+    val lastRecoverySignalAt: Long? get() = synchronized(lock) { lastRecoverySignalAtMs }
+
+    /** Test/diagnostics view of the instant the last pending recovery was actually started. */
+    val lastRecoveryAttemptAt: Long? get() = synchronized(lock) { lastRecoveryAttemptAtMs }
+
+    private companion object {
+        const val RECOVERY_DELAY_MS = 2_000L
+        const val RECOVERY_SIGNAL_INTERVAL_MS = 60_000L
+    }
 }

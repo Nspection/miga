@@ -568,8 +568,13 @@ internal class UpdateCoordinator(
         mutable.value.stage != UpdateStage.NEEDS_PERMISSION &&
             UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
 
-    private fun startCheck(selected: UpdateSource? = null, manual: Boolean = false) {
-        if (!canStartCheck(preserveInstallResult = selected != null)) return
+    /**
+     * Returns true only when the check attempt was really registered and started. The
+     * automatic schedule uses this as the second admission gate: after its own [canStart]
+     * returned true, a refused start keeps the armed network recovery pending (B-1).
+     */
+    private fun startCheck(selected: UpdateSource? = null, manual: Boolean = false): Boolean {
+        if (!canStartCheck(preserveInstallResult = selected != null)) return false
         clearFailedMarker()
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
@@ -583,6 +588,7 @@ internal class UpdateCoordinator(
             autoChecks.runAttempt(manual) { executeCheck(selected) }
         }
         job?.start()
+        return true
     }
 
     /**
