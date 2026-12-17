@@ -89,6 +89,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         directAdministration.values.toList().forEach { it.transport.close() }
+        // B4 review 6: remove the default-network callback registered by the update coordinator
+        // (and stop its timer job). Without this the callback retains the coordinator and the
+        // Activity/Context after the ViewModel is cleared.
+        update.close()
         super.onCleared()
     }
 

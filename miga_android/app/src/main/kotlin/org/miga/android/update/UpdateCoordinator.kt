@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -156,9 +157,16 @@ internal class UpdateCoordinator(
      */
     val notice = UpdateNoticeController()
     private val noticeOwner = UpdateNoticeOwner(notice, scope, lastShown)
-    private val autoChecks = UpdateAutoCheckSchedule(networkAvailable = { networkAvailableForUpdate() })
+    private val autoChecks = UpdateAutoCheckSchedule(
+        networkAvailable = { networkAvailableForUpdate() },
+        // B4 review 6: the continuous INTERNET && VALIDATED period is measured by the
+        // monotonic elapsedRealtime clock, not by wall time (which can jump).
+        monotonicClock = { SystemClock.elapsedRealtime() },
+    )
     private var sourceGeneration = 0L
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val networkLock = Any()
+    @Volatile private var closed = false
 
     var tunnel: TunnelControl? = null
         set(value) {
@@ -266,7 +274,7 @@ internal class UpdateCoordinator(
      * A single wall-clock loop also notices clock changes in either direction.
      */
     fun startAutomaticChecks() {
-        if (autoJob?.isActive == true) return
+        if (closed || autoJob?.isActive == true) return
         registerNetworkRecovery()
         autoJob = scope.launch {
             initialization.join()
@@ -292,29 +300,74 @@ internal class UpdateCoordinator(
     }
 
     private fun registerNetworkRecovery() {
-        if (networkCallback != null || BuildConfig.APPLICATION_ID != UpdateDefaults.PACKAGE_NAME) return
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { signalNetworkRestored() }
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) signalNetworkRestored()
+        if (BuildConfig.APPLICATION_ID != UpdateDefaults.PACKAGE_NAME) return
+        synchronized(networkLock) {
+            if (closed || networkCallback != null) return
+            val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                // B4 review 6: onAvailable only announces the network. It is NOT a validated
+                // connectivity signal: the schedule starts its monotonic stability period on
+                // the first INTERNET && VALIDATED capability confirmation for this network.
+                override fun onAvailable(network: Network) {
+                    if (isActiveDefaultNetwork(network)) autoChecks.onNetworkAvailable(network.networkHandle)
+                }
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    // Ignore late capability callbacks of a network that is no longer the
+                    // active default; only the current network may validate or revoke.
+                    if (!isActiveDefaultNetwork(network)) return
+                    // The active default network is authoritative here even if its
+                    // onAvailable was missed or raced with the activeNetwork query. For the
+                    // already tracked network this is a no-op (same id); a different id is a
+                    // real switch and resets the previous network's stability.
+                    autoChecks.onNetworkAvailable(network.networkHandle)
+                    autoChecks.onNetworkCapabilitiesChanged(
+                        network.networkHandle,
+                        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    )
+                }
+                override fun onLost(network: Network) {
+                    // The schedule ignores a lost id that is not the currently tracked
+                    // network, so a late onLost of a replaced network changes nothing.
+                    autoChecks.onNetworkLost(network.networkHandle)
+                }
             }
-            override fun onLost(network: Network) {
-                autoChecks.onNetworkLost()
+            try {
+                manager.registerDefaultNetworkCallback(callback)
+                networkCallback = callback
+            } catch (error: Exception) {
+                Log.w(TAG, "network recovery callback unavailable: ${error.message}")
             }
-        }
-        try {
-            manager.registerDefaultNetworkCallback(callback)
-            networkCallback = callback
-        } catch (error: Exception) {
-            Log.w(TAG, "network recovery callback unavailable: ${error.message}")
         }
     }
 
-    private fun signalNetworkRestored() {
-        if (autoChecks.signalNetworkRestored()) {
-            Log.i(TAG, "network restored; one update check armed in 2 s")
+    private fun isActiveDefaultNetwork(network: Network): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        return manager.activeNetwork?.networkHandle == network.networkHandle
+    }
+
+    /**
+     * Releases the long-lived resources owned by this coordinator. MigaViewModel.onCleared
+     * calls this: the registered default-network callback was previously never removed and
+     * kept the coordinator, its Context and scope alive after the Activity went away.
+     * Idempotent and safe against a close racing with startAutomaticChecks/registration.
+     */
+    fun close() {
+        if (closed) return
+        closed = true
+        autoJob?.cancel()
+        autoJob = null
+        synchronized(networkLock) {
+            val callback = networkCallback
+            networkCallback = null
+            if (callback != null) {
+                try {
+                    context.getSystemService(ConnectivityManager::class.java)
+                        ?.unregisterNetworkCallback(callback)
+                } catch (error: Exception) {
+                    Log.w(TAG, "network recovery callback could not be unregistered: ${error.message}")
+                }
+            }
         }
     }
 

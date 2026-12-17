@@ -1,13 +1,13 @@
 package org.miga.android.update
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +41,8 @@ class UpdateAutoCheckScheduleTest {
     private val hourMs = 60 * minuteMs
     private val dayMs = 24 * hourMs
     private val daySeconds = 24 * 60 * 60L
+    private val NET_A = 101L
+    private val NET_B = 202L
 
     private class Harness(initialMs: Long) {
         var nowMs: Long = initialMs
@@ -52,6 +54,8 @@ class UpdateAutoCheckScheduleTest {
          */
         var refuseActualStart: Boolean = false
         var next: () -> UpdateCheckOutcome = { UpdateCheckOutcome.SUCCESS }
+        /** Optional suspending body to keep a started attempt in flight while events arrive. */
+        var nextSuspending: (suspend () -> UpdateCheckOutcome)? = null
         var automaticStarts: Int = 0
         val schedule = UpdateAutoCheckSchedule(clock = { nowMs }, networkAvailable = { networkAvailable })
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -63,7 +67,7 @@ class UpdateAutoCheckScheduleTest {
                     false
                 } else {
                     automaticStarts++
-                    val body = next
+                    val body: suspend () -> UpdateCheckOutcome = nextSuspending ?: { next() }
                     scope.launch { schedule.runAttempt(manual = false) { body() } }
                     true
                 }
@@ -323,25 +327,60 @@ class UpdateAutoCheckScheduleTest {
             assertEquals(1, h.schedule.consecutiveNetworkFailures)
             assertEquals(h.nowMs / 1000 + 60, h.schedule.nextCheckAtSeconds())
 
-            // Android reported validated connectivity, but the link is not validated yet when
-            // the 2 s recovery instant arrives: it stays armed and no check is sent.
-            assertTrue(h.schedule.signalNetworkRestored())
-            assertEquals(h.nowMs + 2_000, h.schedule.recoveryArmedAtMs)
-            h.networkAvailable = false
-            h.nowMs += 2_000
+            // B4 review 6: onAvailable only announces the network. It has no INTERNET/VALIDATED
+            // confirmation yet, so it must arm neither a 2 s deadline nor minute suppression.
+            h.schedule.onNetworkAvailable(NET_A)
+            h.nowMs += 2_500
             h.tick()
-            assertEquals("no check before connectivity is validated", 1, h.automaticStarts)
-            assertNotNull("the recovery stays armed while the link is not validated", h.schedule.recoveryArmedAtMs)
+            assertEquals("onAvailable without capabilities starts no recovery", 1, h.automaticStarts)
+            assertNull("no recovery is armed from onAvailable alone", h.schedule.recoveryArmedAtMs)
+            assertNull("no validated period without a capability confirmation", h.schedule.validatedAtMs)
+            assertNull("an unvalidated onAvailable is not a recovery signal", h.schedule.lastRecoverySignalAt)
 
-            h.networkAvailable = true
-            h.nowMs += 500
+            // The first INTERNET && VALIDATED confirmation for the current network starts the
+            // monotonic two-second period; it is not shifted by later duplicate callbacks.
+            val validatedAt = h.nowMs
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(validatedAt, h.schedule.validatedAtMs)
+            assertEquals(validatedAt, h.schedule.lastRecoverySignalAt)
+            assertEquals(validatedAt + 2_000, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = validatedAt + 1_999
             h.tick()
-            assertEquals("the armed recovery runs exactly one check", 2, h.automaticStarts)
+            assertEquals("no recovery before 2000 ms of continuous validity", 1, h.automaticStarts)
+            assertEquals("ticks do not move the armed instant", validatedAt + 2_000,
+                h.schedule.recoveryArmedAtMs)
+
+            // Duplicate suitable capabilities and the convenience signal must not shift it.
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertFalse(h.schedule.signalNetworkRestored())
+            assertEquals(validatedAt + 2_000, h.schedule.recoveryArmedAtMs)
+            assertEquals(validatedAt, h.schedule.validatedAtMs)
+            // A repeated onAvailable for the already tracked network is not a switch either.
+            h.schedule.onNetworkAvailable(NET_A)
+            assertEquals(validatedAt + 2_000, h.schedule.recoveryArmedAtMs)
+            assertEquals(validatedAt, h.schedule.validatedAtMs)
+
+            h.nowMs = validatedAt + 2_000
+            h.tick()
+            assertEquals("exactly one recovery after 2000 ms of continuous validity", 2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(validatedAt + 2_000, h.schedule.lastRecoveryAttemptAt)
             assertEquals(2, h.schedule.consecutiveNetworkFailures)
             val secondFailureAt = h.nowMs
             assertEquals(secondFailureAt / 1000 + 300, h.schedule.nextCheckAtSeconds())
-            assertFalse("further restoration signals within the minute are suppressed",
-                h.schedule.signalNetworkRestored())
+
+            // A suitable callback on the same continuously validated network is a duplicate
+            // even after the former one-minute window: it never arms another recovery (no
+            // cycle on an already stable network) and does not move the ladder deadline.
+            h.nowMs += 61_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertFalse(h.schedule.signalNetworkRestored())
+            assertNull("no recovery is armed on an already stable validated network",
+                h.schedule.recoveryArmedAtMs)
+            h.tick()
+            assertEquals(2, h.automaticStarts)
+            assertEquals(secondFailureAt / 1000 + 300, h.schedule.nextCheckAtSeconds())
 
             var ticks = 0
             // The planner works in whole seconds: the 5 min deadline is the second boundary
@@ -550,12 +589,14 @@ class UpdateAutoCheckScheduleTest {
     }
 
     /**
-     * After the one-minute suppression window a qualified new validated signal arms a fresh
-     * 2 s recovery again; it does not move the planner retry deadline, only adds the earlier
-     * bounded recovery attempt.
+     * B4 review 6: suitable callbacks of the same continuously validated network are
+     * duplicates regardless of how much time passed. Before this fix a validated signal after
+     * the one-minute window re-armed the recovery again (a retry cycle on an already stable
+     * network). A real loss resets the period, so the next validated confirmation arms a fresh
+     * two-second recovery from that return.
      */
     @Test
-    fun afterTheOneMinuteWindowAQualifiedSignalArmsAFreshRecovery() {
+    fun duplicatesOnAStableValidatedNetworkNeverRearmUntilARealLossStartsAFreshPeriod() {
         val h = Harness(base)
         try {
             h.next = { UpdateCheckOutcome.FAILED_NETWORK }
@@ -577,20 +618,43 @@ class UpdateAutoCheckScheduleTest {
             assertNull(h.schedule.recoveryArmedAtMs)
 
             h.nowMs = base + 60_000
-            assertTrue("at the end of the one-minute window a new signal is qualified",
+            assertFalse("the network is still the same continuously validated one: a duplicate",
                 h.schedule.signalNetworkRestored())
-            assertEquals(base + 62_000, h.schedule.recoveryArmedAtMs)
-            assertEquals(base + 60_000, h.schedule.lastRecoverySignalAt)
+            assertNull("no fresh recovery and no repeat on the already stable network",
+                h.schedule.recoveryArmedAtMs)
+            assertEquals("the accepted signal instant is not moved", base, h.schedule.lastRecoverySignalAt)
             assertEquals("the planner deadline stays unchanged", base / 1000 + 302,
                 h.schedule.retryAtSeconds)
+            h.tick()
+            assertEquals("no automatic retry at the old one-minute signal boundary", 2, h.automaticStarts)
 
-            h.nowMs = base + 62_000
+            // Real loss: the current validated period ends and the next validation starts a
+            // fresh two-second measure, not an immediate start at the old deadline.
+            h.nowMs = base + 70_000
+            h.networkAvailable = false
+            h.schedule.onNetworkLost()
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            h.tick()
+            assertEquals(2, h.automaticStarts)
+
+            h.networkAvailable = true
+            h.nowMs = base + 71_000
+            assertTrue("after a real loss the next validated confirmation arms a fresh recovery",
+                h.schedule.signalNetworkRestored())
+            assertEquals(base + 73_000, h.schedule.recoveryArmedAtMs)
+            assertEquals(base + 71_000, h.schedule.lastRecoverySignalAt)
+            h.nowMs = base + 72_999
+            h.tick()
+            assertEquals("no check before the fresh two seconds", 2, h.automaticStarts)
+
+            h.nowMs = base + 73_000
             h.tick()
             assertEquals(3, h.automaticStarts)
             assertNull(h.schedule.recoveryArmedAtMs)
-            assertEquals(base + 62_000, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(base + 73_000, h.schedule.lastRecoveryAttemptAt)
             assertEquals(3, h.schedule.consecutiveNetworkFailures)
-            assertEquals((base + 62_000) / 1000 + 900, h.schedule.nextCheckAtSeconds())
+            assertEquals((base + 73_000) / 1000 + 900, h.schedule.nextCheckAtSeconds())
         } finally {
             h.close()
         }
@@ -833,6 +897,482 @@ class UpdateAutoCheckScheduleTest {
             assertNull(h.schedule.recoveryArmedAtMs)
             assertEquals(h.nowMs, h.schedule.lastRecoveryAttemptAt)
             assertEquals(2, h.schedule.consecutiveNetworkFailures)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6: onAvailable (and capability callbacks with only one of INTERNET /
+     * VALIDATED) is not a validated confirmation. It must neither start a check after two
+     * seconds nor consume the recovery-signal suppression: the first real both-capabilities
+     * confirmation later still starts its own two-second measure from that instant.
+     */
+    @Test
+    fun capabilitiesWithoutInternetOrValidatedNeverArmOrStart() {
+        val h = Harness(base)
+        try {
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            assertEquals(h.nowMs / 1000 + 60, h.schedule.nextCheckAtSeconds())
+
+            h.schedule.onNetworkAvailable(NET_A)
+            h.nowMs = base + 3_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = false, validated = true)
+            h.tick()
+            assertEquals("INTERNET missing is not a validated network", 1, h.automaticStarts)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertNull(h.schedule.lastRecoverySignalAt)
+
+            h.nowMs = base + 5_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = false)
+            h.tick()
+            assertEquals("VALIDATED missing is not a validated network", 1, h.automaticStarts)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertNull(h.schedule.lastRecoverySignalAt)
+
+            h.nowMs = base + 7_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = false, validated = false)
+            h.tick()
+            assertEquals("no partial capability may arm a timer", 1, h.automaticStarts)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+
+            // Only now both capabilities are confirmed; the earlier unsuitable callbacks
+            // neither shifted this instant nor suppressed the qualification.
+            h.nowMs = base + 9_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 9_000, h.schedule.validatedAtMs)
+            assertEquals(base + 9_000, h.schedule.lastRecoverySignalAt)
+            assertEquals(base + 11_000, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 10_999
+            h.tick()
+            assertEquals("still inside the 2000 ms continuous window", 1, h.automaticStarts)
+            h.nowMs = base + 11_000
+            h.tick()
+            assertEquals("one recovery starts two seconds after the first real validation", 2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(base + 11_000, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6 (onCapabilitiesChanged without onLost): losing VALIDATED while INTERNET is
+     * still reported, or losing INTERNET while VALIDATED is still reported, resets stability
+     * and drops the armed recovery. The next both-capabilities confirmation counts two fresh
+     * seconds; the old deadline never starts anything.
+     */
+    @Test
+    fun lossOfValidatedOrInternetCapabilityWithoutOnLostRestartsTwoSecondWindow() {
+        val h = Harness(base)
+        try {
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base, h.schedule.validatedAtMs)
+            assertEquals(base + 2_000, h.schedule.recoveryArmedAtMs)
+
+            // Lose only VALIDATED; no onLost callback is delivered at all.
+            h.nowMs = base + 1_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = false)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertNull(h.schedule.lastRecoverySignalAt)
+            h.nowMs = base + 2_000
+            h.tick()
+            assertEquals("the old 2 s instant must not start after validity was revoked", 1, h.automaticStarts)
+
+            h.nowMs = base + 3_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 3_000, h.schedule.validatedAtMs)
+            assertEquals(base + 5_000, h.schedule.recoveryArmedAtMs)
+
+            // Lose only INTERNET; again there is no onLost.
+            h.nowMs = base + 4_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = false, validated = true)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            h.nowMs = base + 5_000
+            h.tick()
+            assertEquals("the revoked period's 2 s instant starts nothing", 1, h.automaticStarts)
+
+            h.nowMs = base + 6_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 8_000, h.schedule.recoveryArmedAtMs)
+            h.nowMs = base + 7_999
+            h.tick()
+            assertEquals("a fresh full two seconds is required after the revocation", 1, h.automaticStarts)
+            h.nowMs = base + 8_000
+            h.tick()
+            assertEquals("exactly one recovery after the fresh continuous period", 2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(base + 8_000, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6 (network switch and late events): announcing a different default network
+     * resets the previous stability even before the new one is validated. Late capabilities
+     * or a late onLost of the old network are ignored and cannot validate, shift or reset the
+     * new network's period.
+     */
+    @Test
+    fun networkSwitchResetsStabilityAndIgnoresLateEventsOfTheOldNetwork() {
+        val h = Harness(base)
+        try {
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base, h.schedule.validatedAtMs)
+            assertEquals(base + 2_000, h.schedule.recoveryArmedAtMs)
+
+            // Switch A -> B: the old armed recovery and the validated period end right now.
+            h.nowMs = base + 1_000
+            h.schedule.onNetworkAvailable(NET_B)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertNull(h.schedule.lastRecoverySignalAt)
+
+            // Late capability callbacks of A must not validate the new current network B.
+            h.nowMs = base + 1_100
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+
+            // B is confirmed only at +1500: its own two seconds start here.
+            h.nowMs = base + 1_500
+            h.schedule.onNetworkCapabilitiesChanged(NET_B, internet = true, validated = true)
+            assertEquals(base + 1_500, h.schedule.validatedAtMs)
+            assertEquals(base + 1_500, h.schedule.lastRecoverySignalAt)
+            assertEquals(base + 3_500, h.schedule.recoveryArmedAtMs)
+
+            // A late onLost / onCapabilitiesChanged of A cannot reset or validate B.
+            h.nowMs = base + 2_500
+            h.schedule.onNetworkLost(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 1_500, h.schedule.validatedAtMs)
+            assertEquals(base + 3_500, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 3_499
+            h.tick()
+            assertEquals("no start before B has been continuously validated for two seconds", 1, h.automaticStarts)
+            h.nowMs = base + 3_500
+            h.tick()
+            assertEquals("exactly one recovery for the new network B", 2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(base + 3_500, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6: the live networkAvailable query stops confirming the validated period
+     * even if no callback is delivered. That is treated as a real loss; after the link comes
+     * back, a fresh validated confirmation and a full two seconds are required.
+     */
+    @Test
+    fun liveValidationLossWithoutOnLostRequiresFreshConfirmationAndTwoSeconds() {
+        val h = Harness(base)
+        try {
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.tick()
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 2_000, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 1_000
+            h.networkAvailable = false
+            h.tick()
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            h.nowMs = base + 2_000
+            h.tick()
+            assertEquals("the old instant cannot start after the live query reported a loss", 1,
+                h.automaticStarts)
+
+            // Link is back according to the poll, but no validated confirmation has been
+            // delivered yet: a tick alone must not start or count a period from nothing.
+            h.nowMs = base + 2_500
+            h.networkAvailable = true
+            h.tick()
+            assertNull(h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(1, h.automaticStarts)
+
+            // The next validated capabilities confirmation counts its two seconds from here.
+            h.nowMs = base + 3_000
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 3_000, h.schedule.validatedAtMs)
+            assertEquals(base + 5_000, h.schedule.recoveryArmedAtMs)
+            h.nowMs = base + 4_999
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            h.nowMs = base + 5_000
+            h.tick()
+            assertEquals(2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6: a validated restoration that starts while a check is still in flight is
+     * remembered. Its FAILED_NETWORK outcome arms the recovery from the recorded validation
+     * instant (the two seconds are already fulfilled when the check lost them). The save is
+     * consumed by the recovery start, so the next network failure on the same continuously
+     * validated network follows the ordinary five-minute ladder and does not loop.
+     */
+    @Test
+    fun validatedRestorationDuringInFlightCheckIsAppliedByItsNetworkFailureWithoutLoop() {
+        val h = Harness(base)
+        try {
+            h.networkAvailable = false
+            val inFlight = CompletableDeferred<UpdateCheckOutcome>()
+            h.nextSuspending = { inFlight.await() }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            assertEquals(1, h.schedule.openAttemptCount)
+            assertTrue(h.schedule.isInitialDue)
+            assertFalse(h.schedule.lastWasNetworkFailure)
+
+            // The check is started while no validated network is confirmed yet. The network
+            // is restored and validated during the check, before its outcome exists.
+            h.nowMs = base + 1_000
+            h.networkAvailable = true
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 1_000, h.schedule.validatedAtMs)
+            assertNull("nothing starts before the in-flight check has an outcome",
+                h.schedule.recoveryArmedAtMs)
+            assertEquals(1, h.automaticStarts)
+
+            h.nowMs = base + 1_500
+            inFlight.complete(UpdateCheckOutcome.FAILED_NETWORK)
+            assertEquals(0, h.schedule.openAttemptCount)
+            assertEquals(1, h.schedule.consecutiveNetworkFailures)
+            assertTrue(h.schedule.lastWasNetworkFailure)
+            assertEquals("the restoration is accounted from its own validated instant",
+                base + 3_000, h.schedule.recoveryArmedAtMs)
+
+            h.nextSuspending = null
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.nowMs = base + 2_999
+            h.tick()
+            assertEquals("no recovery before the remembered two seconds elapse", 1, h.automaticStarts)
+            assertEquals(base + 3_000, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 3_000
+            h.tick()
+            assertEquals("the remembered restoration starts exactly one recovery", 2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(base + 3_000, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+            val secondFailureAt = h.nowMs
+            assertEquals("the recovery consumed the save: the ordinary 5 minute ladder follows",
+                secondFailureAt / 1000 + 300, h.schedule.nextCheckAtSeconds())
+
+            // Duplicates and time alone cannot rebuild the consumed save into a retry loop on
+            // the already stable validated network.
+            h.nowMs += 10_000
+            h.tick()
+            assertEquals(2, h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertFalse(h.schedule.signalNetworkRestored())
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(secondFailureAt / 1000 + 300, h.schedule.nextCheckAtSeconds())
+
+            val deadlineMs = (secondFailureAt / 1000 + 300) * 1000
+            while (h.nowMs + 500 < deadlineMs) {
+                h.nowMs += 500
+                h.tick()
+            }
+            assertEquals("no 500 ms loop before the 5 minute deadline", 2, h.automaticStarts)
+            h.nowMs = deadlineMs
+            h.tick()
+            assertEquals("the ordinary ladder starts the next retry once", 3, h.automaticStarts)
+            assertEquals(3, h.schedule.consecutiveNetworkFailures)
+            assertEquals(h.nowMs / 1000 + 900, h.schedule.nextCheckAtSeconds())
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6: a restoration during an in-flight check that then SUCCEEDS is discarded.
+     * A later network failure on the same still continuously validated network must not use
+     * the stale save and arm a recovery; the ordinary ladder is the only backoff.
+     */
+    @Test
+    fun validatedRestorationDuringInFlightCheckIsDiscardedByItsSuccess() {
+        val h = Harness(base)
+        try {
+            h.networkAvailable = false
+            val inFlight = CompletableDeferred<UpdateCheckOutcome>()
+            h.nextSuspending = { inFlight.await() }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            assertEquals(1, h.schedule.openAttemptCount)
+
+            h.nowMs = base + 1_000
+            h.networkAvailable = true
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 1_000, h.schedule.validatedAtMs)
+            assertNull(h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 1_500
+            inFlight.complete(UpdateCheckOutcome.SUCCESS)
+            assertEquals(0, h.schedule.openAttemptCount)
+            assertFalse(h.schedule.lastWasNetworkFailure)
+            assertEquals(0, h.schedule.consecutiveNetworkFailures)
+            assertEquals(h.nowMs / 1000, h.schedule.dailyAnchorSeconds)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(h.nowMs / 1000 + daySeconds, h.schedule.nextCheckAtSeconds())
+
+            // A later manual network failure on this same validated network must follow the
+            // ordinary ladder: the success cleared the earlier restoration save.
+            h.nowMs = base + 10_000
+            h.nextSuspending = null
+            var manualOutcome: UpdateCheckOutcome? = null
+            h.scope.launch {
+                manualOutcome = h.schedule.runAttempt(manual = true) { UpdateCheckOutcome.FAILED_NETWORK }
+            }
+            assertEquals(UpdateCheckOutcome.FAILED_NETWORK, manualOutcome)
+            assertTrue(h.schedule.lastWasNetworkFailure)
+            assertEquals(1, h.schedule.consecutiveNetworkFailures)
+            assertNull("a success discarded the restoration remembered during the check",
+                h.schedule.recoveryArmedAtMs)
+            assertEquals(h.nowMs / 1000 + 60, h.schedule.nextCheckAtSeconds())
+            h.nowMs += 1_000
+            h.tick()
+            assertEquals("no stale automatic recovery after the success", 1, h.automaticStarts)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6 (close deadlines): the ordinary 1 minute retry is already due, then a fresh
+     * validated period starts 1.5 s earlier and arms its recovery for +2 s. The overdue retry
+     * must not start at its own deadline and bypass the stability window; exactly one request
+     * (the recovery) happens when the fresh two seconds are complete, and no second request
+     * follows immediately.
+     */
+    @Test
+    fun overdueOrdinaryRetryWaitsForFreshRecoveryWindowAndStartsOnce() {
+        val h = Harness(base)
+        try {
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            assertEquals(base / 1000 + 60, h.schedule.retryAtSeconds)
+
+            // The link was lost and comes back at +58.5 s: validated period starts here, the
+            // recovery is due at +60.5 s while the ordinary retry is due at +60 s.
+            h.nowMs = base + 58_500
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 58_500, h.schedule.validatedAtMs)
+            assertEquals(base + 60_500, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 60_000
+            assertTrue("the ordinary planner retry deadline is due", h.schedule.isDue())
+            h.tick()
+            assertEquals("the overdue retry must not bypass the fresh 2 s stability window",
+                1, h.automaticStarts)
+            assertEquals(base + 60_500, h.schedule.recoveryArmedAtMs)
+            assertEquals(base / 1000 + 60, h.schedule.retryAtSeconds)
+
+            h.nowMs = base + 60_499
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            h.nowMs = base + 60_500
+            h.tick()
+            assertEquals("one check (the recovery) starts when the fresh window completes", 2,
+                h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(base + 60_500, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+            assertEquals((base + 60_500) / 1000 + 300, h.schedule.nextCheckAtSeconds())
+
+            h.nowMs = base + 60_600
+            h.tick()
+            assertEquals("no second request immediately after the single recovery", 2, h.automaticStarts)
+        } finally {
+            h.close()
+        }
+    }
+
+    /**
+     * B4 review 6 (Busy + coinciding deadlines): at the shared recovery/ordinary-retry
+     * deadline a Busy gate starts nothing and keeps the ready attempt at its original
+     * instant (not moved, not shifted by 2 s, not lost). Once the gate frees, exactly one
+     * check starts; its network failure moves the ladder to five minutes.
+     */
+    @Test
+    fun busyGateAtCoincidingRecoveryAndPlannerDeadlinesStartsOnceAfterRelease() {
+        val h = Harness(base)
+        try {
+            h.next = { UpdateCheckOutcome.FAILED_NETWORK }
+            h.tick()
+            assertEquals(1, h.automaticStarts)
+            assertEquals(base / 1000 + 60, h.schedule.retryAtSeconds)
+
+            h.nowMs = base + 58_000
+            h.schedule.onNetworkAvailable(NET_A)
+            h.schedule.onNetworkCapabilitiesChanged(NET_A, internet = true, validated = true)
+            assertEquals(base + 60_000, h.schedule.recoveryArmedAtMs)
+
+            h.nowMs = base + 60_000
+            assertTrue("both deadlines are due at this instant", h.schedule.isDue())
+            h.gate = { false }
+            h.tick()
+            assertEquals("a Busy gate at the coinciding deadlines starts nothing", 1, h.automaticStarts)
+            assertEquals("the ready recovery keeps its original instant while Busy",
+                base + 60_000, h.schedule.recoveryArmedAtMs)
+            assertNull(h.schedule.lastRecoveryAttemptAt)
+            assertEquals(base / 1000 + 60, h.schedule.retryAtSeconds)
+            repeat(4) {
+                h.nowMs += 500
+                h.tick()
+                assertEquals(1, h.automaticStarts)
+                assertEquals(base + 60_000, h.schedule.recoveryArmedAtMs)
+                assertNull(h.schedule.lastRecoveryAttemptAt)
+            }
+            assertTrue(h.schedule.isDue())
+
+            h.gate = { true }
+            h.nowMs += 500
+            h.tick()
+            assertEquals("after the gate frees exactly one check starts for both deadlines", 2,
+                h.automaticStarts)
+            assertNull(h.schedule.recoveryArmedAtMs)
+            assertEquals(h.nowMs, h.schedule.lastRecoveryAttemptAt)
+            assertEquals(2, h.schedule.consecutiveNetworkFailures)
+            assertEquals(h.nowMs / 1000 + 300, h.schedule.nextCheckAtSeconds())
+
+            h.nowMs += 500
+            h.tick()
+            assertEquals("no second request for the coinciding deadlines", 2, h.automaticStarts)
         } finally {
             h.close()
         }

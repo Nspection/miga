@@ -2017,7 +2017,7 @@ internal static class UpdaterTests
         }
         cases++;
 
-        // ---- R5: restored-network recovery is not lost while the gate is busy / link unstable
+        // ---- R5: restored-network recovery is not lost while the gate is busy --------------
         var recoverRoot = fixture.NewRoot();
         var recoverOptions = fixture.Options(recoverRoot);
         var recoverHandler = new CountingUnreachableHandler();
@@ -2042,10 +2042,16 @@ internal static class UpdaterTests
             // Network restored: arm the one recovery attempt, but hold the shared gate (as a
             // concurrent manual check would). The recovery must survive until the gate frees.
             recovering.NotifyNetworkRestored();
+            Check(recovering.AvailableSince == failureAt,
+                "the first availability confirmation starts the continuous available period");
+            Check(recovering.RecoveryArmedAt == failureAt.AddMilliseconds(100),
+                "recovery is armed two seconds (100 ms in this test) after the confirmation");
             Check(recoverCoordinator.CheckGate.TryBegin(), "the shared gate is held like another check");
             fakeNow = fakeNow.AddSeconds(2); // well past the 100 ms recovery delay
             Thread.Sleep(400); // many 20 ms ticks while the gate is busy
             Check(recoverHandler.Calls == 1, "a busy gate must not lose or bypass the recovery check");
+            Check(recovering.RecoveryArmedAt == failureAt.AddMilliseconds(100),
+                "Busy is not a result and does not move the ready recovery instant");
             recoverCoordinator.CheckGate.End();
             Check(SpinWait.SpinUntil(() => recoverHandler.Calls == 2, 8000),
                 "after the gate is released the armed recovery runs exactly one check");
@@ -2057,17 +2063,33 @@ internal static class UpdaterTests
             Thread.Sleep(300);
             Check(recoverHandler.Calls == 2, "no immediate repeated check after the recovery also failed");
 
-            // A later restoration while the link is NOT stable at the recovery time: the
-            // recovery stays armed and fires only once networkAvailable() is true again.
-            fakeNow = fakeNow.AddMinutes(2); // past the one-minute signal suppression
-            recovering.NotifyNetworkRestored();
-            fakeNow = fakeNow.AddSeconds(1);
+            // B4 review 6 (Windows): the old code kept an armed recovery while the link went
+            // down and fired it immediately when networkAvailable() became true again, with
+            // no fresh two seconds. A real loss must end the period and drop the armed save.
+            fakeNow = fakeNow.AddMinutes(2);
             linkAvailable = false;
-            Thread.Sleep(400); // recovery time passed, link down: must not lose it or call
+            recovering.ObserveNetworkAvailability(false);
+            Check(recovering.AvailableSince == null && recovering.RecoveryArmedAt == null,
+                "a real loss ends the available period and drops the armed recovery");
+            fakeNow = fakeNow.AddSeconds(10);
+            Thread.Sleep(250);
             Check(recoverHandler.Calls == 2, "no check is sent while the link is unavailable");
+
             linkAvailable = true;
+            fakeNow = fakeNow.AddSeconds(1);
+            recovering.ObserveNetworkAvailability(true);
+            var returnAt = fakeNow;
+            Check(recovering.AvailableSince == returnAt,
+                "the restored link starts a new continuous available period at its confirmation");
+            Check(recovering.RecoveryArmedAt == returnAt.AddMilliseconds(100),
+                "the recovery is armed two seconds after the return, not at the old instant");
+            fakeNow = returnAt.AddMilliseconds(50);
+            Thread.Sleep(250);
+            Check(recoverHandler.Calls == 2,
+                "no check before the new two seconds of continuous availability complete");
+            fakeNow = returnAt.AddMilliseconds(100);
             Check(SpinWait.SpinUntil(() => recoverHandler.Calls == 3, 8000),
-                "the recovery armed during the unstable link fires when the link is available again");
+                "the fresh recovery fires only after its full stability window");
             Check(SpinWait.SpinUntil(() => recovering.Planner.ConsecutiveNetworkFailures == 3, 5000),
                 "the third network failure is observed");
             var afterUnstable = fakeNow;
@@ -2081,6 +2103,275 @@ internal static class UpdaterTests
             recovering.OnPresenceWake(hasReusableOffer: false);
             Thread.Sleep(150);
             Check(recoverHandler.Calls == 3, "presence wake respects the network backoff deadline");
+        }
+        cases++;
+
+        // ---- R6 (B4 review 6, Windows): controlled availability events / close deadlines ---
+        // A loss (networkAvailable false) is not Busy: it ends the available period and drops
+        // an armed recovery. Two seconds are counted again from the first confirmation of the
+        // return. An ordinary retry that is due inside that fresh window must not bypass it,
+        // and duplicates on the same continuously available period never re-arm a recovery.
+        var steadyRoot = fixture.NewRoot();
+        var steadyOptions = fixture.Options(steadyRoot);
+        var steadyHandler = new CountingUnreachableHandler();
+        var steadyNow = new DateTimeOffset(2026, 12, 18, 11, 0, 0, TimeSpan.Zero);
+        var steadyLink = true;
+        using (var steadyCoordinator = new UpdateCoordinator(steadyOptions, fixture.Store(steadyOptions),
+                   steadyHandler, new InMemoryUpdateSourceStore(),
+                   new UpdateLastCheckStore(Path.Combine(steadyRoot, "last-check.json"))))
+        using (var steady = new UpdateCheckScheduler(steadyCoordinator,
+                   clock: () => steadyNow, networkAvailable: () => steadyLink,
+                   tickInterval: TimeSpan.FromMilliseconds(20), recoveryDelay: TimeSpan.FromMilliseconds(100)))
+        {
+            steady.Start();
+            Check(SpinWait.SpinUntil(() => steadyHandler.Calls == 1 && steady.Planner.LastWasNetworkFailure, 8000),
+                "the startup network failure is observed");
+            var failedAt = steadyNow;
+            Check(steady.AvailableSince == null && steady.RecoveryArmedAt == null,
+                "a network failure alone does not create an availability restoration");
+            Check(steady.Planner.RetryAt == failedAt.AddMinutes(1),
+                "the ordinary 1 minute network retry deadline is armed");
+            Thread.Sleep(150);
+            Check(steadyHandler.Calls == 1,
+                "no tight retry while the link stayed available without a restoration confirmation");
+
+            // Real loss and return at +59.95/59.96 s: the ordinary 1-minute retry is due at +60 s,
+            // inside the fresh two-second stability window (100 ms in this test).
+            steadyNow = failedAt.AddSeconds(59.95);
+            steadyLink = false;
+            steady.ObserveNetworkAvailability(false);
+            Check(steady.AvailableSince == null && steady.RecoveryArmedAt == null,
+                "the loss resets the period and drops any armed recovery");
+            steadyNow = failedAt.AddSeconds(59.96);
+            steadyLink = true;
+            steady.ObserveNetworkAvailability(true);
+            var restoredAt = steadyNow;
+            Check(steady.AvailableSince == restoredAt,
+                "the first confirmation starts the continuous available period");
+            Check(steady.RecoveryArmedAt == restoredAt.AddMilliseconds(100),
+                "the recovery is due two seconds after the return, not at the old retry instant");
+
+            steadyNow = restoredAt.AddMilliseconds(40);
+            steady.ObserveNetworkAvailability(true);
+            Check(steady.AvailableSince == restoredAt &&
+                  steady.RecoveryArmedAt == restoredAt.AddMilliseconds(100),
+                "a duplicate available signal on the same period does not move the deadline");
+
+            steadyNow = failedAt.AddMinutes(1);
+            Check(steady.Planner.IsDue(steadyNow), "the ordinary 1 minute retry is due");
+            Check(steadyNow < restoredAt.AddMilliseconds(100),
+                "the retry deadline is inside the fresh stability window");
+            Thread.Sleep(250);
+            Check(steadyHandler.Calls == 1,
+                "the overdue ordinary retry must not bypass the fresh two-second window");
+            Check(steady.RecoveryArmedAt == restoredAt.AddMilliseconds(100),
+                "the ready recovery keeps its own later instant while the window is aging");
+
+            steadyNow = restoredAt.AddMilliseconds(99);
+            Thread.Sleep(200);
+            Check(steadyHandler.Calls == 1, "no request before the new stability window is complete");
+            steadyNow = restoredAt.AddMilliseconds(100);
+            Check(SpinWait.SpinUntil(() => steadyHandler.Calls == 2, 8000),
+                "one request (the recovery) starts when the fresh window completes");
+            Check(SpinWait.SpinUntil(() => steady.Planner.ConsecutiveNetworkFailures == 2, 5000),
+                "the recovery result is observed");
+            var secondFailureAt = steadyNow;
+            Check(steady.Planner.RetryAt == secondFailureAt.AddMinutes(5),
+                "the failed recovery uses the 5 minute ladder, not a loop");
+            Thread.Sleep(300);
+            Check(steadyHandler.Calls == 2,
+                "no second immediate request for the close retry/recovery deadlines");
+
+            steady.ObserveNetworkAvailability(true);
+            Check(steady.AvailableSince == restoredAt && steady.RecoveryArmedAt == null,
+                "a later duplicate on the same continuously available period never arms another recovery");
+            Thread.Sleep(150);
+            Check(steadyHandler.Calls == 2, "no retry loop on the already stable network");
+
+            // A real loss inside the armed stability window cancels it; the next return starts
+            // a completely fresh full window instead of firing at the earlier instant.
+            steadyNow = restoredAt.AddSeconds(30);
+            steadyLink = false;
+            steady.ObserveNetworkAvailability(false);
+            Check(steady.AvailableSince == null && steady.RecoveryArmedAt == null,
+                "the loss before the next restoration clears the saved state");
+            steadyNow = restoredAt.AddSeconds(31);
+            steadyLink = true;
+            steady.ObserveNetworkAvailability(true);
+            var restored2 = steadyNow;
+            Check(steady.RecoveryArmedAt == restored2.AddMilliseconds(100),
+                "the next return arms its own full two-second window");
+            steadyNow = restored2.AddMilliseconds(30);
+            steadyLink = false;
+            steady.ObserveNetworkAvailability(false);
+            Check(steady.AvailableSince == null && steady.RecoveryArmedAt == null,
+                "a loss inside the stability window drops the armed recovery");
+            steadyNow = restored2.AddMilliseconds(500);
+            steadyLink = true;
+            steady.ObserveNetworkAvailability(true);
+            var restored3 = steadyNow;
+            Check(steady.RecoveryArmedAt == restored3.AddMilliseconds(100),
+                "the next return restarts the full two seconds, not the old deadline");
+            steadyNow = restored3.AddMilliseconds(50);
+            Thread.Sleep(200);
+            Check(steadyHandler.Calls == 2, "no request before the new window after the mid-window loss");
+            steadyNow = restored3.AddMilliseconds(100);
+            Check(SpinWait.SpinUntil(() => steadyHandler.Calls == 3, 8000),
+                "one request after the fresh window completes");
+            Check(SpinWait.SpinUntil(() => steady.Planner.ConsecutiveNetworkFailures == 3, 5000),
+                "the third recovery result is observed");
+            var thirdFailureAt = steadyNow;
+            Check(steady.Planner.RetryAt == thirdFailureAt.AddMinutes(15),
+                "the third network failure uses the 15 minute backoff");
+            Thread.Sleep(200);
+            Check(steadyHandler.Calls == 3, "no recovery loop after the fresh-window result");
+
+            // Polled loss/return without an explicit availability event: the live Tick query
+            // is authoritative too. false resets; the observed false->true transition starts
+            // a fresh period at that instant and arms the full two seconds from there.
+            steadyNow = thirdFailureAt.AddSeconds(1);
+            steadyLink = false;
+            Thread.Sleep(250);
+            Check(steady.AvailableSince == null && steady.RecoveryArmedAt == null,
+                "a polled loss without an event resets stability and drops the armed recovery");
+            steadyLink = true;
+            Thread.Sleep(250);
+            var polledStart = steady.AvailableSince;
+            Check(polledStart != null, "a polled return starts a fresh available period");
+            Check(steady.RecoveryArmedAt == polledStart!.Value.AddMilliseconds(100),
+                "the recovery is armed two seconds after the polled return");
+            steadyNow = polledStart.Value.AddMilliseconds(50);
+            Thread.Sleep(150);
+            Check(steadyHandler.Calls == 3, "no request before the polled period has lived two seconds");
+            steadyNow = polledStart.Value.AddMilliseconds(100);
+            Check(SpinWait.SpinUntil(() => steadyHandler.Calls == 4, 8000),
+                "one request after the polled-return window");
+            Check(SpinWait.SpinUntil(() => steady.Planner.ConsecutiveNetworkFailures == 4, 5000),
+                "the fourth recovery result is observed");
+            Check(steady.Planner.RetryAt == steadyNow.AddMinutes(60),
+                "the fourth consecutive network failure is capped at 60 minutes");
+            Thread.Sleep(200);
+            Check(steadyHandler.Calls == 4, "no loop after the polled-return recovery");
+        }
+        cases++;
+
+        // ---- R7 (B4 review 6, Windows): Busy at coinciding ordinary retry + recovery -------
+        // The recovery is armed for the exact same instant as the 1 minute ordinary retry.
+        // A Busy gate there starts nothing and keeps the ready attempt at its original instant;
+        // releasing the gate starts exactly one check and its result moves to the 5 min ladder.
+        var busyAtRoot = fixture.NewRoot();
+        var busyAtOptions = fixture.Options(busyAtRoot);
+        var busyAtHandler = new CountingUnreachableHandler();
+        var busyAtNow = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        var busyAtLink = true;
+        using (var busyAtCoordinator = new UpdateCoordinator(busyAtOptions, fixture.Store(busyAtOptions),
+                   busyAtHandler, new InMemoryUpdateSourceStore(),
+                   new UpdateLastCheckStore(Path.Combine(busyAtRoot, "last-check.json"))))
+        using (var busyScheduler = new UpdateCheckScheduler(busyAtCoordinator,
+                   clock: () => busyAtNow, networkAvailable: () => busyAtLink,
+                   tickInterval: TimeSpan.FromMilliseconds(20), recoveryDelay: TimeSpan.FromMilliseconds(100)))
+        {
+            busyScheduler.Start();
+            Check(SpinWait.SpinUntil(() => busyAtHandler.Calls == 1 && busyScheduler.Planner.LastWasNetworkFailure, 8000),
+                "the startup network failure is observed before the Busy coincidence test");
+            var failedAt = busyAtNow;
+            Check(busyScheduler.Planner.RetryAt == failedAt.AddMinutes(1),
+                "the ordinary retry is due one minute after the first failure");
+
+            busyAtNow = failedAt.AddMilliseconds(59_900);
+            busyAtLink = false;
+            busyScheduler.ObserveNetworkAvailability(false);
+            busyAtLink = true;
+            busyScheduler.ObserveNetworkAvailability(true);
+            var restoredAt = busyAtNow;
+            Check(restoredAt.AddMilliseconds(100) == failedAt.AddMinutes(1) &&
+                  busyScheduler.Planner.RetryAt == failedAt.AddMinutes(1),
+                $"sanity: the ordinary retry and the recovery coincide exactly " +
+                $"(retry={busyScheduler.Planner.RetryAt:O} recovery={busyScheduler.RecoveryArmedAt:O} " +
+                $"restored={restoredAt:O} failed={failedAt:O})");
+            Check(busyScheduler.RecoveryArmedAt == restoredAt.AddMilliseconds(100),
+                "the recovery for the restored period is due at the coinciding instant");
+
+            Check(busyAtCoordinator.CheckGate.TryBegin(), "the shared gate is held like another check");
+            busyAtNow = restoredAt.AddMilliseconds(100);
+            Thread.Sleep(300);
+            Check(busyAtHandler.Calls == 1,
+                "Busy at the coinciding deadlines starts nothing and loses no ready recovery");
+            Check(busyScheduler.RecoveryArmedAt == restoredAt.AddMilliseconds(100),
+                "the ready attempt keeps its original instant while Busy");
+            Check(busyScheduler.Planner.RetryAt == restoredAt.AddMilliseconds(100),
+                "the ordinary retry deadline is not shifted by Busy");
+            busyAtCoordinator.CheckGate.End();
+            Check(SpinWait.SpinUntil(() => busyAtHandler.Calls == 2, 8000),
+                "after the gate is released exactly one request starts for both deadlines");
+            Check(SpinWait.SpinUntil(() => busyScheduler.Planner.ConsecutiveNetworkFailures == 2, 5000),
+                "the single recovery result is observed");
+            Check(busyScheduler.Planner.RetryAt == busyAtNow.AddMinutes(5),
+                "the single result moves the network ladder to five minutes");
+            Thread.Sleep(250);
+            Check(busyAtHandler.Calls == 2, "no second request for the coinciding deadlines");
+        }
+        cases++;
+
+        // ---- R8 (B4 review 6, Windows): restoration during an in-flight check ---------------
+        // The startup check is held inside the HTTP request while the link is restored. That
+        // restoration is remembered; FAILED_NETWORK arms the recovery from its confirmation
+        // instant. The recovery consumes the save, so its own failure follows the 5 min ladder
+        // and duplicates on the now stable link cannot create a recovery loop.
+        var flightRoot = fixture.NewRoot();
+        var flightOptions = fixture.Options(flightRoot);
+        var flightHandler = new GatedUnreachableHandler();
+        var flightNow = new DateTimeOffset(2026, 12, 18, 13, 0, 0, TimeSpan.Zero);
+        var flightLink = false;
+        using (var flightCoordinator = new UpdateCoordinator(flightOptions, fixture.Store(flightOptions),
+                   flightHandler, new InMemoryUpdateSourceStore(),
+                   new UpdateLastCheckStore(Path.Combine(flightRoot, "last-check.json"))))
+        using (var flight = new UpdateCheckScheduler(flightCoordinator,
+                   clock: () => flightNow, networkAvailable: () => flightLink,
+                   tickInterval: TimeSpan.FromMilliseconds(20), recoveryDelay: TimeSpan.FromMilliseconds(100)))
+        {
+            flight.Start();
+            Check(flightHandler.Started.Task.Wait(5000), "the startup check is held in flight");
+            Check(flightHandler.Calls == 1 && flightCoordinator.CheckGate.IsBusy,
+                "the startup check is blocked inside the HTTP request");
+            Check(!flight.Planner.LastWasNetworkFailure, "no outcome exists yet");
+
+            flightNow = flightNow.AddSeconds(1);
+            flightLink = true;
+            flight.ObserveNetworkAvailability(true);
+            var restoredAt = flightNow;
+            Check(flight.AvailableSince == restoredAt,
+                "the availability confirmation during the check starts the continuous period");
+            Check(flight.RecoveryArmedAt == null,
+                "no recovery is armed before the in-flight check has an outcome");
+
+            flightHandler.Release.TrySetResult(true);
+            Check(SpinWait.SpinUntil(() => flight.Planner.LastWasNetworkFailure, 5000),
+                "the in-flight check ends FAILED_NETWORK");
+            Check(flight.RecoveryArmedAt == restoredAt.AddMilliseconds(100),
+                "the remembered restoration arms the recovery from its confirmation instant");
+
+            flightNow = restoredAt.AddMilliseconds(50);
+            Thread.Sleep(150);
+            Check(flightHandler.Calls == 1,
+                "no recovery before the remembered period has lived two seconds");
+            flightNow = restoredAt.AddMilliseconds(100);
+            Check(SpinWait.SpinUntil(() => flightHandler.Calls == 2, 8000),
+                "exactly one recovery starts after the remembered two-second window");
+            Check(SpinWait.SpinUntil(() => flight.Planner.ConsecutiveNetworkFailures == 2, 5000),
+                "the recovery result is observed");
+            Check(flight.Planner.RetryAt == flightNow.AddMinutes(5),
+                "the recovery failure uses the 5 minute ladder, not a recovery loop");
+            Check(flight.RecoveryArmedAt == null,
+                "the restoration save is consumed by its recovery start");
+            Thread.Sleep(250);
+            Check(flightHandler.Calls == 2, "no loop on the now stable validated network");
+
+            flight.ObserveNetworkAvailability(true);
+            Check(flight.AvailableSince == restoredAt && flight.RecoveryArmedAt == null,
+                "duplicate available signals after the recovery never arm another attempt");
+            Thread.Sleep(150);
+            Check(flightHandler.Calls == 2, "still no request from duplicates on the stable link");
         }
         cases++;
 
@@ -2128,6 +2419,28 @@ internal static class UpdaterTests
             CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref calls);
+            throw new HttpRequestException("no route to host");
+        }
+    }
+
+    /// <summary>
+    /// Keeps one check in flight inside its HTTP request until the test releases it, then
+    /// fails the request like an unreachable source (a real FAILED_NETWORK outcome).
+    /// </summary>
+    private sealed class GatedUnreachableHandler : HttpMessageHandler
+    {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref calls);
+        public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref calls);
+            Started.TrySetResult(true);
+            await Release.Task.WaitAsync(cancellationToken);
             throw new HttpRequestException("no route to host");
         }
     }
