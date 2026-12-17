@@ -80,6 +80,109 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="VpsQuickButton" TargetType="Button" BasedOn="{StaticResource VpsButton}">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="Padding" Value="7,4"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Shell" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" Padding="{TemplateBinding Padding}" CornerRadius="8">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="26"/><ColumnDefinition Width="*"/><ColumnDefinition Width="26"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="Tile" Width="26" Height="26" CornerRadius="8" Background="{DynamicResource SiteInfo}"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+                  <TextBlock x:Name="Symbol" Text="{TemplateBinding CommandParameter}" FontSize="17" FontWeight="SemiBold"
+                             Foreground="{DynamicResource SiteInfoIcon}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ContentPresenter Grid.Column="1" Margin="4,0" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                <TextBlock x:Name="Chevron" Grid.Column="2" Text="›" FontSize="20" FontWeight="Normal"
+                           Foreground="{DynamicResource VpsSecondaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                           Margin="0,0,4,0" LineHeight="20" LineStackingStrategy="BlockLineHeight" IsHitTestVisible="False"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="vpn">
+                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource SiteOk}"/>
+                <Setter TargetName="Symbol" Property="Foreground" Value="{DynamicResource SiteOkIcon}"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Shell" Property="Background" Value="{DynamicResource SiteHover}"/>
+                <Setter TargetName="Chevron" Property="Foreground" Value="{DynamicResource SiteAccent}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource SiteAccent}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shell" Property="Background" Value="{DynamicResource SiteInfo}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Shell" Property="Opacity" Value="0.55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="VpsExtrasExpander" TargetType="Expander">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Expander">
+            <StackPanel>
+              <ToggleButton x:Name="HeaderToggle" Cursor="Hand" FocusVisualStyle="{x:Null}"
+                            IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                            Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="HeaderShell" MinHeight="38" Padding="8,6" CornerRadius="8" Background="Transparent"
+                            BorderBrush="Transparent" BorderThickness="1">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Path x:Name="Chevron" Width="10" Height="10" Margin="0,0,10,0" VerticalAlignment="Center"
+                              Data="M 3,1 L 7,5 L 3,9" Stroke="{DynamicResource VpsSecondaryBrush}" StrokeThickness="2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" IsHitTestVisible="False"/>
+                        <ContentPresenter Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                          Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          TextElement.FontSize="16" TextElement.FontWeight="SemiBold" RecognizesAccessKey="True"/>
+                      </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsChecked" Value="True">
+                        <Setter TargetName="Chevron" Property="Data" Value="M 1,3 L 5,7 L 9,3"/>
+                        <Setter TargetName="Chevron" Property="Stroke" Value="{DynamicResource SiteAccent}"/>
+                      </Trigger>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="HeaderShell" Property="Background" Value="{DynamicResource SiteHover}"/>
+                        <Setter TargetName="HeaderShell" Property="BorderBrush" Value="{DynamicResource VpsOutlineBrush}"/>
+                        <Setter TargetName="Chevron" Property="Stroke" Value="{DynamicResource SiteAccent}"/>
+                      </Trigger>
+                      <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="HeaderShell" Property="BorderBrush" Value="{DynamicResource SiteAccent}"/>
+                        <Setter TargetName="Chevron" Property="Stroke" Value="{DynamicResource SiteAccent}"/>
+                      </Trigger>
+                      <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="HeaderShell" Property="Opacity" Value="0.55"/>
+                        <Setter Property="Cursor" Value="Arrow"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter x:Name="ExpandSite" ContentSource="Content" Visibility="Collapsed"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="True">
+                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <DataTemplate x:Key="VpsLoading">
       <StackPanel Orientation="Horizontal" Height="240" HorizontalAlignment="Center" VerticalAlignment="Top">
         <Path Stroke="{DynamicResource SiteAccent}" StrokeThickness="3" Width="26" Height="26" Stretch="Uniform" VerticalAlignment="Center"
@@ -160,11 +263,11 @@
                                 HorizontalAlignment="Stretch" Margin="0"
                                 Visibility="{Binding OfferImport, Converter={StaticResource ShowWhenAuthorized}}"/>
                       <StackPanel Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}">
-                      <Button Content="Управление сервером" Tag="clients" Click="OpenAdminSection_Click" Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
+                      <Button Content="Управление сервером" CommandParameter="☷" Tag="clients" Click="OpenAdminSection_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
                               ToolTip="Приглашения, Сеансы, Проверка, Настройки, Порты"/>
-                      <Button Content="Управление VPN" Tag="vpn" Click="OpenVpn_Click" Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
+                      <Button Content="Управление VPN" CommandParameter="↻" Tag="vpn" Click="OpenVpn_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
                               ToolTip="Состояние, запуск и обслуживание"/>
-                      <Button Content="Сайт загрузок" Tag="site_status" Click="OpenSite_Click" Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,0"
+                      <Button Content="Сайт загрузок" CommandParameter="↗" Tag="site_status" Click="OpenSite_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,0"
                               ToolTip="HTTPS и публикации" IsEnabled="{Binding SiteAvailable}"/>
                       </StackPanel>
                     </StackPanel>
@@ -186,7 +289,7 @@
                     </StackPanel>
                   </Border>
                 </Grid>
-                <Expander Header="Дополнительные действия" Margin="6" IsEnabled="{Binding IsAvailable}">
+                <Expander Header="Дополнительные действия" Style="{StaticResource VpsExtrasExpander}" Margin="6" IsEnabled="{Binding IsAvailable}">
                   <StackPanel Margin="0,12,0,0">
                     <WrapPanel>
                         <Button Content="Подключить это устройство" Click="ConnectCardDevice_Click" Style="{StaticResource VpsButton}"
@@ -265,16 +368,24 @@
               </GroupBox>
                     </StackPanel>
                     <StackPanel Visibility="{Binding OfferRemoval, Converter={StaticResource ShowWhenAuthorized}}">
-                      <TextBlock Text="{Binding RemovalHint}" Style="{StaticResource VpsHint}"/>
-                      <Button Content="Полностью удалить MIGA с VPS" Command="{Binding SshActionServer.RemoveFromVpsCommand}"
-                              Visibility="{Binding CanRemoveViaSsh, Converter={StaticResource ShowWhenAuthorized}}"
-                              Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Foreground="{DynamicResource SiteBadIcon}"/>
-                      <Button Content="Полностью удалить MIGA с VPS" Click="RemoveByInvitation_Click"
-                              Visibility="{Binding CanRemoveByInvitation, Converter={StaticResource ShowWhenAuthorized}}"
-                              Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Foreground="{DynamicResource SiteBadIcon}"/>
-                      <Button Content="План полного удаления…" Tag="removal_preview" Click="ReadAdminSummary_Click"
-                              Visibility="{Binding ShowRemovalPlan, Converter={StaticResource ShowWhenAuthorized}}"
-                              Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch"/>
+                      <Border Background="{DynamicResource SiteBad}" BorderBrush="{DynamicResource SiteBadLine}" BorderThickness="1"
+                              CornerRadius="12" Padding="15" Margin="0,12,0,0">
+                        <StackPanel>
+                          <TextBlock Text="Полное удаление MIGA" Foreground="{DynamicResource SiteBadIcon}" FontSize="15"
+                                     FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,5"
+                                     AutomationProperties.HeadingLevel="Level3"/>
+                          <TextBlock Text="{Binding RemovalHint}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,9"/>
+                          <Button Content="Полностью удалить MIGA с VPS" Command="{Binding SshActionServer.RemoveFromVpsCommand}"
+                                  Visibility="{Binding CanRemoveViaSsh, Converter={StaticResource ShowWhenAuthorized}}"
+                                  Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Margin="0" Foreground="{DynamicResource SiteBadIcon}"/>
+                          <Button Content="Полностью удалить MIGA с VPS" Click="RemoveByInvitation_Click"
+                                  Visibility="{Binding CanRemoveByInvitation, Converter={StaticResource ShowWhenAuthorized}}"
+                                  Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Margin="0" Foreground="{DynamicResource SiteBadIcon}"/>
+                          <Button Content="План полного удаления…" Tag="removal_preview" Click="ReadAdminSummary_Click"
+                                  Visibility="{Binding ShowRemovalPlan, Converter={StaticResource ShowWhenAuthorized}}"
+                                  Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Margin="0"/>
+                        </StackPanel>
+                      </Border>
                     </StackPanel>
                   </StackPanel>
                 </Expander>
