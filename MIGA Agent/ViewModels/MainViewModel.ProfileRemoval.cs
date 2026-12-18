@@ -191,7 +191,7 @@ public partial class MainViewModel
                 _notificationCenterShowNeutral(tab.DisplayName);
                 return true;
             }
-            return false;
+            throw new IOException("Не удалось подтвердить удаление: настройки изменяются параллельно. Профиль не удалён — повторите действие.");
         }
         finally { _metadataGate.Release(); }
     }

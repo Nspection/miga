@@ -287,18 +287,24 @@ namespace MIGA_Agent.Views
 
         private async Task RemoveVpnProfileAsync(MainViewModel model, ServerTabViewModel server)
         {
-            try
+            while (true)
             {
-                Task<string?> ReadFingerprint() => model.ReadProfileServerFingerprintAsync(server);
-                string endpoint = server.ServerIp;
-                bool admin = _adminPanel is { RecordsLoaded: true } adminPanel
-                    ? await adminPanel.HasVerifiedManagementAsync(endpoint, ReadFingerprint)
-                    : await (_adminConfig ?? new AdminConfigService()).HasVerifiedManagementAsync(endpoint, ReadFingerprint, SshManager.MatchesPinnedIdentity);
-                await model.RemoveLocalProfileAsync(server, admin);
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
-            {
-                _dialogService.ShowError("Не удалось прочитать список администрируемых серверов. Подключение и правила маршрутизации сохранены.");
+                try
+                {
+                    Task<string?> ReadFingerprint() => model.ReadProfileServerFingerprintAsync(server);
+                    string endpoint = server.ServerIp;
+                    bool admin = _adminPanel is { RecordsLoaded: true } adminPanel
+                        ? await adminPanel.HasVerifiedManagementAsync(endpoint, ReadFingerprint)
+                        : await (_adminConfig ?? new AdminConfigService()).HasVerifiedManagementAsync(endpoint, ReadFingerprint, SshManager.MatchesPinnedIdentity);
+                    await model.RemoveLocalProfileAsync(server, admin);
+                    return;
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+                {
+                    _dialogService.ShowError("Не удалось удалить профиль или сохранить изменения. Профиль, VPN и правила не изменены, пока запись не подтверждена. " + error.Message,
+                        "Удаление не завершено");
+                    if (!_dialogService.ShowYesNo("Повторить удаление профиля «" + server.DisplayName + "»?", "Повторить действие")) return;
+                }
             }
         }
 
