@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -254,6 +256,8 @@ internal static class MigaIncomingDataTests
         await VerifyDualAccessPersistenceAsync(dir, invitation);
         await VerifyReplacementAsync(dir, invitation);
         await VerifyAdministrativeReplacementAsync(dir, invitation);
+        await VerifyMigratedProfileAsync(dir, invitation);
+        await VerifyLegacyAdministrationAsync(dir, invitation);
     }
 
     private static async Task VerifyAdministrativeImportAsync(string directory, string invitation)
@@ -405,7 +409,13 @@ internal static class MigaIncomingDataTests
         catch (InvalidDataException) { }
         Check(access.Imports == 0, "rejecting a foreign bound credential wrote access");
 
-        string previous = ChangeClientId(invitation, "vpnold");
+        var previousData = System.Text.Json.Nodes.JsonNode.Parse(ProtocolInvitation.Decode(invitation[6..]))!.AsObject();
+        previousData["client_secret"] = Convert.ToBase64String(Enumerable.Repeat((byte)42, 32).ToArray())
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        previousData["ports"] = new System.Text.Json.Nodes.JsonArray(11990, 11991);
+        string previous = "miga2:" + Convert.ToBase64String(UserPackageCodec.Utf8.GetBytes(previousData.ToJsonString()))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Check(ProtocolInvitation.Parse(previous).ClientId == endpoint.ClientId, "replacement fixture needs the same client ID");
         access.Values[existing] = previous;
         var original = new ServerEntry { ProfileId = existing, ConnectionName = "VPS",
             ServerIp = "8.8.8.8", Enabled = true, ControlPorts = new() { Start = 11990, End = 11991 },
@@ -452,10 +462,158 @@ internal static class MigaIncomingDataTests
         Check(updated.ProfileId == existing && updated.StoredCredentialId == added &&
             updated.ControlPorts.Start == endpoint.FirstPort && updated.ControlPorts.End == endpoint.LastPort &&
             tunnel.Started == 1 && tunnel.Stopped == 1 &&
-            updated.RedirectDomains.SequenceEqual(["rule.example"]) && access.Imports == 1 && !access.Values.ContainsKey(existing),
+            updated.RedirectDomains.SequenceEqual(["rule.example"]) && access.Imports == 1 && !access.Values.ContainsKey(existing) &&
+            access.Values[added] == invitation,
             $"Apply replacement mismatch: credential changed={updated.StoredCredentialId == added}, ports={updated.ControlPorts.Start}, " +
             $"starts={tunnel.Started}, stops={tunnel.Stopped}, imports={access.Imports}");
         Console.WriteLine("Foreign bound access rejected. VPN replacement kept old access until Apply, kept rules and supported discard.");
+    }
+
+    private static async Task VerifyMigratedProfileAsync(string directory, string invitation)
+    {
+        string previous = new('c', 32);
+        string added = new('d', 32);
+        var access = new AdministrativeImportAccess(previous, added);
+        string path = Path.Combine(directory, "migrated-profile-client.json");
+        await File.WriteAllTextAsync(path, """
+            {"servers":[{"server_ip":"192.0.2.10","connection_name":"Прежний профиль","enabled":false,
+            "server_ports":{"start":10000,"end":15000},"encryption":{"xor_key":"obsolete","swap_key":"obsolete"},
+            "redirect_processes":["app.exe"],"redirect_domains":["rule.example"],"redirect_ips":["192.0.2.17"]}]}
+            """);
+        var config = new ClientConfigService(path);
+        var first = (await config.LoadAsync()).Servers.Single();
+        var stable = first.SharedId ?? throw new InvalidOperationException("legacy row has no stable exchange ID");
+        Check(first.RequiresInvitation && (await config.LoadAsync()).Servers.Single().SharedId == stable,
+            "legacy read generated two different identities");
+        var dialogs = DispatchProxy.Create<IDialogService, MockDialogs>();
+        var model = new MainViewModel(new Offline(), config, dialogs, access);
+        await model.Initialization;
+        var choice = await model.PlanInvitationAsync(invitation, "VPN", InvitationImportSource.Replacement, null, stable, (_, _) => false);
+        Check(choice.Choices.Any(option => option.Key == "update-profile") &&
+            choice.Choices.Any(option => option.Key == "separate"), "changed address offered no update inside the selected row");
+        await VerifyProfileCancellationAsync(directory, model, dialogs, invitation);
+        Check((await config.LoadAsync()).Servers.Single().SharedId == stable && access.Imports == 0,
+            "cancelling a selected-row import changed the legacy row");
+        var plan = await model.PlanInvitationAsync(invitation, "VPN", InvitationImportSource.Replacement,
+            "update-profile", stable, (_, _) => false);
+        await model.CommitInvitationAsync(plan, new("migration", invitation, "VPN", InvitationImportSource.Replacement,
+            "update-profile", stable, plan.Effects), invitation);
+        var reopened = new MainViewModel(new Offline(), config, dialogs, access);
+        await reopened.Initialization;
+        var updated = (await config.LoadAsync()).Servers.Single();
+        Check(updated.SharedId == stable && updated.ProfileId == added && updated.StoredCredentialId == added &&
+            updated.ServerIp == ProtocolInvitation.Parse(invitation).Host && !updated.RequiresInvitation &&
+            updated.RedirectProcesses.SequenceEqual(first.RedirectProcesses) && updated.RedirectIps.SequenceEqual(first.RedirectIps) &&
+            updated.RedirectDomains.SequenceEqual(first.RedirectDomains), "migration lost its row, new endpoint, or rules");
+        Console.WriteLine("Selected legacy profile kept its exchange ID and all rules after endpoint change and restart.");
+    }
+
+    private static async Task VerifyProfileCancellationAsync(string directory, MainViewModel model, IDialogService dialogs,
+        string invitation)
+    {
+        var application = Application.Current;
+        var previousMain = application.MainWindow;
+        var main = new MainWindow(model, new NotificationCenter(), dialogs,
+            new AdminConfigService(Path.Combine(directory, "cancel-admin.json")));
+        application.MainWindow = main;
+        main.Show();
+        try
+        {
+            var tab = model.SavedClientProfiles.Single();
+            async Task CancelPreviewAsync(Window owner, Func<Task> open)
+            {
+                var clicked = false;
+                var expired = false;
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                var cancel = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+                cancel.Tick += (_, _) =>
+                {
+                    if (application.Windows.OfType<Window>().FirstOrDefault(w => w.IsVisible &&
+                        w.Title == "Импорт приглашения") is not { } preview) return;
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        expired = true;
+                        preview.Close();
+                        cancel.Stop();
+                        return;
+                    }
+                    if (clicked) return;
+                    var button = Program.VisualDescendants(preview).OfType<Button>().SingleOrDefault(b => b.IsCancel);
+                    if (button == null) return;
+                    clicked = true;
+                    ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+                };
+                cancel.Start();
+                try
+                {
+                    await open();
+                    Check(clicked && !expired && owner.IsVisible, "invitation cancellation did not close only the confirmation");
+                }
+                finally { cancel.Stop(); }
+            }
+            string file = Path.Combine(directory, "cancel-selected.miga");
+            await File.WriteAllTextAsync(file, invitation);
+            string image = Path.Combine(directory, "cancel-selected.png");
+            using (var stream = File.Create(image))
+            {
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(InvitationWindow.CreateQrBitmap(invitation)));
+                png.Save(stream);
+            }
+            foreach (string value in new[] { await ClientFileActivation.ReadFileAsync(file), InvitationQrReader.Read(image) })
+                await CancelPreviewAsync(main, async () => Check(!await tab.OpenInvitationImportAsync(value),
+                    "file or QR cancellation was not propagated as a normal result"));
+            var text = new InvitationWindow(null, false, invitation, import: tab.OpenInvitationImportAsync) { Owner = main };
+            text.Show();
+            try
+            {
+                var controls = Program.VisualDescendants(text).ToArray();
+                var button = controls.OfType<Button>().Single(b => Equals(b.Content, "Применить"));
+                await CancelPreviewAsync(text, async () =>
+                {
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    while (!button.IsEnabled) await Task.Delay(20, timeout.Token);
+                });
+                Check(controls.OfType<NotificationHost>().Single().Center.Items.Count == 0,
+                    "text cancellation displayed an error or success notification");
+            }
+            finally { text.Close(); }
+        }
+        finally { main.Close(); application.MainWindow = previousMain; }
+        Console.WriteLine("File, decoded QR and pasted text share quiet cancellation from the selected-profile adapter.");
+    }
+
+    private static async Task VerifyLegacyAdministrationAsync(string directory, string invitation)
+    {
+        string oldId = new('1', 32);
+        string removedId = new('2', 32);
+        string newId = new('3', 32);
+        var config = new ClientConfigService(Path.Combine(directory, "legacy-admin-client.json"));
+        var adminConfig = new AdminConfigService(Path.Combine(directory, "legacy-admin-directory.json"));
+        var access = new AdministrativeImportAccess(oldId, newId) { AdminReady = true };
+        var tunnel = new ReplacementTunnel();
+        var dialogs = DispatchProxy.Create<IDialogService, MockDialogs>();
+        access.Values[oldId] = invitation;
+        access.Values[removedId] = ChangeClientId(invitation, "removed");
+        access.Values[newId] = ChangeClientId(invitation, "new-vpn");
+        ServerEntry Row(string id, bool enabled) => new() { ProfileId = id, ConnectionName = id, Enabled = enabled,
+            ServerIp = "8.8.8.8", ControlPorts = new() { Start = 12000, End = 12001 } };
+        await config.SaveAsync(new ClientConfig { Servers = [Row(oldId, true), Row(removedId, true)] });
+        await adminConfig.SaveAsync([], [removedId]);
+        var first = new MainViewModel(tunnel, config, dialogs, access);
+        await first.Initialization;
+        Check(first.CanDiscoverLegacyAdministration(oldId, oldId) &&
+            !first.CanDiscoverLegacyAdministration(oldId, newId), "upgrade cohort did not bind the stored credential");
+        await config.SaveAsync(new ClientConfig { Servers = [Row(oldId, true), Row(removedId, true), Row(newId, true)] });
+        var reopened = new MainViewModel(tunnel, config, dialogs, access);
+        await reopened.Initialization;
+        using var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), adminConfig) { AdminModel = reopened };
+        await panel.ActivateAsync();
+        Check(access.Probes.SequenceEqual([oldId]) && reopened.SavedClientProfiles.Count(panel.HasAdministrativeProfile) == 1 &&
+            panel.HasAdministrativeProfile(reopened.SavedClientProfiles.Single(p => p.ProfileId == oldId)),
+            "legacy positive response, removed administrator, or new ordinary profile handled incorrectly");
+        Console.WriteLine("Only the original, nonremoved credential recovered its legacy admin role from a positive capabilities response.");
     }
 
     private static async Task VerifyConflictDialogAsync(MainViewModel model, ClientConfigService config, IDialogService dialogs,
@@ -683,10 +841,26 @@ internal static class MigaIncomingDataTests
             [routeId] = QuickVpsTests.MakeInvitation("192.0.2.11", 5, 1)
         };
         internal int Imports { get; private set; }
+        internal bool AdminReady { get; init; }
+        internal List<string> Probes { get; } = [];
         public Task<string> ExportAccessAsync(string profileId) => Task.FromResult(Values[profileId]);
         public Task<string> GetStatusAsync(string profileId) => throw new InvalidOperationException("The tunnel should stay disconnected");
+        public Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => Task.FromResult(
+            new ProfileSessionStatus(AdminReady ? "ready" : "offline") { AdminReady = AdminReady });
+        public Task<System.Text.Json.JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId,
+            System.Text.Json.JsonElement command, string expectedFingerprint, string expectedClientId)
+        {
+            Check(AdminReady && command.GetProperty("operation").GetString() == "capabilities", "unexpected capability probe");
+            Probes.Add(profileId);
+            return Task.FromResult(System.Text.Json.JsonSerializer.SerializeToElement(new { management = 1 }));
+        }
         public Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles)
         {
+            var identity = ProtocolInvitation.Parse(invitation);
+            var duplicate = existingProfiles.FirstOrDefault(id => Values.TryGetValue(id, out var value) &&
+                ProtocolInvitation.Parse(value) is var old && old.ServerKeyFingerprint == identity.ServerKeyFingerprint &&
+                old.ClientId == identity.ClientId);
+            if (duplicate != null) return Task.FromResult(duplicate);
             Values.Add(importedId, invitation);
             Imports++;
             return Task.FromResult(importedId);

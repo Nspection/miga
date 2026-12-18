@@ -17,6 +17,10 @@ internal data class ImportInvitation(
 
 internal data class InvitationDestination(val id: String, val label: String)
 
+internal data class InvitationProfileSnapshot(
+    val settings: SavedSettings, val targets: Map<String, VpnAdminTarget>, val identicalVpn: Set<String>,
+)
+
 internal data class InvitationPlan(
     val input: ImportInvitation, val before: SavedSettings, val target: ServerProfile?,
     val vpn: Boolean, val admin: Boolean, val replace: Boolean, val choices: List<InvitationDestination>,
@@ -71,10 +75,12 @@ internal class InvitationImportJournal(context: Context) {
         withContext(Dispatchers.IO) {
             val id = input.id
             val prior = prefs.getString("pending:$id", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val ref = prior?.optString("credentialRef")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
+            val fingerprint = accessFingerprint(input.qr.invitation)
+            val ref = prior?.takeIf { it.optString("fingerprint") == fingerprint }
+                ?.optString("credentialRef")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             val entry = JSONObject().put("name", input.name).put("origin", input.origin.name)
                 .put("replacement", input.replacement).put("choice", choice).put("effects", effects).put("credentialRef", ref)
-                .put("fingerprint", accessFingerprint(input.qr.invitation))
+                .put("fingerprint", fingerprint)
             check(prefs.edit().putString("pending:$id", entry.toString()).commit()) {
                 "Не удалось сохранить журнал импорта"
             }
@@ -110,12 +116,13 @@ internal class InvitationImportJournal(context: Context) {
 
 internal fun planInvitation(
     input: ImportInvitation, identity: ServerQr, settings: SavedSettings, targets: Map<String, VpnAdminTarget>,
-    grants: Set<String>, choice: String?,
+    grants: Set<String>, choice: String?, identicalVpn: Set<String> = emptySet(),
 ): InvitationPlan {
     val administrative = input.qr.needsClaim || input.qr.deviceBound
     val wantsVpn = !administrative || input.origin == InvitationOrigin.MY_SERVERS
     val exact = settings.profiles.filter { profile -> targets[profile.id]?.let {
-        it.identity.publicKey == identity.publicKey && it.clientId == identity.clientId
+        it.identity.publicKey == identity.publicKey && it.clientId == identity.clientId &&
+            (administrative || profile.id in identicalVpn)
     } == true }
     val vpn = exact.firstOrNull { !it.hiddenFromRoutes }
     val admin = exact.firstOrNull { it.id in grants }
@@ -125,6 +132,14 @@ internal fun planInvitation(
     if (input.replacement != null && (addVpn || addAdmin || administrative && target?.id != input.replacement)) {
         val previous = settings.profiles.firstOrNull { it.id == input.replacement }
         val previousAccess = targets[input.replacement]
+        if (!administrative && previous?.requiresInvitation == true && target == null) {
+            if (previous.address.equals(identity.address, ignoreCase = true))
+                return InvitationPlan(input, settings, previous, true, false, false, emptyList())
+            return InvitationPlan(input, settings, previous.takeIf { choice == "update-profile" }, true, false, false,
+                listOf(InvitationDestination("update-profile", "Добавить доступ в «${previous.name}» и обновить адрес"),
+                    InvitationDestination("separate", "Добавить приглашение отдельно")),
+                "Адрес приглашения отличается от прежнего адреса выбранного профиля.")
+        }
         val sameServer = if (previousAccess != null) previousAccess.identity.publicKey == identity.publicKey
             else previous?.address.equals(identity.address, ignoreCase = true)
         if (!sameServer) return InvitationPlan(input, settings, target, addVpn, addAdmin, false,
@@ -161,6 +176,10 @@ internal fun planInvitation(
             InvitationDestination(it.id, "$action «${it.name}» · ${it.address}")
         }
     val selected = related.firstOrNull { it.id == choice && choices.any { option -> option.id == choice } }
+    val changedVpn = !administrative && related.any { profile ->
+        targets[profile.id]?.let { it.identity.publicKey == identity.publicKey && it.clientId == identity.clientId } == true
+    }
     return InvitationPlan(input, settings, selected, addVpn, addAdmin, selected?.requiresInvitation == false, choices,
-        "У этого VPS уже есть профили. Выберите, куда добавить доступ.")
+        if (changedVpn) "Приглашение меняет адрес, порты или реквизиты сохранённого доступа. Выберите, куда его добавить."
+        else "У этого VPS уже есть профили. Выберите, куда добавить доступ.")
 }

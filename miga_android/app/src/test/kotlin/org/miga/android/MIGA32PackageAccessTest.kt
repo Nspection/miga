@@ -110,8 +110,9 @@ class MIGA32PackageAccessTest {
         assertEquals(original.full, saved.full)
         assertEquals(original.profiles, saved.profiles - added)
         assertEquals(2, fixture.secrets.values.size)
-        val (reopened, reopenedTargets) = SettingsRepository(fixture.store, fixture.secrets) { false }.readInvitationState()
-        assertTrue(planInvitation(input, qr, reopened, reopenedTargets, emptySet(), null).empty)
+        val (reopened, reopenedTargets, identical) = SettingsRepository(fixture.store, fixture.secrets) { false }
+            .readInvitationPlanState(qr)
+        assertTrue(planInvitation(input, qr, reopened, reopenedTargets, emptySet(), null, identical).empty)
     }
 
     @Test fun vpnReplacementKeepsOldEndpointAndSecretThroughDiscardAndRestartUntilApply() = runBlocking {
@@ -120,12 +121,14 @@ class MIGA32PackageAccessTest {
         val originalSecret = fixture.secrets.get(old.secretRef)
         val fields = invitationFields(originalSecret.invitation)
             .put("ports", org.json.JSONArray().put(12001).put(12001))
-            .put("client_id", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16) { 6 }))
+            .put("client_secret", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 6 }))
         val qr = parseServerQr("miga2:" + java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString(fields.toString().encodeToByteArray()))
         val input = ImportInvitation("VPS", qr, InvitationOrigin.REPLACEMENT, old.id)
-        val (saved, targets) = fixture.persistent.readInvitationState()
-        val plan = planInvitation(input, qr, saved, targets, emptySet(), old.id)
+        val (saved, targets, identical) = fixture.persistent.readInvitationPlanState(qr)
+        assertEquals(targets.getValue(old.id).clientId, qr.clientId)
+        assertTrue(identical.isEmpty())
+        val plan = planInvitation(input, qr, saved, targets, emptySet(), old.id, identical)
         assertTrue(plan.deferredVpnReplacement)
         fixture.editor.stageVpnReplacement(old, qr)
         assertEquals(old, fixture.persistent.load().profiles.single())
@@ -158,13 +161,15 @@ class MIGA32PackageAccessTest {
         val empty = ServerProfile(id, "VPS", bound.address, bound.firstPort, bound.lastPort, id,
             requiresInvitation = true, enabled = false)
         fixture.store.write(SettingsCodec.encode(SavedSettings(profiles = listOf(empty))), FullPreferences())
-        assertTrue(runCatching { fixture.persistent.readInvitationState(bound) }.exceptionOrNull() is BoundInvitation)
+        assertTrue(runCatching { fixture.persistent.readInvitationState(bound) }.exceptionOrNull() is UnverifiedBoundInvitation)
         assertTrue(fixture.secrets.values.isEmpty())
         fixture.secrets.put(id, InvitationSecret(bound.invitation))
         fixture.store.write(SettingsCodec.encode(SavedSettings(profiles = listOf(empty.copy(requiresInvitation = false)))), FullPreferences())
         assertEquals(id, fixture.persistent.readInvitationState(bound).second.values.single().profileId)
         fields.put("client_secret", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 7 }))
-        assertTrue(runCatching { fixture.persistent.readInvitationState(candidate()) }.exceptionOrNull() is BoundInvitation)
+        val reason = runCatching { fixture.persistent.readInvitationState(candidate()) }.exceptionOrNull()
+        assertTrue(reason is UnverifiedBoundInvitation)
+        assertEquals("Этот доступ не подтверждён на данном устройстве. Запросите новое одноразовое приглашение.", reason?.message)
     }
 
     @Test fun packageInvitationWithoutNetworkIsDurableNeutralAndRepeatIsIdempotent() = runBlocking {

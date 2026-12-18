@@ -25,11 +25,14 @@ public partial class MainViewModel
         var administratorRows = new HashSet<int>();
         bool replacementMatches = replacementId == null;
         int? replacementIndex = null;
+        int? vacantSelection = null;
         bool installedBoundCredential = false;
+        bool changedVpn = false;
         for (int index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
             ProtocolInvitation? saved = null;
+            bool matchesVpn = false;
             if (!row.RequiresInvitation && row.StoredCredentialId is { } credential)
             {
                 try
@@ -38,23 +41,30 @@ public partial class MainViewModel
                     saved = ProtocolInvitation.Parse(stored);
                     if (invitation.DeviceBound && saved.DeviceBound &&
                         saved.ServerKeyFingerprint == identity.ServerKeyFingerprint && saved.ClientId == identity.ClientId)
-                        installedBoundCredential |= AdminInvitationClaim.SameBoundAccess(value, stored);
+                        installedBoundCredential |= AdminInvitationClaim.SameCredentials(value, stored);
+                    if (!admin) matchesVpn = InvitationImportJournal.SameVpnInvitation(value, stored) &&
+                        string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase) &&
+                        row.ControlPorts.Start == identity.FirstPort && row.ControlPorts.End == identity.LastPort;
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException or InvalidOperationException)
                 { /* An unavailable credential may be a conflict, but cannot prove a matching access. */ }
             }
-            if (saved != null && saved.ServerKeyFingerprint == identity.ServerKeyFingerprint && saved.ClientId == identity.ClientId)
+            if ((admin || matchesVpn) && saved != null && saved.ServerKeyFingerprint == identity.ServerKeyFingerprint && saved.ClientId == identity.ClientId)
                 exact.Add((index, saved));
+            if (!admin && !matchesVpn && saved != null && saved.ServerKeyFingerprint == identity.ServerKeyFingerprint &&
+                saved.ClientId == identity.ClientId && !row.HiddenFromRoutes) changedVpn = true;
             if (saved != null && hasAdministration(row, saved)) administratorRows.Add(index);
             bool sameServer = saved != null ? saved.ServerKeyFingerprint == identity.ServerKeyFingerprint
                 : string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase);
-            if (replacementId != null && sameServer && row.ProfileId == replacementId)
+            bool selectedRow = replacementId != null && (row.ProfileId == replacementId || row.SharedId == replacementId);
+            if (selectedRow && row.RequiresInvitation) vacantSelection = index;
+            if (selectedRow && sameServer)
             {
                 replacementMatches = true;
                 if (saved == null || administratorRows.Contains(index)) replacementIndex = index;
             }
             if ((sameServer || string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)) &&
-                (row.ProfileId == replacementId || wantsVpn && !row.HiddenFromRoutes))
+                (selectedRow || wantsVpn && !row.HiddenFromRoutes))
                 related.Add(index);
         }
         if (invitation.DeviceBound && !installedBoundCredential)
@@ -67,6 +77,15 @@ public partial class MainViewModel
         int? target = vpn ?? management ?? exact.Select(match => (int?)match.Index).FirstOrDefault();
         var choices = new List<InvitationImportChoice>();
         bool replace = false;
+        if (!admin && vacantSelection is { } vacant && target == null)
+        {
+            if (replacementMatches)
+                return new(snapshot, invitation, name, true, false, vacant, false, false, []);
+            return new(snapshot, invitation, name, true, false, choice == "update-profile" ? vacant : null, false, false,
+                [new("update-profile", $"Добавить доступ в «{UserPackageExchange.DisplayName(rows[vacant])}» и обновить адрес"),
+                 new("separate", "Добавить приглашение отдельно")],
+                "Адрес приглашения отличается от прежнего адреса выбранного профиля.");
+        }
         if (admin && replacementIndex is { } selected && (target != selected || addAdmin))
         {
             var previous = rows[selected];
@@ -109,7 +128,9 @@ public partial class MainViewModel
             }
         }
         return new(snapshot, invitation, name, addVpn, addAdmin, target, replace, exact.Count != 0, choices,
-            choices.Count > 0 ? "У этого VPS уже есть профили. Выберите, куда добавить доступ." : null);
+            choices.Count == 0 ? null : changedVpn
+                ? "Приглашение меняет адрес, порты или реквизиты сохранённого доступа. Выберите, куда его добавить."
+                : "У этого VPS уже есть профили. Выберите, куда добавить доступ.");
     }
 
     internal async Task<string?> CommitInvitationAsync(InvitationImportPlan plan, PendingInvitation operation, string value)
@@ -154,7 +175,9 @@ public partial class MainViewModel
                 credential = previousCredential;
             else
             {
-                credential = operation.CredentialId ?? await _profileAccess.ImportNewAsync(value, KnownAccessIds(desired));
+                // The plan already matched full credentials. Older service versions
+                // deduplicate the supplied candidates by client ID and server key alone.
+                credential = operation.CredentialId ?? await _profileAccess.ImportNewAsync(value, []);
                 if (credential.Length != 32) throw new InvalidDataException("Локальная служба вернула неверную ссылку на VPN-доступ.");
                 InvitationImports.Save(operation with { CredentialId = credential });
             }

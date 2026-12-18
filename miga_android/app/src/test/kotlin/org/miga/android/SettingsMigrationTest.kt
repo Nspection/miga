@@ -283,6 +283,35 @@ class SettingsMigrationTest {
         assertEquals(0, store.writes)
     }
 
+    @Test fun selectedLegacyProfileTakesTheNewEndpointAndKeepsItsRoutesAcrossRestart() = runBlocking<Unit> {
+        for (schema in 1..4) {
+            val store = Store(document(schema))
+            val secrets = Secrets()
+            val repository = SettingsRepository(store, secrets) { false }
+            val before = repository.load()
+            val qr = parseServerQr(testInvitation("8.8.4.4", 12000, 12001))
+            val input = ImportInvitation("First", qr, InvitationOrigin.REPLACEMENT, first)
+            val (migrated, targets, identical) = repository.readInvitationPlanState(qr)
+            val preview = planInvitation(input, qr, migrated, targets, emptySet(), null, identical)
+            assertEquals(setOf("update-profile", "separate"), preview.choices.map { it.id }.toSet())
+            val selected = planInvitation(input, qr, migrated, targets, emptySet(), "update-profile", identical)
+            assertEquals(first, selected.target?.id)
+            repository.commitInvitation(selected, qr, java.util.UUID.randomUUID().toString())
+            val reopened = SettingsRepository(store, secrets) { false }.load()
+            val updated = reopened.profiles.first()
+            assertEquals(first, updated.id)
+            assertEquals("8.8.4.4", updated.address)
+            assertEquals(12000, updated.firstPort)
+            assertEquals(12001, updated.lastPort)
+            assertFalse(updated.requiresInvitation)
+            assertEquals(before.profiles.last(), reopened.profiles.last())
+            assertEquals(before.activeProfileId, reopened.activeProfileId)
+            assertEquals(before.assignments, reopened.assignments)
+            assertEquals(before.ipv4Rules, reopened.ipv4Rules)
+            assertEquals(before.domainRules, reopened.domainRules)
+        }
+    }
+
     @Test fun unusedPendingProfileDoesNotBlockReadyRoutes() = runBlocking<Unit> {
         val repository = SettingsRepository(Store(document(4)), Secrets()) { false }
         repository.load()

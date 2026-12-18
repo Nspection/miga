@@ -24,16 +24,29 @@ internal class BoundInvitation : IllegalArgumentException(
     "Доступ привязан к этому устройству. Создайте новое приглашение для передачи."
 )
 
+internal class UnverifiedBoundInvitation : IllegalArgumentException(
+    "Этот доступ не подтверждён на данном устройстве. Запросите новое одноразовое приглашение."
+)
+
 internal fun ServerQr.requireShareable() {
     if (deviceBound) throw BoundInvitation()
 }
 
 internal fun ServerQr.sameBoundAccess(other: ServerQr): Boolean {
     if (!deviceBound || !other.deviceBound || publicKey != other.publicKey || clientId != other.clientId) return false
+    return sameInvitationSecrets(other)
+}
+
+internal fun ServerQr.sameInvitationSecrets(other: ServerQr): Boolean {
     val left = invitationFields(invitation)
     val right = invitationFields(other.invitation)
     return listOf("server_secret", "client_secret").all { left.getString(it) == right.getString(it) }
 }
+
+internal fun ServerQr.sameVpnInvitation(other: ServerQr): Boolean =
+    publicKey == other.publicKey && clientId == other.clientId &&
+        address.equals(other.address, ignoreCase = true) && firstPort == other.firstPort &&
+        lastPort == other.lastPort && protocol == other.protocol && sameInvitationSecrets(other)
 
 internal class UnconfirmedInvitationClaim : IllegalStateException(
     "Исход активации неизвестен. Проверьте связь и продолжите проверку доступа. " +

@@ -13,7 +13,7 @@ internal sealed class UnconfirmedInvitationClaimException() : IOException(
 
 internal static class AdminInvitationClaim
 {
-    internal static bool SameBoundAccess(string incoming, string installed)
+    internal static bool SameCredentials(string incoming, string installed)
     {
         using var first = JsonDocument.Parse(ProtocolInvitation.Decode(incoming[6..]));
         using var second = JsonDocument.Parse(ProtocolInvitation.Decode(installed[6..]));

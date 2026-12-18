@@ -131,6 +131,11 @@ namespace MIGA_Agent.Services
             if (config.RoutingLists != null)
                 config = ClientConfigCodec.Decode(JsonSerializer.Serialize(config), out _);
             ClientConfigCodec.Validate(config);
+            if (config.Servers.Any(profile => profile.RequiresInvitation && profile.SharedId == null))
+            {
+                config = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config))!;
+                ClientConfigCodec.AssignMissingInvitationProfileIds(config);
+            }
             byte[] data = RulePlan.Encode(config, SerializerOptions);
 
             var verified = ClientConfigCodec.Decode(System.Text.Encoding.UTF8.GetString(data), out _);

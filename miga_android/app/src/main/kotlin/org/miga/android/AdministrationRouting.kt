@@ -1,6 +1,7 @@
 package org.miga.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -30,13 +31,34 @@ internal data class VpnAdminTarget(val profileId: String, val identity: VpnIdent
 internal val VpnAdminTarget.grantKey get() = "grant:" + UUID.nameUUIDFromBytes(
     "${identity.cardId}/$clientId".encodeToByteArray())
 
+internal const val removedAdminProfilesKey = "removed_administration_profiles"
+internal const val legacyAdminProfilesKey = "legacy_administration_profiles"
+
+internal val ServerProfile.adminCredentialKey get() = "$id:$secretRef"
+
+internal fun VpnAdminTarget.profileGrantKey(profile: ServerProfile): String =
+    grantKey + ":" + UUID.nameUUIDFromBytes(profile.adminCredentialKey.encodeToByteArray())
+
+internal fun ServerProfile.canRecoverLegacyAdministration(cohort: Set<String>, removed: Set<String>): Boolean =
+    !requiresInvitation && id !in removed && adminCredentialKey in cohort
+
+internal fun ServerProfile.hasLegacyAdministrationProof(cohort: Set<String>, removed: Set<String>,
+                                                        response: JSONObject?): Boolean =
+    canRecoverLegacyAdministration(cohort, removed) && response != null &&
+        !response.has("error") && response.optInt("management") == 1
+
+internal fun saveSshDirectory(store: SharedPreferences, serialized: String) {
+    check(store.edit().putString("servers", serialized).commit()) { "Не удалось сохранить список серверов." }
+}
+
 internal fun removedAfterAdminImport(removed: Set<String>, importedId: String, replacedId: String?): Set<String> =
     (if (replacedId == null) removed else removed + replacedId) - importedId
 
 internal data class VpnDirectoryProfiles(val profiles: List<ServerProfile> = emptyList(),
                                          val identities: Map<String, VpnIdentity> = emptyMap(),
                                          val grants: Set<String> = emptySet(),
-                                         val targets: Map<String, VpnAdminTarget> = emptyMap()) {
+                                         val targets: Map<String, VpnAdminTarget> = emptyMap(),
+                                         val removed: Set<String> = emptySet()) {
     suspend fun refresh(next: List<ServerProfile>, resolve: suspend (String) -> VpnIdentity?): VpnDirectoryProfiles {
         if (next == profiles) return this
         val previous = profiles.associateBy { it.id }

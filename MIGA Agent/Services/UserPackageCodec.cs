@@ -247,6 +247,9 @@ internal static class UserPackageCodec
 
     private static bool PublicHost(string host) => ClientConfigCodec.TryReadIpv4(host, out uint address) && Ipv4Range.Public(new(address, address));
 
+    internal static string StableEndpointId(string host, int firstPort, int lastPort) =>
+        StableId($"endpoint/{host.ToLowerInvariant()}/{firstPort}/{lastPort}");
+
     internal static string StableId(string value)
     {
         var hash = SHA256.HashData(Utf8.GetBytes("MIGA Windows package profile/" + value));

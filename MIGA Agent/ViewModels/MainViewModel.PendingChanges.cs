@@ -357,7 +357,9 @@ public partial class MainViewModel
                 var entry = new AccessJournalEntry(Guid.NewGuid().ToString("N"), identity.ServerKeyFingerprint ?? "",
                     identity.ClientId ?? "", row.ProfileId!, "", AccessJournalState.Prepared);
                 TryWriteJournal(entry);
-                string credential = await _profileAccess.ImportNewAsync(value, KnownAccessIds(desired));
+                // Explicit replacement needs a new credential even when the client ID
+                // stayed the same. The installed service accepts an empty reuse list.
+                string credential = await _profileAccess.ImportNewAsync(value, []);
                 if (credential.Length != 32) throw new InvalidDataException("Получена неверная ссылка на VPN-доступ.");
                 entry = entry with { CredentialRef = credential, State = AccessJournalState.SecretStored };
                 replacementCredentials.Add(entry);

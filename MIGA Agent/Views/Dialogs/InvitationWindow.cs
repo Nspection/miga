@@ -17,7 +17,7 @@ public sealed class InvitationWindow : Window
     private readonly Image image = new() { MaxWidth = 304, MaxHeight = 304, Stretch = Stretch.Uniform, Margin = new Thickness(0, 8, 0, 0) };
 
     public InvitationWindow(Func<string, Task>? apply, bool sharing, string value = "", bool openInClient = false,
-        bool administrative = false)
+        bool administrative = false, Func<string, Task<bool>>? import = null)
     {
         Title = sharing ? "Поделиться приглашением MIGA" : "Применить приглашение MIGA";
         Width = sharing ? 560 : 520;
@@ -88,9 +88,14 @@ public sealed class InvitationWindow : Window
             };
             actions.Children.Add(button);
         }
-        if (apply != null) Add(openInClient ? "Добавить сервер" : "Применить", async () =>
+        if (apply != null || import != null) Add(openInClient ? "Добавить сервер" : "Применить", async () =>
         {
-            await apply(Validated());
+            string value = Validated();
+            if (import != null)
+            {
+                if (!await import(value)) return;
+            }
+            else await apply!(value);
             Notify(openInClient ? "Действие выполнено. Результат показан в MIGA." : "Приглашение сохранено, правила сохранены. Результат подключения показан в главном окне.");
         });
         if (sharing)

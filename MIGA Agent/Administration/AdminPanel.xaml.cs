@@ -198,6 +198,7 @@ public partial class AdminPanel : UserControl, IDisposable
             profileRefreshPending = false;
             var profiles = AdminModel is { } model && model.Initialization.IsCompletedSuccessfully
                 ? await model.ReadAdminCardProfilesAsync() : [];
+            await DiscoverAdministrativeProfilesAsync(profiles);
             if (profileRefreshPending) continue;
             cardProfiles = profiles;
             RefreshCards();

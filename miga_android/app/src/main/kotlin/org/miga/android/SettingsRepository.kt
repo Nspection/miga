@@ -482,18 +482,31 @@ class SettingsRepository(
     }
 
     internal suspend fun readInvitationState(bound: ServerQr? = null): Pair<SavedSettings, Map<String, VpnAdminTarget>> = mutex.withLock {
+        val (saved, targets) = readInvitationSnapshot(bound = bound)
+        saved to targets
+    }
+
+    internal suspend fun readInvitationPlanState(incoming: ServerQr): InvitationProfileSnapshot = mutex.withLock {
+        readInvitationSnapshot(bound = incoming.takeIf { it.deviceBound }, incoming = incoming)
+    }
+
+    private suspend fun readInvitationSnapshot(bound: ServerQr? = null, incoming: ServerQr? = null): InvitationProfileSnapshot {
         val saved = settingsStore.read().decode()
         var installed = bound == null
+        val identicalVpn = mutableSetOf<String>()
         val targets = saved.profiles.filterNot { it.requiresInvitation }.mapNotNull { profile ->
             try {
                 val qr = parseServerQr(secretStore.get(profile.secretRef).invitation)
                 if (bound != null && qr.deviceBound && qr.sameBoundAccess(bound)) installed = true
+                if (incoming != null && qr.sameVpnInvitation(incoming) &&
+                    profile.address.equals(incoming.address, ignoreCase = true) && profile.firstPort == incoming.firstPort &&
+                    profile.lastPort == incoming.lastPort) identicalVpn.add(profile.id)
                 profile.id to VpnAdminTarget(profile.id, VpnIdentity(qr.address, qr.publicKey), qr.clientId)
             } catch (_: SecretUnavailable) { null }
             catch (_: IllegalArgumentException) { null }
         }.toMap()
-        if (!installed) throw BoundInvitation()
-        saved to targets
+        if (!installed) throw UnverifiedBoundInvitation()
+        return InvitationProfileSnapshot(saved, targets, identicalVpn)
     }
 
     internal suspend fun commitInvitation(plan: InvitationPlan, qr: ServerQr, ref: String): AccessCommitResult = mutex.withLock {
@@ -523,7 +536,7 @@ class SettingsRepository(
             if (useNew) {
                 val staged = try { secretStore.get(ref) } catch (_: SecretUnavailable) { null }
                 if (staged == null) secretStore.put(ref, InvitationSecret(qr.invitation))
-                else check(parseServerQr(staged.invitation).let { it.publicKey == qr.publicKey && it.clientId == qr.clientId }) {
+                else check(parseServerQr(staged.invitation).sameVpnInvitation(qr)) {
                     "Сохранённый доступ относится к другому приглашению."
                 }
             }

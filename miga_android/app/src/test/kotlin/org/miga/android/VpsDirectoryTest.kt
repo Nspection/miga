@@ -1,14 +1,55 @@
 package org.miga.android
 
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.reflect.Proxy
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun onlyOriginalCredentialCanRecoverPositiveLegacyGrant() {
+        val old = ServerProfile("old", "VPN", "192.0.2.1", 12000, 12001, "stored")
+        val cohort = setOf(old.adminCredentialKey)
+        val accepted = JSONObject().put("management", 1)
+        assertEquals(true, old.hasLegacyAdministrationProof(cohort, emptySet(), accepted))
+        assertEquals(false, old.hasLegacyAdministrationProof(cohort, setOf(old.id), accepted))
+        assertEquals(false, old.copy(id = "new").hasLegacyAdministrationProof(cohort, emptySet(), accepted))
+        assertEquals(false, old.copy(secretRef = "new").hasLegacyAdministrationProof(cohort, emptySet(), accepted))
+        assertEquals(false, old.hasLegacyAdministrationProof(cohort, emptySet(), JSONObject().put("management", 0)))
+        assertEquals(false, old.hasLegacyAdministrationProof(cohort, emptySet(), JSONObject().put("error", "failed")))
+        val target = VpnAdminTarget(old.id, VpnIdentity(old.address, "server-key"), "client-id")
+        assertEquals(false, target.profileGrantKey(old) == target.profileGrantKey(old.copy(secretRef = "new")))
+    }
+
+    @Test fun sshEditAfterResumedImportPreservesCurrentAdministrationExclusions() {
+        val initial = setOf("B", "previous")
+        val values = mutableMapOf<String, Any>(removedAdminProfilesKey to initial)
+        val delta = mutableMapOf<String, Any>()
+        val editor = Proxy.newProxyInstance(SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "putString", "putStringSet" -> proxy.also { delta[args[0] as String] = args[1] }
+                "commit" -> true.also { values.putAll(delta); delta.clear() }
+                else -> error(method.name)
+            }
+        } as SharedPreferences.Editor
+        val directory = Proxy.newProxyInstance(SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java)) { _, method, _ ->
+            check(method.name == "edit")
+            editor
+        } as SharedPreferences
+        val openedRows = listOf(Vps("ssh", "Before", "192.0.2.1", 22, "root"))
+        directory.edit().putStringSet(removedAdminProfilesKey, removedAfterAdminImport(initial, "B", "A")).commit()
+        val edited = openedRows.map { it.copy(name = "After") }
+        saveSshDirectory(directory, JSONArray(edited.map { it.json() }).toString())
+        assertEquals(setOf("A", "previous"), values[removedAdminProfilesKey])
+        assertEquals(edited, readVpsRows(values.getValue("servers") as String))
+    }
+
     @Test fun postUploadGuardPinsInspectedVersionForUpdatesOnly() {
         assertEquals("", postUploadVersionCheck(null))
         assertThrows(IllegalArgumentException::class.java) { postUploadVersionCheck("1.3.0.8-unknown") }

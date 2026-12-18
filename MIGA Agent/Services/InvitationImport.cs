@@ -42,6 +42,15 @@ internal sealed class InvitationImportJournal(string configPath)
     internal static string Id(ProtocolInvitation invitation) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(invitation.ServerKeyFingerprint + ":" + invitation.ClientId)));
 
+    internal static bool SameVpnInvitation(string incoming, string installed)
+    {
+        var current = ProtocolInvitation.Parse(incoming);
+        var previous = ProtocolInvitation.Parse(installed);
+        return string.Equals(current.Host, previous.Host, StringComparison.OrdinalIgnoreCase) &&
+            current.FirstPort == previous.FirstPort && current.LastPort == previous.LastPort &&
+            current.Protocol == previous.Protocol && AdminInvitationClaim.SameCredentials(incoming, installed);
+    }
+
     internal PendingInvitation? Read(string id)
     {
         string path = Path.Combine(DirectoryPath, id + ".bin");

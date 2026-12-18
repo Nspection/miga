@@ -76,15 +76,14 @@ namespace MIGA_Agent.ViewModels
             finally { IsBusy = false; }
         }
 
-        private async Task OpenInvitationImportAsync(string value)
+        internal async Task<bool> OpenInvitationImportAsync(string value)
         {
             if (Application.Current.MainWindow is not Views.MainWindow main)
             {
                 await ApplyInvitationAsync(value);
-                return;
+                return true;
             }
-            if (!await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, ProfileId))
-                throw new OperationCanceledException("Импорт приглашения не завершён.");
+            return await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, ProfileId ?? SharedId);
         }
 
         public Task ApplyInvitationAsync(string value) => _stageInvitation(this, value);
@@ -106,7 +105,7 @@ namespace MIGA_Agent.ViewModels
         private void PasteInvitation()
         {
             if (IsBusy) return;
-            new InvitationWindow(OpenInvitationImportAsync, false) { Owner = Application.Current.MainWindow }.ShowDialog();
+            new InvitationWindow(null, false, import: OpenInvitationImportAsync) { Owner = Application.Current.MainWindow }.ShowDialog();
         }
 
         [ObservableProperty]

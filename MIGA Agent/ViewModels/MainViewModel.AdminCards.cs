@@ -8,6 +8,11 @@ namespace MIGA_Agent.ViewModels;
 
 public partial class MainViewModel
 {
+    private HashSet<string> _legacyAdministrationProfiles = new(StringComparer.Ordinal);
+
+    internal bool CanDiscoverLegacyAdministration(string? profileId, string? credentialId) =>
+        LegacyAdministrationProfiles.Key(profileId, credentialId) is { } key && _legacyAdministrationProfiles.Contains(key);
+
     internal async Task<IReadOnlyList<AdminCardProfile>> ReadAdminCardProfilesAsync()
     {
         var primary = HomePrimary;

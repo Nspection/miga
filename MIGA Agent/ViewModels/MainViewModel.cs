@@ -210,7 +210,9 @@ namespace MIGA_Agent.ViewModels
 
         private async Task LoadClientConfigAsync()
         {
-            ShowClientConfig((await _configService.ReadSnapshotAsync()).Config);
+            var snapshot = (await _configService.ReadSnapshotAsync()).Config;
+            _legacyAdministrationProfiles = LegacyAdministrationProfiles.Load(_configService.ConfigFilePath, snapshot.Servers);
+            ShowClientConfig(snapshot);
         }
 
         private void ShowClientConfig(ClientConfig config, ClientConfig? persisted = null, bool offerSplit = false)

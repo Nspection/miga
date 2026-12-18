@@ -193,6 +193,13 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { }
                     val stored = savedStore.read()
+                    if (!directory.contains(legacyAdminProfilesKey)) {
+                        val cohort = stored.decode().profiles.filterNot { it.requiresInvitation }
+                            .mapTo(HashSet()) { it.adminCredentialKey }
+                        check(directory.edit().putStringSet(legacyAdminProfilesKey, cohort).commit()) {
+                            "Не удалось сохранить сведения о прежних VPN-профилях."
+                        }
+                    }
                     editor.load(stored)
                     mutableTheme.value = stored.theme
                     publish(routingDefaults(stored.decode()))
@@ -353,11 +360,62 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         val identity = if (input.qr.needsClaim) withContext(Dispatchers.IO) {
             deviceClaimKey(create = false)?.let { boundAdminInvitation(input.qr, it) } ?: input.qr
         } else input.qr
-        val (snapshot, targets) = persistent.readInvitationState(input.qr.takeIf { it.deviceBound })
-        val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
-        val grants = targets.filterValues { isBoundClientId(it.clientId) ||
-            directory.getBoolean(it.grantKey, false) }.keys - removed
-        return planInvitation(input, identity, snapshot, targets, grants, choice)
+        val (snapshot, targets, identicalVpn) = persistent.readInvitationPlanState(input.qr)
+        val grants = administrativeGrants(snapshot.profiles, targets, removedAdministrationProfiles())
+        return planInvitation(input, identity, snapshot, targets, grants, choice, identicalVpn)
+    }
+
+    private fun removedAdministrationProfiles() = directory.getStringSet(removedAdminProfilesKey, null).orEmpty()
+    private fun legacyAdministrationProfiles() = directory.getStringSet(legacyAdminProfilesKey, null).orEmpty()
+
+    private fun administrativeGrants(profiles: List<ServerProfile>, targets: Map<String, VpnAdminTarget>,
+                                     removed: Set<String>): Set<String> {
+        val cohort = legacyAdministrationProfiles()
+        return profiles.mapNotNullTo(HashSet()) { profile ->
+            val target = targets[profile.id] ?: return@mapNotNullTo null
+            profile.id.takeIf {
+                it !in removed && (isBoundClientId(target.clientId) ||
+                    directory.getBoolean(target.profileGrantKey(profile), false) ||
+                    (profile.canRecoverLegacyAdministration(cohort, removed) && directory.getBoolean(target.grantKey, false)))
+            }
+        }
+    }
+
+    internal suspend fun recoverLegacyAdministrationGrants() {
+        val snapshot = vpnDirectoryProfiles.value
+        val cohort = legacyAdministrationProfiles()
+        for (profile in snapshot.profiles) {
+            val target = snapshot.targets[profile.id] ?: continue
+            if (profile.id in snapshot.grants ||
+                !profile.canRecoverLegacyAdministration(cohort, snapshot.removed)) continue
+            val service = MigaVpnService.current
+            val command = JSONObject().put("operation", "capabilities")
+            val reply = try {
+                when {
+                    service != null && service.adminTarget(profile.id, target.identity) == target ->
+                        service.requestSessionAdmin(target, java.util.UUID.randomUUID(), command) {
+                            vpnDirectoryProfiles.value.targets[profile.id] == target &&
+                                profile in vpnDirectoryProfiles.value.profiles
+                        }
+                    profile.hiddenFromRoutes && profile in editor.original.profiles -> {
+                        val qr = parseServerQr(secretStore.get(profile.secretRef).invitation)
+                        claimRequest(qr, command)
+                    }
+                    else -> null
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (profile.hasLegacyAdministrationProof(cohort, snapshot.removed, reply)) editLock.withLock {
+                val current = vpnDirectoryProfiles.value
+                val now = current.profiles.firstOrNull { it.id == profile.id }
+                if (now?.secretRef == profile.secretRef && current.targets[profile.id] == target &&
+                    profile.hasLegacyAdministrationProof(legacyAdministrationProfiles(), removedAdministrationProfiles(), reply)) {
+                    if (directory.edit().putBoolean(target.profileGrantKey(profile), true).commit()) {
+                        mutableVpnDirectoryProfiles.value = current.copy(grants = current.grants + profile.id)
+                    }
+                }
+            }
+        }
     }
 
     // Returns a changed plan when the user needs to agree to different consequences.
@@ -422,10 +480,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     editor.applyAccessCommit(committed.settings, next)
                     if (current.admin) {
                         val target = checkNotNull(persistent.administrationTarget(base.id))
-                        val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
+                        val removed = removedAdministrationProfiles()
                         val nextRemoved = removedAfterAdminImport(removed, base.id, current.replaceAdministrationId)
-                        check(directory.edit().putBoolean(target.grantKey, true)
-                            .putStringSet("removed_administration_profiles", nextRemoved).commit()) {
+                        check(directory.edit().putBoolean(target.profileGrantKey(base), true)
+                            .putStringSet(removedAdminProfilesKey, nextRemoved).commit()) {
                             "Не удалось сохранить доступ в администрирование."
                         }
                     }
@@ -464,11 +522,14 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     } == true
             }.id
             val target = checkNotNull(persistent.administrationTarget(id))
-            val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
+            val removed = removedAdministrationProfiles()
             val old = replacing?.takeIf { it.id != id }
             val nextRemoved = removedAfterAdminImport(removed, id, old?.id)
-            directory.edit().putBoolean(target.grantKey, true)
-                .putStringSet("removed_administration_profiles", nextRemoved).apply()
+            val profile = committed.profiles.single { it.id == id }
+            check(directory.edit().putBoolean(target.profileGrantKey(profile), true)
+                .putStringSet(removedAdminProfilesKey, nextRemoved).commit()) {
+                "Не удалось сохранить доступ в администрирование."
+            }
             var next = editor.addCommittedProfile(committed, request)
             if (old != null) {
                 disconnectHiddenAdministration(target.identity.cardId)
@@ -491,17 +552,23 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    internal suspend fun removeAdministrationInvitations(profiles: List<ServerProfile>): Set<String> = editLock.withLock {
+    internal suspend fun removeAdministrationInvitations(profiles: List<ServerProfile>) = editLock.withLock {
         val draft = editor.read().decode()
-        val candidates = draft.profiles.filter {
-            it in profiles && draft.administrationOnly(it) && MigaVpnService.current?.usesProfile(it.id) != true
+        val selected = draft.profiles.filter { it in profiles && it.id in vpnDirectoryProfiles.value.grants }
+        if (selected.isEmpty()) return@withLock
+        val removed = removedAdministrationProfiles() + selected.map { it.id }
+        check(directory.edit().putStringSet(removedAdminProfilesKey, removed).commit()) {
+            "Не удалось удалить доступ из администрирования."
+        }
+        publish(draft)
+        val candidates = selected.filter {
+            draft.administrationOnly(it) && MigaVpnService.current?.usesProfile(it.id) != true
         }.associate { it.id to it.secretRef }
-        if (candidates.isEmpty()) return@withLock emptySet()
+        if (candidates.isEmpty()) return@withLock
         val committed = persistent.deleteAdministrationInvitations(candidates) { MigaVpnService.current?.usesProfile(it) != true }
         val retained = committed.profiles.mapTo(HashSet()) { it.id }
         val deleted = candidates.keys - retained
         publish(editor.removeCommittedProfiles(committed, deleted))
-        deleted
     }
 
     internal val removalMessage = androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -739,10 +806,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             catch (_: IllegalArgumentException) { null }
         }
         targets.keys.retainAll(resolved.identities.keys)
-        val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
+        val removed = removedAdministrationProfiles().toSet()
         mutableVpnDirectoryProfiles.value = resolved.copy(targets = targets,
-            grants = targets.filterValues { isBoundClientId(it.clientId) ||
-                directory.getBoolean(it.grantKey, false) }.keys - removed)
+            grants = administrativeGrants(settings.profiles, targets, removed), removed = removed)
         mutableRouting.value = editor.routingView()
         mutableSettings.value = settings
         mutableTheme.value = editor.theme

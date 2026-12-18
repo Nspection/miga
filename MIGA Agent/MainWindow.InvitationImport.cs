@@ -57,11 +57,22 @@ public partial class MainWindow
             var adminConfig = _adminConfig ?? new AdminConfigService();
             async Task<InvitationImportPlan> PlanAsync(string? targetChoice)
             {
-                var removed = identity.RequiresClaim || identity.DeviceBound
-                    ? (await adminConfig.ReadDirectoryAsync())?.RemovedProfileIds ?? [] : [];
+                bool administrative = identity.RequiresClaim || identity.DeviceBound;
+                AdminDirectory? directory;
+                bool directoryReadable = true;
+                try { directory = await adminConfig.ReadDirectoryAsync(); }
+                catch (Exception error) when (!administrative &&
+                    error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+                {
+                    directory = null;
+                    directoryReadable = false;
+                }
+                var removed = directory?.RemovedProfileIds ?? [];
                 return await model.PlanInvitationAsync(value, name, source, targetChoice, replacementId, (row, access) =>
                     !removed.Contains(row.ProfileId, StringComparer.OrdinalIgnoreCase) &&
-                    (row.LocalAdminOnly || access.DeviceBound || AdminPanel.HasRememberedAdministrator(adminConfig, access)));
+                    (row.LocalAdminOnly || access.DeviceBound ||
+                        directoryReadable && model.CanDiscoverLegacyAdministration(row.ProfileId, row.StoredCredentialId) &&
+                        AdminPanel.HasRememberedAdministrator(adminConfig, access)));
             }
             var plan = await PlanAsync(choice);
             string? approved = continuing?.Effects;
@@ -93,7 +104,8 @@ public partial class MainWindow
                 plan = await PlanAsync(choice);
                 if (plan.IsEmpty || plan.Effects != approved) continue;
                 var pending = new PendingInvitation(importId, value, name, source, choice, replacementId, plan.Effects,
-                    CredentialId: old is { Completed: false } ? old.CredentialId : null);
+                    CredentialId: old is { Completed: false, CredentialId: not null } &&
+                        InvitationImportJournal.SameVpnInvitation(value, old.Value) ? old.CredentialId : null);
                 try
                 {
                     model.InvitationImports.Save(pending);

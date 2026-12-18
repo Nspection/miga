@@ -111,8 +111,28 @@ public static class ClientConfigCodec
         }
         else if (config.RoutingState == null && (config.RuleLists.Count > 0 || config.Servers.Any(s => !s.Binding.Manual)))
             config.RoutingState = new(1, true, true);
+        migrated |= AssignMissingInvitationProfileIds(config);
         Validate(config);
         return config;
+    }
+
+    internal static bool AssignMissingInvitationProfileIds(ClientConfig config)
+    {
+        bool assigned = false;
+        var usedSharedIds = config.Servers.Select(profile => profile.SharedId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        for (int i = 0; i < config.Servers.Count; i++)
+        {
+            var profile = config.Servers[i];
+            if (!profile.RequiresInvitation || profile.SharedId != null) continue;
+            string existingExchangeId = UserPackageCodec.StableEndpointId(
+                profile.ServerIp, profile.ControlPorts.Start, profile.ControlPorts.End);
+            string id = existingExchangeId;
+            for (int suffix = 0; !usedSharedIds.Add(id); suffix++)
+                id = UserPackageCodec.StableId($"migrated-profile/{existingExchangeId}/{i}/{suffix}");
+            profile.SharedId = id;
+            assigned = true;
+        }
+        return assigned;
     }
 
     internal static void MigrateLibrary(ClientConfig config)

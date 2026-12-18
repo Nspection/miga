@@ -132,14 +132,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     var rows by remember {
         mutableStateOf(readVpsRows(store.getString("servers", "[]") ?: "[]"))
     }
-    var removedProfileIds by remember { mutableStateOf(store.getStringSet("removed_administration_profiles", null).orEmpty().toSet()) }
-    fun save(next: List<Vps>, removed: Set<String> = removedProfileIds) {
-        check(store.edit().putString("servers", JSONArray(next.map { it.json() }).toString())
-            .putStringSet("removed_administration_profiles", removed).commit()) {
-            "Не удалось сохранить список серверов."
-        }
+    fun save(next: List<Vps>) {
+        saveSshDirectory(store, JSONArray(next.map { it.json() }).toString())
         rows = next
-        removedProfileIds = removed
     }
     model.removedServer.value?.let { identity ->
         LaunchedEffect(identity) {
@@ -261,6 +256,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     var message by remember { mutableStateOf("") }
     val directoryProfiles by model.vpnDirectoryProfiles.collectAsState()
     val status by model.status.collectAsState()
+    val removedProfileIds = directoryProfiles.removed
+    LaunchedEffect(directoryProfiles.targets, status.phase, status.servers.keys) {
+        model.recoverLegacyAdministrationGrants()
+    }
     var aliases by remember { mutableStateOf(store.all.filterKeys { it.startsWith("name:") }) }
     var renaming by remember { mutableStateOf<String?>(null) }
     val cards = administrationCards(rows, directoryProfiles.profiles, directoryProfiles.identities, removedProfileIds,
@@ -1103,7 +1102,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 scope.launch {
                     try {
                         val selectedGrants = card.grants.filter { it.id in chosenGrants }
-                        val deleted = model.removeAdministrationInvitations(selectedGrants)
+                        model.removeAdministrationInvitations(selectedGrants)
                         val selectedSsh = card.ssh.filter { it.id in chosenSsh }
                         selectedSsh.forEach { endpoint ->
                             passwords.delete(endpoint.credentialRef)
@@ -1114,7 +1113,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         if (model.directAdministration[card.id]?.target?.profileId in chosenGrants)
                             model.disconnectHiddenAdministration(card.id)
                         model.closeAdministration(card.id)
-                        save(rows - selectedSsh.toSet(), (removedProfileIds + selectedGrants.map { it.id }) - deleted)
+                        save(rows - selectedSsh.toSet())
                         onSelect(null)
                     } catch (ex: CancellationException) { throw ex }
                     catch (ex: Exception) { model.report(ex) }

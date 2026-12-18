@@ -26,8 +26,8 @@ internal static class UserPackageExchange
     internal const int SkipRouteTarget = int.MinValue;
 
     internal static string ExchangeId(ServerEntry server) => server.SharedId ??
-        UserPackageCodec.StableId(server.ProfileId is { Length: > 0 } id ? $"profile/{id}" :
-            $"endpoint/{server.ServerIp.ToLowerInvariant()}/{server.ControlPorts.Start}/{server.ControlPorts.End}");
+        (server.ProfileId is { Length: > 0 } id ? UserPackageCodec.StableId($"profile/{id}") :
+            UserPackageCodec.StableEndpointId(server.ServerIp, server.ControlPorts.Start, server.ControlPorts.End));
 
     internal static int NewTarget(int sourceIndex) => -1 - sourceIndex;
 
