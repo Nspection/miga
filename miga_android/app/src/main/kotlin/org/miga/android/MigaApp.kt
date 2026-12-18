@@ -83,6 +83,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val message by model.message.collectAsStateWithLifecycle()
     val theme by model.theme.collectAsStateWithLifecycle()
     val dirty by model.dirty.collectAsStateWithLifecycle()
+    val pendingItems by model.pendingChanges.collectAsStateWithLifecycle()
+    var pendingOpen by remember { mutableStateOf(false) }
     val hasAppliedLag = saved?.let { current -> applied?.let { live -> !sameAppliedNetwork(live, current) } } == true
     val applyAction = applyActionState(dirty, hasAppliedLag, applying, applyError.isNotBlank())
     val splitPrompt by model.splitPrompt.collectAsStateWithLifecycle()
@@ -236,6 +238,16 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             text = { Text("Добавлено первое правило маршрутизации.") },
             confirmButton = { TextButton({ model.answerSplit(true) }) { Text("Включить") } },
             dismissButton = { TextButton({ model.answerSplit(false) }) { Text("Отмена") } })
+        if (pendingOpen) AlertDialog(onDismissRequest = { pendingOpen = false },
+            title = { Text("Что ожидает применения") },
+            text = { Column {
+                pendingItems.forEach { Text("• $it", Modifier.padding(vertical = 2.dp)) }
+                if (hasAppliedLag) Text("Сохранённые настройки ещё не применены к текущему подключению.")
+                if (pendingItems.isNotEmpty()) TextButton({ pendingOpen = false; model.discardChanges()
+                    scope.launch { snack.showSnackbar(if (hasAppliedLag) "Несохранённые изменения отменены" else "Изменения отменены") }
+                }) { Text("Отменить изменения") }
+            } },
+            confirmButton = { TextButton({ pendingOpen = false }) { Text("Закрыть") } })
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = colors.background,
@@ -253,6 +265,11 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         val perRow = if (maxWidth / LocalDensity.current.fontScale < 200.dp) 2 else 4
                         Column(Modifier.background(colors.surface).windowInsetsPadding(NavigationBarDefaults.windowInsets)) {
                             HorizontalDivider(color = colors.outlineVariant)
+                            if (page != Page.TUNNEL && (pendingItems.isNotEmpty() || applyAction.visible))
+                                TextButton(onClick = { pendingOpen = true }, modifier = Modifier.fillMaxWidth().semantics {
+                                    contentDescription = "Что ожидает применения · ${pendingItems.size + if (hasAppliedLag) 1 else 0}"
+                                    liveRegion = LiveRegionMode.Polite
+                                }) { Text("Что ожидает применения · ${pendingItems.size + if (hasAppliedLag) 1 else 0}") }
                             if (page != Page.TUNNEL && applyAction.visible) Button(onClick = { applyRules(false) },
                                 enabled = applyAction.enabled,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).semantics {
@@ -396,6 +413,10 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
                     if (applyAction.visible) {
                         HorizontalDivider()
+                        TextButton(onClick = { pendingOpen = true }, modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Что ожидает применения · ${pendingItems.size + if (hasAppliedLag) 1 else 0}"
+                            liveRegion = LiveRegionMode.Polite
+                        }) { Text("Что ожидает применения · ${pendingItems.size + if (hasAppliedLag) 1 else 0}") }
                         Button(onClick = { applyRules(false) }, enabled = applyAction.enabled,
                             modifier = Modifier.fillMaxWidth().semantics {
                                 contentDescription = applyAction.label

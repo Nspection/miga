@@ -158,4 +158,11 @@ class MIGA32Test {
         assertTrue(admin.isNeutral && admin.adminOnly)
         Unit
     }
+
+    @Test fun pendingSummaryIncludesWarmupAndShowsProtocolDraft() {
+        val base = SavedSettings()
+        assertTrue(pendingSummary(base, base, warmupDraft = true).any { it.contains("UDP-пути") })
+        assertTrue(pendingSummary(base, base.copy(protocolLimit = ProtocolLimit.V30), false).any { it.contains("Протокол VPN") })
+        assertTrue(pendingSummary(base, base, warmupDraft = false).isEmpty())
+    }
 }

@@ -47,6 +47,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal val applying = _applying.asStateFlow()
     private val _applyError = MutableStateFlow("")
     internal val applyError = _applyError.asStateFlow()
+    private val _pendingChanges = MutableStateFlow<List<String>>(emptyList())
+    internal val pendingChanges = _pendingChanges.asStateFlow()
     internal val update = org.miga.android.update.UpdateCoordinator(application, viewModelScope,
         hasDraft = { mutableSettings.value == null || mutableDirty.value })
     internal val dirty = mutableDirty.asStateFlow()
@@ -678,6 +680,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
         mutableDirty.value = editor.networkChanged || hasUdpWarmupDraft()
+        _pendingChanges.value = pendingSummary(editor.original, editor.read().decode(), hasUdpWarmupDraft())
     }
 
     internal fun answerSplit(enable: Boolean) {
