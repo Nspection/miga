@@ -52,10 +52,12 @@ public partial class MainViewModel
         finally { _metadataGate.Release(); }
     }
 
-    public string ApplyActionLabel =>
-        _applyingConfiguration ? "Применяем изменения…" :
-        HasAppliedLag && !HasUnsavedNetworkDraft ? "Применить сохранённое" :
-        !string.IsNullOrEmpty(ApplyPreparedError) ? "Повторить применение" : "Применить изменения";
+    public ApplyIssue ApplyIssue =>
+        ApplyIssue.From(HasUnsavedNetworkDraft, HasAppliedLag, !string.IsNullOrEmpty(ApplyPreparedError));
+
+    public string ApplyActionLabel => _applyingConfiguration ? "Применяем изменения…" :
+        ApplyIssue.CanRetry ? "Повторить применение" :
+        ApplyIssue.CanApplyPersisted ? "Применить сохранённое" : "Применить изменения";
 
     [RelayCommand]
     private void DiscardChanges()

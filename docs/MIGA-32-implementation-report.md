@@ -28,6 +28,8 @@
 
 **Android pending sheet/discard (добавлено):** `PendingSummary.kt` строит человекочитаемый список из редактора + UdpWarmup; `MigaViewModel.pendingChanges` StateFlow обновляется в publish. В MigaApp добавлены доступные TextButton «Что ожидает применения · N» (туннель и нижняя панель, `liveRegion=Polite`, contentDescription), AlertDialog со списком, строкой сохранённых-неприменённых, кнопкой «Отменить изменения» → `model.discardChanges()`; после отмены snackbar «Несохранённые изменения отменены» при hasAppliedLag, иначе «Изменения отменены». `compileDebugKotlin` PASS (`android-pending-ui.log`), MIGA32Test PASS (`android-pending-ui-test.log`, 2m54s, с -x): добавлен тест pendingSummary UdpWarmup/protocol. НЕ сделаны: Compose/TalkBack прогон, тест реального нажатия/discard UI, полный applied-lag состав в pending-списке (сейчас сохранённый lag отдельной строкой), UDP prefs/runtime/no-restart тесты, rotation VM тест.
 
+**Windows ApplyIssue (начат):** `Models/ApplyIssue.cs` (Kind/HasDraft/HasAppliedLag/CanRetry/CanDiscard/CanApplyPersisted) + `MainViewModel.ApplyIssue` и `ApplyActionLabel` теперь выводятся из структуры, а не только из строки; `--miga32` PASS (`win-miga32-applyissue.log`). Пока это вычисляемая модель без разделения Kind Validation/SaveFailed/ServiceRejected в местах throw и без новых UI-действий; полный Windows RemovalPlan/CAS-retry, info/Popup/Escape/HelpText/reconnect, координатор/expected-document CAS, AccessPlan/durable не начаты.
+
 Архитектура: `EC139B96E492B9735A33CA4298BB51F4BA13C0CC403D034ADA3A06B96BE966E6`.
 Макет v4: `index.html` SHA-256 `6145075274E1439D41854A31B7DB13D438C8BAB75BAFD40C16B38815A195EEA1` (прочитан; использовались тексты и принципы «одна Apply», человеческие подписи, отсутствие постоянного «Применять нечего»).
 

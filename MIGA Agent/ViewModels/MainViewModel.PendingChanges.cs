@@ -172,6 +172,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(PendingChangeCount));
         OnPropertyChanged(nameof(PendingSummaryText));
         OnPropertyChanged(nameof(ApplyActionLabel));
+        OnPropertyChanged(nameof(ApplyIssue));
         OnPropertyChanged(nameof(HasUnsavedChanges));
         OnPropertyChanged(nameof(WindowTitle));
         ApplyConfigurationCommand.NotifyCanExecuteChanged();
