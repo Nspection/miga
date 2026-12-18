@@ -516,8 +516,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 editLock.withLock {
                     val draft = editor.read().decode()
                     val committed = editor.original
-                    if (neutralRemoval(draft, id) && neutralRemoval(committed, id)) {
-                        if (administers(id)) {
+                    val admin = administers(id)
+                    val plan = analyzeRemoveProfile(id, draft, VpnState.applied.value,
+                        MigaVpnService.current?.usesProfile(id) == true, admin)
+                    if (plan.isNeutral) {
+                        if (plan.adminOnly) {
                             // Preserve the admin/SSH binding; immediately hide only the VPN projection.
                             val updated = persistent.setRouteVisibility(id, hidden = true, allowDuringSession = true)
                             editor.syncCommittedProfile(updated, id)
@@ -527,7 +530,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                             publish(editor.removeCommittedProfiles(updated, setOf(id), cascade = false))
                         }
                     } else {
-                        val updated = if (administers(id)) repository.setRouteVisibility(id, hidden = true)
+                        val updated = if (admin) repository.setRouteVisibility(id, hidden = true)
                             else repository.deleteConnection(id) { true }
                         publish(normalize(updated))
                     }
@@ -536,6 +539,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (ex: CancellationException) { throw ex }
             catch (ex: Exception) { val reason = safeMessage(ex); mutableMessage.value = reason }
         }
+    }
+
+    internal suspend fun removalPlan(id: String): AndroidRemovalPlan = editLock.withLock {
+        analyzeRemoveProfile(id, editor.read().decode(), VpnState.applied.value,
+            MigaVpnService.current?.usesProfile(id) == true, administers(id))
     }
     fun setFullMode(enabled: Boolean) = change { repository.setFullMode(enabled) }
     fun setFullProfile(id: String) = change { repository.setFullProfile(id) }

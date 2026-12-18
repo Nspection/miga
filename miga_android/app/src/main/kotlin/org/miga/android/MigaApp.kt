@@ -832,10 +832,10 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
 }
 
 @Composable internal fun LocalDeleteDialog(profile: ServerProfile, disconnect: Boolean, hide: Boolean, close: () -> Unit,
-                                          onDeleteConnection: (String, Boolean) -> Unit) {
+                                          onDeleteConnection: (String, Boolean) -> Unit, dependencies: List<String> = emptyList()) {
     AlertDialog(onDismissRequest = close,
         title = { Text("Удалить подключение «${profile.name}»?") },
-        text = { Text(when {
+        text = { Text((if (disconnect && dependencies.isNotEmpty()) "Зависимости: " + dependencies.joinToString(" ") + " " else "") + when {
             disconnect && hide -> "Подключение используется VPN или правилами. Удаление станет отложенным: при применении оно исчезнет из списка маршрутов. Приглашение, SSH и правила сохранятся. Потребуется переподключение VPN."
             disconnect -> "Подключение используется VPN или правилами. Удаление и его зависимости станут отложенными и вступят в силу после «Применить изменения». Потребуется переподключение VPN."
             hide -> "Профиль не используется VPN и маршрутами. Он сразу исчезнет из списка VPN, но административная привязка и SSH сохранятся. Применять изменения не требуется."
@@ -976,13 +976,15 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
 
 @Composable private fun ConfirmProfileRemoval(profile: ServerProfile, model: MigaViewModel,
     onDeleteConnection: (String, Boolean) -> Unit, close: () -> Unit) {
-        val hide by produceState<Boolean?>(null, profile.id) {
-            try { value = model.administers(profile.id) }
+        val plan by produceState<AndroidRemovalPlan?>(null, profile.id) {
+            try { value = model.removalPlan(profile.id) }
             catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (error: Exception) { model.report(error); close() }
         }
-        hide?.let { LocalDeleteDialog(profile, MigaVpnService.current?.usesProfile(profile.id) == true,
-            it, close, onDeleteConnection) }
+        plan?.let {
+            LocalDeleteDialog(profile, !it.isNeutral, it.adminOnly, close, onDeleteConnection,
+                it.dependencies)
+        }
 }
 
 @Composable private fun RoutesScreen(saved: SavedSettings, catalog: AppCatalogState, locked: Boolean,
