@@ -39,6 +39,14 @@ namespace MIGA_Agent.Views
         private DateTimeOffset _updateRecordRetryAt;
         private int _updateRecordRetryCount;
         private bool _updateInstallPromptActive;
+        // L-1: actual closure of the main window (set in Closed). IsLoaded stays true after
+        // Close() and a close cancelled by the closing handlers never sets this flag.
+        private bool _updateCardClosed;
+
+        /// <summary>Test observability: the in-app install confirmation/cache probe is running.</summary>
+        internal bool UpdateNoticePromptActive => _updateInstallPromptActive;
+        /// <summary>Test observability: the main window actually closed.</summary>
+        internal bool UpdateCardClosed => _updateCardClosed;
 
         private void InitializeUpdateCard()
         {
@@ -349,6 +357,7 @@ namespace MIGA_Agent.Views
         private async void UpdateNoticeInstall_Click(object sender, RoutedEventArgs e)
         {
             if (_updateCoordinator == null || _updateCardController == null) return;
+            if (_updateCardClosed) return;
             if (_updateCoordinator.IsInstallOperationInProgress)
             {
                 ActivateExistingUpdateWindow();
@@ -374,6 +383,11 @@ namespace MIGA_Agent.Views
                 if (UpdatePackageCache.HasExpectedFileSize(offer.Candidate, _updateCoordinator.Options))
                 {
                     cachedPackage = await UpdatePackageCache.IsUsableAsync(offer.Candidate, _updateCoordinator.Options);
+                    // L-1: the main window may have been closed while SHA-256 ran off the UI
+                    // thread. The offer is unchanged by that, so the window's own lifetime is
+                    // the deciding signal: a closed MainWindow must not become the Owner of a
+                    // confirmation dialog or of the standard update window.
+                    if (_updateCardClosed) return;
                     // The offer may have changed while the hash was being computed.
                     var refreshed = CurrentValidUpdateOffer(DateTimeOffset.UtcNow);
                     if (refreshed == null || _updateCardController.OfferKey == null ||
@@ -382,6 +396,7 @@ namespace MIGA_Agent.Views
                         return;
                     offer = refreshed;
                 }
+                if (_updateCardClosed) return;
                 var tunnel = _updateCoordinator.Preflight.ReadTunnelServices();
                 var pendingReboot = InstalledRelease.PendingReboot();
                 if (!UpdateDialog.ConfirmInstall(this, UpdateTexts.ConfirmTitle(offer.Candidate.Windows.ProductVersion),
@@ -393,12 +408,14 @@ namespace MIGA_Agent.Views
                     // the same card and its original first-frame mark, download nothing.
                     return;
                 }
+                if (_updateCardClosed) return;
             }
             finally
             {
                 _updateInstallPromptActive = false;
             }
 
+            if (_updateCardClosed) return;
             // Consent is valid only for the exact offer that was confirmed: the source,
             // channel, installed/target version, manifest key/hash or artifact kind/size may
             // have changed while the modal confirmation was open. Check the key again before

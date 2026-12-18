@@ -24,6 +24,18 @@ namespace MIGA_Agent.Views
         private bool restartRequired;
         private bool operationHeld;
         private bool installFlowActive;
+        // L-1: actual closure of THIS window. Set only by OnClosed, so a close that the
+        // installing guard cancelled does not end the lifetime. IsLoaded stays true after
+        // Close() and must not be used for this.
+        private bool windowClosed;
+        private Task? installFlowTask;
+
+        /// <summary>Test observability: the window was really closed (not a cancelled close).</summary>
+        internal bool IsWindowClosed => windowClosed;
+        /// <summary>Test observability: an install/retry flow (including its cache probe) is running.</summary>
+        internal bool IsInstallFlowActive => installFlowActive;
+        /// <summary>Test observability: the task started by the install button / in-app card.</summary>
+        internal Task? InstallFlowTask => installFlowTask;
 
         private void ClearOffer()
         {
@@ -88,8 +100,8 @@ namespace MIGA_Agent.Views
         /// </summary>
         internal void BeginInstallFromNotification(UpdateOffer offer, bool cachedPackage = false)
         {
-            if (installing || closing || restartRequired || coordinator.IsInstallOperationInProgress ||
-                downloadCancellation != null) return;
+            if (installFlowActive || installing || windowClosed || closing || restartRequired ||
+                coordinator.IsInstallOperationInProgress || downloadCancellation != null) return;
             var current = coordinator.CurrentOffer;
             if (current == null || current.Context.Key != offer.Context.Key ||
                 !current.IsFreshAt(DateTimeOffset.UtcNow)) return;
@@ -99,7 +111,7 @@ namespace MIGA_Agent.Views
             // (current offer/context, free space, single operation gate, revalidation before
             // installer hand-off) still apply unchanged.
             // cachedPackage says the consent covered installing the cached package only.
-            _ = BeginInstallFlowAsync(current.Candidate, alreadyConfirmed: true, cachedConsent: cachedPackage);
+            installFlowTask = BeginInstallFlowAsync(current.Candidate, alreadyConfirmed: true, cachedConsent: cachedPackage);
         }
 
         private void ShowChecking()
@@ -351,7 +363,7 @@ namespace MIGA_Agent.Views
         private void InstallButton_Click(object sender, RoutedEventArgs e)
         {
             if (candidate is not { } selected) return;
-            _ = BeginInstallFlowAsync(selected);
+            installFlowTask = BeginInstallFlowAsync(selected);
         }
 
         private bool IsSameCurrentOffer(UpdateOfferContext expected)
@@ -371,7 +383,8 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async Task BeginInstallFlowAsync(UpdateCandidate selected, bool alreadyConfirmed = false, bool cachedConsent = false)
         {
-            if (installFlowActive || installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
+            if (installFlowActive || installing || restartRequired || closing || windowClosed ||
+                coordinator.IsInstallOperationInProgress ||
                 downloadCancellation != null || !IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
                     coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel)))
                 return;
@@ -390,6 +403,10 @@ namespace MIGA_Agent.Views
                     var packageCached = false;
                     if (UpdatePackageCache.HasExpectedFileSize(selected, coordinator.Options))
                         packageCached = await UpdatePackageCache.IsUsableAsync(selected, coordinator.Options);
+                    // L-1: the window may have been closed while SHA-256 ran off the UI thread.
+                    // The offer is unchanged by that, so the window's own lifetime is the
+                    // deciding signal: never open a dialog/start an operation for a closed owner.
+                    if (windowClosed) return;
                     if (!IsSameCurrentOffer(expected))
                     {
                         StatusText.Text = UpdateTexts.OfferChanged;
@@ -402,7 +419,9 @@ namespace MIGA_Agent.Views
                             UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot, packageCached),
                             UpdateTexts.ConfirmAcceptFor(packageCached), UpdateTexts.CancelButton))
                         return;
+                    if (windowClosed) return;
                 }
+                if (windowClosed) return;
                 if (!IsSameCurrentOffer(expected))
                 {
                     StatusText.Text = UpdateTexts.OfferChanged;
@@ -436,6 +455,7 @@ namespace MIGA_Agent.Views
                 StatusText.Text = UpdateTexts.Downloading(0, selected.Artifact.Size);
                 try
                 {
+                    if (windowClosed) return;
                     if (!IsSameCurrentOffer(expected))
                         throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
                     var progress = new Progress<UpdateDownloadProgress>(value =>
@@ -452,12 +472,17 @@ namespace MIGA_Agent.Views
                             // check at the operation and refuses the network when it is gone.
                             package = await coordinator.DownloadAsync(selected, progress, token,
                                 allowNetworkDownload: !cachedConsent);
+                            if (windowClosed) { package = null; return; }
                             break;
                         }
                         catch (UpdateFailure cacheLost) when (cachedConsent &&
                             cacheLost.WireCode == UpdatePackageCache.LostWireCode)
                         {
                             package = null;
+                            // L-1: the close happened while the downloader re-hashed the
+                            // cached file. A closed window must not open the re-confirmation
+                            // dialog (its Owner would be a closed window).
+                            if (windowClosed) return;
                             // The package disappeared after a consent to install only: never
                             // download it without a new explicit confirmation.
                             Progress.Visibility = Visibility.Collapsed;
@@ -476,6 +501,7 @@ namespace MIGA_Agent.Views
                                 ResetDownloadUi(selected);
                                 return;
                             }
+                            if (windowClosed) return;
                             if (!IsSameCurrentOffer(expected))
                                 throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
                             cachedConsent = false;
@@ -490,6 +516,7 @@ namespace MIGA_Agent.Views
                     Progress.IsIndeterminate = true;
                     StatusText.Text = UpdateTexts.Verifying;
                     await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
+                    if (windowClosed) { package = null; return; }
                     Progress.IsIndeterminate = false;
                     Progress.Value = 100;
                     // B5: the signed manifest / applicability / revocation state is checked
@@ -498,14 +525,17 @@ namespace MIGA_Agent.Views
                     if (!await RevalidateBeforeInstallerAsync(expected, token))
                     {
                         package = null;
+                        if (windowClosed) return;
                         ResetDownloadUi(selected);
                         return;
                     }
+                    if (windowClosed) { package = null; return; }
                     await InstallAsync(selected, package, token);
                 }
                 catch (OperationCanceledException)
                 {
                     package = null;
+                    if (windowClosed) return;
                     StatusText.Text = "Загрузка отменена.";
                     ResetDownloadUi(selected);
                 }
@@ -513,6 +543,7 @@ namespace MIGA_Agent.Views
                 {
                     package = null;
                     UpdateLog.Warn($"update stopped {failure.WireCode}: {failure.Message}");
+                    if (windowClosed) return;
                     ResetDownloadUi(selected);
                     ShowFailure(failure.UserText);
                 }
@@ -520,6 +551,7 @@ namespace MIGA_Agent.Views
                 {
                     package = null;
                     UpdateLog.Error("update failed", error);
+                    if (windowClosed) return;
                     ResetDownloadUi(selected);
                     ShowFailure(UpdateTexts.Authenticity);
                 }
@@ -550,8 +582,14 @@ namespace MIGA_Agent.Views
         {
             for (var attempt = 0; attempt < 3; attempt++)
             {
-                while (coordinator.CheckGate.IsBusy) await Task.Delay(100, token);
+                while (coordinator.CheckGate.IsBusy)
+                {
+                    await Task.Delay(100, token);
+                    if (windowClosed) return false;
+                }
+                if (windowClosed) return false;
                 var result = await coordinator.CheckAsync(token);
+                if (windowClosed) return false;
                 if (result.Status == UpdateCheckStatus.Busy) continue;
                 if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } fresh)
                 {
@@ -570,6 +608,7 @@ namespace MIGA_Agent.Views
                 }
                 return true;
             }
+            if (windowClosed) return false;
             StatusText.Text = "Не удалось подтвердить актуальность обновления. Повторите попытку.";
             return false;
         }
@@ -599,6 +638,7 @@ namespace MIGA_Agent.Views
         private async Task InstallAsync(UpdateCandidate selected, DownloadedPackage downloaded, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (windowClosed) return;
             if (UpdateRecovery.ServiceStartBlockReason(coordinator.Options) is { } reason)
             {
                 ClearOffer();
@@ -627,6 +667,7 @@ namespace MIGA_Agent.Views
                 }
                 var applied = await model.SaveAndApplyConfigurationAsync();
                 token.ThrowIfCancellationRequested();
+                if (windowClosed) return;
                 if (!applied)
                 {
                     StatusText.Text = "Изменения не применены. Обновление отменено.";
@@ -668,6 +709,7 @@ namespace MIGA_Agent.Views
                     bool ready = await ElevatedUpdate.StartAsync(selected, downloaded, helper =>
                         CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true }) == null &&
                         !System.Linq.Enumerable.Any(coordinator.Preflight.FindOtherSessionInstances(), p => p.ProcessId != helper));
+                    if (windowClosed) return;
                     if (ready) { CloseForUpdate(); return; }
                 }
                 catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
@@ -700,6 +742,7 @@ namespace MIGA_Agent.Views
                 return;
             }
 
+            if (windowClosed) return;
             if (result.Outcome == InstallLaunchOutcome.Handshake)
             {
                 // Recheck immediately before the GUI exits: another session or unsaved
@@ -779,6 +822,19 @@ namespace MIGA_Agent.Views
         }
 
         /// <summary>
+        /// R-1: after every await the retry re-checks that the window is alive and that it
+        /// still owns the single install operation. A cancelled token (cancel button or
+        /// closure) ends the flow through the normal OperationCanceledException handler.
+        /// </summary>
+        private void EnsureRetryActive(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (windowClosed || closing) throw new OperationCanceledException(token);
+            if (!installFlowActive || !operationHeld || !coordinator.IsInstallOperationInProgress)
+                throw new InvalidOperationException("retry no longer owns the install operation");
+        }
+
+        /// <summary>
         /// «Повторить обновление»: re-verifies the same signed manifest (sequence and
         /// revocation checks stay in force) and installs the already verified package.
         /// An unchanged manifest keeps its sequence and hash, so the retry is accepted
@@ -787,113 +843,144 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async void RetryButton_Click(object sender, RoutedEventArgs e)
         {
-            if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
-                downloadCancellation != null) return;
+            if (installFlowActive || installing || restartRequired || closing || windowClosed ||
+                coordinator.IsInstallOperationInProgress || downloadCancellation != null) return;
             if (!coordinator.TryBeginInstallOperation())
             {
                 StatusText.Text = UpdateTexts.OperationInProgress;
                 return;
             }
             operationHeld = true;
-            ClearOffer();
-            var retained = UpdateMarkerStore.Read(coordinator.Options);
-            RetryButton.IsEnabled = false;
-            OpenLogButton.IsEnabled = false;
-            SetCheckEnabled(false);
-            InstallButton.IsEnabled = false;
-            HideErrorActions();
-            StatusText.Text = UpdateTexts.Checking;
-            Progress.IsIndeterminate = true;
-            Progress.Visibility = Visibility.Visible;
-            downloadCancellation = new CancellationTokenSource();
-            CancelDownloadButton.Visibility = Visibility.Visible;
+            // R-1: the retry is an install flow too. Without this the install button was
+            // still usable during its manifest re-check / download, and the retry was
+            // accepted while the install button was hashing the cache before its confirmation.
+            installFlowActive = true;
             try
             {
-                var token = downloadCancellation.Token;
-                while (coordinator.CheckGate.IsBusy) await Task.Delay(100, token);
-                var result = await coordinator.CheckAsync(token);
-                RefreshHeader();
-                if (result.Status == UpdateCheckStatus.Busy)
+                ClearOffer();
+                var retained = UpdateMarkerStore.Read(coordinator.Options);
+                RetryButton.IsEnabled = false;
+                OpenLogButton.IsEnabled = false;
+                SetCheckEnabled(false);
+                InstallButton.IsEnabled = false;
+                HideErrorActions();
+                StatusText.Text = UpdateTexts.Checking;
+                Progress.IsIndeterminate = true;
+                Progress.Visibility = Visibility.Visible;
+                downloadCancellation = new CancellationTokenSource();
+                CancelDownloadButton.Visibility = Visibility.Visible;
+                try
                 {
-                    FinishRetry(null, UpdateTexts.OperationInProgress);
-                    return;
-                }
-                if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
-                {
-                    FinishRetry(null,
-                        result.Failure?.UserText ?? UpdateTexts.UpToDate(result.Installed.ReleaseVersion));
-                    return;
-                }
-                var cached = retained?.PackageSha256 is { Length: 64 } hash &&
-                             string.Equals(hash, selected.Artifact.Sha256, StringComparison.OrdinalIgnoreCase) &&
-                             retained.To == selected.Windows.ProductVersion;
-                if (!cached)
-                {
-                    // A different offer requires the normal explicit confirmation.
-                    Progress.Visibility = Visibility.Collapsed;
+                    var token = downloadCancellation.Token;
+                    while (coordinator.CheckGate.IsBusy) await Task.Delay(100, token);
+                    EnsureRetryActive(token);
+                    var result = await coordinator.CheckAsync(token);
+                    EnsureRetryActive(token);
+                    RefreshHeader();
+                    if (result.Status == UpdateCheckStatus.Busy)
+                    {
+                        FinishRetry(null, UpdateTexts.OperationInProgress);
+                        return;
+                    }
+                    if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
+                    {
+                        FinishRetry(null,
+                            result.Failure?.UserText ?? UpdateTexts.UpToDate(result.Installed.ReleaseVersion));
+                        return;
+                    }
+                    var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
+                        coordinator.CurrentSource, coordinator.Options.Channel);
+                    if (!IsSameCurrentOffer(expected))
+                    {
+                        // The source/channel/offer changed while the manifest was re-checked:
+                        // consent for the previous offer must not continue to download.
+                        UpdateLog.Warn("retry: offer context changed after the manifest re-check; stopped");
+                        FinishRetry(null, UpdateTexts.OfferChanged);
+                        return;
+                    }
+                    var cached = retained?.PackageSha256 is { Length: 64 } hash &&
+                                 string.Equals(hash, selected.Artifact.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                                 retained.To == selected.Windows.ProductVersion;
+                    if (!cached)
+                    {
+                        // A different offer requires the normal explicit confirmation.
+                        Progress.Visibility = Visibility.Collapsed;
+                        Progress.IsIndeterminate = false;
+                        SetCheckEnabled(true);
+                        InstallButton.IsEnabled = true;
+                        ShowAvailable(selected);
+                        return;
+                    }
+                    ShowAvailable(selected);
+                    InstallButton.Visibility = Visibility.Collapsed;
+                    DetailsButton.IsEnabled = false;
+                    StatusText.Text = UpdateTexts.RetryingCached;
+                    UpdateLog.Info($"retry attempt: manifest={selected.Payload.Sequence} cached_package={cached} " +
+                                   $"package_sha256={selected.Artifact.Sha256}");
+                    var progress = new Progress<UpdateDownloadProgress>(value =>
+                    {
+                        if (value.Total > 0)
+                        {
+                            Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
+                            StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
+                        }
+                    });
+                    package = await coordinator.DownloadAsync(selected, progress, token);
+                    EnsureRetryActive(token);
+                    CancelDownloadButton.Visibility = Visibility.Collapsed;
+                    Progress.IsIndeterminate = true;
+                    StatusText.Text = UpdateTexts.Verifying;
+                    await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
+                    EnsureRetryActive(token);
+                    if (!IsSameCurrentOffer(expected))
+                        throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
                     Progress.IsIndeterminate = false;
+                    Progress.Value = 100;
+                    await InstallAsync(selected, package, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    package = null;
+                    if (windowClosed) return;
+                    RetryButton.IsEnabled = true;
+                    OpenLogButton.IsEnabled = true;
                     SetCheckEnabled(true);
                     InstallButton.IsEnabled = true;
-                    ShowAvailable(selected);
-                    return;
+                    Progress.IsIndeterminate = false;
+                    Progress.Visibility = Visibility.Collapsed;
+                    StatusText.Text = UpdateTexts.RetryCancelled;
+                    ClearOffer();
                 }
-                ShowAvailable(selected);
-                InstallButton.Visibility = Visibility.Collapsed;
-                DetailsButton.IsEnabled = false;
-                StatusText.Text = UpdateTexts.RetryingCached;
-                UpdateLog.Info($"retry attempt: manifest={selected.Payload.Sequence} cached_package={cached} " +
-                               $"package_sha256={selected.Artifact.Sha256}");
-                var progress = new Progress<UpdateDownloadProgress>(value =>
+                catch (UpdateFailure failure)
                 {
-                    if (value.Total > 0)
+                    package = null;
+                    UpdateLog.Warn($"retry stopped {failure.WireCode}: {failure.Message}");
+                    if (windowClosed) return;
+                    FinishRetry(candidate, failure.UserText);
+                }
+                catch (Exception error)
+                {
+                    package = null;
+                    UpdateLog.Error("retry failed", error);
+                    if (windowClosed) return;
+                    FinishRetry(candidate, UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
+                }
+                finally
+                {
+                    CancelDownloadButton.Visibility = Visibility.Collapsed;
+                    downloadCancellation?.Dispose();
+                    downloadCancellation = null;
+                    if (operationHeld)
                     {
-                        Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
-                        StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
+                        operationHeld = false;
+                        coordinator.EndInstallOperation();
                     }
-                });
-                package = await coordinator.DownloadAsync(selected, progress, token);
-                CancelDownloadButton.Visibility = Visibility.Collapsed;
-                Progress.IsIndeterminate = true;
-                StatusText.Text = UpdateTexts.Verifying;
-                await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
-                Progress.IsIndeterminate = false;
-                Progress.Value = 100;
-                await InstallAsync(selected, package, token);
-            }
-            catch (OperationCanceledException)
-            {
-                package = null;
-                RetryButton.IsEnabled = true;
-                OpenLogButton.IsEnabled = true;
-                SetCheckEnabled(true);
-                InstallButton.IsEnabled = true;
-                Progress.IsIndeterminate = false;
-                Progress.Visibility = Visibility.Collapsed;
-                StatusText.Text = UpdateTexts.RetryCancelled;
-                ClearOffer();
-            }
-            catch (UpdateFailure failure)
-            {
-                package = null;
-                UpdateLog.Warn($"retry stopped {failure.WireCode}: {failure.Message}");
-                FinishRetry(candidate, failure.UserText);
-            }
-            catch (Exception error)
-            {
-                package = null;
-                UpdateLog.Error("retry failed", error);
-                FinishRetry(candidate, UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion));
+                    installFlowActive = false;
+                }
             }
             finally
             {
-                CancelDownloadButton.Visibility = Visibility.Collapsed;
-                downloadCancellation?.Dispose();
-                downloadCancellation = null;
-                if (operationHeld)
-                {
-                    operationHeld = false;
-                    coordinator.EndInstallOperation();
-                }
+                installFlowActive = false;
             }
         }
 
@@ -957,6 +1044,18 @@ namespace MIGA_Agent.Views
             checkCancellation?.Cancel();
             downloadCancellation?.Cancel();
             base.OnClosing(e);
+        }
+
+        /// <summary>
+        /// L-1: OnClosed (not IsLoaded, not OnClosing) is the explicit signal that this
+        /// window actually closed. A close cancelled by the installing guard above never
+        /// reaches it, so the install flow keeps running in that case and only a stale
+        /// continuation of an actually closed window is stopped.
+        /// </summary>
+        protected override void OnClosed(EventArgs e)
+        {
+            windowClosed = true;
+            base.OnClosed(e);
         }
     }
 }

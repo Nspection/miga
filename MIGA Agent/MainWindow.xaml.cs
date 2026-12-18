@@ -107,6 +107,7 @@ namespace MIGA_Agent.Views
             };
             Closed += (_, _) =>
             {
+                _updateCardClosed = true;
                 StopUpdateScheduler();
                 _homeRefreshTimer.Stop();
                 _adminPanel?.Dispose();

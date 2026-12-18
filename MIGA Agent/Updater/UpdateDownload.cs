@@ -72,7 +72,15 @@ namespace MIGA_Agent.Updater
 
         public static Task<bool> IsUsableAsync(UpdateCandidate candidate, UpdateOptions options,
             CancellationToken cancellationToken = default) =>
-            Task.Run(() => IsUsable(candidate, options), cancellationToken);
+            IsUsableAsyncOverride is { } seam
+                ? seam(candidate, options, cancellationToken)
+                : Task.Run(() => IsUsable(candidate, options), cancellationToken);
+
+        /// <summary>
+        /// Test seam: holds the off-thread cache hash at a known point (MIGA-22 lifecycle
+        /// regressions). Production code leaves it null and uses the real <see cref="IsUsable"/>.
+        /// </summary>
+        internal static Func<UpdateCandidate, UpdateOptions, CancellationToken, Task<bool>>? IsUsableAsyncOverride { get; set; }
 
         private static string SafeSegment(string value)
         {

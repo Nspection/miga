@@ -75,6 +75,15 @@ internal static class UpdateDialogUiTests
             await ManualDownloadScenarioAsync(workDirectory, screenshotDirectory, model, Say);
             await ManualCachedScenarioAsync(workDirectory, screenshotDirectory, model, Say);
             await ManualCacheLostScenarioAsync(workDirectory, screenshotDirectory, model, Say);
+            // review 9: L-1 lifecycle of the closed window, R-1 retry during the cache probe,
+            // second consent after the cache was lost.
+            await ManualCacheLostAcceptDownloadsOnceAsync(workDirectory, screenshotDirectory, model, Say);
+            await ManualProbeCloseLifecycleAsync(workDirectory, screenshotDirectory, model, Say);
+            await CacheLostCloseLifecycleAsync(workDirectory, screenshotDirectory, model, Say);
+            await CardProbeCloseLifecycleAsync(workDirectory, screenshotDirectory, model, Say);
+            await CancelledCloseKeepsLifetimeAsync(workDirectory, screenshotDirectory, model, Say);
+            await RetryDuringProbeRefusedAsync(workDirectory, screenshotDirectory, model, Say);
+            await RetryContextChangeRefusedAsync(workDirectory, screenshotDirectory, model, Say);
         }
         finally
         {
@@ -701,6 +710,628 @@ internal static class UpdateDialogUiTests
     }
 
     // ------------------------------------------------------------------------------------
+    // Review 9, second consent after cache loss: accepting the re-confirmation performs
+    // exactly ONE artifact download (real downloader path, stops at MSI identity).
+    // ------------------------------------------------------------------------------------
+    private static async Task ManualCacheLostAcceptDownloadsOnceAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "manual-cache-lost-accept");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev9 cache-lost-accept fixture; downloaded exactly once, not an MSI");
+        var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority, cachedBytes);
+        try
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("cache-lost-accept: no verified offer");
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)uw.FindName("InstallButton");
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var first = await WaitForOwnedAsync(uw, title, 10, "cache-lost-accept: first confirmation not shown");
+            AssertDialogState(first, "Установить", cached: true);
+            File.Delete(target);
+            if (UpdatePackageCache.IsUsable(candidate, options))
+                throw new Exception("cache-lost-accept: fixture cache is still usable after delete");
+            ClickButton(first, "Установить");
+            await WaitUntilAsync(uw.Dispatcher, () => !first.IsVisible, 5,
+                "cache-lost-accept: cached confirmation did not close");
+            var second = await WaitForOwnedAsync(uw, title, 15,
+                "cache-lost-accept: second confirmation for the lost cache not shown");
+            var secondState = AssertDialogState(second, UpdateTexts.ConfirmAccept, cached: false);
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("cache-lost-accept: the package was downloaded before the second consent");
+            if (uw.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 1)
+                throw new Exception("cache-lost-accept: the second confirmation is not the only dialog");
+            say("L-1/повторное согласие: после утраты кэша показано второе подтверждение \"" +
+                OneLine(secondState.Text) + "\" с [Отмена, Скачать и установить]; focus/default=Отмена; HTTP пакета до согласия=0");
+
+            // Accept the re-confirmation explicitly ("Скачать и установить").
+            ClickButton(second, UpdateTexts.ConfirmAccept);
+            await WaitUntilAsync(uw.Dispatcher, () => !second.IsVisible, 5,
+                "cache-lost-accept: accepting the re-confirmation did not close it");
+            await WaitUntilAsync(uw.Dispatcher,
+                () => uw.ErrorCard.IsVisible && !coordinator.IsInstallOperationInProgress && !uw.IsInstallFlowActive, 30,
+                "cache-lost-accept: the download did not settle at MSI identity verification");
+            await Drain(uw.Dispatcher);
+            if (handler.ArtifactCalls != 1)
+                throw new Exception("cache-lost-accept: expected exactly one artifact download, got " + handler.ArtifactCalls);
+            if (uw.OwnedWindows.OfType<Window>().Any(w => w.IsVisible && w.Title == title))
+                throw new Exception("cache-lost-accept: a further confirmation dialog is open after the download");
+            var errorText = ((TextBlock)uw.FindName("ErrorText")).Text;
+            if (!string.Equals(errorText, UpdateTexts.WrongPackage, StringComparison.Ordinal))
+                throw new Exception("cache-lost-accept: unexpected stop after the download: " + errorText);
+            if (!uw.InstallButton.IsVisible) throw new Exception("cache-lost-accept: install action not restored");
+            if (!UpdatePackageCache.IsUsable(candidate, options))
+                throw new Exception("cache-lost-accept: the downloaded fixture was not published to the cache");
+            say("L-1/повторное согласие→«Скачать и установить»: ровно одна загрузка пакета (ArtifactCalls=1); " +
+                "второй/третий диалог не появился, фикстура остановлена MSI identity («" + errorText + "»), " +
+                "операция снята, кнопка установки восстановлена; установщик не запускался");
+            uw.Close();
+            await Drain(uw.Dispatcher);
+        }
+        finally
+        {
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Review 9 / L-1: close «Версия и обновления» while the cached-file SHA-256 is running
+    // ------------------------------------------------------------------------------------
+    private static async Task ManualProbeCloseLifecycleAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "manual-probe-close");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev9 manual probe-close fixture; cached bytes, not an MSI");
+        var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        try
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("manual-probe-close: no verified offer");
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            if (!UpdatePackageCache.HasExpectedFileSize(candidate, options) ||
+                !UpdatePackageCache.IsUsable(candidate, options))
+                throw new Exception("manual-probe-close: fixture cache is not the exact signed package");
+
+            var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            UpdatePackageCache.IsUsableAsyncOverride = async (c, o, ct) =>
+            {
+                probeEntered.TrySetResult();
+                await releaseProbe.Task.ConfigureAwait(false);
+                // The real SHA-256 runs only after the gate is released.
+                return UpdatePackageCache.IsUsable(c, o);
+            };
+            try
+            {
+                var uw = await ShowUpdateWindowAsync(model, coordinator);
+                var title = UpdateTexts.ConfirmTitle("1.4.11");
+                var install = (Button)uw.FindName("InstallButton");
+                if (!install.IsVisible) throw new Exception("manual-probe-close: install button is not visible");
+                install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!uw.IsInstallFlowActive) throw new Exception("manual-probe-close: install flow did not start");
+                await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var flow = uw.InstallFlowTask ?? throw new Exception("manual-probe-close: the install task is not tracked");
+                var manifestCalls = handler.ManifestCalls;
+
+                // The window is closed while the real path awaits the off-thread SHA-256.
+                uw.Close();
+                await Drain(uw.Dispatcher);
+                if (uw.IsVisible) throw new Exception("manual-probe-close: the window did not close");
+                if (!uw.IsWindowClosed) throw new Exception("manual-probe-close: OnClosed did not set the lifecycle flag");
+                if (coordinator.IsInstallOperationInProgress)
+                    throw new Exception("manual-probe-close: operation started while hashing");
+                if (HasVisibleDialog(title))
+                    throw new Exception("manual-probe-close: a dialog exists before the hash released");
+
+                releaseProbe.TrySetResult();
+                await AwaitTaskWithoutDialogAsync(uw.Dispatcher, flow, 20, "manual-probe-close", title);
+                await Drain(uw.Dispatcher);
+                if (flow.Status != TaskStatus.RanToCompletion)
+                    throw new Exception("manual-probe-close: the stale task did not complete normally: " + flow.Status);
+                if (HasVisibleDialog(title))
+                    throw new Exception("manual-probe-close: a confirmation dialog was opened for the closed window");
+                if (handler.ArtifactCalls != 0)
+                    throw new Exception("manual-probe-close: an artifact was requested");
+                if (handler.ManifestCalls != manifestCalls)
+                    throw new Exception("manual-probe-close: an HTTP request was issued after the close");
+                if (coordinator.IsInstallOperationInProgress)
+                    throw new Exception("manual-probe-close: an operation is still in progress");
+                if (uw.IsInstallFlowActive)
+                    throw new Exception("manual-probe-close: installFlowActive stayed set");
+                say("L-1 manual/probe: окно «Версия и обновления» закрыто во время SHA-256 файла подписанного размера; " +
+                    "после освобождения хеша реальный BeginInstallFlowAsync завершился RanToCompletion без Faulted, " +
+                    "диалога, HTTP пакета/манифеста и операции; OnClosed выставил windowClosed (IsLoaded не использован)");
+            }
+            finally
+            {
+                UpdatePackageCache.IsUsableAsyncOverride = null;
+                releaseProbe.TrySetResult();
+            }
+
+            // Reopening must be a completely fresh, working window.
+            var reopened = await ShowUpdateWindowAsync(model, coordinator);
+            var reopenTitle = UpdateTexts.ConfirmTitle("1.4.11");
+            if (!reopened.IsVisible || reopened.IsWindowClosed)
+                throw new Exception("manual-probe-close: reopened window is not alive");
+            if (!reopened.InstallButton.IsVisible || reopened.InstallButton.Visibility != Visibility.Visible)
+                throw new Exception("manual-probe-close: reopened window does not offer the install action");
+            if (!((Border)reopened.FindName("AvailableCard")).IsVisible)
+                throw new Exception("manual-probe-close: reopened window does not show the offer card");
+            _ = reopened.Dispatcher.BeginInvoke(new Action(() =>
+                reopened.InstallButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(reopened, reopenTitle, 10,
+                "manual-probe-close: confirmation did not open after reopening");
+            AssertDialogState(dialog, "Установить", cached: true);
+            ClickButton(dialog, "Отмена");
+            await WaitUntilAsync(reopened.Dispatcher, () => !reopened.IsInstallFlowActive, 10,
+                "manual-probe-close: reopened install flow did not finish after cancel");
+            if (handler.ArtifactCalls != 0 || coordinator.IsInstallOperationInProgress)
+                throw new Exception("manual-probe-close: reopening after cancel started a download/operation");
+            say("L-1 manual/повторное открытие: новое окно «Версия и обновления» снова показывает предложение и кнопку; " +
+                "нажатие открывает безопасный кэшированный диалог, «Отмена» его закрывает без HTTP и операции; " +
+                "закрытие старого окна не отравило lifecycle нового");
+            reopened.Close();
+            await Drain(reopened.Dispatcher);
+        }
+        finally
+        {
+            UpdatePackageCache.IsUsableAsyncOverride = null;
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Review 9 / L-1 second await: window closed while the downloader re-hashes the cache,
+    // the cache is gone -> UPD_CACHE_LOST must not open the re-confirmation on a closed owner
+    // ------------------------------------------------------------------------------------
+    private static async Task CacheLostCloseLifecycleAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "manual-cache-lost-close");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev9 cache-lost-close fixture bytes; not an MSI");
+        var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        try
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("cache-lost-close: no verified offer");
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+
+            var calls = 0;
+            var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            UpdatePackageCache.IsUsableAsyncOverride = async (c, o, ct) =>
+            {
+                if (Interlocked.Increment(ref calls) == 2)
+                {
+                    secondEntered.TrySetResult();
+                    await releaseSecond.Task.ConfigureAwait(false);
+                }
+                return UpdatePackageCache.IsUsable(c, o);
+            };
+            try
+            {
+                var uw = await ShowUpdateWindowAsync(model, coordinator);
+                var title = UpdateTexts.ConfirmTitle("1.4.11");
+                var install = (Button)uw.FindName("InstallButton");
+                _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+                var dialog = await WaitForOwnedAsync(uw, title, 10, "cache-lost-close: first confirmation not shown");
+                AssertDialogState(dialog, "Установить", cached: true);
+                ClickButton(dialog, "Установить");
+                await Drain(uw.Dispatcher);
+                await WaitUntilAsync(uw.Dispatcher, () => secondEntered.Task.IsCompleted, 10,
+                    "cache-lost-close: the downloader's cache re-check did not start");
+                var flow = uw.InstallFlowTask ?? throw new Exception("cache-lost-close: the install task is not tracked");
+                if (handler.ArtifactCalls != 0)
+                    throw new Exception("cache-lost-close: an artifact was requested before the cache check finished");
+
+                // The cache disappears while the operation re-hashes it, and the window closes.
+                File.Delete(target);
+                uw.Close();
+                await Drain(uw.Dispatcher);
+                if (uw.IsVisible || !uw.IsWindowClosed)
+                    throw new Exception("cache-lost-close: the window did not actually close");
+
+                releaseSecond.TrySetResult();
+                await AwaitTaskWithoutDialogAsync(uw.Dispatcher, flow, 20, "cache-lost-close", title);
+                await Drain(uw.Dispatcher);
+                if (flow.Status != TaskStatus.RanToCompletion)
+                    throw new Exception("cache-lost-close: the stale task did not complete normally: " + flow.Status);
+                if (HasVisibleDialog(title))
+                    throw new Exception("cache-lost-close: UPD_CACHE_LOST re-opened a dialog on the closed owner");
+                if (handler.ArtifactCalls != 0)
+                    throw new Exception("cache-lost-close: an artifact was downloaded after the close");
+                if (coordinator.IsInstallOperationInProgress)
+                    throw new Exception("cache-lost-close: the operation was not released");
+                if (uw.IsInstallFlowActive)
+                    throw new Exception("cache-lost-close: installFlowActive stayed set");
+                say("L-1 manual/потеря кэша: после согласия «Установить» файл удалён и окно закрыто, пока downloader " +
+                    "перепроверял SHA-256; после освобождения UPD_CACHE_LOST завершил задачу RanToCompletion " +
+                    "без повторного диалога на закрытом Owner, без Faulted, HTTP пакета и операции");
+            }
+            finally
+            {
+                UpdatePackageCache.IsUsableAsyncOverride = null;
+                releaseSecond.TrySetResult();
+            }
+        }
+        finally
+        {
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Review 9 / L-1 card path: close MainWindow while the in-app card's cache probe runs
+    // ------------------------------------------------------------------------------------
+    private static async Task CardProbeCloseLifecycleAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "card-probe-close");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev9 card probe-close fixture; cached bytes, not an MSI");
+        var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        var unhandled = new List<Exception>();
+        DispatcherUnhandledExceptionEventHandler hook = (_, args) =>
+        {
+            unhandled.Add(args.Exception);
+            args.Handled = true;
+        };
+        Application.Current.DispatcherUnhandledException += hook;
+        var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var window = NewNoticeWindow(model, coordinator);
+            window.Show();
+            await WaitUntilAsync(window.Dispatcher, () => coordinator.CurrentOffer != null, 20,
+                "card-probe-close: no offer");
+            var card = (Border)window.FindName("UpdateNoticeCard");
+            await WaitUntilAsync(window.Dispatcher, () => card.IsVisible, 15,
+                "card-probe-close: card not visible");
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            if (!UpdatePackageCache.HasExpectedFileSize(candidate, options) ||
+                !UpdatePackageCache.IsUsable(candidate, options))
+                throw new Exception("card-probe-close: fixture cache is not the exact signed package");
+            UpdatePackageCache.IsUsableAsyncOverride = async (c, o, ct) =>
+            {
+                probeEntered.TrySetResult();
+                await releaseProbe.Task.ConfigureAwait(false);
+                return UpdatePackageCache.IsUsable(c, o);
+            };
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)window.FindName("UpdateNoticeInstallButton");
+            install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!window.UpdateNoticePromptActive)
+                throw new Exception("card-probe-close: the card install flow did not start");
+            await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var manifestCalls = handler.ManifestCalls;
+
+            window.Close();
+            await Drain(window.Dispatcher);
+            if (window.IsVisible)
+                throw new Exception("card-probe-close: MainWindow did not close");
+            if (!window.UpdateCardClosed)
+                throw new Exception("card-probe-close: the Closed handler did not set the card lifecycle flag");
+            if (coordinator.IsInstallOperationInProgress)
+                throw new Exception("card-probe-close: operation started while hashing");
+
+            releaseProbe.TrySetResult();
+            await WaitUntilAsync(Application.Current.Dispatcher, () => !window.UpdateNoticePromptActive, 10,
+                "card-probe-close: the async-void card flow did not finish after the window closed");
+            await Drain(Application.Current.Dispatcher);
+            if (unhandled.Count > 0)
+                throw new Exception("card-probe-close: unhandled exception from the stale card continuation: " +
+                                    unhandled[0]);
+            if (HasVisibleDialog(title))
+                throw new Exception("card-probe-close: a confirmation dialog was opened for the closed MainWindow");
+            if (window.OwnedWindows.OfType<UpdateWindow>().Any())
+                throw new Exception("card-probe-close: a standard update window was opened for the closed MainWindow");
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("card-probe-close: an artifact was requested");
+            if (handler.ManifestCalls != manifestCalls)
+                throw new Exception("card-probe-close: an HTTP request was issued after the close");
+            if (coordinator.IsInstallOperationInProgress)
+                throw new Exception("card-probe-close: an operation is still in progress");
+            say("L-1 card/probe: MainWindow закрыт во время SHA-256 кэша, запущенного «Установить» на карточке; " +
+                "после освобождения хеша async-void продолжение завершилось без unhandled-исключения, диалога, " +
+                "окна обновления, HTTP пакета и операции; Closed выставил _updateCardClosed");
+        }
+        finally
+        {
+            Application.Current.DispatcherUnhandledException -= hook;
+            UpdatePackageCache.IsUsableAsyncOverride = null;
+            releaseProbe.TrySetResult();
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Review 9 / L-1: a close cancelled by the installing guard must NOT set the closed flag.
+    // ------------------------------------------------------------------------------------
+    private static async Task CancelledCloseKeepsLifetimeAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "cancelled-close-installing");
+        Directory.CreateDirectory(dir);
+        var authority = new DialogAuthority();
+        var (_, coordinator, _) = CreateCoordinator(dir, authority);
+        try
+        {
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var installingField = typeof(UpdateWindow).GetField("installing",
+                BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new Exception("cancelled-close: installing field not found");
+            installingField.SetValue(uw, true);
+            if (!uw.IsInstalling) throw new Exception("cancelled-close: the installing guard did not engage");
+            uw.Close();
+            await Drain(uw.Dispatcher);
+            if (!uw.IsVisible || uw.IsWindowClosed)
+                throw new Exception("cancelled-close: a close cancelled by the installing guard ended the lifetime");
+            if (uw.IsInstallFlowActive)
+                throw new Exception("cancelled-close: the installing guard did not cancel the close");
+            // The window is still alive: the installing protection only cancelled this Close().
+            installingField.SetValue(uw, false);
+            uw.Close();
+            await Drain(uw.Dispatcher);
+            if (uw.IsVisible || !uw.IsWindowClosed)
+                throw new Exception("cancelled-close: the real close did not set the lifecycle flag");
+            say("L-1/отменённое закрытие: при installing=true Close() отменён защитой установки — окно осталось открытым, " +
+                "windowClosed=false (OnClosed не вызван); после снятия installing реальное закрытие выставило windowClosed=true");
+        }
+        finally
+        {
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Review 9 / R-1: competing «Повторить обновление» while «Обновить» hashes the cache
+    // ------------------------------------------------------------------------------------
+    private static async Task RetryDuringProbeRefusedAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "retry-during-probe");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev9 retry-during-probe fixture; not an MSI");
+        var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        try
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("retry-during-probe: no verified offer");
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)uw.FindName("InstallButton");
+            var retry = (Button)uw.FindName("RetryButton");
+
+            // Prepare the retained failure state: the cached fixture install stops at MSI
+            // identity, which restores both «Обновить до 1.4.11» and «Повторить обновление».
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(uw, title, 10, "retry-during-probe: cached confirmation not shown");
+            AssertDialogState(dialog, "Установить", cached: true);
+            ClickButton(dialog, "Установить");
+            await WaitUntilAsync(uw.Dispatcher,
+                () => uw.ErrorCard.IsVisible && !coordinator.IsInstallOperationInProgress && !uw.IsInstallFlowActive, 25,
+                "retry-during-probe: the cached fixture install did not fail at MSI identity");
+            await Drain(uw.Dispatcher);
+            if (!retry.IsVisible) throw new Exception("retry-during-probe: RetryButton is not visible after the failure");
+            if (!install.IsVisible) throw new Exception("retry-during-probe: InstallButton is not visible after the failure");
+            var errorBefore = ((TextBlock)uw.FindName("ErrorText")).Text;
+            if (errorBefore != UpdateTexts.WrongPackage)
+                throw new Exception("retry-during-probe: unexpected failure state: " + errorBefore);
+            var manifestCalls = handler.ManifestCalls;
+
+            // Gate the next cache probe (the one started by «Обновить до 1.4.11»).
+            var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            UpdatePackageCache.IsUsableAsyncOverride = async (c, o, ct) =>
+            {
+                probeEntered.TrySetResult();
+                await releaseProbe.Task.ConfigureAwait(false);
+                return UpdatePackageCache.IsUsable(c, o);
+            };
+            try
+            {
+                install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!uw.IsInstallFlowActive) throw new Exception("retry-during-probe: install flow did not start");
+                await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                // R-1: a competing «Повторить обновление» while the install flow is hashing.
+                retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(120);
+                await Drain(uw.Dispatcher);
+                if (coordinator.IsInstallOperationInProgress)
+                    throw new Exception("R-1: retry during the cache probe took the install operation");
+                if (!uw.ErrorCard.IsVisible)
+                    throw new Exception("R-1: retry during the cache probe cleared the error card");
+                if (!retry.IsEnabled)
+                    throw new Exception("R-1: retry during the cache probe changed the retry button");
+                if (handler.ManifestCalls != manifestCalls)
+                    throw new Exception("R-1: retry during the cache probe issued a manifest request");
+                if (HasVisibleDialog(title))
+                    throw new Exception("R-1: retry during the cache probe opened a dialog");
+
+                releaseProbe.TrySetResult();
+                var one = await WaitForOwnedAsync(uw, title, 10,
+                    "retry-during-probe: the original flow's confirmation was not shown");
+                AssertDialogState(one, "Установить", cached: true);
+                if (uw.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 1)
+                    throw new Exception("retry-during-probe: more than one confirmation dialog is open");
+                if (handler.ManifestCalls != manifestCalls || handler.ArtifactCalls != 0)
+                    throw new Exception("retry-during-probe: a competing retry issued HTTP requests");
+                say("R-1: «Повторить обновление» во время SHA-256 кэша, запущенного кнопкой установки, отклонён: " +
+                    "installFlowActive/операция не захвачены, карточка ошибки и RetryButton не изменены, HTTP и диалога нет; " +
+                    "после освобождения хеша продолжается ровно один исходный диалог");
+                ClickButton(one, "Отмена");
+                await WaitUntilAsync(uw.Dispatcher, () => !uw.IsInstallFlowActive, 10,
+                    "retry-during-probe: the install flow did not finish after cancelling");
+                if (coordinator.IsInstallOperationInProgress || handler.ArtifactCalls != 0)
+                    throw new Exception("retry-during-probe: cancel started an operation/download");
+                say("R-1/после отмены: исходный поток завершён, операция не начата, HTTP пакета=0");
+            }
+            finally
+            {
+                UpdatePackageCache.IsUsableAsyncOverride = null;
+                releaseProbe.TrySetResult();
+            }
+            uw.Close();
+            await Drain(uw.Dispatcher);
+        }
+        finally
+        {
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Review 9 / R-1: context changed while the retry awaited its manifest re-check
+    // ------------------------------------------------------------------------------------
+    private static async Task RetryContextChangeRefusedAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "retry-context-change");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev9 retry-context-change fixture; not an MSI");
+        var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        try
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("retry-context-change: no verified offer");
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)uw.FindName("InstallButton");
+            var retry = (Button)uw.FindName("RetryButton");
+
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(uw, title, 10, "retry-context-change: cached confirmation not shown");
+            AssertDialogState(dialog, "Установить", cached: true);
+            ClickButton(dialog, "Установить");
+            await WaitUntilAsync(uw.Dispatcher,
+                () => uw.ErrorCard.IsVisible && !coordinator.IsInstallOperationInProgress && !uw.IsInstallFlowActive, 25,
+                "retry-context-change: the cached fixture install did not fail at MSI identity");
+            await Drain(uw.Dispatcher);
+            var manifestCalls = handler.ManifestCalls;
+
+            // The source changes while the retry is awaiting its manifest re-check (the check
+            // itself still finishes as UpdateAvailable for the old source).
+            Action<UpdateCheckResult> changeSource = result =>
+            {
+                if (result.Status == UpdateCheckStatus.UpdateAvailable)
+                    coordinator.SaveSiteSource("https://changed.example.net");
+            };
+            coordinator.CheckFinished += changeSource;
+            try
+            {
+                retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(uw.Dispatcher,
+                    () => !uw.IsInstallFlowActive && !coordinator.IsInstallOperationInProgress, 15,
+                    "retry-context-change: the retry flow did not stop after the context changed");
+                if (coordinator.CurrentOffer != null)
+                    throw new Exception("retry-context-change: fixture did not withdraw the offer");
+                var errorText = ((TextBlock)uw.FindName("ErrorText")).Text;
+                if (!string.Equals(errorText, UpdateTexts.OfferChanged, StringComparison.Ordinal))
+                    throw new Exception("retry-context-change: the stale retry consent was not refused: " + errorText);
+                if (handler.ArtifactCalls != 0)
+                    throw new Exception("retry-context-change: the stale retry downloaded the package");
+                if (handler.ManifestCalls != manifestCalls + 1)
+                    throw new Exception("retry-context-change: expected exactly one manifest re-check, got " +
+                                        (handler.ManifestCalls - manifestCalls));
+                if (HasVisibleDialog(title))
+                    throw new Exception("retry-context-change: a dialog is open");
+                say("R-1/контекст после await: источник изменён в CheckFinished во время повторной проверки манифеста; " +
+                    "после await retry перепроверил контекст и отказался: ErrorText=\"" + OneLine(errorText) + "\", " +
+                    "HTTP пакета=0, операция снята, диалога нет");
+            }
+            finally
+            {
+                coordinator.CheckFinished -= changeSource;
+            }
+            uw.Close();
+            await Drain(uw.Dispatcher);
+        }
+        finally
+        {
+            coordinator.Dispose();
+            authority.Dispose();
+        }
+    }
+
+    private static bool HasVisibleDialog(string title) =>
+        Application.Current.Windows.OfType<Window>()
+            .Any(w => w.IsVisible && string.Equals(w.Title, title, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Waits for the stale install-flow Task while pumping the dispatcher. An unexpected
+    /// confirmation dialog is closed and reported as a failure; a Faulted task rethrows.
+    /// </summary>
+    private static async Task AwaitTaskWithoutDialogAsync(Dispatcher dispatcher, Task task, double seconds,
+        string what, string dialogTitle)
+    {
+        Window? unexpected = null;
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (!task.IsCompleted)
+        {
+            unexpected ??= Application.Current.Windows.OfType<Window>()
+                .FirstOrDefault(w => w.IsVisible && string.Equals(w.Title, dialogTitle, StringComparison.Ordinal));
+            if (unexpected != null) break;
+            if (DateTime.UtcNow > deadline)
+                throw new Exception("timeout: " + what + " task=" + task.Status);
+            await Task.Delay(25);
+            await Drain(dispatcher);
+        }
+        if (unexpected != null)
+        {
+            try { unexpected.Close(); } catch { }
+            try { await task.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+            throw new Exception(what + ": a confirmation dialog was opened for the closed window");
+        }
+        await task;
+        if (task.Status != TaskStatus.RanToCompletion)
+            throw new Exception(what + ": task status " + task.Status);
+    }
+
+    // ------------------------------------------------------------------------------------
     // Fixtures and helpers
     // ------------------------------------------------------------------------------------
     private static UpdateOptions NewOptions(string directory, DialogAuthority authority) => new()
@@ -719,10 +1350,10 @@ internal static class UpdateDialogUiTests
     };
 
     private static (UpdateOptions Options, UpdateCoordinator Coordinator, CountingHandler Handler) CreateCoordinator(
-        string directory, DialogAuthority authority)
+        string directory, DialogAuthority authority, byte[]? artifactBytes = null)
     {
         var options = NewOptions(directory, authority);
-        var handler = new CountingHandler(authority.Manifest);
+        var handler = new CountingHandler(authority.Manifest, artifactBytes);
         var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
         var coordinator = new UpdateCoordinator(options, store, handler, new InMemoryUpdateSourceStore(),
             new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
@@ -1013,7 +1644,7 @@ internal static class UpdateDialogUiTests
 
     private sealed record DialogState(Window Dialog, Button Cancel, Button Accept, string Text);
 
-    private sealed class CountingHandler(byte[] manifest) : HttpMessageHandler
+    private sealed class CountingHandler(byte[] manifest, byte[]? artifactBytes = null) : HttpMessageHandler
     {
         private int manifestCalls;
         private int artifactCalls;
@@ -1037,8 +1668,11 @@ internal static class UpdateDialogUiTests
                 lock (artifactUris) artifactUris.Add(uri.ToString());
             }
             else Interlocked.Increment(ref manifestCalls);
-            var content = new ByteArrayContent(manifest);
-            content.Headers.ContentLength = manifest.Length;
+            // Review 9: the artifact endpoint can serve the exact bytes the signed manifest
+            // describes, so the accepted second consent really reaches one completed download.
+            var body = artifact && artifactBytes != null ? artifactBytes : manifest;
+            var content = new ByteArrayContent(body);
+            content.Headers.ContentLength = body.Length;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }
