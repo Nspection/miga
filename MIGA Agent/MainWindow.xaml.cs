@@ -219,6 +219,12 @@ namespace MIGA_Agent.Views
             }
         }
 
+        private void ShowPendingDetails_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is MainViewModel model && model.PendingChangeCount > 0)
+                _dialogService.ShowInfo(model.PendingSummaryText, "Что ожидает применения");
+        }
+
         private async void RenameVpn_Click(object sender, RoutedEventArgs e)
         {
             if (sender is Button { DataContext: ServerTabViewModel server }) await RenameVpnAsync(server);

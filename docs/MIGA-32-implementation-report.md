@@ -32,6 +32,8 @@
 
 **Windows neutral CAS/IO retry (частично):** исчерпание CAS в `RemoveNeutralProfileAsync` теперь бросает IOException (а не возвращает false, что раньше превращало ошибку в Affected); `MainWindow.RemoveVpnProfileAsync` обёрнут в цикл с понятным сообщением и вопросом «Повторить удаление?» при IOException/InvalidDataException/UnauthorizedAccessException/JsonException. `--miga32` PASS (`win-miga32-removal-retry.log`). НЕ сделаны: отдельный публичный `RemovalPlan/Affect` enum, автоматический повтор ограниченно внутри VM без UI-вопроса, тесты hidden/list/unknownApplied/CAS/IO; info-UI/координатор/AccessPlan не начаты.
 
+**Windows pending info button (частично):** в боковой панели добавлена focusable `PendingInfoButton` с `AutomationProperties.Name/HelpText` и ToolTip полного `PendingSummaryText`, обработчик `ShowPendingDetails_Click` показывает полный список через `_dialogService.ShowInfo`; под ней ItemsControl остаётся max 3 строки с tooltip. `--miga32` PASS (`win-miga32-pending-info.log`). НЕ сделан кастомный Popup с закрытием Escape/focus-close, reconnect-указатель и source Draft/Saved в UI; ApplyIssue/координатор/AccessPlan не продвинуты.
+
 Архитектура: `EC139B96E492B9735A33CA4298BB51F4BA13C0CC403D034ADA3A06B96BE966E6`.
 Макет v4: `index.html` SHA-256 `6145075274E1439D41854A31B7DB13D438C8BAB75BAFD40C16B38815A195EEA1` (прочитан; использовались тексты и принципы «одна Apply», человеческие подписи, отсутствие постоянного «Применять нечего»).
 
