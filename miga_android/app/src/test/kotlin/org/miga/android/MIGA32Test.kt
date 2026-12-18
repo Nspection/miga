@@ -165,4 +165,72 @@ class MIGA32Test {
         assertTrue(pendingSummary(base, base.copy(protocolLimit = ProtocolLimit.V30), false).any { it.contains("Протокол VPN") })
         assertTrue(pendingSummary(base, base, warmupDraft = false).isEmpty())
     }
+
+    private class Draft(val editor: SettingsEditor, val repo: SettingsRepository, val store: Store, val a: ServerProfile, val b: ServerProfile)
+
+    private suspend fun activationDraft(): Draft {
+        val store = Store()
+        val secrets = Secrets()
+        val persistent = SettingsRepository(store, secrets) { false }
+        val a = persistent.saveProfile(null, "A", "8.8.8.8", "12000", "12000", InvitationSecret(testInvitation())).profiles.single()
+        persistent.saveProfile(null, "B", "9.9.9.9", "12000", "12000", InvitationSecret(testInvitation("9.9.9.9")))
+        val base = persistent.load()
+        val b = base.profiles.single { it.name == "B" }
+        if (b.enabled) persistent.setServerEnabled(b.id, false)
+        persistent.configureRouting(a.id, true)
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        return Draft(editor, SettingsRepository(editor, editor) { false }, store, a, b)
+    }
+
+    @Test fun activationReasonsRuleThenPrimaryThenManualVetoFollowV4() = runBlocking {
+        // AC-F1: rule on inactive reserve auto-enables it; choosing it main keeps it enabled
+        // after the rule is removed (PRIMARY remains).
+        val one = activationDraft()
+        one.repo.editRules(one.b.id, RouteTab.DOMAINS, setOf("work.example"), true)
+        assertTrue("RULE did not enable the reserve in the draft", one.repo.load().profiles.single { it.id == one.b.id }.enabled)
+        one.repo.configureRouting(one.b.id, true)
+        one.repo.editRules(one.b.id, RouteTab.DOMAINS, setOf("work.example"), false)
+        assertTrue("PRIMARY was lost after removing the rule", one.repo.load().profiles.single { it.id == one.b.id }.enabled)
+        assertEquals(one.b.id, one.repo.load().full.profileId)
+
+        // AC-F2: choosing the reserve main then returning to the previous main removes only
+        // the automatic part; the draft is clean again.
+        val two = activationDraft()
+        two.repo.configureRouting(two.b.id, true)
+        assertTrue("PRIMARY did not enable the reserve", two.repo.load().profiles.single { it.id == two.b.id }.enabled)
+        two.repo.configureRouting(two.a.id, true)
+        val back = two.repo.load()
+        assertFalse("returning to the previous primary left the reserve enabled", back.profiles.single { it.id == two.b.id }.enabled)
+        assertFalse("returning to the original state left a network draft", two.editor.networkChanged)
+
+        // AC-F3: manual enable survives rule removal; manual off is a veto automation cannot overcome.
+        val three = activationDraft()
+        three.repo.setServerEnabled(three.b.id, true)
+        assertTrue(three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("work.example"), true)
+        three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("work.example"), false)
+        assertTrue("manual activation did not survive removing the last rule",
+            three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        three.repo.setServerEnabled(three.b.id, false)
+        assertFalse(three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("veto.example"), true)
+        assertFalse("manual-off veto was overridden by automation",
+            three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("veto.example"), false)
+        assertFalse("veto revert did not clear the network draft", three.editor.networkChanged)
+
+        // AC-F4: several rules keep the server active until the last one disappears.
+        val four = activationDraft()
+        four.repo.editRules(four.b.id, RouteTab.DOMAINS, setOf("one.example"), true)
+        four.repo.editRules(four.b.id, RouteTab.DOMAINS, setOf("two.example"), true)
+        assertTrue(four.repo.load().profiles.single { it.id == four.b.id }.enabled)
+        four.repo.editRules(four.b.id, RouteTab.DOMAINS, setOf("one.example"), false)
+        assertTrue("removing one of two rules deactivated the reserve",
+            four.repo.load().profiles.single { it.id == four.b.id }.enabled)
+        four.repo.editRules(four.b.id, RouteTab.DOMAINS, setOf("two.example"), false)
+        assertFalse("removing the last rule did not collapse the automatic activation",
+            four.repo.load().profiles.single { it.id == four.b.id }.enabled)
+        assertFalse("collapsing automatic activation did not clear the draft", four.editor.networkChanged)
+    }
 }

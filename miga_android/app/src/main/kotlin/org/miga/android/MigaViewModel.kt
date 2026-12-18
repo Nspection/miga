@@ -706,6 +706,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             editLock.withLock {
                 editor.discard()
+                repository.resetActivationOverrides()
                 discardUdpWarmupDraft()
                 catalogImports.discard()
                 mutableSplitPrompt.value = false
@@ -734,6 +735,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             }
             editor.load(draft)
+            repository.resetActivationOverrides()
             publish(changes.after)
             val imports = catalogImports.committed(changes.after.library.lists)
             if (imports.isNotEmpty()) {

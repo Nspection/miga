@@ -79,6 +79,41 @@ internal fun routingDefaults(settings: SavedSettings): SavedSettings {
     return settings.copy(full = settings.full.copy(enabled = enabled, profileId = primary))
 }
 
+/** R2/AC-F: every profile referenced by an ordinary rule or an active library list. */
+internal fun SavedSettings.ruleUsers(): Set<String> {
+    val users = mutableSetOf<String>()
+    users.addAll(assignments.values)
+    ipv4Rules.forEach { users.add(it.profileId) }
+    domainRules.forEach { users.add(it.profileId) }
+    library.assignments.forEach { (server, links) -> if (links.values.any { it }) users.add(server) }
+    return users
+}
+
+/**
+ * MIGA-32 v4 activation reasons:
+ * desiredEnabled = manualOverride ?? (BASE || PRIMARY || RULE).
+ * RULE/PRIMARY enable an inactive server in the draft; removing the last automatic
+ * reason reverts only the automatic part. Explicit user choices (manualOverrides) win.
+ */
+internal fun SavedSettings.activationReconciled(baseline: SavedSettings,
+                                                manual: Map<String, Boolean>): SavedSettings {
+    val users = ruleUsers()
+    val changed = profiles.map { profile ->
+        if (profile.hiddenFromRoutes || profile.requiresInvitation) return@map profile
+        val base = baseline.profiles.firstOrNull { it.id == profile.id } ?: return@map profile
+        val primary = full.profileId == profile.id || activeProfileId == profile.id
+        val usesRules = profile.id in users
+        val desired = manual[profile.id] ?: (base.enabled || primary || usesRules)
+        when {
+            desired == profile.enabled -> profile
+            desired -> profile.copy(enabled = true)
+            primary || usesRules -> profile // never derive a disabled state while reasons exist
+            else -> profile.copy(enabled = false)
+        }
+    }
+    return if (changed == profiles) this else copy(profiles = changed)
+}
+
 internal fun SavedSettings.hasRoutingRules(directAvailable: Boolean): Boolean {
     return routeProfiles.any { profile -> activeLists(profile).any {
         it.apps.isNotEmpty() || directAvailable && (it.ips.isNotEmpty() || it.domains.isNotEmpty())
@@ -336,6 +371,9 @@ class SettingsRepository(
     private val isSessionActive: () -> Boolean,
 ) {
     private val mutex = Mutex()
+    // MIGA-32 AC-F: explicit user decisions about a profile's activity survive rule removal
+    // and are never overridden by the automatic RULE/PRIMARY activation.
+    private val manualOverrides = mutableMapOf<String, Boolean>()
     suspend fun load(): SavedSettings = mutex.withLock {
         val raw = settingsStore.read()
         val saved = raw.decode()
@@ -549,7 +587,8 @@ class SettingsRepository(
 
     internal suspend fun configureRouting(profileId: String?, full: Boolean) = mutate { old ->
         require(!full || profileId != null) { "Добавьте VPN-сервер" }
-        require(profileId == null || old.enabledVpnProfiles.any { it.id == profileId }) { "Сервер недоступен" }
+        // R2/PRIMARY: choosing an inactive reserve as the main server enables it in the draft.
+        require(profileId == null || old.routeProfiles.any { it.id == profileId && !it.requiresInvitation }) { "Сервер недоступен" }
         old.copy(full = old.full.copy(enabled = full, profileId = profileId))
     }
 
@@ -567,7 +606,19 @@ class SettingsRepository(
                 profileId = if (hidden && old.full.profileId == id) fallback else old.full.profileId))
     }
 
-    internal suspend fun setServerEnabled(id: String, enabled: Boolean) = mutate { old ->
+    internal suspend fun setServerEnabled(id: String, enabled: Boolean): SavedSettings {
+        val previous = manualOverrides.put(id, enabled)
+        try { return setServerEnabledValue(id, enabled) }
+        catch (error: Throwable) {
+            if (previous == null) manualOverrides.remove(id) else manualOverrides[id] = previous
+            throw error
+        }
+    }
+
+    /** Draft boundary: after Apply/Discard the persisted baseline is the new truth. */
+    internal fun resetActivationOverrides() = manualOverrides.clear()
+
+    private suspend fun setServerEnabledValue(id: String, enabled: Boolean) = mutate { old ->
         require(old.profiles.any { it.id == id }) { "Сервер удалён" }
         require(old.routeProfiles.any { it.id == id }) { "Сервер недоступен" }
         if (!enabled) {
@@ -840,7 +891,9 @@ class SettingsRepository(
 
     private suspend fun mutate(allowDuringSession: Boolean = false, change: (SavedSettings) -> SavedSettings): SavedSettings = mutex.withLock {
         if (!allowDuringSession) requireDisconnected()
-        val updated = change(settingsStore.read().decode())
+        val baseline = (settingsStore as? SettingsEditor)?.original
+        val changed = change(settingsStore.read().decode())
+        val updated = if (baseline != null) changed.activationReconciled(baseline, manualOverrides) else changed
         val encoded = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
