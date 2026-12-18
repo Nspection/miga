@@ -264,7 +264,10 @@ internal static class QuickVpsTests
             var candidate = new ServerEntry { ProfileId = second, ServerIp = OtherHost };
             if (scenario == "split") candidate.RedirectProcesses.Add("fallback.exe");
             var third = new string('c', 32);
-            var disabled = new ServerEntry { ProfileId = third, ServerIp = "disabled.example", Enabled = false, RedirectIps = ["198.51.100.4"] };
+            // R2: a rule must not stay on an inactive server. The legacy fixture with a rule
+            // on this disabled profile is rejected by NetworkInvariants before Apply, so the
+            // scenario keeps the disabled profile valid (no active rule on it).
+            var disabled = new ServerEntry { ProfileId = third, ServerIp = "disabled.example", Enabled = false };
             await config.SaveAsync(new ClientConfig
             {
                 RoutingMode = sole ? "full" : "split", FullRoutingProfileId = sole ? first : "", PrimaryProfileId = first,

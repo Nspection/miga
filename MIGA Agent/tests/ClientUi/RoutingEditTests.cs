@@ -610,9 +610,13 @@ internal static class RoutingEditTests
                 Check(selectedServer.RuleBinding.Lists.ContainsKey(sample.Id) != allow && model.RuleLists.Contains(sample),
                     "Removing an assignment must respect confirmation and keep the list in the library");
             }
+            // R2: a server that is used by rules cannot be disabled, and assigning a list
+            // keeps it active (the old "assign to a disabled server" state is invalid).
             otherServer.Enabled = false;
+            Check(otherServer.Enabled, "a server used by rules could be disabled");
             await Choose(Picker(), 1, true);
-            Check(!otherServer.Enabled && otherServer.RuleBinding.Lists[sample.Id], "Assigning a list enabled a server");
+            Check(otherServer.Enabled && otherServer.RuleBinding.Lists[sample.Id],
+                "assigning a list to a rule-used server lost its activation");
             otherServer.Enabled = true;
             foreach (bool allow in new[] { false, true })
             {
