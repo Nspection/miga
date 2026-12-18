@@ -490,7 +490,7 @@ internal static class RoutingEditTests
             await Layout(window);
             var apply = (Button)window.FindName("ApplyChangesButton");
             var switcher = (ToggleButton)window.FindName("HomeSplitSwitch");
-            Check(apply.IsVisible && !apply.IsEnabled, "Apply must be visible and disabled without changes");
+            Check(!apply.IsVisible, "Apply must be hidden without pending network changes");
             Check(window.Title == "MIGA", "the title marked an unchanged configuration as edited");
             CheckToggle(switcher, true);
             await InBothThemesAsync(window, theme =>

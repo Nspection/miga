@@ -315,7 +315,7 @@
                         <TextBlock HorizontalAlignment="Center">
                             <Hyperlink x:Name="ProjectLink" NavigateUri="https://github.com/exzod-ik/miga" RequestNavigate="ProjectLink_RequestNavigate">GitHub</Hyperlink>
                         </TextBlock>
-                        <StackPanel Margin="0,8,0,0">
+                        <StackPanel Margin="0,8,0,0" Visibility="{Binding HasPendingVpnChanges, Converter={StaticResource BooleanVisibility}}">
                             <Button x:Name="ApplyChangesButton" Width="144" MinHeight="30" Padding="4,2"
                                     Margin="0" HorizontalAlignment="Center" Command="{Binding ApplyConfigurationCommand}">
                                 <Button.Style>
@@ -332,8 +332,20 @@
                                         </Style.Triggers>
                                     </Style>
                                 </Button.Style>
-                                <TextBlock Foreground="{Binding Foreground, ElementName=ApplyChangesButton}" Text="Применить изменения" TextWrapping="Wrap" TextAlignment="Center"/>
+                                <TextBlock Foreground="{Binding Foreground, ElementName=ApplyChangesButton}" Text="{Binding ApplyActionLabel}" TextWrapping="Wrap" TextAlignment="Center"/>
                             </Button>
+                            <ItemsControl ItemsSource="{Binding PendingChanges}" Margin="4,6,4,0" MaxHeight="110"
+                                          AutomationProperties.Name="Что ожидает применения">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Text}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,3"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Button x:Name="DiscardChangesButton" Content="Отменить изменения" Width="144" MinHeight="28"
+                                    Margin="0,4,0,0" HorizontalAlignment="Center" Command="{Binding DiscardChangesCommand}"
+                                    Visibility="{Binding HasUnsavedNetworkDraft, Converter={StaticResource BooleanVisibility}}"/>
                             <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <TextBlock x:Name="ApplyPreparedErrorText" Text="{Binding ApplyPreparedError}" Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                                            TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive">
@@ -459,13 +471,6 @@
                                               HorizontalAlignment="Center" Margin="0,7,0,0" IsChecked="{Binding HomeSplitEnabled, Mode=OneWay}"
                                               IsEnabled="{Binding CanToggleHomeSplit}"
                                               Click="HomeSplit_Click" Visibility="{Binding HomeHasProfiles, Converter={StaticResource BooleanVisibility}}"/>
-                                <StackPanel Visibility="{Binding HasUnsavedChanges, Converter={StaticResource BooleanVisibility}}">
-                                    <Separator Margin="0,8"/>
-                                    <Button Content="Применить изменения" HorizontalAlignment="Center"
-                                            Style="{Binding Style, ElementName=ApplyChangesButton}" Command="{Binding ApplyConfigurationCommand}"/>
-                                    <TextBlock Text="{Binding ApplyPreparedError}" Foreground="{DynamicResource SystemFillColorCriticalBrush}"
-                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
-                                </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>

@@ -205,8 +205,30 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun renameProfile(id: String, name: String, address: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) =
-        change(onSuccess, onFailure) { repository.renameProfile(id, name, address) }
+    fun renameProfile(id: String, name: String, address: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) {
+        if (mutableSettings.value == null) {
+            onFailure("Настройки ещё не загружены. Повторите сохранение.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                editLock.withLock {
+                    // A name is metadata. Persist it immediately without disconnecting the
+                    // tunnel, then synchronize both editor baselines so Discard keeps it.
+                    val updated = persistent.renameProfile(id, name, address)
+                    editor.renameSavedProfile(id, updated.profiles.single { it.id == id }.name)
+                    publish(editor.read().decode())
+                }
+                mutableMessage.value = ""
+                onSuccess()
+            } catch (ex: CancellationException) { throw ex }
+            catch (ex: Exception) {
+                val reason = safeMessage(ex)
+                mutableMessage.value = reason
+                onFailure(reason)
+            }
+        }
+    }
 
     private val pendingDevices = application.getSharedPreferences("pending_device_issuance", 0)
     private val pendingSecrets = KeystoreSecretStore(application)
@@ -473,17 +495,50 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             id !in directory.getStringSet("removed_administration_profiles", null).orEmpty()
     }
 
-    internal fun deleteConnection(id: String) = change {
-        if (administers(id)) repository.setRouteVisibility(id, hidden = true)
-        else repository.deleteConnection(id) { true }
+    private fun neutralRemoval(settings: SavedSettings, id: String): Boolean {
+        val profile = settings.profiles.firstOrNull { it.id == id } ?: return false
+        if (profile.requiresInvitation || profile.enabled || profile.hiddenFromRoutes) return false
+        if (settings.full.profileId == id || settings.activeProfileId == id || settings.dnsProfileId == id ||
+            settings.primaryVpnProfile?.id == id) return false
+        if (id in settings.assignments.values || settings.ipv4Rules.any { it.profileId == id } ||
+            settings.domainRules.any { it.profileId == id }) return false
+        if (settings.library.assignments[id]?.values?.any { it } == true) return false
+        return true
+    }
+
+    internal fun deleteConnection(id: String) {
+        viewModelScope.launch {
+            try {
+                editLock.withLock {
+                    val draft = editor.read().decode()
+                    val committed = editor.original
+                    if (neutralRemoval(draft, id) && neutralRemoval(committed, id)) {
+                        if (administers(id)) {
+                            // Preserve the admin/SSH binding; immediately hide only the VPN projection.
+                            val updated = persistent.setRouteVisibility(id, hidden = true, allowDuringSession = true)
+                            editor.syncCommittedProfile(updated, id)
+                            publish(editor.read().decode())
+                        } else {
+                            val updated = persistent.deleteConnection(id) { true }
+                            publish(editor.removeCommittedProfiles(updated, setOf(id), cascade = false))
+                        }
+                    } else {
+                        val updated = if (administers(id)) repository.setRouteVisibility(id, hidden = true)
+                            else repository.deleteConnection(id) { true }
+                        publish(normalize(updated))
+                    }
+                }
+                mutableMessage.value = ""
+            } catch (ex: CancellationException) { throw ex }
+            catch (ex: Exception) { val reason = safeMessage(ex); mutableMessage.value = reason }
+        }
     }
     fun setFullMode(enabled: Boolean) = change { repository.setFullMode(enabled) }
     fun setFullProfile(id: String) = change { repository.setFullProfile(id) }
+    // Protocol limit affects the VPN/next connection: it is only a network draft and
+    // becomes durable after Apply. Hidden admin sessions are synchronized on Apply.
     fun setProtocolLimit(limit: ProtocolLimit) = change(offerSplit = false) {
-        persistent.setProtocolLimit(limit)
-        editor.commitProtocol(limit)
-        directAdministration.keys.toList().forEach(::disconnectHiddenAdministration)
-        repository.load()
+        repository.setProtocolLimit(limit)
     }
     fun setStrictFullMode(strict: Boolean) = change { repository.setStrictFullMode(strict) }
     fun selectProfile(id: String) = change { repository.selectProfile(id) }
@@ -536,7 +591,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                               hasImportedMode: Boolean = false, importedTheme: ThemeChoice? = null) =
         change(success, failure, offerSplit = !hasImportedMode) {
             val updated = repository.applyPackage(preview)
-            importedTheme?.let(editor::selectTheme)
+            importedTheme?.let { editor.saveTheme(it, savedStore::writeTheme) }
             updated
         }
 
@@ -606,7 +661,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         mutableRouting.value = editor.routingView()
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
-        mutableDirty.value = editor.routingChanged || settings != routingDefaults(editor.original) || editor.theme != editor.originalTheme
+        mutableDirty.value = editor.networkChanged
     }
 
     internal fun answerSplit(enable: Boolean) {
@@ -641,7 +696,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun applyEdits(updateVpn: suspend (SavedSettings) -> (suspend () -> Unit)?) {
         editLock.withLock {
-            if (!mutableDirty.value) return
+            if (!editor.networkChanged) return
             val changes = editor.changes()
             val draft = editor.read()
             if (!changes.after.full.enabled) {

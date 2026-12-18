@@ -1,0 +1,118 @@
+package org.miga.android
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.UUID
+
+class MIGA32Test {
+    private class Store : SettingsStore {
+        var value: String? = null
+        var full = FullPreferences()
+        override suspend fun read() = StoredSettings(value, full)
+        override suspend fun write(document: String, full: FullPreferences) {
+            value = document
+            this.full = full
+        }
+    }
+
+    private class Secrets : SecretStore {
+        val values = mutableMapOf<String, InvitationSecret>()
+        override suspend fun put(ref: String, keys: InvitationSecret) { values[ref] = keys }
+        override suspend fun get(ref: String) = values[ref] ?: throw SecretUnavailable()
+        override suspend fun delete(ref: String) { values.remove(ref) }
+    }
+
+    @Test fun renameIsImmediateMetadataWhileRunningAndKeepsNetworkDraft() = runBlocking {
+        val store = Store()
+        val secrets = Secrets()
+        var running = false
+        val persistent = SettingsRepository(store, secrets) { running }
+        val profile = persistent.saveProfile(null, "Старое", "8.8.8.8", "12000", "12000",
+            InvitationSecret(testInvitation())).profiles.single()
+        running = true
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val draft = SettingsRepository(editor, editor) { false }
+        draft.setProtocolLimit(ProtocolLimit.V30)
+        assertTrue("protocol limit must be a network draft", editor.networkChanged)
+
+        val renamed = persistent.renameProfile(profile.id, "Новое", profile.address)
+        editor.renameSavedProfile(profile.id, renamed.profiles.single().name)
+        val persisted = SettingsRepository(Store().also { it.value = store.value }, secrets) { false }.load()
+        assertEquals("Новое", persisted.profiles.single().name)
+        assertTrue("immediate rename lost the network draft", editor.networkChanged)
+        assertTrue(editor.hasChanges)
+
+        editor.discard()
+        val afterDiscard = editor.read().decode()
+        assertEquals("Новое", afterDiscard.profiles.single().name)
+        assertEquals(ProtocolLimit.Automatic, afterDiscard.protocolLimit)
+        assertFalse(editor.networkChanged)
+    }
+
+    @Test fun nameAndThemeAreNotNetworkPending() = runBlocking {
+        val store = Store()
+        val secrets = Secrets()
+        val persistent = SettingsRepository(store, secrets) { false }
+        val profile = persistent.saveProfile(null, "Имя", "8.8.8.8", "12000", "12000",
+            InvitationSecret(testInvitation())).profiles.single()
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val draft = SettingsRepository(editor, editor) { false }
+        draft.renameProfile(profile.id, "Другое", profile.address)
+        editor.selectTheme(ThemeChoice.DARK)
+        assertTrue("legacy full diff should still see metadata", editor.hasChanges)
+        assertFalse("metadata must not gate Apply", editor.networkChanged)
+    }
+
+    @Test fun protocolLimitStaysDraftUntilApplyAndCanBeDiscarded() = runBlocking {
+        val store = Store()
+        val secrets = Secrets()
+        val persistent = SettingsRepository(store, secrets) { false }
+        persistent.saveProfile(null, "A", "8.8.8.8", "12000", "12000", InvitationSecret(testInvitation()))
+        val before = store.value
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val draft = SettingsRepository(editor, editor) { false }
+        draft.setProtocolLimit(ProtocolLimit.V30)
+        assertTrue(editor.networkChanged)
+        assertEquals(ProtocolLimit.Automatic, SettingsCodec.decode(store.value).protocolLimit)
+        assertEquals(before, store.value)
+        editor.discard()
+        assertFalse(editor.networkChanged)
+        assertEquals(ProtocolLimit.Automatic, editor.read().decode().protocolLimit)
+    }
+
+    @Test fun applyActionStateHasOneLabelAndHonestErrorOrSavedState() {
+        assertEquals(ApplyActionKind.HIDDEN, applyActionState(false, false, false, false).kind)
+        val draft = applyActionState(true, false, false, false)
+        assertEquals("Применить изменения", draft.label)
+        assertTrue(draft.enabled)
+        assertEquals("Применяем…", applyActionState(true, false, true, false).label)
+        assertFalse(applyActionState(true, false, true, false).enabled)
+        val retry = applyActionState(true, false, false, true)
+        assertEquals(ApplyActionKind.RETRY, retry.kind)
+        assertEquals("Повторить", retry.label)
+        assertTrue(retry.status.contains("Черновик сохранён"))
+        val saved = applyActionState(false, true, false, true)
+        assertEquals("Применить сохранённое", saved.label)
+        assertEquals(ApplyActionKind.APPLY_SAVED, saved.kind)
+        assertFalse(saved.status.contains("Черновик"))
+    }
+
+    @Test fun appliedLagIgnoresNamesButSeesProtocolAndRoutes() = runBlocking {
+        val store = Store()
+        val secrets = Secrets()
+        val repository = SettingsRepository(store, secrets) { false }
+        val profile = repository.saveProfile(null, "A", "8.8.8.8", "12000", "12000",
+            InvitationSecret(testInvitation())).profiles.single()
+        val base = repository.load()
+        assertTrue(sameAppliedNetwork(base, base.copy(profiles = base.profiles.map {
+            if (it.id == profile.id) it.copy(name = "Новое имя") else it
+        })))
+        assertFalse(sameAppliedNetwork(base, base.copy(protocolLimit = ProtocolLimit.V30)))
+        val withRule = base.copy(assignments = mapOf("org.example.app" to profile.id))
+        assertFalse(sameAppliedNetwork(base, withRule))
+    }
+}

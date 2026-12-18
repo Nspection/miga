@@ -219,16 +219,31 @@ namespace MIGA_Agent.Views
             }
         }
 
-        private void RenameVpn_Click(object sender, RoutedEventArgs e)
+        private async void RenameVpn_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button { DataContext: ServerTabViewModel server }) RenameVpn(server);
+            if (sender is Button { DataContext: ServerTabViewModel server }) await RenameVpnAsync(server);
         }
 
-        private void RenameVpn(ServerTabViewModel server)
+        private async Task RenameVpnAsync(ServerTabViewModel server)
         {
-            if (!server.IsNotBusy) return;
-            string? name = _dialogService.ShowInputDialog("Новое название", "Переименовать сервер", server.DisplayName, "Переименовать");
-            if (!string.IsNullOrWhiteSpace(name)) server.ConnectionName = name.Trim();
+            if (!server.IsNotBusy || DataContext is not MainViewModel model) return;
+            string value = server.ConnectionName;
+            while (true)
+            {
+                string? name = _dialogService.ShowInputDialog("Новое название", "Переименовать VPN-профиль", value, "Переименовать");
+                if (name is null) return;
+                value = name;
+                try
+                {
+                    await model.RenameProfileImmediatelyAsync(server, name);
+                    _notificationCenter.Show("Имя сохранено", "Имя профиля сохранено. Применять изменения не требуется.", NotificationKind.Information);
+                    return;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
+                {
+                    _dialogService.ShowError(error.Message, "Не удалось сохранить имя");
+                }
+            }
         }
 
         private void OpenVpnRowMenu_Click(object sender, RoutedEventArgs e)
@@ -236,7 +251,7 @@ namespace MIGA_Agent.Views
             if (sender is not Button { DataContext: ServerTabViewModel server } button || DataContext is not MainViewModel model) return;
             var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
             var rename = new MenuItem { Header = "Переименовать…", IsEnabled = server.IsNotBusy };
-            rename.Click += (_, _) => RenameVpn(server);
+            rename.Click += async (_, _) => await RenameVpnAsync(server);
             var share = new MenuItem { Header = "Поделиться", IsEnabled = server.CanUseForFullRouting };
             share.Click += (_, args) => ShareUserPackage_Click(button, args);
             var invitation = new MenuItem { Header = server.InvitationMenuTitle + "…", IsEnabled = server.IsNotBusy };
@@ -433,9 +448,11 @@ namespace MIGA_Agent.Views
         }
 
         internal async Task<string> StagePackageAsync(MainViewModel model, ExchangeContext context, ExchangePreview preview) =>
-            await model.StageExchangeAsync(context, preview)
-                ? "Настройки импортированы. Чтобы записать их, нажмите «Применить изменения»."
-                : "Конфигурация уже совпадает с файлом.";
+            !await model.StageExchangeAsync(context, preview)
+                ? "Конфигурация уже совпадает с файлом."
+                : model.HasUnsavedNetworkDraft
+                    ? "Тема и доступы сохранены сразу. Изменения работы VPN ожидают применения."
+                    : "Изменения сохранены. Применять изменения не требуется.";
 
         private void PersistThemePreference(string theme)
         {

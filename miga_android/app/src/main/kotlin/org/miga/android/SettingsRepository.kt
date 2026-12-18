@@ -448,7 +448,8 @@ class SettingsRepository(
     }
 
     suspend fun renameProfile(id: String, name: String, address: String): SavedSettings = mutex.withLock {
-        requireDisconnected()
+        // A display name is metadata: it may be saved immediately even while the tunnel
+        // is active. Endpoint changes remain a network edit with their own validation.
         val old = settingsStore.read().decode()
         val existing = old.profiles.firstOrNull { it.id == id }
             ?: throw IllegalArgumentException("Profile no longer exists")
@@ -552,7 +553,7 @@ class SettingsRepository(
         old.copy(full = old.full.copy(enabled = full, profileId = profileId))
     }
 
-    internal suspend fun setRouteVisibility(id: String, hidden: Boolean) = mutate { old ->
+    internal suspend fun setRouteVisibility(id: String, hidden: Boolean, allowDuringSession: Boolean = false) = mutate(allowDuringSession = allowDuringSession) { old ->
         val profile = old.vpnProfiles.single { it.id == id }
         if (profile.hiddenFromRoutes == hidden) return@mutate old
         val next = old.copy(profiles = old.profiles.map {

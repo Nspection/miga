@@ -246,7 +246,8 @@ internal static class PendingOptionTests
             (await config.LoadAsync()).RoutingMode == "split" && runtime.Started?.RoutingMode == "full",
             "saving on close retriggered the active tunnel");
         model = await OpenAsync(runtime, config, dialogs);
-        Check(!model.HasUnsavedChanges && model.ReconnectRequired && model.ApplyConfigurationCommand.CanExecute(null) &&
+        Check(!model.HasUnsavedNetworkDraft && !model.NeedsCloseConfirmation && model.HasPendingVpnChanges &&
+            model.HasAppliedLag && model.ReconnectRequired && model.ApplyConfigurationCommand.CanExecute(null) &&
             await model.SaveAndApplyConfigurationAsync() && !model.ReconnectRequired && runtime.Started?.RoutingMode == "split",
             "reopening dropped the saved mode's pending reconnect");
     }
@@ -303,6 +304,8 @@ internal static class PendingOptionTests
             model.TunnelMaxMss == "1300" && (await store.ReadSnapshotAsync()).Revision == revision,
             "saving the theme wrote or discarded the pending MSS edit");
         model.LogLevel = "warning";
+        Check(model.LogLevelSaveTask is not null, "logging was not saved immediately");
+        await model.LogLevelSaveTask!;
         model.DnsResolverEnabled = false;
         string draftFile = store.ConfigFilePath + ".draft.json";
         var current = await store.LoadAsync();
@@ -315,17 +318,17 @@ internal static class PendingOptionTests
         Check(!File.Exists(draftFile) && model.TunnelMaxMss == "1300" && model.LogLevel == "warning" && !model.DnsResolverEnabled,
             "pending settings were written to a separate file or dropped");
         Check(!await model.SaveAndApplyConfigurationAsync(), "conflict was accepted without confirmation");
-        Check(decisions.Requests.Count == 1 && decisions.Requests[0].Count == 2 &&
+        Check(decisions.Requests.Count == 1 && decisions.Requests[0].Count == 1 &&
             decisions.Requests[0][0].Contains("1200") && decisions.Requests[0][0].Contains("1300") && decisions.Requests[0][0].Contains("1400") &&
-            decisions.Requests[0][1].Contains("Уровень журнала") && !decisions.Requests[0].Any(line => line.Contains("DNS")),
+            !decisions.Requests[0].Any(line => line.Contains("DNS") || line.Contains("журнал", StringComparison.OrdinalIgnoreCase)),
             "preview did not show exactly the divergent fields");
         Check(before == await File.ReadAllTextAsync(store.ConfigFilePath) && !File.Exists(draftFile) && runtime.Applied == 0 &&
-            model.LogLevel == "warning" && model.TunnelMaxMss == "1300", "cancel changed live settings or lost pending changes");
+            model.LogLevel == "debug" && model.TunnelMaxMss == "1300", "cancel changed live settings or lost pending changes");
 
         decisions.Accept = true;
         Check(await model.SaveAndApplyConfigurationAsync(), "explicit conflict resolution didn't apply");
         current = await store.LoadAsync();
-        Check(current.MaxProtocolVersion == "2.1" && current.TunnelMaxMss == 1300 && current.LogLevel == "warning" && !current.DnsResolverEnabled && runtime.Applied == 1 && !File.Exists(draftFile),
+        Check(current.MaxProtocolVersion == "2.1" && current.TunnelMaxMss == 1300 && current.LogLevel == "debug" && !current.DnsResolverEnabled && runtime.Applied == 1 && !File.Exists(draftFile),
             "confirmed apply did not commit the chosen fields");
 
         model.TunnelMaxMss = "1250";
@@ -389,6 +392,7 @@ internal static class PendingOptionTests
 
         model.AssignRoutingRules(RedirectKind.Process, model.Servers[0], ["keep.exe"], "", (_, _) => false, out _);
         model.LogLevel = "warning";
+        await (model.LogLevelSaveTask ?? Task.CompletedTask);
         decisions.CloseDecision = UnsavedChangesDecision.Save;
         Check(await model.ConfirmClosingAsync(), "explicit save did not allow closing");
         var saved = await store.LoadAsync();

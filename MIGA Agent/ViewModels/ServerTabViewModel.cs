@@ -193,7 +193,6 @@ namespace MIGA_Agent.ViewModels
         private static readonly HashSet<string> ConfigProperties = new()
         {
             nameof(ServerIp),
-            nameof(ConnectionName),
             nameof(Enabled),
             nameof(HiddenFromRoutes),
             nameof(ProfileId),
@@ -203,6 +202,18 @@ namespace MIGA_Agent.ViewModels
         };
 
         internal static bool IsConfigurationProperty(string? name) => name != null && ConfigProperties.Contains(name);
+
+        /// <summary>
+        /// Applies a name that has already been written to the persisted configuration.
+        /// Renaming is metadata and must not create a network draft or reload the tunnel.
+        /// </summary>
+        internal void ApplyPersistedName(string name)
+        {
+            _suppressDirty = true;
+            try { ConnectionName = name; }
+            finally { _suppressDirty = false; }
+            MarkClean();
+        }
 
         public ServerTabViewModel(
             ILocalServiceManager localService,

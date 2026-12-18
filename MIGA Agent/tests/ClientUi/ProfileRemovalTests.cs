@@ -168,10 +168,20 @@ internal static class ProfileRemovalTests
             await CheckRoutingMenuAsync(directory, model, dialogs, third, config);
             Check(runtime.Stops == 0 && runtime.LastApplied is null && profiles.Removed.Count == 0 && checks.Confirmations.Count == 0,
                 "damaged VPS data triggered a service, access or confirmation side effect");
+            // Closing the diagnostic window with Discard now really resets the network
+            // draft, so re-acquire the fresh tab objects before exercising removal.
+            first = model.Servers[0]; second = model.Servers[1]; third = model.Servers[2];
+            Check(model.AssignRoutingRules(RedirectKind.Process, first, ["keep-draft.exe"], "", (_, _) => false, out _) &&
+                model.AssignRoutingRules(RedirectKind.Process, third, ["remove-draft.exe"], "", (_, _) => false, out _),
+                "couldn't recreate retained/deleted drafts after discard");
         }
-        Check(await model.RemoveLocalProfileAsync(third, hasManagement: false) && checks.Confirmations.Count == 0 &&
+        bool ordinaryRemoved = await model.RemoveLocalProfileAsync(third, hasManagement: false);
+        Check(ordinaryRemoved && checks.Confirmations.Count >= 1 &&
+            checks.Confirmations[^1].Contains("Удаление будет отложенным") &&
             runtime.Stops == 0 && runtime.LastApplied is null && profiles.Removed.Count == 0 && !model.Servers.Contains(third),
-            "ordinary removal was not staged");
+            $"ordinary removal was not staged: removed={ordinaryRemoved}, confirms={checks.Confirmations.Count}, " +
+            $"last={(checks.Confirmations.Count > 0 ? checks.Confirmations[^1] : "<none>")}, stops={runtime.Stops}, " +
+            $"applied={runtime.LastApplied is not null}, accessRemoved={profiles.Removed.Count}, contains={model.Servers.Contains(third)}");
         var disk = await config.LoadAsync();
         Check(disk.Servers.Count == 3 && disk.Servers[0].RedirectProcesses.SequenceEqual(["primary.exe"]) &&
             first.RedirectProcesses.Any(rule => rule.Value == "keep-draft.exe") &&
@@ -182,9 +192,9 @@ internal static class ProfileRemovalTests
         var affected = full ? first : second;
         checks.Accept = false;
         var baseline = await File.ReadAllTextAsync(config.ConfigFilePath);
-        Check(!await model.RemoveLocalProfileAsync(affected, hasManagement: true) && checks.Confirmations.Count == 1 &&
-            checks.Confirmations[0].Contains(affected.DisplayName) && checks.Confirmations[0].Contains("Текущий туннель изменится") &&
-            checks.Confirmations[0].Contains("данные SSH сохранятся") && runtime.Stops == 0 &&
+        Check(!await model.RemoveLocalProfileAsync(affected, hasManagement: true) && checks.Confirmations.Count >= 1 &&
+            checks.Confirmations[^1].Contains(affected.DisplayName) && checks.Confirmations[^1].Contains("Профиль используется VPN или маршрутами") &&
+            checks.Confirmations[^1].Contains("SSH и администрирование не изменятся") && runtime.Stops == 0 &&
             baseline == await File.ReadAllTextAsync(config.ConfigFilePath), "admin cancellation changed live state or didn't explain interruption");
         checks.Accept = true;
         Check(await model.RemoveLocalProfileAsync(affected, hasManagement: true) && runtime.Stops == 0 &&

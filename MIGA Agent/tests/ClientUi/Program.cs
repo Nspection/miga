@@ -196,6 +196,14 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--miga32"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga32-client-test-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    await MIGA32Tests.RunAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--configuration-policy"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-config-policy-");
@@ -328,9 +336,11 @@ internal static class Program
         model.AddServerCommand.Execute(null);
         var draft = model.SelectedServer!;
         draft.ConnectionName = "Draft";
-        if (UpdateWindow.CloseBlockReason(model, adminBlocked: false) == null)
-            throw new Exception("updater bypassed an unsaved draft");
+        if (UpdateWindow.CloseBlockReason(model, adminBlocked: false) != null)
+            throw new Exception("a profile name alone blocked the updater");
         draft.RedirectProcesses.Add(new("demo.exe"));
+        if (UpdateWindow.CloseBlockReason(model, adminBlocked: false) == null)
+            throw new Exception("updater bypassed an unsaved network draft");
         if (await model.ConfirmClosingAsync() || !model.HasUnsavedChanges || model.SelectedServer != draft ||
             !messages.Errors.Any(error => error.Contains("Draft")) || (await config.LoadAsync()).Servers.Count != 0)
             throw new Exception("saving an unconfigured draft did not preserve the edited tab");

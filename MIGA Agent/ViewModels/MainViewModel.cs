@@ -66,7 +66,11 @@ namespace MIGA_Agent.ViewModels
         partial void OnRoutingModeChanged(string value) => NotifyClientSettingsChanged();
         partial void OnFullRoutingServerChanged(ServerTabViewModel? value) => NotifyClientSettingsChanged();
 
-        partial void OnLogLevelChanged(string value) => NotifyPendingSettingsChanged();
+        partial void OnLogLevelChanged(string value)
+        {
+            NotifyPendingSettingsChanged();
+            if (!_restoringEdits) LogLevelSaveTask = SaveLogLevelImmediatelyAsync(value);
+        }
         partial void OnMaxProtocolVersionChanged(string value) => NotifyPendingSettingsChanged();
         partial void OnTunnelMaxMssChanged(string value) => NotifyPendingSettingsChanged();
 
@@ -74,8 +78,7 @@ namespace MIGA_Agent.ViewModels
         {
             HomeSelectionChanged();
             OnPropertyChanged(nameof(IsDirty));
-            OnPropertyChanged(nameof(HasUnsavedChanges));
-            OnPropertyChanged(nameof(WindowTitle));
+            RaisePendingStateChanged();
         }
 
         private void NotifyPendingSettingsChanged()
@@ -130,11 +133,11 @@ namespace MIGA_Agent.ViewModels
         private string _windowsServiceText = "";
 
         /// <summary>Есть несохранённые изменения хотя бы на одной вкладке.</summary>
-        public bool HasUnsavedChanges => NeedsCloseConfirmation;
+        public bool HasUnsavedChanges => HasPendingVpnChanges;
 
         /// <summary>Заголовок окна с индикатором несохранённых изменений.</summary>
         public string WindowTitle =>
-            HasUnsavedChanges ? BaseWindowTitle + " (изменено)" : BaseWindowTitle;
+            HasPendingVpnChanges ? BaseWindowTitle + " (изменено)" : BaseWindowTitle;
 
         // ========== Команды ==========
 
@@ -285,8 +288,7 @@ namespace MIGA_Agent.ViewModels
             if (SplitPrimaryServer != null && !Servers.Contains(SplitPrimaryServer)) SplitPrimaryServer = HomeProfiles.FirstOrDefault();
             if (!_restoringEdits && !_editingRoutingBatch) RefreshEditedRouting(offerSplit: false);
             HomeProfilesChanged();
-            OnPropertyChanged(nameof(HasUnsavedChanges));
-            OnPropertyChanged(nameof(WindowTitle));
+            RaisePendingStateChanged();
         }
 
         private void OnTabPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -299,8 +301,7 @@ namespace MIGA_Agent.ViewModels
             if (e.PropertyName == nameof(ServerTabViewModel.IsBusy)) NotifyHomeStatus();
             if (e.PropertyName == nameof(ServerTabViewModel.IsDirty) || ServerTabViewModel.IsConfigurationProperty(e.PropertyName))
             {
-                OnPropertyChanged(nameof(HasUnsavedChanges));
-                OnPropertyChanged(nameof(WindowTitle));
+                RaisePendingStateChanged();
             }
             if (ServerTabViewModel.IsConfigurationProperty(e.PropertyName))
                 NotifyHomeStatus();
@@ -413,8 +414,8 @@ namespace MIGA_Agent.ViewModels
         public async Task<bool> ConfirmClosingAsync()
         {
             var decision = _dialogService.ShowUnsavedChangesDialog(
-                "Изменения ещё не записаны в файл конфигурации.\nСохранить изменения перед закрытием?",
-                "Несохранённые изменения");
+                "Есть неприменённые изменения работы VPN.\nСохранить их без перезапуска VPN перед закрытием?",
+                "Закрыть MIGA?");
 
             switch (decision)
             {
@@ -437,6 +438,7 @@ namespace MIGA_Agent.ViewModels
                     }
 
                 case UnsavedChangesDecision.Discard:
+                    DiscardNetworkDraft();
                     return true;
 
                 default:

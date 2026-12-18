@@ -13,7 +13,6 @@ public partial class MainViewModel
     private readonly Dictionary<string, string> _pendingInvitations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<JsonElement>> _pendingPortUpdates = new(StringComparer.Ordinal);
     private string _savedThemePreference = ThemePreference.Selected;
-    private string? _pendingThemePreference;
     internal Action<string>? SaveThemePreference { get; set; }
     private bool _exchangeBusy;
     private bool _exchangeNeedsReload;
@@ -59,8 +58,8 @@ public partial class MainViewModel
                     throw new InvalidDataException("Добавьте одноразовое приглашение через раздел администрирования.");
             }
             bool configChanged = preview.Access.Count != 0 || !SameConfig(context.Current, preview.Config);
-            bool themeChanged = preview.Theme is { } theme && theme != (_pendingThemePreference ?? _savedThemePreference);
-            if (themeChanged) StageThemePreference(preview.Theme!);
+            bool themeChanged = preview.Theme is { } theme && theme != _savedThemePreference;
+            if (themeChanged) SaveThemeImmediately(preview.Theme!);
             if (!configChanged)
             {
                 UpdatePendingEdits();
@@ -240,21 +239,14 @@ public partial class MainViewModel
 
     internal void StageThemePreference(string theme)
     {
-        _pendingThemePreference = theme == _savedThemePreference ? null : theme;
-        UpdatePendingEdits();
-    }
-
-    private void CommitThemePreference()
-    {
-        if (_pendingThemePreference is { } theme) SaveThemeImmediately(theme);
+        SaveThemeImmediately(theme);
     }
 
     internal void SaveThemeImmediately(string theme)
     {
         if (theme != _savedThemePreference) SaveThemePreference?.Invoke(theme);
         _savedThemePreference = theme;
-        _pendingThemePreference = null;
-        UpdatePendingEdits();
+        RaisePendingStateChanged();
     }
 
     private static bool SameConfig(ClientConfig left, ClientConfig right) =>

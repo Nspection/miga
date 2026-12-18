@@ -30,8 +30,11 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -80,6 +83,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val message by model.message.collectAsStateWithLifecycle()
     val theme by model.theme.collectAsStateWithLifecycle()
     val dirty by model.dirty.collectAsStateWithLifecycle()
+    val hasAppliedLag = saved?.let { current -> applied?.let { live -> !sameAppliedNetwork(live, current) } } == true
+    val applyAction = applyActionState(dirty, hasAppliedLag, applying, applyError.isNotBlank())
     val splitPrompt by model.splitPrompt.collectAsStateWithLifecycle()
     var exitPrompt by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -248,9 +253,14 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         val perRow = if (maxWidth / LocalDensity.current.fontScale < 200.dp) 2 else 4
                         Column(Modifier.background(colors.surface).windowInsetsPadding(NavigationBarDefaults.windowInsets)) {
                             HorizontalDivider(color = colors.outlineVariant)
-                            if (page != Page.TUNNEL && dirty) Button(onClick = { applyRules(false) }, enabled = !applying,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
-                                Text(if (applying) "Применяем…" else "Применить изменения")
+                            if (page != Page.TUNNEL && applyAction.visible) Button(onClick = { applyRules(false) },
+                                enabled = applyAction.enabled,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).semantics {
+                                    contentDescription = applyAction.label
+                                    stateDescription = applyAction.status
+                                    liveRegion = LiveRegionMode.Polite
+                                }) {
+                                Text(applyAction.label)
                             }
                             navPages.chunked(perRow).forEach { row ->
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
@@ -384,10 +394,15 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
 
                         }
                     }
-                    if (dirty) {
+                    if (applyAction.visible) {
                         HorizontalDivider()
-                        Button(onClick = { applyRules(false) }, enabled = !applying, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (applying) "Применяем…" else "Применить изменения")
+                        Button(onClick = { applyRules(false) }, enabled = applyAction.enabled,
+                            modifier = Modifier.fillMaxWidth().semantics {
+                                contentDescription = applyAction.label
+                                stateDescription = applyAction.status
+                                liveRegion = LiveRegionMode.Polite
+                            }) {
+                            Text(applyAction.label)
                         }
                     }
                     if (applyError.isNotEmpty()) Text(applyError, color = MaterialTheme.colorScheme.error)
@@ -899,20 +914,24 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
     onEditInvitation: () -> Unit, onAdministration: () -> Unit, onRoutes: () -> Unit,
     onDeleteConnection: (String, Boolean) -> Unit) {
     var name by rememberSaveable(profile.id) { mutableStateOf(profile.name) }
+    var renameError by remember(profile.id) { mutableStateOf("") }
+    var renameBusy by remember(profile.id) { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var confirmRemoval by remember { mutableStateOf(false) }
     VariantPanel {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(name, { value ->
-                if (value.length <= 80) {
-                    name = value
-                    val sanitized = value.trim()
-                    if (sanitized.isNotEmpty())
-                        model.renameProfile(profile.id, sanitized, profile.address, {}, {})
-                }
-            }, Modifier.fillMaxWidth(), enabled = !applying, singleLine = true,
-                label = { Text("Название сервера") }, isError = name.isBlank())
+            OutlinedTextField(name, { value -> if (value.length <= 80) { name = value; renameError = "" } },
+                Modifier.fillMaxWidth(), enabled = !applying && !renameBusy, singleLine = true,
+                label = { Text("Название сервера") }, isError = name.isBlank() || renameError.isNotEmpty())
+            if (renameError.isNotEmpty()) VpsWarning(renameError)
+            TextButton(enabled = !applying && !renameBusy && name.trim().length in 1..80 && name.trim() != profile.name,
+                onClick = {
+                    renameBusy = true
+                    renameError = ""
+                    model.renameProfile(profile.id, name.trim(), profile.address,
+                        onSuccess = { renameBusy = false }, onFailure = { renameBusy = false; renameError = it })
+                }) { Text(if (renameBusy) "Сохраняем…" else "Сохранить имя") }
             Text(profile.address, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

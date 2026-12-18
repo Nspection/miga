@@ -13,6 +13,10 @@ internal data class RoutingView(
     }
 }
 
+// Names are metadata. They must not survive as a network draft after an immediate write.
+internal fun SavedSettings.networkProjection(): SavedSettings =
+    copy(profiles = profiles.map { it.copy(name = "") })
+
 internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsStore, SecretStore {
     private var saved = StoredSettings(null)
     private var edited = saved
@@ -41,6 +45,13 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
     val original get() = saved.decode()
     val originalTheme get() = saved.theme
     val theme get() = edited.theme
+    /**
+     * Only VPN/next-start edits are a draft. Renaming a profile, changing a rule-list
+     * name and theme selection are persisted by their own immediate paths.
+     */
+    val networkChanged get() = routingChanged || edited.decode().networkProjection() != original.networkProjection()
+
+    /** Legacy full diff for editor-only callers/tests. The UI gate uses networkChanged. */
     val hasChanges get() = routingChanged || edited.decode() != original || edited.theme != saved.theme
 
     fun load(settings: StoredSettings) {
@@ -61,6 +72,25 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
 
     fun selectTheme(theme: ThemeChoice) {
         edited = edited.copy(theme = theme)
+    }
+
+    /** Sync the saved metadata baseline after a successful DataStore write. */
+    fun renameSavedProfile(id: String, name: String) {
+        fun SavedSettings.renamed() = copy(profiles = profiles.map { profile ->
+            if (profile.id == id) profile.copy(name = name) else profile
+        })
+        val committed = saved.decode().renamed()
+        saved = saved.copy(document = SettingsCodec.encode(committed))
+        edited = edited.copy(document = SettingsCodec.encode(edited.decode().renamed()))
+    }
+
+    /** Synchronize one immediately persisted profile projection (e.g. admin-only hide). */
+    fun syncCommittedProfile(committed: SavedSettings, profileId: String) {
+        val updated = committed.profiles.single { it.id == profileId }
+        val draft = edited.decode()
+        val next = draft.copy(profiles = draft.profiles.map { if (it.id == profileId) updated else it })
+        saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
+        edited = edited.copy(document = SettingsCodec.encode(next))
     }
 
     suspend fun saveTheme(theme: ThemeChoice, persist: suspend (ThemeChoice) -> Unit) {

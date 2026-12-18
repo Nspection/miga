@@ -92,21 +92,126 @@ public partial class MainViewModel
         await StageExchangeAsync(context, new ExchangePreview(config, [], [], 0));
     }
 
-    internal Task<bool> RemoveLocalProfileAsync(ServerTabViewModel tab, bool hasManagement)
+    internal async Task<bool> RemoveLocalProfileAsync(ServerTabViewModel tab, bool hasManagement)
     {
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress || Servers.Any(server => server.IsBusy) || !Servers.Contains(tab))
-            return Task.FromResult(false);
+            return false;
 
-        bool inUse = _effectiveConfig is { } active && _localState == ServiceControllerStatus.Running &&
-            FindRuleProfile(tab.ToServerEntry(includeRules: false)) is { } saved && UsesProfile(active, saved);
-        if (!ConfirmRemoval(tab, hasManagement, inUse)) return Task.FromResult(false);
+        var snapshot = await _configService.ReadSnapshotAsync();
+        var current = CaptureClientConfig(validateMss: false);
+        bool neutral = IsNeutralRemoval(tab, snapshot.Config, current);
+        if (!ConfirmRemoval(tab, hasManagement, !neutral)) return false;
+        if (neutral)
+        {
+            var removed = await RemoveNeutralProfileAsync(tab, hasManagement);
+            if (removed) return true;
+            // The profile changed into an affected one between confirmation and CAS.
+            if (_dialogService.ShowYesNo("Профиль теперь используется VPN или маршрутами. " +
+                "Добавить его удаление в отложенные изменения?", "Удаление влияет на VPN"))
+            {
+                DiscardProfileTab(tab);
+                DropUnusedPendingInvitations();
+                UpdatePendingEdits();
+                return true;
+            }
+            return false;
+        }
         if (hasManagement)
-            return Task.FromResult(tab.ProfileId is { } id && StageRouteVisibility(tab, id, hidden: true));
+            return tab.ProfileId is { } id && StageRouteVisibility(tab, id, hidden: true);
         if (_pendingPackageRouting?.Primary == tab.SharedId) _pendingPackageRouting = null;
         DiscardProfileTab(tab);
         DropUnusedPendingInvitations();
         UpdatePendingEdits();
-        return Task.FromResult(true);
+        return true;
+    }
+
+    private bool IsNeutralRemoval(ServerTabViewModel tab, ClientConfig persisted, ClientConfig current)
+    {
+        if (tab.ProfileId is not { Length: 32 } id || persisted.Servers.FirstOrDefault(row => row.ProfileId == id) is not { } target)
+            return false;
+        if (target.Enabled || target.HiddenFromRoutes || target.RequiresInvitation ||
+            target.RedirectProcesses.Count != 0 || target.RedirectIps.Count != 0 || target.RedirectDomains.Count != 0 ||
+            target.Binding.Lists.Values.Any(value => value) || tab.RedirectProcesses.Count != 0 || tab.RedirectIps.Count != 0 ||
+            tab.RedirectDomains.Count != 0 || _pendingInvitations.ContainsKey(id) || _pendingPortUpdates.ContainsKey(id))
+            return false;
+        if (persisted.RoutingMode == "full" && persisted.FullRoutingProfileId == id ||
+            persisted.PrimaryProfileId == id || current.PrimaryProfileId == id ||
+            persisted.RoutingMode == "full" && current.RoutingMode == "full" && current.FullRoutingProfileId == id)
+            return false;
+        if (persisted.PrimaryProfileId.Length == 0 && persisted.Servers.FirstOrDefault(HasVpnAccess)?.ProfileId == id)
+            return false;
+        var draftEntry = current.Servers.FirstOrDefault(row => row.ProfileId == id);
+        if (draftEntry is null || draftEntry.Enabled != target.Enabled || draftEntry.ServerIp != target.ServerIp ||
+            draftEntry.ControlPorts.Start != target.ControlPorts.Start || draftEntry.ControlPorts.End != target.ControlPorts.End ||
+            draftEntry.Protocol != target.Protocol || !RulesEqual(draftEntry.RedirectProcesses, target.RedirectProcesses) ||
+            !RulesEqual(draftEntry.RedirectIps, target.RedirectIps) || !RulesEqual(draftEntry.RedirectDomains, target.RedirectDomains))
+            return false;
+        return true;
+    }
+
+    private async Task<bool> RemoveNeutralProfileAsync(ServerTabViewModel tab, bool hasManagement)
+    {
+        var profileId = tab.ProfileId;
+        if (profileId is not { Length: 32 }) return false;
+        await _metadataGate.WaitAsync();
+        try
+        {
+            for (int attempt = 0; attempt <= 3; attempt++)
+            {
+                var snapshot = await _configService.ReadSnapshotAsync();
+                var target = snapshot.Config.Servers.FirstOrDefault(row => row.ProfileId == profileId);
+                if (target is null)
+                {
+                    RemovePersistedTab(tab);
+                    return true;
+                }
+                if (!IsNeutralRemoval(tab, snapshot.Config, CaptureClientConfig(validateMss: false)))
+                    return false;
+                if (hasManagement)
+                {
+                    // Preserve the admin/SSH binding: only hide the VPN projection.
+                    target.HiddenFromRoutes = true;
+                    target.Enabled = false;
+                    target.LocalAdminOnly = true;
+                }
+                else snapshot.Config.Servers.Remove(target);
+                ClientConfigCodec.Validate(snapshot.Config);
+                if (await _configService.TrySaveWithRevisionAsync(snapshot.Config, snapshot) is null) continue;
+                RemovePersistedTab(tab, hasManagement);
+                _notificationCenterShowNeutral(tab.DisplayName);
+                return true;
+            }
+            return false;
+        }
+        finally { _metadataGate.Release(); }
+    }
+
+    private void RemovePersistedTab(ServerTabViewModel tab, bool preserveAdmin = false)
+    {
+        if (_effectiveConfig is { } baseline)
+        {
+            var target = baseline.Servers.FirstOrDefault(row => tab.ProfileId is { Length: 32 } id && row.ProfileId == id);
+            if (target is not null)
+            {
+                if (!preserveAdmin) baseline.Servers.Remove(target);
+                else { target.HiddenFromRoutes = true; target.Enabled = false; target.LocalAdminOnly = true; }
+            }
+        }
+        _pendingPackageRouting = _pendingPackageRouting?.Primary == tab.SharedId ? null : _pendingPackageRouting;
+        DiscardProfileTab(tab);
+        DropUnusedPendingInvitations();
+        UpdatePendingEdits();
+    }
+
+    private void _notificationCenterShowNeutral(string name)
+    {
+        ApplyPreparedError = "";
+        // The view model has no notification center; truthful state is already visible:
+        // the profile disappeared and no Apply marker was created.
+        OnPropertyChanged(nameof(HasPendingVpnChanges));
+        OnPropertyChanged(nameof(PendingChanges));
+        OnPropertyChanged(nameof(PendingChangeCount));
+        OnPropertyChanged(nameof(WindowTitle));
     }
 
     private void DiscardProfileTab(ServerTabViewModel tab)
@@ -117,12 +222,13 @@ public partial class MainViewModel
         RecalculateConflicts();
     }
 
-    private bool ConfirmRemoval(ServerTabViewModel tab, bool hasManagement, bool disconnect)
+    private bool ConfirmRemoval(ServerTabViewModel tab, bool hasManagement, bool affected)
     {
-        if (!hasManagement) return true;
-        string warning = $"Удалить подключение «{tab.DisplayName}» с этого устройства?\n\n" +
-            "Подключение будет скрыто из списка маршрутов при применении изменений. Приглашение, правила и данные SSH сохранятся.";
-        if (disconnect) warning += "\n\nТекущий туннель изменится при применении конфигурации.";
+        string warning = affected
+            ? $"Удалить подключение «{tab.DisplayName}» с этого устройства?\n\n" +
+              "Профиль используется VPN или маршрутами. Удаление будет отложенным: изменения вступят в силу после «Применить изменения». Приглашение, SSH и администрирование не изменятся."
+            : $"Удалить VPN-профиль «{tab.DisplayName}» с этого устройства?\n\n" +
+              "Профиль не используется VPN, приглашение на VPS и администрирование не изменятся. Удаление сохранится сразу.";
         return _dialogService.ShowYesNo(warning, "Удалить подключение с этого устройства");
     }
 
