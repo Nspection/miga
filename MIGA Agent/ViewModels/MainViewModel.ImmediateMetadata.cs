@@ -159,6 +159,8 @@ public partial class MainViewModel
         _pendingPackageRouting = persisted.PendingPackageRouting;
         CatalogImports.Discard();
         ShowClientConfig(persisted, persisted, offerSplit: false);
+        // A stale "retry Apply" banner must never describe a discarded draft.
+        ApplyPreparedError = "";
         UpdatePendingEdits();
     }
 }

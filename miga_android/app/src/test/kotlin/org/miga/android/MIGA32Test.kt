@@ -112,6 +112,9 @@ class MIGA32Test {
             if (it.id == profile.id) it.copy(name = "Новое имя") else it
         })))
         assertFalse(sameAppliedNetwork(base, base.copy(protocolLimit = ProtocolLimit.V30)))
+        assertFalse(sameAppliedNetwork(base, base.copy(dnsProfileId = profile.id)))
+        assertFalse(sameAppliedNetwork(base, base.copy(activeProfileId = null)))
+        assertFalse(sameAppliedNetwork(base, base.copy(captureMode = CaptureMode.PUBLIC_IPV4_RULES)))
         val withRule = base.copy(assignments = mapOf("org.example.app" to profile.id))
         assertFalse(sameAppliedNetwork(base, withRule))
     }

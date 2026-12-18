@@ -42,5 +42,7 @@ internal fun applyActionState(
 /** Same network comparison as the service hand-off: display names are metadata. */
 internal fun sameAppliedNetwork(applied: SavedSettings, saved: SavedSettings): Boolean =
     applied.full == saved.full && applied.sameRoutes(saved) &&
+        applied.activeProfileId == saved.activeProfileId && applied.dnsProfileId == saved.dnsProfileId &&
+        applied.captureMode == saved.captureMode &&
         applied.routeProfiles.map { it.copy(name = "") } == saved.routeProfiles.map { it.copy(name = "") } &&
         applied.protocolLimit == saved.protocolLimit
