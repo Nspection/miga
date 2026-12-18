@@ -70,8 +70,21 @@ internal static class QuickVpsTests
             await AdminInvitationClaim.BindAsync(pending, new byte[32], SendAsync, () => claims == 0);
             throw new InvalidOperationException("reported success without verifying the activated invitation");
         }
-        catch (InvalidDataException) { }
+        catch (UnconfirmedInvitationClaimException) { }
         networkAvailable = true;
+        // A durable marker may survive a stop before the transport sent anything.
+        // Unknown activation status must offer an exit without another request.
+        try
+        {
+            await AdminInvitationClaim.BindAsync(pending, new byte[32],
+                (_, command) => Task.FromResult(JsonSerializer.SerializeToElement(new
+                {
+                    management = command.GetProperty("operation").GetString() == "claim"
+                        ? throw new InvalidOperationException("claim was repeated after the persistent marker") : 0
+                })), () => false);
+            throw new InvalidOperationException("an unconfirmed activation was reported as successful");
+        }
+        catch (UnconfirmedInvitationClaimException) { }
         string recovered = await AdminInvitationClaim.BindAsync(pending, new byte[32], SendAsync, () => claims == 0);
         Check(ProtocolInvitation.Parse(recovered).DeviceBound && claims == 1, "recovery activated the same invitation twice");
         Console.WriteLine("Invitation protocol: Windows quick and manual import preserve 2.0, 2.1 and legacy compatibility");

@@ -34,7 +34,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     // MIGA-32 §3.4: durable access journal (operationId/credentialRef/state, never secrets).
     private val accessJournal = SharedPreferencesAccessJournal(application.getSharedPreferences("access_operations", 0))
     private val invitationImports = InvitationImportJournal(application)
-    private val mutableInvitationRecovery = MutableStateFlow<List<ContinuingInvitation>>(emptyList())
+    private val mutableInvitationRecovery = MutableStateFlow<List<InvitationRecoveryEntry>>(emptyList())
     internal val invitationRecovery = mutableInvitationRecovery.asStateFlow()
     private val invitationImportLock = Mutex()
     private val access = AccessOperations(persistent, accessJournal)
@@ -344,17 +344,20 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         mutableInvitationRecovery.value = invitationImports.pending()
     }
 
+    internal suspend fun closeInvitationRecovery(id: String) = invitationImportLock.withLock {
+        invitationImports.complete(id)
+        refreshInvitationRecovery()
+    }
+
     internal suspend fun prepareInvitation(input: ImportInvitation, choice: String?): InvitationPlan {
         val identity = if (input.qr.needsClaim) withContext(Dispatchers.IO) {
             deviceClaimKey(create = false)?.let { boundAdminInvitation(input.qr, it) } ?: input.qr
         } else input.qr
-        val (snapshot, targets) = persistent.readInvitationState()
+        val (snapshot, targets) = persistent.readInvitationState(input.qr.takeIf { it.deviceBound })
         val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
         val grants = targets.filterValues { isBoundClientId(it.clientId) ||
             directory.getBoolean(it.grantKey, false) }.keys - removed
-        val plan = planInvitation(input, identity, snapshot, targets, grants, choice)
-        if (input.qr.deviceBound && plan.target == null) throw BoundInvitation()
-        return plan
+        return planInvitation(input, identity, snapshot, targets, grants, choice)
     }
 
     // Returns a changed plan when the user needs to agree to different consequences.
@@ -371,6 +374,12 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 if (current.effects != plan.effects || current.choices.isNotEmpty() && current.choices.none { it.id == choice })
                     return@confirm current
                 val input = current.input
+                if (current.deferredVpnReplacement) {
+                    publish(editor.stageVpnReplacement(checkNotNull(current.target), input.qr))
+                    invitationImports.complete(input.id)
+                    refreshInvitationRecovery()
+                    return@confirm null
+                }
                 val pending = invitationImports.prepare(input, choice, current.effects)
                 refreshInvitationRecovery()
                 withContext(NonCancellable) {
@@ -411,16 +420,16 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         })
                     editor.applyAccessCommit(committed.settings, next)
-                    publish(next)
                     if (current.admin) {
                         val target = checkNotNull(persistent.administrationTarget(base.id))
                         val removed = directory.getStringSet("removed_administration_profiles", null).orEmpty()
+                        val nextRemoved = removedAfterAdminImport(removed, base.id, current.replaceAdministrationId)
                         check(directory.edit().putBoolean(target.grantKey, true)
-                            .putStringSet("removed_administration_profiles", removed - base.id).commit()) {
+                            .putStringSet("removed_administration_profiles", nextRemoved).commit()) {
                             "Не удалось сохранить доступ в администрирование."
                         }
-                        publish(next)
                     }
+                    publish(next)
                     invitationImports.complete(input.id)
                     refreshInvitationRecovery()
                 }

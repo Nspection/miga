@@ -377,9 +377,9 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     invitation?.let { input ->
         InvitationImportDialog(input, model, locked,
             onClose = { invitation = null },
-            onSaved = {
+            onSaved = { deferred ->
                 invitation = null
-                message = "Доступ сохранён."
+                message = if (deferred) "Замена VPN ожидает применения." else "Доступ сохранён."
                 onFinish()
             })
     }

@@ -16,11 +16,106 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" Margin="0,0,0,20">
-            <TextBlock x:Name="MessageTextBlock" TextWrapping="Wrap"/>
+            <StackPanel>
+                <TextBlock x:Name="MessageTextBlock" TextWrapping="Wrap"/>
+                <ComboBox x:Name="Choices" Visibility="Collapsed" MaxDropDownHeight="150" Margin="0,8,0,0"
+                         Background="{DynamicResource SiteCard}" Foreground="{DynamicResource SiteText}"
+                         BorderBrush="{DynamicResource SiteOutline}"
+                         AutomationProperties.Name="Куда добавить доступ">
+                    <ComboBox.Template>
+                        <ControlTemplate TargetType="ComboBox">
+                            <Grid x:Name="Field" SnapsToDevicePixels="True">
+                                <ToggleButton x:Name="DropDownToggle" OverridesDefaultStyle="True"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                              IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                              ClickMode="Press" IsTabStop="False" Focusable="False">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border x:Name="Surface" CornerRadius="6" BorderThickness="1" Padding="8"
+                                                    Background="{DynamicResource SiteCard}" BorderBrush="{DynamicResource SiteOutline}">
+                                                <TextBlock Text="▾" HorizontalAlignment="Right" Foreground="{DynamicResource SiteText}"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SiteHover}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <TextBlock x:Name="Placeholder" Text="Выберите профиль" VerticalAlignment="Center" Visibility="Collapsed"
+                                           Margin="9,0,24,0" IsHitTestVisible="False" Foreground="{DynamicResource SiteMuted}"/>
+                                <ContentPresenter Margin="9,6,24,6" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                  Content="{TemplateBinding SelectionBoxItem}"
+                                                  ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+                                <Border x:Name="FocusRing" BorderThickness="2" CornerRadius="6" Visibility="Collapsed"
+                                        BorderBrush="{DynamicResource SiteStroke}" IsHitTestVisible="False"/>
+                                <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                                       IsOpen="{TemplateBinding IsDropDownOpen}">
+                                    <Border Background="{DynamicResource SiteCard}" BorderBrush="{DynamicResource SiteOutline}"
+                                            BorderThickness="1" MinWidth="{TemplateBinding ActualWidth}" MaxWidth="{TemplateBinding ActualWidth}">
+                                        <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}"><ItemsPresenter/></ScrollViewer>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="SelectedIndex" Value="-1">
+                                    <Setter TargetName="Placeholder" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Field" Property="Opacity" Value="0.55"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </ComboBox.Template>
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate><TextBlock Text="{Binding Caption}" TextWrapping="Wrap"/></DataTemplate>
+                    </ComboBox.ItemTemplate>
+                    <ComboBox.ItemContainerStyle>
+                        <Style TargetType="ComboBoxItem">
+                            <Setter Property="Foreground" Value="{DynamicResource SiteText}"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ComboBoxItem">
+                                        <Border x:Name="Row" Padding="8,5" Background="{DynamicResource SiteCard}"
+                                                BorderBrush="Transparent" BorderThickness="2">
+                                            <ContentPresenter/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource SiteHover}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource VpsSelectionBrush}"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource VpsSelectionTextBrush}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource SiteStroke}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsHighlighted" Value="True">
+                                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource SiteStroke}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsEnabled" Value="False">
+                                                <Setter TargetName="Row" Property="Opacity" Value="0.55"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ComboBox.ItemContainerStyle>
+                </ComboBox>
+                <TextBlock x:Name="Consequences" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
         </ScrollViewer>
         <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="AcceptButton" Padding="10,5" MinWidth="75" Click="AcceptButton_Click"/>
-            <Button x:Name="DeclineButton" Content="Нет" Padding="10,5" MinWidth="75" Margin="10,0,0,0"/>
+            <Button x:Name="AcceptButton" Style="{DynamicResource MigaListButton}" Padding="10,5" MinWidth="75" Click="AcceptButton_Click"/>
+            <Button x:Name="DeclineButton" Style="{DynamicResource MigaListButton}" Content="Нет" Padding="10,5" MinWidth="75" Margin="10,0,0,0"/>
         </StackPanel>
     </Grid>
 </Window>

@@ -114,6 +114,59 @@ class MIGA32PackageAccessTest {
         assertTrue(planInvitation(input, qr, reopened, reopenedTargets, emptySet(), null).empty)
     }
 
+    @Test fun vpnReplacementKeepsOldEndpointAndSecretThroughDiscardAndRestartUntilApply() = runBlocking {
+        val fixture = seeded()
+        val old = fixture.editor.original.profiles.single()
+        val originalSecret = fixture.secrets.get(old.secretRef)
+        val fields = invitationFields(originalSecret.invitation)
+            .put("ports", org.json.JSONArray().put(12001).put(12001))
+            .put("client_id", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16) { 6 }))
+        val qr = parseServerQr("miga2:" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(fields.toString().encodeToByteArray()))
+        val input = ImportInvitation("VPS", qr, InvitationOrigin.REPLACEMENT, old.id)
+        val (saved, targets) = fixture.persistent.readInvitationState()
+        val plan = planInvitation(input, qr, saved, targets, emptySet(), old.id)
+        assertTrue(plan.deferredVpnReplacement)
+        fixture.editor.stageVpnReplacement(old, qr)
+        assertEquals(old, fixture.persistent.load().profiles.single())
+        assertEquals(originalSecret, fixture.secrets.get(old.secretRef))
+        val restarted = SettingsEditor(fixture.secrets)
+        restarted.load(fixture.store.read())
+        assertEquals(old, restarted.original.profiles.single())
+        fixture.editor.discard()
+        assertEquals(old, fixture.editor.draftSettings.profiles.single())
+        val draft = fixture.editor.stageVpnReplacement(old, qr)
+        fixture.persistent.applyPackage(fixture.editor.changes(), allowDuringSession = true,
+            draft = fixture.editor.read(), expectedRouting = fixture.editor.originalRouting)
+        val updated = fixture.persistent.load().profiles.single()
+        assertEquals(old.id, updated.id)
+        assertEquals(12001, updated.firstPort)
+        assertEquals(draft.profiles.single(), updated)
+        assertEquals(InvitationSecret(qr.invitation), fixture.secrets.get(updated.secretRef))
+        assertFalse(fixture.secrets.values.containsKey(old.secretRef))
+    }
+
+    @Test fun emptyProfileCannotProveAnImportedBoundCredential() = runBlocking {
+        val fixture = Fixture()
+        val fields = invitationFields(invitation("8.8.8.8"))
+        fields.put("client_id", java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("MIGA170123456789".encodeToByteArray()))
+        fun candidate() = parseServerQr("miga2:" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(fields.toString().encodeToByteArray()))
+        val bound = candidate()
+        val id = UUID.randomUUID().toString()
+        val empty = ServerProfile(id, "VPS", bound.address, bound.firstPort, bound.lastPort, id,
+            requiresInvitation = true, enabled = false)
+        fixture.store.write(SettingsCodec.encode(SavedSettings(profiles = listOf(empty))), FullPreferences())
+        assertTrue(runCatching { fixture.persistent.readInvitationState(bound) }.exceptionOrNull() is BoundInvitation)
+        assertTrue(fixture.secrets.values.isEmpty())
+        fixture.secrets.put(id, InvitationSecret(bound.invitation))
+        fixture.store.write(SettingsCodec.encode(SavedSettings(profiles = listOf(empty.copy(requiresInvitation = false)))), FullPreferences())
+        assertEquals(id, fixture.persistent.readInvitationState(bound).second.values.single().profileId)
+        fields.put("client_secret", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 7 }))
+        assertTrue(runCatching { fixture.persistent.readInvitationState(candidate()) }.exceptionOrNull() is BoundInvitation)
+    }
+
     @Test fun packageInvitationWithoutNetworkIsDurableNeutralAndRepeatIsIdempotent() = runBlocking {
         val fixture = seeded()
         val source = row("B", "9.9.9.9", invitation("9.9.9.9"))

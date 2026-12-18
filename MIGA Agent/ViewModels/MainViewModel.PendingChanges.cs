@@ -310,6 +310,11 @@ public partial class MainViewModel
 
     private async Task<bool> CommitPreparedConfigurationAsync(bool saveOnly = false)
     {
+        if (saveOnly && _pendingInvitations.Count != 0)
+        {
+            _dialogService.ShowWarning("Для замены VPN-доступа нажмите «Применить изменения» или отмените замену.");
+            return false;
+        }
         var previous = await _configService.ReadSnapshotAsync();
         RebaseExternalOptions(previous.Config);
         if (!ValidateClientSettings()) return false;
@@ -339,8 +344,27 @@ public partial class MainViewModel
         // are persisted for the next start; the running tunnel is reloaded only by an explicit Apply.
         bool applyToService = !saveOnly;
         bool committed = false;
+        var replacementCredentials = new List<AccessJournalEntry>();
         try
         {
+            foreach (var row in desired.Servers.Where(row => row.ProfileId != null && _pendingInvitations.ContainsKey(row.ProfileId)))
+            {
+                if (!previous.Config.Servers.Any(active => active.ProfileId == row.ProfileId &&
+                    active.StoredCredentialId == row.StoredCredentialId && !active.RequiresInvitation))
+                    throw new IOException("Действующий VPN-доступ изменился. Откройте приглашение заново.");
+                string value = _pendingInvitations[row.ProfileId!];
+                var identity = ProtocolInvitation.Parse(value);
+                var entry = new AccessJournalEntry(Guid.NewGuid().ToString("N"), identity.ServerKeyFingerprint ?? "",
+                    identity.ClientId ?? "", row.ProfileId!, "", AccessJournalState.Prepared);
+                TryWriteJournal(entry);
+                string credential = await _profileAccess.ImportNewAsync(value, KnownAccessIds(desired));
+                if (credential.Length != 32) throw new InvalidDataException("Получена неверная ссылка на VPN-доступ.");
+                entry = entry with { CredentialRef = credential, State = AccessJournalState.SecretStored };
+                replacementCredentials.Add(entry);
+                TryWriteJournal(entry);
+                row.CredentialId = row.ProfileId == credential ? null : credential;
+            }
+            ClientConfigCodec.Validate(desired);
             bool changed = previous.RequiresMigration || !SameConfig(previous.Config, desired);
             if (!changed && previous.Revision == null && !_exchangeNeedsReload)
             {
@@ -354,7 +378,9 @@ public partial class MainViewModel
             if (applyToService)
             {
                 await UpdateServiceStatusAsync(reportError: false);
-                bool reconnect = _localState == ServiceControllerStatus.Running && ReconnectRequired &&
+                bool replacedActiveAccess = previous.Config.Servers.Any(row => HasVpnAccess(row) &&
+                    row.ProfileId is { } profileId && _pendingInvitations.ContainsKey(profileId));
+                bool reconnect = _localState == ServiceControllerStatus.Running && (ReconnectRequired || replacedActiveAccess) &&
                     previous.Config.Servers.Any(HasVpnAccess);
                 bool stopWithoutRoute = _localState == ServiceControllerStatus.Running &&
                     previous.Config.Servers.Any(HasVpnAccess) && !desired.Servers.Any(HasVpnAccess) &&
@@ -391,6 +417,8 @@ public partial class MainViewModel
             {
                 foreach (var tab in Servers)
                 {
+                    if (tab.ProfileId is { } id && _pendingInvitations.ContainsKey(id))
+                        tab.CredentialId = desired.Servers.Single(row => row.ProfileId == id).CredentialId;
                     tab.MarkClean();
                 }
                 RestoreRoutingLibrary(desired);
@@ -408,6 +436,8 @@ public partial class MainViewModel
             _pendingOptions = null;
             ApplyPreparedError = "";
             UpdatePendingEdits();
+            foreach (var entry in replacementCredentials)
+                TryWriteJournal(entry with { State = AccessJournalState.Completed });
 
             if (applyToService || _localState == ServiceControllerStatus.Stopped)
                 await RemoveUnusedAccessAsync(desired, previous.Config.Servers.Select(entry => entry.StoredCredentialId).ToArray());
@@ -415,9 +445,11 @@ public partial class MainViewModel
         }
         finally
         {
-            if (!committed)
-                await RemoveUnusedAccessAsync(previous.Config,
-                    previous.Config.Servers.Select(entry => entry.StoredCredentialId).ToArray());
+            if (!committed && replacementCredentials.Count != 0 && !_exchangeNeedsReload)
+            {
+                var disk = (await _configService.ReadSnapshotAsync()).Config;
+                await RemoveUnusedAccessAsync(disk, replacementCredentials.Select(entry => entry.CredentialRef).ToArray());
+            }
         }
     }
 

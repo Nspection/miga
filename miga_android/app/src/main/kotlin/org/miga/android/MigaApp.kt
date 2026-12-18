@@ -145,6 +145,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val snack = remember { SnackbarHostState() }
     val pendingInvitations by model.invitationRecovery.collectAsStateWithLifecycle()
     var recoverInvitation by remember { mutableStateOf<ContinuingInvitation?>(null) }
+    var recoveryList by remember { mutableStateOf(false) }
+    var unavailableRecovery by remember { mutableStateOf<InvitationRecoveryEntry?>(null) }
     LaunchedEffect(model) {
         try { model.refreshInvitationRecovery() }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -232,10 +234,38 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     }
     MaterialTheme(colorScheme = colors) {
         recoverInvitation?.let { pending ->
-            InvitationImportDialog(pending.input, model, applying, { recoverInvitation = null }, {
+            InvitationImportDialog(pending.input, model, applying, { recoverInvitation = null }, { deferred ->
                 recoverInvitation = null
-                scope.launch { snack.showSnackbar("Доступ сохранён.") }
+                scope.launch { snack.showSnackbar(if (deferred) "Замена VPN ожидает применения." else "Доступ сохранён.") }
             }, recovery = pending)
+        }
+        if (recoveryList) AlertDialog(onDismissRequest = { recoveryList = false },
+            title = { Text("Незавершённые импорты") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    pendingInvitations.forEach { entry ->
+                        val input = entry.operation?.input
+                        TextButton(onClick = {
+                            recoveryList = false
+                            if (entry.operation == null) unavailableRecovery = entry else recoverInvitation = entry.operation
+                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !applying) {
+                            Text(if (input == null) entry.name else "${entry.name}\n${input.qr.address}:${input.qr.firstPort}–${input.qr.lastPort}")
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton({ recoveryList = false }) { Text("Закрыть") } })
+        unavailableRecovery?.let { entry ->
+            AlertDialog(onDismissRequest = { unavailableRecovery = null },
+                title = { Text("Недоступное приглашение") },
+                text = { Text("Защищённые данные этой операции не удалось прочитать. Можно закрыть запись и попросить выдать новое приглашение.") },
+                confirmButton = { TextButton({
+                    scope.launch {
+                        try { model.closeInvitationRecovery(entry.id); unavailableRecovery = null }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { snack.showSnackbar("Не удалось закрыть запись импорта.") }
+                    }
+                }) { Text("Закрыть запись") } },
+                dismissButton = { TextButton({ unavailableRecovery = null }) { Text("Позже") } })
         }
         if (exitPrompt) AlertDialog(onDismissRequest = { exitPrompt = false },
             title = { Text("Применить изменения перед выходом?") },
@@ -269,10 +299,8 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             topBar = {
                 if (editor == Editor.NONE && pendingInvitations.isNotEmpty() && saved != null) {
                     Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp)) {
-                        pendingInvitations.take(1).forEach { pending ->
-                            TextButton({ recoverInvitation = pending }, Modifier.heightIn(min = 48.dp), enabled = !applying) {
-                                Text("Продолжить импорт · ${pending.input.name}")
-                            }
+                        TextButton({ recoveryList = true }, Modifier.heightIn(min = 48.dp), enabled = !applying) {
+                            Text("Продолжить импорт (${pendingInvitations.size})")
                         }
                     }
                 }

@@ -13,19 +13,19 @@ public partial class MainViewModel
         var primary = HomePrimary;
         var profiles = SavedClientProfiles.Where(tab => !tab.RequiresInvitation && tab.ProfileId is { Length: 32 })
             .OrderByDescending(tab => ReferenceEquals(tab, primary))
-            .Select(tab => (Tab: tab, Id: tab.ProfileId!, Pending: _pendingInvitations.GetValueOrDefault(tab.ProfileId!)))
+            .Select(tab => (Tab: tab, Id: tab.ProfileId!, Credential: tab.StoredCredentialId!))
             .ToArray();
         using var parallel = new SemaphoreSlim(4);
         var results = await Task.WhenAll(profiles.Select(profile => Task.Run(() => ReadProfileAsync(profile))));
         return results.OfType<AdminCardProfile>().Where(row => Servers.Contains(row.Profile) && row.Profile.ProfileId == row.Id)
             .ToArray();
 
-        async Task<AdminCardProfile?> ReadProfileAsync((ServerTabViewModel Tab, string Id, string? Pending) profile)
+        async Task<AdminCardProfile?> ReadProfileAsync((ServerTabViewModel Tab, string Id, string Credential) profile)
         {
             await parallel.WaitAsync();
             try
             {
-                var invitation = ProtocolInvitation.Parse(profile.Pending ?? await _profileAccess.ExportAccessAsync(profile.Id));
+                var invitation = ProtocolInvitation.Parse(await _profileAccess.ExportAccessAsync(profile.Credential));
                 return invitation.ServerKeyFingerprint is { } fingerprint && invitation.ClientId is { } clientId
                     ? new(profile.Tab, profile.Id, fingerprint, clientId, invitation.Host)
                     : null;

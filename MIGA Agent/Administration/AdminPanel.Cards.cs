@@ -418,10 +418,10 @@ public partial class AdminPanel
         return true;
     }
 
-    internal async Task RestoreAdministrativeProfileAsync(string id)
+    internal async Task RestoreAdministrativeProfileAsync(string id, string? superseded = null)
     {
         if (!ready) throw new IOException("Не удалось открыть список администрирования.");
-        if (removedProfileIds.Contains(id))
+        if (removedProfileIds.Contains(id) || superseded != null && superseded != id)
         {
             pendingWrites++;
             IsEnabled = false;
@@ -429,7 +429,9 @@ public partial class AdminPanel
             try
             {
                 var removed = new HashSet<string>(removedProfileIds, StringComparer.OrdinalIgnoreCase);
-                if (removed.Remove(id))
+                bool changed = removed.Remove(id);
+                if (superseded != null && superseded != id) changed |= removed.Add(superseded);
+                if (changed)
                 {
                     await config.SaveAsync(servers.Select(server => savedEntries[server]), removed);
                     removedProfileIds = removed;

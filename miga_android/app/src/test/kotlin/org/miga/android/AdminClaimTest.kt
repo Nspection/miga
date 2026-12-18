@@ -84,6 +84,52 @@ class AdminClaimTest {
         }
     }
 
+    @Test fun adminReplacementKeepsSelectedRowOrRetiresOnlyItsGrant() {
+        val pending = source()
+        val next = boundAdminInvitation(pending, key(1))
+        val prior = boundAdminInvitation(pending, key(2))
+        val neighboring = boundAdminInvitation(pending, key(3))
+        val chosen = ServerProfile("chosen", "VPS", prior.address, prior.firstPort, prior.lastPort, "first",
+            enabled = false, hiddenFromRoutes = true)
+        val other = chosen.copy(id = "other", secretRef = "second")
+        val targets = mapOf(
+            chosen.id to VpnAdminTarget(chosen.id, VpnIdentity(prior.address, prior.publicKey), prior.clientId),
+            other.id to VpnAdminTarget(other.id, VpnIdentity(neighboring.address, neighboring.publicKey), neighboring.clientId),
+        )
+        val input = ImportInvitation("VPS", pending, InvitationOrigin.REPLACEMENT, chosen.id)
+        val saved = SavedSettings(profiles = listOf(chosen, other))
+        val replaced = planInvitation(input, next, saved, targets, targets.keys, "replace-admin")
+        assertEquals(chosen, replaced.target)
+        assertTrue(replaced.replace && replaced.admin && !replaced.vpn)
+        val split = planInvitation(input, next, saved.copy(profiles = listOf(chosen.copy(hiddenFromRoutes = false), other)),
+            targets, targets.keys, "replace-admin")
+        assertEquals(chosen.id, split.replaceAdministrationId)
+        assertNull(split.target)
+        val separate = planInvitation(input, next, saved, targets, targets.keys, "separate")
+        assertNull(separate.replaceAdministrationId)
+        assertNull(separate.target)
+    }
+
+    @Test fun unfinishedMarkerDoesNotResendAndOneUnreadableRecordDoesNotHideOthers() = runBlocking {
+        var claims = 0
+        val failed = runCatching {
+            claimAdminInvitation(source(), key(1), canClaim = { false }) { _, command ->
+                if (command.getString("operation") == "claim") claims++
+                JSONObject().put("management", 0)
+            }
+        }
+        assertTrue(failed.exceptionOrNull() is UnconfirmedInvitationClaim)
+        assertEquals(0, claims)
+        val input = ImportInvitation("Вторая операция", source(), InvitationOrigin.MY_SERVERS)
+        val items = readInvitationRecovery(listOf("a", "b")) {
+            if (it == "a") throw SecretUnavailable()
+            ContinuingInvitation(input, null, "", "")
+        }
+        assertEquals(listOf("a", "b"), items.map { it.id })
+        assertNull(items[0].operation)
+        assertEquals(input, items[1].operation?.input)
+    }
+
     @Test fun claimAcknowledgementIsInsufficientAndLegacyInvitationsBypassClaim() = runBlocking {
         val result = runCatching {
             claimAdminInvitation(source(), key(1)) { _, _ -> JSONObject().put("ok", true).put("claimed", true) }

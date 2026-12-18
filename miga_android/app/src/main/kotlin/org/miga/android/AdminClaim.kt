@@ -28,6 +28,18 @@ internal fun ServerQr.requireShareable() {
     if (deviceBound) throw BoundInvitation()
 }
 
+internal fun ServerQr.sameBoundAccess(other: ServerQr): Boolean {
+    if (!deviceBound || !other.deviceBound || publicKey != other.publicKey || clientId != other.clientId) return false
+    val left = invitationFields(invitation)
+    val right = invitationFields(other.invitation)
+    return listOf("server_secret", "client_secret").all { left.getString(it) == right.getString(it) }
+}
+
+internal class UnconfirmedInvitationClaim : IllegalStateException(
+    "Исход активации неизвестен. Проверьте связь и продолжите проверку доступа. " +
+        "Если доступ не подтверждается, завершите этот импорт и попросите администратора отозвать прежнее приглашение и выдать новое."
+)
+
 @Synchronized
 internal fun deviceClaimKey(create: Boolean = true): SecretKey? {
     val alias = "miga_admin_claim_v1"
@@ -91,6 +103,7 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey, canC
         catch (_: Exception) { /* A fresh authenticated session proves ownership after a lost reply. */ }
         if (verifyBoundInvitation(bound, request)) return bound
     }
+    if (canClaim?.invoke() == false) throw UnconfirmedInvitationClaim()
     error("Не удалось подтвердить права администратора. Проверьте связь с VPS. Приглашение могло быть использовано на другом устройстве или отозвано.")
 }
 

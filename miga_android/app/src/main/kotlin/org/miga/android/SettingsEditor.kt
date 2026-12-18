@@ -67,6 +67,27 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         removed.clear()
     }
 
+    fun stageVpnReplacement(target: ServerProfile, qr: ServerQr): SavedSettings {
+        val draft = edited.decode()
+        val existing = draft.profiles.singleOrNull { it.id == target.id }
+        check(existing != null && original.profiles.any { it == target } && !existing.hiddenFromRoutes) {
+            "Профиль изменился. Откройте приглашение заново."
+        }
+        val access = InvitationSecret(qr.invitation)
+        if (pendingSecrets[existing.secretRef] == access) return draft
+        check(existing.secretRef == target.secretRef) { "Сначала примените или отмените подготовленную замену доступа." }
+        val ref = java.util.UUID.randomUUID().toString()
+        val next = draft.copy(profiles = draft.profiles.map {
+            if (it.id != target.id) it else it.copy(address = qr.address, firstPort = qr.firstPort,
+                lastPort = qr.lastPort, secretRef = ref, requiresInvitation = false)
+        })
+        edited.checkWrite(next, edited.routing)
+        val document = SettingsCodec.encode(next)
+        pendingSecrets[ref] = access
+        edited = edited.copy(document = document)
+        return next
+    }
+
     fun commitProtocol(limit: ProtocolLimit) {
         saved = saved.copy(document = SettingsCodec.encode(original.copy(protocolLimit = limit)))
         edited = edited.copy(document = SettingsCodec.encode(edited.decode().copy(protocolLimit = limit)))

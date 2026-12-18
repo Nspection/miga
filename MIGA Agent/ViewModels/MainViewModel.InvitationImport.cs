@@ -22,34 +22,65 @@ public partial class MainViewModel
         var rows = snapshot.Config.Servers;
         var exact = new List<(int Index, ProtocolInvitation Access)>();
         var related = new List<int>();
+        var administratorRows = new HashSet<int>();
         bool replacementMatches = replacementId == null;
+        int? replacementIndex = null;
+        bool installedBoundCredential = false;
         for (int index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
             ProtocolInvitation? saved = null;
             if (!row.RequiresInvitation && row.StoredCredentialId is { } credential)
             {
-                try { saved = ProtocolInvitation.Parse(await _profileAccess.ExportAccessAsync(credential)); }
+                try
+                {
+                    var stored = await _profileAccess.ExportAccessAsync(credential);
+                    saved = ProtocolInvitation.Parse(stored);
+                    if (invitation.DeviceBound && saved.DeviceBound &&
+                        saved.ServerKeyFingerprint == identity.ServerKeyFingerprint && saved.ClientId == identity.ClientId)
+                        installedBoundCredential |= AdminInvitationClaim.SameBoundAccess(value, stored);
+                }
                 catch (Exception error) when (error is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException or InvalidOperationException)
                 { /* An unavailable credential may be a conflict, but cannot prove a matching access. */ }
             }
             if (saved != null && saved.ServerKeyFingerprint == identity.ServerKeyFingerprint && saved.ClientId == identity.ClientId)
                 exact.Add((index, saved));
+            if (saved != null && hasAdministration(row, saved)) administratorRows.Add(index);
             bool sameServer = saved != null ? saved.ServerKeyFingerprint == identity.ServerKeyFingerprint
                 : string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase);
-            if (sameServer && row.ProfileId == replacementId) replacementMatches = true;
+            if (replacementId != null && sameServer && row.ProfileId == replacementId)
+            {
+                replacementMatches = true;
+                if (saved == null || administratorRows.Contains(index)) replacementIndex = index;
+            }
             if ((sameServer || string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)) &&
                 (row.ProfileId == replacementId || wantsVpn && !row.HiddenFromRoutes))
                 related.Add(index);
         }
+        if (invitation.DeviceBound && !installedBoundCredential)
+            throw new InvalidDataException("Этот доступ не подтверждён на данном устройстве. Запросите новое одноразовое приглашение.");
         var vpn = exact.Where(match => !rows[match.Index].HiddenFromRoutes).Select(match => (int?)match.Index).FirstOrDefault();
-        var management = exact.Where(match => hasAdministration(rows[match.Index], match.Access))
+        var management = exact.Where(match => administratorRows.Contains(match.Index))
             .Select(match => (int?)match.Index).FirstOrDefault();
         bool addVpn = wantsVpn && vpn == null;
         bool addAdmin = admin && management == null;
         int? target = vpn ?? management ?? exact.Select(match => (int?)match.Index).FirstOrDefault();
         var choices = new List<InvitationImportChoice>();
         bool replace = false;
+        if (admin && replacementIndex is { } selected && (target != selected || addAdmin))
+        {
+            var previous = rows[selected];
+            choices.Add(new("replace-admin", $"Заменить доступ администратора · {UserPackageExchange.DisplayName(previous)}"));
+            choices.Add(new("separate", "Сохранить текущий доступ и добавить приглашение отдельно"));
+            var plan = new InvitationImportPlan(snapshot, invitation, name, false, addAdmin || choice != "separate",
+                target, false, exact.Count != 0, choices, "Выберите, что сделать с существующим административным доступом.");
+            if (choice != "replace-admin") return plan;
+            // An administration-only profile can keep its row ID. A visible VPN must
+            // keep its credential, so move only the role to the new administration row.
+            return previous.HiddenFromRoutes && target == null
+                ? plan with { RowIndex = selected, Replace = true }
+                : plan with { ReplaceAdministrationId = previous.ProfileId };
+        }
         if (!replacementMatches && (addVpn || addAdmin))
             return new(snapshot, invitation, name, addVpn, addAdmin, target, false, exact.Count != 0,
                 [new("separate", "Добавить приглашение отдельно")], "Это приглашение относится к другому VPS.");
@@ -66,7 +97,7 @@ public partial class MainViewModel
                 foreach (int index in related)
                 {
                     var row = rows[index];
-                    if (row.LocalAdminOnly && !Vacant(index)) continue;
+                    if ((admin || administratorRows.Contains(index)) && !Vacant(index)) continue;
                     choices.Add(new(Key(index), $"{(Vacant(index) ? "Добавить доступ в" : "Заменить доступ в")} «{UserPackageExchange.DisplayName(row)}» · {row.ServerIp} · №{index + 1}"));
                 }
                 int indexSelected = related.FirstOrDefault(index => Key(index) == choice, -1);
@@ -94,6 +125,22 @@ public partial class MainViewModel
             if (snapshot.Revision != plan.Snapshot.Revision)
                 throw new IOException("Настройки изменились. Продолжите импорт, чтобы проверить действия.");
             var invitation = ProtocolInvitation.Parse(value);
+            if (plan.DeferredVpnReplacement)
+            {
+                var existing = snapshot.Config.Servers[plan.RowIndex!.Value];
+                var tab = Servers.SingleOrDefault(item => item.ProfileId == existing.ProfileId &&
+                    item.StoredCredentialId == existing.StoredCredentialId);
+                if (tab?.ProfileId is not { } profileId)
+                    throw new IOException("Профиль изменился. Откройте приглашение заново.");
+                if (_pendingInvitations.TryGetValue(profileId, out var staged) && staged != value)
+                    throw new InvalidOperationException("Сначала примените или отмените подготовленную замену доступа.");
+                _pendingInvitations[profileId] = value;
+                _pendingPortUpdates.Remove(profileId);
+                tab.SetInvitationForEditing(profileId, invitation);
+                tab.ConnectionStatus = "Замена приглашения ожидает применения.";
+                UpdatePendingEdits();
+                return profileId;
+            }
             var desired = CloneConfig(snapshot.Config);
             bool hadDraft = HasClientEdits;
             var draft = hadDraft || plan.Replace ? CaptureClientConfig(validateMss: false) : null;
@@ -116,7 +163,7 @@ public partial class MainViewModel
                 row = new ServerEntry { ConnectionName = plan.Name, Enabled = false, HiddenFromRoutes = !plan.AddVpn };
                 desired.Servers.Add(row);
             }
-            if (attachNewAccess)
+            if (attachNewAccess || plan.Replace)
             {
                 row.ServerIp = invitation.Host;
                 row.ControlPorts = new() { Start = invitation.FirstPort, End = invitation.LastPort };

@@ -13,15 +13,20 @@ internal sealed record InvitationImportChoice(string Key, string Caption);
 internal sealed record InvitationImportPlan(
     ClientConfigSnapshot Snapshot, ProtocolInvitation Invitation, string Name, bool AddVpn, bool AddAdministration,
     int? RowIndex, bool Replace, bool HasInstalledAccess, IReadOnlyList<InvitationImportChoice> Choices,
-    string? Conflict = null)
+    string? Conflict = null, string? ReplaceAdministrationId = null)
 {
+    internal bool DeferredVpnReplacement => AddVpn && Replace;
     internal bool IsEmpty => !AddVpn && !AddAdministration;
-    internal string Effects => $"{AddVpn}:{AddAdministration}:{Replace}:" +
+    internal string Effects => $"{AddVpn}:{AddAdministration}:{Replace}:{ReplaceAdministrationId}:" +
         (RowIndex is { } index && Snapshot.Config.Servers[index] is { } row
             ? $"{UserPackageExchange.ExchangeId(row)}:{row.StoredCredentialId}:{row.ConnectionName}" : "");
-    internal string Notice => $"{Name}\n{Invitation.Host}:{Invitation.FirstPort}–{Invitation.LastPort}\n\n" +
-        (AddVpn ? Replace ? "Заменить доступ к VPN в «Моих серверах».\n" : "Добавить VPN-доступ в «Мои серверы».\n" : "") +
-        (AddAdministration ? "Добавить управление тем же VPS в «Администрирование».\n" : "") +
+    internal string ServerLabel => $"{Name}\n{Invitation.Host}:{Invitation.FirstPort}–{Invitation.LastPort}";
+    internal string Notice => $"{ServerLabel}\n\n{Consequences}";
+    internal string Consequences =>
+        (AddVpn ? Replace ? "Подготовить замену VPN-доступа. Новый доступ вступит в силу после команды «Применить изменения».\n" : "Добавить VPN-доступ в «Мои серверы».\n" : "") +
+        (AddAdministration ? ReplaceAdministrationId != null || Replace
+            ? "Заменить выбранный доступ администратора. Действующий VPN сохранится.\n"
+            : "Добавить управление тем же VPS в «Администрирование».\n" : "") +
         (Invitation.RequiresClaim ? "\nОдноразовый доступ привяжется к этому устройству." : "");
 }
 

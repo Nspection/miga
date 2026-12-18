@@ -7,8 +7,19 @@ using MIGA_Agent.Models;
 
 namespace MIGA_Agent.Services;
 
+internal sealed class UnconfirmedInvitationClaimException() : IOException(
+    "Исход активации неизвестен. Проверьте связь и продолжите проверку доступа. " +
+    "Если доступ не подтверждается, завершите этот импорт и попросите администратора отозвать прежнее приглашение и выдать новое.");
+
 internal static class AdminInvitationClaim
 {
+    internal static bool SameBoundAccess(string incoming, string installed)
+    {
+        using var first = JsonDocument.Parse(ProtocolInvitation.Decode(incoming[6..]));
+        using var second = JsonDocument.Parse(ProtocolInvitation.Decode(installed[6..]));
+        return new[] { "server_key", "server_secret", "client_id", "client_secret" }.All(key =>
+            first.RootElement.GetProperty(key).ValueEquals(second.RootElement.GetProperty(key).GetString()));
+    }
     internal static string? TryDerive(string invitation)
     {
         var key = ReadDeviceKey(create: false);
@@ -70,6 +81,7 @@ internal static class AdminInvitationClaim
             catch (Exception error) when (ConnectionLost(error)) { }
             if (await HasManagementAsync(bound, send)) return bound;
         }
+        if (startClaim?.Invoke() == false) throw new UnconfirmedInvitationClaimException();
         throw CannotVerify();
 
         static string Hex(JsonNode field) => Convert.ToHexStringLower(ProtocolInvitation.Decode(field.GetValue<string>()));

@@ -20,13 +20,14 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun InvitationImportDialog(
     input: ImportInvitation, model: MigaViewModel, locked: Boolean,
-    onClose: () -> Unit, onSaved: () -> Unit, recovery: ContinuingInvitation? = null,
+    onClose: () -> Unit, onSaved: (Boolean) -> Unit, recovery: ContinuingInvitation? = null,
 ) {
     var choice by remember(input) { mutableStateOf(recovery?.choice) }
     var plan by remember(input) { mutableStateOf<InvitationPlan?>(null) }
     var choicesOpen by remember(input) { mutableStateOf(false) }
     var working by remember(input) { mutableStateOf(false) }
     var error by remember(input) { mutableStateOf<String?>(null) }
+    var uncertain by remember(input) { mutableStateOf(false) }
     var agreed by remember(input) { mutableStateOf(recovery?.effects) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(input, choice) {
@@ -79,7 +80,19 @@ internal fun InvitationImportDialog(
             }
         },
         confirmButton = {
-            if (current?.empty == true || current == null && error != null) {
+            if (uncertain) {
+                TextButton({
+                    scope.launch {
+                        working = true
+                        try {
+                            model.closeInvitationRecovery(input.id)
+                            onClose()
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) { error = failure.message ?: "Не удалось закрыть импорт." }
+                        finally { working = false }
+                    }
+                }, Modifier.heightIn(min = 48.dp), enabled = !working) { Text("Закрыть импорт") }
+            } else if (current?.empty == true || current == null && error != null) {
                 TextButton({
                     if (recovery == null || current == null) onClose()
                     else scope.launch {
@@ -101,11 +114,15 @@ internal fun InvitationImportDialog(
                     scope.launch {
                         try {
                             val changed = model.confirmInvitation(confirmed, choice)
-                            if (changed == null) onSaved() else {
+                            if (changed == null) onSaved(confirmed.deferredVpnReplacement) else {
                                 plan = changed
                                 agreed = null
                             }
                         } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: UnconfirmedInvitationClaim) {
+                            error = failure.message
+                            uncertain = true
+                        }
                         catch (failure: Exception) {
                             error = failure.message ?: "Не удалось сохранить приглашение."
                         } finally { working = false }

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Views.Dialogs;
 
@@ -38,5 +39,52 @@ internal partial class MessageDialog : Window
     internal static void ShowMessage(Window? owner, string message, string title) =>
         new MessageDialog(owner, message, title, confirmation: false, defaultYes: true).ShowDialog();
 
-    private void AcceptButton_Click(object sender, RoutedEventArgs e) => DialogResult = true;
+    internal static (string Choice, InvitationImportPlan Plan)? ConfirmInvitationChoice(Window owner,
+        InvitationImportPlan original, string? selectedChoice, Func<string, Task<InvitationImportPlan>> preview)
+    {
+        var dialog = new MessageDialog(owner, $"{original.ServerLabel}\n\n{original.Conflict}",
+            "Импорт приглашения", confirmation: true, defaultYes: false) { Width = 480 };
+        dialog.AcceptButton.Content = "Импортировать";
+        dialog.AcceptButton.IsDefault = true;
+        dialog.AcceptButton.IsEnabled = false;
+        dialog.DeclineButton.Content = "Отмена";
+        dialog.DeclineButton.IsDefault = false;
+        dialog.Choices.Visibility = Visibility.Visible;
+        dialog.Choices.ItemsSource = original.Choices;
+        dialog.Consequences.Visibility = Visibility.Visible;
+        InvitationImportPlan? selectedPlan = null;
+        dialog.Choices.SelectionChanged += async (_, _) =>
+        {
+            if (dialog.Choices.SelectedItem is not InvitationImportChoice choice) return;
+            dialog.AcceptButton.IsEnabled = false;
+            selectedPlan = null;
+            dialog.Consequences.Text = "Проверяем выбранный профиль…";
+            try
+            {
+                var plan = await preview(choice.Key);
+                if (!dialog.IsVisible || !ReferenceEquals(dialog.Choices.SelectedItem, choice)) return;
+                dialog.Consequences.Text = plan.IsEmpty ? "Доступ уже добавлен." : plan.Consequences;
+                selectedPlan = plan;
+                dialog.AcceptButton.IsEnabled = true;
+            }
+            catch (Exception error)
+            {
+                if (dialog.IsVisible && ReferenceEquals(dialog.Choices.SelectedItem, choice))
+                    dialog.Consequences.Text = error is System.IO.IOException or InvalidOperationException
+                        ? error.Message : "Не удалось проверить выбранный профиль.";
+            }
+        };
+        dialog.Loaded += (_, _) =>
+        {
+            dialog.Choices.Focus();
+            dialog.Choices.SelectedItem = original.Choices.FirstOrDefault(option => option.Key == selectedChoice);
+        };
+        return dialog.ShowDialog() == true && selectedPlan != null && dialog.Choices.SelectedItem is InvitationImportChoice selected
+            ? (selected.Key, selectedPlan) : null;
+    }
+
+    private void AcceptButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (AcceptButton.IsEnabled) DialogResult = true;
+    }
 }

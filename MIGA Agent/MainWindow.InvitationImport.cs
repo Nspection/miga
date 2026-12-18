@@ -2,7 +2,6 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
-using System.Windows.Controls;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 using MIGA_Agent.ViewModels;
@@ -56,15 +55,15 @@ public partial class MainWindow
             string importId = InvitationImportJournal.Id(identity);
             var old = model.InvitationImports.Read(importId);
             var adminConfig = _adminConfig ?? new AdminConfigService();
-            async Task<InvitationImportPlan> PlanAsync()
+            async Task<InvitationImportPlan> PlanAsync(string? targetChoice)
             {
                 var removed = identity.RequiresClaim || identity.DeviceBound
                     ? (await adminConfig.ReadDirectoryAsync())?.RemovedProfileIds ?? [] : [];
-                return await model.PlanInvitationAsync(value, name, source, choice, replacementId, (row, access) =>
+                return await model.PlanInvitationAsync(value, name, source, targetChoice, replacementId, (row, access) =>
                     !removed.Contains(row.ProfileId, StringComparer.OrdinalIgnoreCase) &&
                     (row.LocalAdminOnly || access.DeviceBound || AdminPanel.HasRememberedAdministrator(adminConfig, access)));
             }
-            var plan = await PlanAsync();
+            var plan = await PlanAsync(choice);
             string? approved = continuing?.Effects;
             while (true)
             {
@@ -75,23 +74,24 @@ public partial class MainWindow
                     MessageDialog.ShowMessage(owner, "Доступ уже добавлен.", "Импорт приглашения");
                     return true;
                 }
-                if (identity.DeviceBound && plan.RowIndex == null)
-                    throw new InvalidDataException("Доступ привязан к другому устройству. Запросите новое приглашение.");
-                if (plan.Choices.Count != 0 && !plan.Choices.Any(item => item.Key == choice))
+                if (approved != plan.Effects || plan.Choices.Count != 0 && !plan.Choices.Any(item => item.Key == choice))
                 {
-                    choice = ChooseInvitationTarget(owner, plan);
-                    if (choice == null) return false;
-                    plan = await PlanAsync();
-                    continue;
+                    if (plan.Choices.Count != 0)
+                    {
+                        var selected = MessageDialog.ConfirmInvitationChoice(owner, plan, choice, PlanAsync);
+                        if (selected == null) return false;
+                        choice = selected.Value.Choice;
+                        approved = selected.Value.Plan.Effects;
+                    }
+                    else
+                    {
+                        if (!MessageDialog.ConfirmAction(owner, plan.Notice, "Импорт приглашения", "Импортировать", "Отмена"))
+                            return false;
+                        approved = plan.Effects;
+                    }
                 }
-                if (approved != plan.Effects)
-                {
-                    if (!MessageDialog.ConfirmAction(owner, plan.Notice, "Импорт приглашения", "Импортировать", "Отмена"))
-                        return false;
-                    approved = plan.Effects;
-                }
-                plan = await PlanAsync();
-                if (plan.Effects != approved) continue;
+                plan = await PlanAsync(choice);
+                if (plan.IsEmpty || plan.Effects != approved) continue;
                 var pending = new PendingInvitation(importId, value, name, source, choice, replacementId, plan.Effects,
                     CredentialId: old is { Completed: false } ? old.CredentialId : null);
                 try
@@ -108,17 +108,24 @@ public partial class MainWindow
                     if (plan.AddAdministration && profile != null)
                     {
                         var removed = (await adminConfig.ReadDirectoryAsync())?.RemovedProfileIds ?? [];
-                        if (removed.Contains(profile, StringComparer.OrdinalIgnoreCase))
+                        if (plan.ReplaceAdministrationId != null || removed.Contains(profile, StringComparer.OrdinalIgnoreCase))
                         {
                             var panel = EnsureAdminPanel();
                             await panel.ActivateAsync(waitForProfiles: false);
-                            await panel.RestoreAdministrativeProfileAsync(profile);
+                            await panel.RestoreAdministrativeProfileAsync(profile, plan.ReplaceAdministrationId);
                         }
                         else if (_adminPanel != null) await _adminPanel.RefreshQuickProfilesAsync();
                     }
                     model.InvitationImports.Save(pending with { Completed = true, Value = "" });
-                    _notificationCenter.Show("Импорт приглашения", "Доступ сохранён.", NotificationKind.Information);
+                    _notificationCenter.Show("Импорт приглашения", plan.DeferredVpnReplacement
+                        ? "Замена VPN ожидает применения." : "Доступ сохранён.", NotificationKind.Information);
                     return true;
+                }
+                catch (UnconfirmedInvitationClaimException error)
+                {
+                    if (MessageDialog.ConfirmAction(owner, error.Message, "Исход активации неизвестен", "Закрыть импорт", "Позже"))
+                        model.InvitationImports.Save(pending with { Completed = true, Value = "" });
+                    return false;
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
                     UnauthorizedAccessException or CryptographicException or JsonException or NotSupportedException or
@@ -128,7 +135,7 @@ public partial class MainWindow
                         $"Импорт не завершён.\n\n{(error is IOException or InvalidDataException or InvalidOperationException ? error.Message : "Не удалось сохранить доступ.")}",
                         "Незавершённый импорт", "Повторить", "Позже")) return false;
                     old = model.InvitationImports.Read(importId);
-                    plan = await PlanAsync();
+                    plan = await PlanAsync(choice);
                 }
             }
         }
@@ -146,26 +153,4 @@ public partial class MainWindow
         }
     }
 
-    private static string? ChooseInvitationTarget(Window owner, InvitationImportPlan plan)
-    {
-        var options = new ComboBox { ItemsSource = plan.Choices, DisplayMemberPath = nameof(InvitationImportChoice.Caption),
-            Margin = new Thickness(0, 12, 0, 12) };
-        System.Windows.Automation.AutomationProperties.SetName(options, "Куда добавить доступ");
-        var next = new Button { Content = "Продолжить", IsDefault = true, IsEnabled = false, MinWidth = 95 };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 80, Margin = new Thickness(8, 0, 0, 0) };
-        var dialog = new Window
-        {
-            Owner = owner, Title = "Выберите профиль", WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Width = Math.Min(480, SystemParameters.WorkArea.Width), SizeToContent = SizeToContent.Height,
-            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
-            Content = new StackPanel { Margin = new Thickness(20), Children = {
-                new TextBlock { Text = $"{plan.Name} · {plan.Invitation.Host}\n{plan.Conflict}", TextWrapping = TextWrapping.Wrap },
-                options, new WrapPanel { Children = { next, cancel } }
-            } }
-        };
-        options.SelectionChanged += (_, _) => next.IsEnabled = options.SelectedItem != null;
-        next.Click += (_, _) => dialog.DialogResult = true;
-        dialog.Loaded += (_, _) => options.Focus();
-        return dialog.ShowDialog() == true ? ((InvitationImportChoice)options.SelectedItem).Key : null;
-    }
 }

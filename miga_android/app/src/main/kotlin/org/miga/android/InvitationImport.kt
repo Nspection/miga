@@ -1,6 +1,7 @@
 package org.miga.android
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -20,17 +21,22 @@ internal data class InvitationPlan(
     val input: ImportInvitation, val before: SavedSettings, val target: ServerProfile?,
     val vpn: Boolean, val admin: Boolean, val replace: Boolean, val choices: List<InvitationDestination>,
     val conflict: String? = null,
+    val replaceAdministrationId: String? = null,
 ) {
+    val deferredVpnReplacement get() = vpn && replace
     val empty get() = !vpn && !admin
-    val effects get() = "$vpn:$admin:$replace:${target?.id.orEmpty()}:${target?.secretRef.orEmpty()}:${target?.name.orEmpty()}"
+    val effects get() = "$vpn:$admin:$replace:${replaceAdministrationId.orEmpty()}:${target?.id.orEmpty()}:${target?.secretRef.orEmpty()}:${target?.name.orEmpty()}"
     val description get() = buildString {
         appendLine(input.name)
         appendLine("${input.qr.address}:${input.qr.firstPort}–${input.qr.lastPort}")
         if (vpn) {
             appendLine()
-            appendLine(if (replace) "Заменить доступ к VPN в «Моих серверах»." else "Добавить VPN-доступ в «Мои серверы».")
+            appendLine(if (replace) "Подготовить замену VPN-доступа. Новый доступ вступит в силу после команды «Применить изменения»."
+                else "Добавить VPN-доступ в «Мои серверы».")
         }
-        if (admin) appendLine("Добавить управление тем же VPS в «Администрирование».")
+        if (admin) appendLine(if (replace || replaceAdministrationId != null)
+            "Заменить выбранный доступ администратора. Действующий VPN сохранится."
+            else "Добавить управление тем же VPS в «Администрирование».")
         if (input.qr.needsClaim) {
             appendLine()
             append("Одноразовый доступ привяжется к этому устройству.")
@@ -42,34 +48,46 @@ internal data class ContinuingInvitation(
     val input: ImportInvitation, val choice: String?, val effects: String, val credentialRef: String,
 )
 
+internal data class InvitationRecoveryEntry(val id: String, val name: String, val operation: ContinuingInvitation?)
+
+internal fun readInvitationRecovery(ids: List<String>, read: (String) -> ContinuingInvitation?): List<InvitationRecoveryEntry> =
+    ids.sorted().map { id ->
+        val operation = try { read(id) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        InvitationRecoveryEntry(id, operation?.input?.name ?: "Недоступное приглашение", operation)
+    }
+
 /** Journal metadata and an Android Keystore-protected invitation for explicit recovery after restart. */
 internal class InvitationImportJournal(context: Context) {
     private val prefs = context.getSharedPreferences("invitation_imports", 0)
     private val secrets = ProtectedFiles(context, "invitation-imports", "miga_invitation_imports_v1")
 
-    suspend fun pending(): List<ContinuingInvitation> = withContext(Dispatchers.IO) {
-        prefs.all.keys.filter { it.startsWith("pending:") }.map { id ->
-            readPending(id.removePrefix("pending:")) ?: error("Не удалось прочитать журнал импорта")
-        }
+    suspend fun pending(): List<InvitationRecoveryEntry> = withContext(Dispatchers.IO) {
+        readInvitationRecovery(prefs.all.keys.filter { it.startsWith("pending:") }.map { it.removePrefix("pending:") }, ::readPending)
     }
 
     suspend fun prepare(input: ImportInvitation, choice: String?, effects: String): ContinuingInvitation =
         withContext(Dispatchers.IO) {
             val id = input.id
-            val ref = readPending(id)?.credentialRef ?: UUID.randomUUID().toString()
-            secrets.put(id, id, input.qr.invitation, replace = true)
+            val prior = prefs.getString("pending:$id", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val ref = prior?.optString("credentialRef")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             val entry = JSONObject().put("name", input.name).put("origin", input.origin.name)
                 .put("replacement", input.replacement).put("choice", choice).put("effects", effects).put("credentialRef", ref)
+                .put("fingerprint", accessFingerprint(input.qr.invitation))
             check(prefs.edit().putString("pending:$id", entry.toString()).commit()) {
                 "Не удалось сохранить журнал импорта"
             }
+            secrets.put(id, id, input.qr.invitation, replace = true)
             ContinuingInvitation(input, choice, effects, ref)
         }
 
     private fun readPending(id: String): ContinuingInvitation? {
         val raw = prefs.getString("pending:$id", null) ?: return null
         val data = JSONObject(raw)
-        val input = ImportInvitation(data.getString("name"), parseServerQr(secrets.read(id, id)),
+        val value = secrets.read(id, id)
+        check(data.optString("fingerprint", accessFingerprint(value)) == accessFingerprint(value))
+        val input = ImportInvitation(data.getString("name"), parseServerQr(value),
             InvitationOrigin.valueOf(data.getString("origin")), data.optString("replacement").ifEmpty { null })
         return ContinuingInvitation(input, data.optString("choice").ifEmpty { null },
             data.getString("effects"), data.getString("credentialRef"))
@@ -104,7 +122,7 @@ internal fun planInvitation(
     val addVpn = wantsVpn && vpn == null
     val addAdmin = administrative && admin == null
     val target = vpn ?: admin ?: exact.firstOrNull()
-    if (input.replacement != null && (addVpn || addAdmin)) {
+    if (input.replacement != null && (addVpn || addAdmin || administrative && target?.id != input.replacement)) {
         val previous = settings.profiles.firstOrNull { it.id == input.replacement }
         val previousAccess = targets[input.replacement]
         val sameServer = if (previousAccess != null) previousAccess.identity.publicKey == identity.publicKey
@@ -112,6 +130,17 @@ internal fun planInvitation(
         if (!sameServer) return InvitationPlan(input, settings, target, addVpn, addAdmin, false,
             listOf(InvitationDestination("separate", "Добавить приглашение отдельно")),
             "Это приглашение относится к другому VPS.")
+        if (administrative && previous != null && (previous.id in grants || previous.requiresInvitation)) {
+            val choices = listOf(
+                InvitationDestination("replace-admin", "Заменить доступ администратора · ${previous.name}"),
+                InvitationDestination("separate", "Сохранить текущий доступ и добавить приглашение отдельно"),
+            )
+            val plan = InvitationPlan(input, settings, target, false, addAdmin || choice != "separate", false, choices,
+                "Выберите, что сделать с существующим административным доступом.")
+            if (choice != "replace-admin") return plan
+            return if (previous.hiddenFromRoutes && target == null) plan.copy(target = previous, replace = true)
+            else plan.copy(replaceAdministrationId = previous.id)
+        }
     }
     if (target != null || !addVpn)
         return InvitationPlan(input, settings, target, addVpn, addAdmin, false, emptyList())
@@ -127,7 +156,7 @@ internal fun planInvitation(
         return InvitationPlan(input, settings, it, addVpn, addAdmin, false, emptyList())
     }
     val choices = listOf(InvitationDestination("separate", "Сохранить текущие данные и добавить отдельный профиль")) +
-        related.filter { it.requiresInvitation || it.id !in grants }.map {
+        related.filter { it.requiresInvitation || !administrative && it.id !in grants }.map {
             val action = if (it.requiresInvitation) "Добавить доступ в" else "Заменить доступ в"
             InvitationDestination(it.id, "$action «${it.name}» · ${it.address}")
         }

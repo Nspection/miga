@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -251,6 +252,8 @@ internal static class MigaIncomingDataTests
         string invitation = QuickVpsTests.MakeInvitation("8.8.8.8", 3, 1);
         await VerifyAdministrativeImportAsync(dir, invitation);
         await VerifyDualAccessPersistenceAsync(dir, invitation);
+        await VerifyReplacementAsync(dir, invitation);
+        await VerifyAdministrativeReplacementAsync(dir, invitation);
     }
 
     private static async Task VerifyAdministrativeImportAsync(string directory, string invitation)
@@ -354,12 +357,13 @@ internal static class MigaIncomingDataTests
         string existingId = new('a', 32);
         string addedId = new('b', 32);
         string bound = ChangeClientId(invitation, "MIGA17");
+        string unbound = ChangeClientId(invitation, "MIGA16");
         var access = new AdministrativeImportAccess(existingId, addedId);
         var config = new ClientConfigService(Path.Combine(directory, "dual-invitation.json"));
         var dialogs = DispatchProxy.Create<IDialogService, MockDialogs>();
         var model = new MainViewModel(new Offline(), config, dialogs, access);
         await model.Initialization;
-        var plan = await model.PlanInvitationAsync(bound, "VPS", InvitationImportSource.MyServers, null, null,
+        var plan = await model.PlanInvitationAsync(unbound, "VPS", InvitationImportSource.MyServers, null, null,
             (row, _) => row.LocalAdminOnly);
         Check(plan.AddVpn && plan.AddAdministration, "both requested access types must be planned");
         var operation = new PendingInvitation(InvitationImportJournal.Id(ProtocolInvitation.Parse(bound)), bound, "VPS",
@@ -375,6 +379,199 @@ internal static class MigaIncomingDataTests
         Check(!stored.HiddenFromRoutes && stored.LocalAdminOnly && !stored.Enabled,
             "both bindings must persist without enabling VPN");
         Console.WriteLine("Confirmed dual access persisted atomically and reopened with one credential.");
+    }
+
+    private static async Task VerifyReplacementAsync(string directory, string invitation)
+    {
+        string existing = new('a', 32);
+        string added = new('b', 32);
+        var access = new AdministrativeImportAccess(existing, added);
+        var config = new ClientConfigService(Path.Combine(directory, "verified-replacement.json"));
+        var dialogs = DispatchProxy.Create<IDialogService, MockDialogs>();
+        static bool HasAdmin(ServerEntry row, ProtocolInvitation _) => row.LocalAdminOnly;
+        string bound = ChangeClientId(invitation, "MIGA17");
+        var endpoint = ProtocolInvitation.Parse(invitation);
+        var empty = new ServerEntry { ConnectionName = "Пустой VPS", ServerIp = endpoint.Host,
+            SharedId = Guid.NewGuid().ToString("D"), RequiresInvitation = true, Enabled = false,
+            ControlPorts = new() { Start = endpoint.FirstPort, End = endpoint.LastPort } };
+        await config.SaveAsync(new ClientConfig { Servers = [empty] });
+        var model = new MainViewModel(new Offline(), config, dialogs, access);
+        await model.Initialization;
+        try
+        {
+            await model.PlanInvitationAsync(bound, "VPS", InvitationImportSource.MyServers, null, null, HasAdmin);
+            throw new InvalidOperationException("accepted a bound bearer in an empty matching profile");
+        }
+        catch (InvalidDataException) { }
+        Check(access.Imports == 0, "rejecting a foreign bound credential wrote access");
+
+        string previous = ChangeClientId(invitation, "vpnold");
+        access.Values[existing] = previous;
+        var original = new ServerEntry { ProfileId = existing, ConnectionName = "VPS",
+            ServerIp = "8.8.8.8", Enabled = true, ControlPorts = new() { Start = 11990, End = 11991 },
+            RedirectDomains = ["rule.example"] };
+        await config.SaveAsync(new ClientConfig { Servers = [original], PrimaryProfileId = existing });
+        var tunnel = new ReplacementTunnel();
+        model = new MainViewModel(tunnel, config, dialogs, access);
+        await model.Initialization;
+        var plan = await model.PlanInvitationAsync(invitation, "VPS", InvitationImportSource.Replacement,
+            UserPackageExchange.ExchangeId(original), existing, HasAdmin);
+        Check(plan.DeferredVpnReplacement, "replacement must be staged for Apply");
+        await VerifyConflictDialogAsync(model, config, dialogs, invitation, directory);
+        var changed = await config.LoadAsync();
+        changed.LogLevel = changed.LogLevel == "debug" ? "none" : "debug";
+        await config.SaveAsync(changed);
+        try
+        {
+            await model.CommitInvitationAsync(plan, new("stale", invitation, "VPS", InvitationImportSource.Replacement, null,
+                existing, plan.Effects), invitation);
+            throw new InvalidOperationException("stale invitation plan wrote access");
+        }
+        catch (IOException) { }
+        model = new MainViewModel(tunnel, config, dialogs, access);
+        await model.Initialization;
+        plan = await model.PlanInvitationAsync(invitation, "VPS", InvitationImportSource.Replacement,
+            UserPackageExchange.ExchangeId(original), existing, HasAdmin);
+        await model.CommitInvitationAsync(plan, new("test", invitation, "VPS", InvitationImportSource.Replacement, null,
+            existing, plan.Effects), invitation);
+        var prior = (await config.LoadAsync()).Servers.Single();
+        Check(prior.ControlPorts.Start == 11990 && prior.StoredCredentialId == existing && access.Imports == 0 &&
+            model.HasUnsavedNetworkDraft && tunnel.Started == 0 && tunnel.Stopped == 0,
+            "confirmation changed the working VPN or failed to stage the replacement");
+        var reopened = new MainViewModel(tunnel, config, dialogs, access);
+        await reopened.Initialization;
+        Check(!reopened.HasUnsavedNetworkDraft && reopened.SavedClientProfiles.Single().StoredCredentialId == existing,
+            "restart did not restore the previous VPN credential");
+        model.DiscardNetworkDraft();
+        Check(!model.HasUnsavedNetworkDraft && (await config.LoadAsync()).Servers.Single().StoredCredentialId == existing,
+            "discard changed the working credential");
+        await model.CommitInvitationAsync(plan, new("test", invitation, "VPS", InvitationImportSource.Replacement, null,
+            existing, plan.Effects), invitation);
+        Check(await model.SaveAndApplyConfigurationAsync(), $"Apply rejected replacement: {model.ApplyPreparedError}");
+        var updated = (await config.LoadAsync()).Servers.Single();
+        Check(updated.ProfileId == existing && updated.StoredCredentialId == added &&
+            updated.ControlPorts.Start == endpoint.FirstPort && updated.ControlPorts.End == endpoint.LastPort &&
+            tunnel.Started == 1 && tunnel.Stopped == 1 &&
+            updated.RedirectDomains.SequenceEqual(["rule.example"]) && access.Imports == 1 && !access.Values.ContainsKey(existing),
+            $"Apply replacement mismatch: credential changed={updated.StoredCredentialId == added}, ports={updated.ControlPorts.Start}, " +
+            $"starts={tunnel.Started}, stops={tunnel.Stopped}, imports={access.Imports}");
+        Console.WriteLine("Foreign bound access rejected. VPN replacement kept old access until Apply, kept rules and supported discard.");
+    }
+
+    private static async Task VerifyConflictDialogAsync(MainViewModel model, ClientConfigService config, IDialogService dialogs,
+        string invitation, string directory)
+    {
+        var window = new MainWindow(model, new NotificationCenter(), dialogs,
+            new AdminConfigService(Path.Combine(directory, "conflict-administration.json")));
+        string previousTheme = ThemePreference.Selected;
+        try
+        {
+            window.Show();
+            foreach (string theme in new[] { "Light", "Dark" })
+            {
+                ThemePreference.Apply(Application.Current, theme);
+                Exception? error = null;
+                var inspect = window.Dispatcher.InvokeAsync(async () =>
+                {
+                    Window? dialog = null;
+                    try
+                    {
+                        var deadline = DateTime.UtcNow.AddSeconds(5);
+                        while (dialog == null && DateTime.UtcNow < deadline)
+                        {
+                            dialog = window.OwnedWindows.Cast<Window>().FirstOrDefault(child => child.IsVisible);
+                            if (dialog == null) await Task.Delay(10);
+                        }
+                        Check(dialog?.Title == "Импорт приглашения", "conflict did not open the import confirmation");
+                        var choices = (ComboBox)dialog!.FindName("Choices");
+                        var accept = (Button)dialog.FindName("AcceptButton");
+                        Check(choices.IsVisible && !accept.IsEnabled && Equals(accept.Content, "Импортировать"),
+                            "a conflicting import was available without choosing a profile");
+                        CaptureConflict(dialog, $"dev2-conflict-{theme}-unselected.png");
+                        var toggle = (ToggleButton)choices.Template.FindName("DropDownToggle", choices);
+                        Check(toggle.ActualWidth >= choices.ActualWidth - 1, "the clickable field did not span the list");
+                        toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+                        Check(choices.IsDropDownOpen, "the list did not open through its visible control");
+                        choices.SelectedIndex = 0;
+                        while (!accept.IsEnabled && DateTime.UtcNow < deadline) await Task.Delay(10);
+                        dialog.UpdateLayout();
+                        Check(accept.IsEnabled && window.OwnedWindows.OfType<Window>().Count(child => child.IsVisible) == 1,
+                            "selecting a profile did not enable import in the same dialog");
+                        Check(choices.ItemContainerGenerator.ContainerFromIndex(0) is ComboBoxItem selected &&
+                            Equals(selected.Foreground, dialog.FindResource("VpsSelectionTextBrush")),
+                            "selected row did not use the contrast palette");
+                        choices.IsDropDownOpen = false;
+                        CaptureConflict(dialog, $"dev2-conflict-{theme}-selected.png");
+                    }
+                    catch (Exception failure) { error = failure; }
+                    finally { dialog?.Close(); }
+                }, DispatcherPriority.Background);
+                Check(!await window.OpenUserPackageAsync(invitation), "closing a conflict committed access");
+                await (await inspect);
+                if (error != null) throw error;
+            }
+            Check((await config.LoadAsync()).Servers.Count == 1, "cancelled conflict unexpectedly added a profile");
+        }
+        finally
+        {
+            window.Close();
+            ThemePreference.Apply(Application.Current, previousTheme);
+        }
+        Console.WriteLine("UI-31-01/02: selected and disabled controls in both themes, one confirmation and cancellation passed.");
+    }
+
+    private static void CaptureConflict(Window dialog, string name)
+    {
+        var directory = Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY");
+        if (string.IsNullOrEmpty(directory)) return;
+        dialog.UpdateLayout();
+        var content = (FrameworkElement)dialog.Content;
+        var bounds = new Size(content.ActualWidth + content.Margin.Left + content.Margin.Right,
+            content.ActualHeight + content.Margin.Top + content.Margin.Bottom);
+        var target = new RenderTargetBitmap((int)Math.Ceiling(bounds.Width), (int)Math.Ceiling(bounds.Height), 96, 96,
+            PixelFormats.Pbgra32);
+        var picture = new DrawingVisual();
+        using (var drawing = picture.RenderOpen())
+        {
+            drawing.DrawRectangle(dialog.Background ?? Brushes.Transparent, null, new Rect(bounds));
+            drawing.DrawRectangle(new VisualBrush(content) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
+                null, new Rect(content.Margin.Left, content.Margin.Top, content.ActualWidth, content.ActualHeight));
+        }
+        target.Render(picture);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(target));
+        using var file = File.Create(Path.Combine(directory, name));
+        png.Save(file);
+    }
+
+    private static async Task VerifyAdministrativeReplacementAsync(string directory, string invitation)
+    {
+        string oldId = new('a', 32);
+        string newId = new('b', 32);
+        var access = new AdministrativeImportAccess(oldId, newId);
+        access.Values[oldId] = ChangeClientId(invitation, "oldadm");
+        var config = new ClientConfigService(Path.Combine(directory, "admin-replacement.json"));
+        var oldRow = new ServerEntry { ProfileId = oldId, ConnectionName = "VPS", ServerIp = "8.8.8.8",
+            LocalAdminOnly = true, HiddenFromRoutes = true, Enabled = false,
+            ControlPorts = new() { Start = 11990, End = 11991 } };
+        await config.SaveAsync(new ClientConfig { Servers = [oldRow] });
+        var model = new MainViewModel(new Offline(), config, DispatchProxy.Create<IDialogService, MockDialogs>(), access);
+        await model.Initialization;
+        string pending = ChangeClientId(invitation, "MIGA16");
+        var plan = await model.PlanInvitationAsync(pending, "VPS", InvitationImportSource.Replacement, "replace-admin", oldId,
+            (row, _) => row.LocalAdminOnly);
+        Check(plan.Replace && plan.AddAdministration && !plan.AddVpn && plan.RowIndex == 0,
+            "replacement did not select the administration-only profile");
+        string bound = ChangeClientId(invitation, "MIGA17");
+        var operation = new PendingInvitation("admin-replacement", pending, "VPS", InvitationImportSource.Replacement,
+            "replace-admin", oldId, plan.Effects);
+        Check(await model.CommitInvitationAsync(plan, operation, bound) == oldId, "administrative replacement did not retain the row");
+        var saved = (await config.LoadAsync()).Servers.Single();
+        var card = (await model.ReadAdminCardProfilesAsync()).Single();
+        Check(saved.ProfileId == oldId && saved.StoredCredentialId == newId &&
+            saved.ControlPorts.Start == ProtocolInvitation.Parse(bound).FirstPort &&
+            card.ClientId == ProtocolInvitation.Parse(bound).ClientId, "administrator card did not use the replacement credential");
+        Console.WriteLine("Replacement retained the selected administration row and read its new credential.");
     }
 
     private static async Task<bool> ForwardFromSecondProcessAsync(MainWindow window, string path, string expectedPayload)
@@ -447,6 +644,21 @@ internal static class MigaIncomingDataTests
             throw new InvalidOperationException();
     }
 
+    private sealed class ReplacementTunnel : ILocalServiceManager
+    {
+        private bool running = true;
+        internal int Started { get; private set; }
+        internal int Stopped { get; private set; }
+        public System.ServiceProcess.ServiceControllerStatus? GetStatus() => running
+            ? System.ServiceProcess.ServiceControllerStatus.Running : System.ServiceProcess.ServiceControllerStatus.Stopped;
+        public void Start() { Started++; running = true; }
+        public void Stop() { Stopped++; running = false; }
+        public void ReloadConfig() => throw new InvalidOperationException("replacement must restart the tunnel");
+        public Task<bool> HasAppliedConfigurationAsync(string path, string revision) => Task.FromResult(true);
+        public Task ReloadAndWaitForAppliedConfigurationAsync(string path, string revision, CancellationToken token) =>
+            throw new InvalidOperationException("replacement must restart the tunnel");
+    }
+
     public class MockDialogs : DispatchProxy
     {
         internal bool Confirm { get; set; }
@@ -479,6 +691,10 @@ internal static class MigaIncomingDataTests
             Imports++;
             return Task.FromResult(importedId);
         }
-        public Task RemoveUnreferencedAccessAsync(string profileId) => throw new InvalidOperationException("Import removed an invitation");
+        public Task RemoveUnreferencedAccessAsync(string profileId)
+        {
+            Values.Remove(profileId);
+            return Task.CompletedTask;
+        }
     }
 }

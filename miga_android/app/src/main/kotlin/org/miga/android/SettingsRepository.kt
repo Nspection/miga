@@ -481,19 +481,23 @@ class SettingsRepository(
         return stored.address == qr.address && stored.publicKey == qr.publicKey && stored.clientId == qr.clientId
     }
 
-    internal suspend fun readInvitationState(): Pair<SavedSettings, Map<String, VpnAdminTarget>> = mutex.withLock {
+    internal suspend fun readInvitationState(bound: ServerQr? = null): Pair<SavedSettings, Map<String, VpnAdminTarget>> = mutex.withLock {
         val saved = settingsStore.read().decode()
+        var installed = bound == null
         val targets = saved.profiles.filterNot { it.requiresInvitation }.mapNotNull { profile ->
             try {
                 val qr = parseServerQr(secretStore.get(profile.secretRef).invitation)
+                if (bound != null && qr.deviceBound && qr.sameBoundAccess(bound)) installed = true
                 profile.id to VpnAdminTarget(profile.id, VpnIdentity(qr.address, qr.publicKey), qr.clientId)
             } catch (_: SecretUnavailable) { null }
             catch (_: IllegalArgumentException) { null }
         }.toMap()
+        if (!installed) throw BoundInvitation()
         saved to targets
     }
 
     internal suspend fun commitInvitation(plan: InvitationPlan, qr: ServerQr, ref: String): AccessCommitResult = mutex.withLock {
+        check(!plan.deferredVpnReplacement) { "Замена VPN должна пройти через черновик." }
         val stored = settingsStore.read()
         val before = stored.decode()
         check(before == plan.before) { "Настройки изменились. Проверьте действия импорта." }
