@@ -141,4 +141,21 @@ class MIGA32Test {
         }
         Unit
     }
+
+    @Test fun removalPlanIsFailClosedOverDraftAppliedAndLiveUse() {
+        val a = ServerProfile(UUID.randomUUID().toString(), "A", "8.8.8.8", 12000, 12000, UUID.randomUUID().toString())
+        val b = ServerProfile(UUID.randomUUID().toString(), "B", "9.9.9.9", 12000, 12000, UUID.randomUUID().toString(), enabled = false)
+        val base = SavedSettings(profiles = listOf(a, b), activeProfileId = a.id, full = FullPreferences(true, a.id))
+        assertTrue(analyzeRemoveProfile(b.id, base, base, liveUsesProfile = false, administers = false).isNeutral)
+        assertFalse(analyzeRemoveProfile(b.id, base, null, liveUsesProfile = false, administers = false).isNeutral)
+        assertFalse(analyzeRemoveProfile(b.id, base, base, liveUsesProfile = true, administers = false).isNeutral)
+        val withRule = base.copy(domainRules = listOf(SavedDomainRule(UUID.randomUUID().toString(), b.id, "work.example")))
+        assertFalse(analyzeRemoveProfile(b.id, withRule, base, false, false).isNeutral)
+        assertFalse(analyzeRemoveProfile(b.id, base, withRule, false, false).isNeutral)
+        val primary = base.copy(full = FullPreferences(true, b.id), profiles = listOf(a, b.copy(enabled = true)))
+        assertFalse(analyzeRemoveProfile(b.id, primary, primary, false, false).isNeutral)
+        val admin = analyzeRemoveProfile(b.id, base.copy(profiles = listOf(a, b.copy(hiddenFromRoutes = true))), base, false, true)
+        assertTrue(admin.isNeutral && admin.adminOnly)
+        Unit
+    }
 }
