@@ -24,6 +24,15 @@ internal fun analyzeRemoveProfile(
     return AndroidRemovalPlan(reasons.isEmpty(), reasons.distinct(), administers && reasons.isEmpty())
 }
 
+/** Text of the Android delete dialog: neutral removal never promises "при применении". */
+internal fun localDeleteMessage(disconnect: Boolean, hide: Boolean, dependencies: List<String>): String =
+    (if (disconnect && dependencies.isNotEmpty()) "Зависимости: " + dependencies.joinToString(" ") + " " else "") + when {
+        disconnect && hide -> "Подключение используется VPN или правилами. Удаление станет отложенным: при применении оно исчезнет из списка маршрутов. Приглашение, SSH и правила сохранятся. Потребуется переподключение VPN."
+        disconnect -> "Подключение используется VPN или правилами. Удаление и его зависимости станут отложенными и вступят в силу после «Применить изменения». Потребуется переподключение VPN."
+        hide -> "Профиль не используется VPN и маршрутами. Он сразу исчезнет из списка VPN, но административная привязка и SSH сохранятся. Применять изменения не требуется."
+        else -> "Профиль не используется VPN и маршрутами. Он удалится с устройства сразу; данные администрирования и приглашение на VPS не изменятся. Применять изменения не требуется."
+    }
+
 private fun dependencies(settings: SavedSettings, id: String): List<String> = buildList {
     if (settings.full.profileId == id) add("выбран основным для полного режима.")
     if (settings.activeProfileId == id) add("выбран активным профилем.")

@@ -23,7 +23,105 @@ internal static class MIGA32Tests
         await CheckDurableInvitationAsync(directory);
         await CheckDurablePortUpdateAsync(directory);
         await CheckActivationFlowAsync(directory);
-        Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, durable access, neutral removal, draft isolation and reopen passed");
+        await CheckValidatorAndDiscardAsync(directory);
+        Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, durable access, neutral removal, draft isolation, activation reasons, validator AC-F5 and discard/retry/reopen AC-F6 passed");
+    }
+
+    /// <summary>AC-F5: the validator rejects an inconsistent draft fail-closed before any write or service call.</summary>
+    private static async Task CheckValidatorAndDiscardAsync(string directory)
+    {
+        var a = new string('a', 32);
+        var b = new string('b', 32);
+        async Task<(ClientConfigService Store, Runtime Runtime, MainViewModel Model)> OpenAsync(string name)
+        {
+            var store = new ClientConfigService(Path.Combine(directory, name + ".json"));
+            await store.SaveAsync(new ClientConfig
+            {
+                RoutingMode = "split", PrimaryProfileId = a,
+                Servers =
+                [
+                    new ServerEntry { ProfileId = a, CredentialId = a, ConnectionName = "Рабочий", ServerIp = "work.example", Enabled = true },
+                    new ServerEntry { ProfileId = b, CredentialId = b, ConnectionName = "Лаборатория", ServerIp = "lab.example", Enabled = false }
+                ]
+            });
+            var runtime = new Runtime(store, ServiceControllerStatus.Running);
+            var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), new FakeAccess());
+            await model.Initialization;
+            return (store, runtime, model);
+        }
+
+        // AC-F5: an inconsistent draft (rule on a server that is disabled and not auto-activated
+        // because the user explicitly switched it off) is rejected before any write/service call.
+        var invalidCase = await OpenAsync("ac-f5-rule-inactive");
+        var before = await invalidCase.Store.ReadSnapshotAsync();
+        int applied = invalidCase.Runtime.Applied, starts = invalidCase.Runtime.Starts, stops = invalidCase.Runtime.Stops;
+        var reserve = invalidCase.Model.Servers.Single(tab => tab.ProfileId == b);
+        Check(invalidCase.Model.AssignRoutingRules(RedirectKind.Domain, reserve, [], "work.example", (_, _) => true, out _) && reserve.Enabled,
+            "the AC-F5 fixture rule did not auto-enable the reserve");
+        // Build the conflicting combination the validator is the last line of defence for:
+        // manual-off together with an active RULE cause (the public setters refuse it).
+        var manual = (Dictionary<string, bool>)typeof(MainViewModel)
+            .GetField("_manualOverrides", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(invalidCase.Model)!;
+        manual[b] = false;
+        typeof(ServerTabViewModel).GetField("_enabled", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(reserve, false);
+        Check(!reserve.Enabled && reserve.RedirectDomains.Count == 1 && invalidCase.Model.ManualOverrideOf(b) == false,
+            "could not build the inconsistent rule + manual-off state");
+        Check(!await invalidCase.Model.SaveAndApplyConfigurationAsync(),
+            "an inconsistent draft (rule on a manually disabled server) was applied");
+        Check(invalidCase.Model.ApplyPreparedError.StartsWith("Нельзя применить") &&
+            invalidCase.Model.ApplyPreparedError.Contains("work.example"),
+            "the validator did not explain the inconsistent draft: " + invalidCase.Model.ApplyPreparedError);
+        Check((await invalidCase.Store.ReadSnapshotAsync()).Revision == before.Revision &&
+            invalidCase.Runtime.Applied == applied && invalidCase.Runtime.Starts == starts &&
+            invalidCase.Runtime.Stops == stops && invalidCase.Model.HasUnsavedNetworkDraft &&
+            reserve.RedirectDomains.Count == 1,
+            "a validator failure still wrote P, called the service or lost the draft for correction");
+        manual.Remove(b);
+        reserve.Enabled = true;
+        Check(await invalidCase.Model.SaveAndApplyConfigurationAsync() && !invalidCase.Model.HasPendingVpnChanges &&
+            invalidCase.Model.ApplyPreparedError.Length == 0 &&
+            (await invalidCase.Store.LoadAsync()).Servers.Single(tab => tab.ProfileId == b).Enabled,
+            "Apply after fixing the inconsistent draft failed");
+
+        // AC-F6: Discard after RULE auto-activation and a primary selection restores the persisted baseline.
+        var discard = await OpenAsync("ac-f6-discard");
+        var reserve2 = discard.Model.Servers.Single(tab => tab.ProfileId == b);
+        Check(discard.Model.AssignRoutingRules(RedirectKind.Domain, reserve2, [], "work.example", (_, _) => true, out _) && reserve2.Enabled,
+            "AC-F6: the rule did not auto-enable the reserve");
+        Check(await discard.Model.ChooseHomeProfileAsync(reserve2), "AC-F6: choosing the reserve as primary failed");
+        discard.Model.DiscardNetworkDraft();
+        var restored = await discard.Store.LoadAsync();
+        // ShowClientConfig reloads the tabs, so take the current instance after Discard.
+        var restoredReserve = discard.Model.Servers.Single(tab => tab.ProfileId == b);
+        Check(!restoredReserve.Enabled && discard.Model.HomePrimary?.ProfileId == a && restoredReserve.RedirectDomains.Count == 0 &&
+            !discard.Model.HasPendingVpnChanges && discard.Model.PendingChanges.Count == 0 &&
+            !discard.Model.ApplyConfigurationCommand.CanExecute(null) &&
+            restored.PrimaryProfileId == a && !restored.Servers.Single(tab => tab.ProfileId == b).Enabled &&
+            discard.Model.ManualOverrideOf(b) is null,
+            "AC-F6: Discard did not restore the persisted baseline and clear the automatic/manual activation");
+
+        // AC-F6: a failed Apply keeps the draft and P/A; retry succeeds; reopen keeps the new baseline.
+        var retry = await OpenAsync("ac-f6-retry");
+        var retryReserve = retry.Model.Servers.Single(tab => tab.ProfileId == b);
+        Check(retry.Model.AssignRoutingRules(RedirectKind.Domain, retryReserve, [], "work.example", (_, _) => true, out _) &&
+            await retry.Model.ChooseHomeProfileAsync(retryReserve), "AC-F6: could not stage a draft for the retry scenario");
+        retry.Runtime.FailReloads = 1;
+        Check(!await retry.Model.SaveAndApplyConfigurationAsync(), "AC-F6: the injected service failure did not fail Apply");
+        var rolledBack = await retry.Store.LoadAsync();
+        Check(retry.Model.HasUnsavedNetworkDraft && retry.Model.PendingChanges.Count > 0 &&
+            retry.Model.ApplyPreparedError.Length > 0 && rolledBack.PrimaryProfileId == a &&
+            !rolledBack.Servers.Single(tab => tab.ProfileId == b).Enabled &&
+            retry.Model.HomePrimary?.ProfileId == b && retryReserve.Enabled,
+            "AC-F6: a failed Apply did not roll back P while keeping the draft and its activation facts");
+        Check(await retry.Model.SaveAndApplyConfigurationAsync() && !retry.Model.HasPendingVpnChanges &&
+            retry.Model.ApplyPreparedError.Length == 0, "AC-F6: retry after a failed Apply did not succeed");
+        var opened = new MainViewModel(new Runtime(retry.Store, ServiceControllerStatus.Stopped), retry.Store,
+            DispatchProxy.Create<IDialogService, Decisions>(), new FakeAccess());
+        await opened.Initialization;
+        var closed = await retry.Store.LoadAsync();
+        Check(closed.PrimaryProfileId == b && closed.Servers.Single(tab => tab.ProfileId == b).Enabled &&
+            !opened.HasPendingVpnChanges && opened.PendingChanges.Count == 0 && !opened.NeedsCloseConfirmation,
+            "AC-F6: reopen after a successful retry did not keep the new baseline");
     }
 
     private static async Task CheckActivationFlowAsync(string directory)
@@ -619,6 +717,7 @@ internal static class MIGA32Tests
         public int Applied { get; private set; }
         public int Starts { get; private set; }
         public int Stops { get; private set; }
+        public int FailReloads { get; set; }
         public string? AppliedMode { get; private set; }
         public ServiceControllerStatus? GetStatus() => _status;
         public void Start() { Starts++; _status = ServiceControllerStatus.Running; AppliedMode = config.LoadAsync().GetAwaiter().GetResult().RoutingMode; }
@@ -629,6 +728,11 @@ internal static class MIGA32Tests
         public Task<string?> ReadAppliedRoutingModeAsync(string path) => Task.FromResult(AppliedMode);
         public async Task ReloadAndWaitForAppliedConfigurationAsync(string path, string revision, CancellationToken token)
         {
+            if (FailReloads > 0)
+            {
+                FailReloads--;
+                throw new IOException("Имитация сбоя применения службы.");
+            }
             Check((await config.ReadSnapshotAsync()).Revision == revision, "service received the wrong revision");
             Applied++;
             AppliedMode = (await config.LoadAsync()).RoutingMode;

@@ -41,6 +41,23 @@ internal fun deviceClaimKey(): SecretKey {
 
 // Stable after process death, even if the server consumed the invitation before replying.
 // The invitation alone cannot regenerate either value on a different installation.
+internal fun boundAdminInvitation(source: ServerQr, key: SecretKey): ServerQr {
+    require(source.needsClaim)
+    val fields = invitationFields(source.invitation).put("protocol", "2.1")
+    fun derive(label: String): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(key)
+        mac.update("MIGA Android claim v1/$label".encodeToByteArray())
+        for (field in listOf("server_key", "server_secret", "client_id", "client_secret"))
+            mac.update(Base64.getUrlDecoder().decode(fields.getString(field)))
+        return mac.doFinal()
+    }
+    fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    fields.put("client_id", encode(boundPrefix + derive("id").copyOf(10)))
+    fields.put("client_secret", encode(derive("secret")))
+    return parseServerQr("miga2:" + encode(fields.toString().encodeToByteArray()))
+}
+
 internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey,
                                          request: suspend (ServerQr, JSONObject) -> JSONObject): ServerQr {
     require(source.needsClaim)

@@ -451,6 +451,213 @@ class SettingsRepository(
         }
     }
 
+    private suspend fun sameAccessIdentity(profile: ServerProfile, qr: ServerQr): Boolean {
+        if (profile.requiresInvitation) return false
+        val secret = try { secretStore.get(profile.secretRef) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return false }
+        val stored = try { parseServerQr(secret.invitation) } catch (_: Exception) { return false }
+        return stored.address == qr.address && stored.publicKey == qr.publicKey && stored.clientId == qr.clientId
+    }
+
+    /** Identity lookup used by idempotent admin / device imports (no secret is returned). */
+    internal suspend fun findAccessProfile(address: String, publicKey: String, clientId: String): ServerProfile? = mutex.withLock {
+        settingsStore.read().decode().vpnProfiles.firstOrNull { profile ->
+            val secret = try { secretStore.get(profile.secretRef) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { return@firstOrNull false }
+            val stored = try { parseServerQr(secret.invitation) } catch (_: Exception) { return@firstOrNull false }
+            stored.address == address && stored.publicKey == publicKey && stored.clientId == clientId
+        }
+    }
+
+    internal suspend fun hasUsableProfile(id: String): Boolean = mutex.withLock {
+        settingsStore.read().decode().profiles.any { it.id == id && !it.requiresInvitation }
+    }
+
+    /**
+     * MIGA-32 §3.4: a confirmed invitation becomes durable access immediately. The written
+     * row is network-neutral (new profile disabled, no primary/rule changes). The journal is
+     * best effort and never holds the invitation: the persisted settings CAS is the record.
+     */
+    internal suspend fun commitAccessInvitation(
+        id: String?, name: String, invitation: InvitationSecret, journal: AccessJournalStore,
+        operationId: String = UUID.randomUUID().toString(), deviceRequest: String? = null,
+    ): AccessCommitResult = mutex.withLock {
+        val qr = parseServerQr(invitation.invitation.trim())
+        require(!qr.needsClaim) { "Откройте приглашение в разделе администрирования" }
+        require(name.isNotBlank() && name.length <= 80) { "Enter a profile name (up to 80 characters)" }
+        val endpoint = SessionValidator.endpoint(qr.address, qr.firstPort.toString(), qr.lastPort.toString())
+        if (deviceRequest != null) {
+            require(id == null && runCatching { UUID.fromString(deviceRequest).toString() == deviceRequest }.getOrDefault(false)) {
+                "Неверный запрос выдачи"
+            }
+        }
+        val old = settingsStore.read().decode()
+        if (id == null) {
+            val existing = old.profiles.firstOrNull { sameAccessIdentity(it, qr) }
+            if (existing != null) return@withLock AccessCommitResult(old, existing.id, created = false, repeated = true)
+        } else {
+            val existing = old.profiles.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Profile no longer exists")
+            if (sameAccessIdentity(existing, qr)) return@withLock AccessCommitResult(old, existing.id, created = false, repeated = true)
+        }
+        val existing = id?.let { old.profiles.firstOrNull { profile -> profile.id == it } ?: throw IllegalArgumentException("Profile no longer exists") }
+        val newProfileId = existing?.id ?: deviceRequest ?: UUID.randomUUID().toString()
+        val newRef = UUID.randomUUID().toString()
+        val previousRef = existing?.secretRef
+        val profile = if (existing != null) {
+            existing.copy(
+                name = name.trim(), address = endpoint.first, firstPort = endpoint.second, lastPort = endpoint.third,
+                secretRef = newRef, requiresInvitation = false,
+                enabled = if (existing.requiresInvitation) false else existing.enabled && !existing.hiddenFromRoutes,
+            )
+        } else {
+            ServerProfile(newProfileId, name.trim(), endpoint.first, endpoint.second, endpoint.third, newRef,
+                requiresInvitation = false, enabled = false)
+        }
+        val updated = routingDefaults(old.copy(
+            profiles = if (existing == null) old.profiles + profile else old.profiles.map { if (it.id == profile.id) profile else it },
+        ))
+        val encoded = SettingsCodec.encode(updated)
+        var entry = AccessJournalEntry(operationId, accessFingerprint(qr.invitation), qr.clientId, newProfileId, "",
+            AccessJournalState.PREPARED)
+        fun record(next: AccessJournalEntry) { runCatching { journal.save(next) } }
+        currentCoroutineContext().ensureActive()
+        val saved = withContext(NonCancellable) {
+            record(entry)
+            try {
+                secretStore.put(newRef, InvitationSecret(qr.invitation))
+            } catch (ex: Exception) {
+                record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось сохранить доступ"))
+                throw ex
+            }
+            entry = entry.copy(state = AccessJournalState.SECRET_STORED, credentialRef = newRef)
+            record(entry)
+            try {
+                settingsStore.write(encoded, updated.full)
+            } catch (ex: Exception) {
+                val committed = runCatching { settingsStore.read().decode() }.getOrNull()
+                if (committed != updated) {
+                    // The write did not commit: do not leak the fresh, still unreferenced credential.
+                    runCatching { secretStore.delete(newRef) }
+                    record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось сохранить настройки"))
+                    throw ex
+                }
+            }
+            entry = entry.copy(state = AccessJournalState.ACCESS_STORED)
+            record(entry)
+            val readBack = try { settingsStore.read().decode() } catch (ex: Exception) {
+                record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось проверить сохранение"))
+                throw ex
+            }
+            if (readBack.profiles.none { it.secretRef == newRef && !it.requiresInvitation }) {
+                record(entry.copy(state = AccessJournalState.FAILED, error = "Сохранение доступа не подтверждено"))
+                throw IllegalStateException("Не удалось подтвердить сохранение доступа. Повторите импорт.")
+            }
+            if (previousRef != null && previousRef != newRef) {
+                try { secretStore.delete(previousRef) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* An unused old key is safe to retain. */ }
+            }
+            record(entry.copy(state = AccessJournalState.COMPLETED, error = null))
+            updated
+        }
+        AccessCommitResult(saved, profile.id, created = existing == null, repeated = false)
+    }
+
+    /** Closes or fails access operations interrupted by process death without touching referenced keys. */
+    internal suspend fun recoverAccessJournal(journal: AccessJournalStore): List<AccessJournalEntry> = mutex.withLock {
+        val pending = journal.readAll().filter {
+            it.state != AccessJournalState.COMPLETED && it.state != AccessJournalState.FAILED
+        }
+        if (pending.isEmpty()) return@withLock emptyList()
+        val stored = try { settingsStore.read().decode() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock emptyList() }
+        val finished = mutableListOf<AccessJournalEntry>()
+        for (entry in pending) {
+            val referenced = entry.credentialRef.isNotEmpty() && stored.profiles.any { it.secretRef == entry.credentialRef }
+            val next = if (referenced) entry.copy(state = AccessJournalState.COMPLETED, error = null)
+            else {
+                if (entry.credentialRef.isNotEmpty()) runCatching { secretStore.delete(entry.credentialRef) }
+                entry.copy(state = AccessJournalState.FAILED, error = "Сохранение доступа было прервано. Повторите импорт.")
+            }
+            runCatching { journal.save(next) }
+            finished += next
+        }
+        finished
+    }
+
+    /**
+     * MIGA-32 §3.4/D6: a signed control-port update stores the new credential durably. On
+     * Android the port range is part of the credential, so the saved profile adopts it too;
+     * a running tunnel keeps the old applied snapshot and shows the saved-not-applied state.
+     */
+    internal suspend fun commitPortAccess(
+        profileId: String, update: PortUpdate, journal: AccessJournalStore,
+        operationId: String = UUID.randomUUID().toString(),
+    ): PortAccessCommit = mutex.withLock {
+        val current = settingsStore.read().decode()
+        val profile = current.vpnProfiles.singleOrNull { it.id == profileId }
+            ?: throw IllegalArgumentException("Профиль уже удалён")
+        val secret = secretStore.get(profile.secretRef)
+        val invitation = parseServerQr(secret.invitation)
+        if (invitation.address == update.host && invitation.publicKey == update.key &&
+            invitation.firstPort == update.first && invitation.lastPort == update.last) {
+            val session = SessionValidator.server(profile, secret, current.protocolLimit.transport)
+            return@withLock PortAccessCommit(current, profile, session, changed = false)
+        }
+        val replacement = update.apply(invitation)
+        val newRef = UUID.randomUUID().toString()
+        val newInvitation = parseServerQr(replacement.invitation)
+        val updatedProfile = profile.copy(firstPort = update.first, lastPort = update.last, secretRef = newRef)
+        val updated = current.copy(profiles = current.profiles.map { if (it.id == profileId) updatedProfile else it })
+        val encoded = SettingsCodec.encode(updated)
+        var entry = AccessJournalEntry(operationId, accessFingerprint(replacement.invitation), newInvitation.clientId,
+            profileId, "", AccessJournalState.PREPARED)
+        fun record(next: AccessJournalEntry) { runCatching { journal.save(next) } }
+        currentCoroutineContext().ensureActive()
+        val saved = withContext(NonCancellable) {
+            record(entry)
+            try {
+                secretStore.put(newRef, replacement)
+            } catch (ex: Exception) {
+                record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось сохранить доступ"))
+                throw ex
+            }
+            entry = entry.copy(state = AccessJournalState.SECRET_STORED, credentialRef = newRef)
+            record(entry)
+            try {
+                settingsStore.write(encoded, updated.full)
+            } catch (ex: Exception) {
+                val committed = runCatching { settingsStore.read().decode() }.getOrNull()
+                if (committed != updated) {
+                    runCatching { secretStore.delete(newRef) }
+                    record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось сохранить порты"))
+                    throw ex
+                }
+            }
+            entry = entry.copy(state = AccessJournalState.ACCESS_STORED)
+            record(entry)
+            val readBack = try { settingsStore.read().decode() } catch (ex: Exception) {
+                record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось проверить сохранение"))
+                throw ex
+            }
+            if (readBack.profiles.none { it.id == profileId && it.secretRef == newRef && it.firstPort == update.first && it.lastPort == update.last }) {
+                record(entry.copy(state = AccessJournalState.FAILED, error = "Обновление портов не подтверждено"))
+                throw IllegalStateException("Не удалось подтвердить обновление портов. Повторите импорт.")
+            }
+            try { secretStore.delete(profile.secretRef) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* An unused old key is safe to retain. */ }
+            record(entry.copy(state = AccessJournalState.COMPLETED, error = null))
+            updated
+        }
+        val savedProfile = saved.profiles.single { it.id == profileId }
+        val session = SessionValidator.server(savedProfile, replacement, saved.protocolLimit.transport)
+        PortAccessCommit(saved, savedProfile, session, changed = true)
+    }
+
     internal suspend fun portTargets(update: PortUpdate): List<ServerProfile> = mutex.withLock {
         settingsStore.read().decode().vpnProfiles.filter { profile ->
             profile.address == update.host && profile.firstPort == update.oldFirst && profile.lastPort == update.oldLast &&

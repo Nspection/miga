@@ -148,8 +148,7 @@ class MainActivity : ComponentActivity() {
             check(!editsLocked(VpnState.status.value.phase)) { "Дождитесь завершения операции VPN." }
             return null
         }
-        if (live.full == next.full && live.sameRoutes(next) &&
-            live.routeProfiles.map { it.copy(name = "") } == next.routeProfiles.map { it.copy(name = "") }) return null
+        if (!requiresVpnUpdate(live, next)) return null
         if (next.enabledVpnProfiles.isEmpty() || !next.full.enabled &&
             RoutePlan(next).noRouteAfterConflicts(DirectSupport.available(this))) {
             stopRequested()

@@ -856,12 +856,7 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
                                           onDeleteConnection: (String, Boolean) -> Unit, dependencies: List<String> = emptyList()) {
     AlertDialog(onDismissRequest = close,
         title = { Text("Удалить подключение «${profile.name}»?") },
-        text = { Text((if (disconnect && dependencies.isNotEmpty()) "Зависимости: " + dependencies.joinToString(" ") + " " else "") + when {
-            disconnect && hide -> "Подключение используется VPN или правилами. Удаление станет отложенным: при применении оно исчезнет из списка маршрутов. Приглашение, SSH и правила сохранятся. Потребуется переподключение VPN."
-            disconnect -> "Подключение используется VPN или правилами. Удаление и его зависимости станут отложенными и вступят в силу после «Применить изменения». Потребуется переподключение VPN."
-            hide -> "Профиль не используется VPN и маршрутами. Он сразу исчезнет из списка VPN, но административная привязка и SSH сохранятся. Применять изменения не требуется."
-            else -> "Профиль не используется VPN и маршрутами. Он удалится с устройства сразу; данные администрирования и приглашение на VPS не изменятся. Применять изменения не требуется."
-        }) },
+        text = { Text(localDeleteMessage(disconnect, hide, dependencies)) },
         confirmButton = { TextButton(onClick = {
             close()
             onDeleteConnection(profile.id, disconnect)

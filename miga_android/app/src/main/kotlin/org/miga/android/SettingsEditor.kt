@@ -93,6 +93,18 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         edited = edited.copy(document = SettingsCodec.encode(next))
     }
 
+    /** True when the store has never held a settings document (fresh install). */
+    val hasCommittedDocument get() = saved.document != null
+
+    /**
+     * MIGA-32: after an invitation/port access commit the durable baseline is the committed
+     * store snapshot and the draft keeps only the separate network delta.
+     */
+    fun applyAccessCommit(committed: SavedSettings, draft: SavedSettings) {
+        saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
+        edited = edited.copy(document = SettingsCodec.encode(draft), full = draft.full)
+    }
+
     suspend fun saveTheme(theme: ThemeChoice, persist: suspend (ThemeChoice) -> Unit) {
         if (theme != saved.theme) persist(theme)
         saved = saved.copy(theme = theme)

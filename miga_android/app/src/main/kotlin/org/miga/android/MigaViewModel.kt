@@ -31,6 +31,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val editor = SettingsEditor(secretStore)
     private val repository = SettingsRepository(editor, editor) { false }
+    // MIGA-32 §3.4: durable access journal (operationId/credentialRef/state, never secrets).
+    private val accessJournal = SharedPreferencesAccessJournal(application.getSharedPreferences("access_operations", 0))
+    private val access = AccessOperations(persistent, accessJournal)
     private val editLock = Mutex()
     private val mutableRouting = MutableStateFlow(RoutingView(StoredSettings(null), null, false))
     internal val routing = mutableRouting.asStateFlow()
@@ -43,10 +46,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
     internal val vpnDirectoryProfiles = mutableVpnDirectoryProfiles.asStateFlow()
     private val mutableDirty = MutableStateFlow(false)
-    private val _applying = MutableStateFlow(false)
-    internal val applying = _applying.asStateFlow()
-    private val _applyError = MutableStateFlow("")
-    internal val applyError = _applyError.asStateFlow()
+    private val applySession = ApplySessionState()
+    internal val applying = applySession.applying
+    internal val applyError = applySession.error
     private val _pendingChanges = MutableStateFlow<List<String>>(emptyList())
     internal val pendingChanges = _pendingChanges.asStateFlow()
     internal val update = org.miga.android.update.UpdateCoordinator(application, viewModelScope,
@@ -182,6 +184,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 editLock.withLock {
+                    // Close access operations interrupted by process death before showing state.
+                    try { access.recover() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { }
                     val stored = savedStore.read()
                     editor.load(stored)
                     mutableTheme.value = stored.theme
@@ -204,10 +210,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importInvitation(id: String?, name: String, value: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) {
-        change(onSuccess, onFailure) {
-            val invitation = parseServerQr(value.trim())
-            repository.saveProfile(id, name, invitation.address, invitation.firstPort.toString(),
-                invitation.lastPort.toString(), InvitationSecret(invitation.invitation), firstInvitation = true)
+        // MIGA-32 D1: a confirmed invitation is durable access first; only a real network
+        // difference stays in the draft.
+        change(onSuccess, onFailure, offerSplit = false) {
+            access.importInvitation(editor, id, name, value)
         }
     }
 
@@ -244,16 +250,21 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun portTargets(update: PortUpdate) = repository.portTargets(update)
 
     internal suspend fun applyPorts(profileId: String, update: PortUpdate) {
-        editLock.withLock { publish(repository.applyPorts(profileId, update)) }
+        editLock.withLock {
+            // Ports belong to the credential: the signed update is durable immediately and
+            // the editor baseline adopts it; a running tunnel keeps the old applied snapshot.
+            val commit = persistent.commitPortAccess(profileId, update, accessJournal)
+            publish(editor.updateControlPorts(profileId, commit.settings))
+        }
     }
 
     internal suspend fun applyOnlinePorts(profileId: String, text: String) {
         val update = withContext(Dispatchers.IO) { PortUpdate.parse(text) }
         editLock.withLock {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                val (saved, profile) = persistent.applyOnlinePorts(profileId, update)
-                MigaVpnService.current?.updateControlPorts(profileId, profile, saved)
-                publish(editor.updateControlPorts(profileId, saved))
+                val commit = persistent.commitPortAccess(profileId, update, accessJournal)
+                MigaVpnService.current?.updateControlPorts(profileId, commit.session, commit.settings)
+                publish(editor.updateControlPorts(profileId, commit.settings))
             }
         }
     }
@@ -277,8 +288,14 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         val identity = VpnIdentity(qr.address, qr.publicKey)
         val request = checkNotNull(pendingDevice(identity))
         editLock.withLock {
-            publish(repository.saveProfile(null, name, qr.address, qr.firstPort.toString(),
-                qr.lastPort.toString(), InvitationSecret(qr.invitation), firstInvitation = true, deviceRequest = request))
+            val updated = normalize(access.importInvitation(editor, null, name, qr.invitation,
+                operationId = request, deviceRequest = request))
+            publish(updated)
+            // The issue request is complete: neither the cached invitation nor the request id
+            // may trigger a second issue on retry (the profile id equals the request id).
+            try { finishDevice(identity) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { }
         }
     }
 
@@ -357,9 +374,28 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 "Для замены выберите приглашение администратора этого VPS"
             }
         }
+        val fingerprint = accessFingerprint(source.invitation)
+        val completed = accessJournal.findCompleted(fingerprint)
+        if (completed != null && persistent.hasUsableProfile(completed.targetProfileId)) return
+        val operation = java.util.UUID.randomUUID().toString()
+        fun record(state: AccessJournalState, profile: ServerProfile? = null, error: String? = null) {
+            runCatching {
+                accessJournal.save(AccessJournalEntry(operation, fingerprint, source.clientId,
+                    profile?.id ?: "", profile?.secretRef ?: "", state, error))
+            }
+        }
         val verified = if (source.needsClaim) {
             val key = withContext(Dispatchers.IO) { deviceClaimKey() }
-            claimAdminInvitation(source, key, ::claimRequest)
+            // The bound client id is derived deterministically from the device key: a repeated
+            // import after a successful claim must not ask the server to claim again.
+            val bound = boundAdminInvitation(source, key)
+            if (persistent.findAccessProfile(bound.address, bound.publicKey, bound.clientId) != null) return
+            record(AccessJournalState.PREPARED)
+            try { claimAdminInvitation(source, key, ::claimRequest) }
+            catch (ex: Exception) {
+                record(AccessJournalState.FAILED, error = "Не удалось подтвердить права администратора")
+                throw ex
+            }
         } else {
             val proof = try { claimRequest(source, JSONObject().put("operation", "capabilities")) }
                 catch (error: AdministrationError) { JSONObject().put("error", error.code) }
@@ -367,15 +403,20 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 editLock.withLock {
                     if (vpnDirectoryProfiles.value.targets.values.none {
                         it.identity == identity && it.clientId == source.clientId
-                    }) publish(normalize(repository.saveProfile(null, name, source.address, source.firstPort.toString(),
-                        source.lastPort.toString(), InvitationSecret(source.invitation), firstInvitation = true)))
+                    }) publish(normalize(access.importInvitation(editor, null, name, source.invitation)))
                 }
                 return
             }
             require(proof.optInt("management") == 1) { "Сервер не подтвердил права администратора" }
             source
         }
-        saveHiddenAdminProfile(name, verified, java.util.UUID.randomUUID().toString(), checkDraft = true, replacing = replacing)
+        try { saveHiddenAdminProfile(name, verified, java.util.UUID.randomUUID().toString(), checkDraft = true, replacing = replacing) }
+        catch (ex: Exception) {
+            record(AccessJournalState.FAILED, error = "Не удалось сохранить административный доступ")
+            throw ex
+        }
+        val savedProfile = persistent.findAccessProfile(verified.address, verified.publicKey, verified.clientId)
+        record(AccessJournalState.COMPLETED, savedProfile)
     }
 
     private suspend fun saveHiddenAdminProfile(name: String, qr: ServerQr, request: String, checkDraft: Boolean = false, replacing: ServerProfile? = null) {
@@ -611,7 +652,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun change(onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = {}, offerSplit: Boolean = true,
                        action: suspend () -> SavedSettings) {
-        if (_applying.value) {
+        if (applySession.isApplying) {
             onFailure("Дождитесь завершения применения.")
             return
         }
@@ -717,7 +758,16 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun applyEdits(updateVpn: suspend (SavedSettings) -> (suspend () -> Unit)?) {
         editLock.withLock {
-            if (!editor.networkChanged && !hasUdpWarmupDraft()) return
+            if (!editor.networkChanged && !hasUdpWarmupDraft()) {
+                // After a durable access update (new credential or port range) the saved
+                // settings may lag the running tunnel. "Применить сохранённое" must really
+                // hand the saved snapshot to the service; there is no draft to commit here.
+                val saved = editor.original
+                val live = VpnState.applied.value ?: return
+                if (sameAppliedNetwork(live, saved)) return
+                updateVpn(saved)
+                return
+            }
             val changes = editor.changes()
             val draft = editor.read()
             if (!changes.after.full.enabled) {
@@ -754,18 +804,16 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Apply state lives in the ViewModel and survives Activity rotation. */
     internal suspend fun performApply(updateVpn: suspend (SavedSettings) -> (suspend () -> Unit)?): Boolean {
-        if (_applying.value) return false
-        _applying.value = true
-        _applyError.value = ""
+        if (!applySession.tryBegin()) return false
         return try {
             applyEdits(updateVpn)
             true
         } catch (ex: CancellationException) { throw ex }
         catch (ex: Exception) {
-            _applyError.value = safeMessage(ex)
+            applySession.fail(safeMessage(ex))
             report(ex)
             false
-        } finally { _applying.value = false }
+        } finally { applySession.finish() }
     }
 
     internal fun committedSettings(): SavedSettings = routingDefaults(editor.original)

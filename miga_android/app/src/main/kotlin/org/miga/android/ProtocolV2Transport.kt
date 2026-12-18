@@ -674,19 +674,39 @@ internal fun setUdpWarmupConfig(context: Context, config: UdpWarmupConfig) {
         .apply()
 }
 
-// MIGA-32: warmup is a next-connection network draft, not an immediate preference.
-@Volatile private var udpWarmupDraft: UdpWarmupConfig? = null
-internal fun udpWarmupDraftConfig(context: Context): UdpWarmupConfig =
-    udpWarmupDraft ?: udpWarmupConfig(context)
-internal fun stageUdpWarmupConfig(context: Context, config: UdpWarmupConfig) {
-    udpWarmupDraft = config.takeIf { it != udpWarmupConfig(context) }
+/**
+ * MIGA-32 A33: warmup is a next-connection network draft. Only Apply writes the
+ * vpn_diagnostics prefs; Cancel (discard) and reopen after Cancel keep the saved value.
+ * The owner is injected so the draft rules are JVM-testable without Android Context.
+ */
+internal class UdpWarmupDraft(
+    private val persisted: () -> UdpWarmupConfig,
+    private val write: (UdpWarmupConfig) -> Unit,
+) {
+    private var draft: UdpWarmupConfig? = null
+    fun staged(): UdpWarmupConfig = draft ?: persisted()
+    fun stage(config: UdpWarmupConfig) { draft = config.takeIf { it != persisted() } }
+    fun hasDraft(): Boolean = draft != null
+    fun commit() {
+        draft?.let(write)
+        draft = null
+    }
+    fun discard() { draft = null }
 }
-internal fun hasUdpWarmupDraft(): Boolean = udpWarmupDraft != null
-internal fun commitUdpWarmupConfig(context: Context) {
-    udpWarmupDraft?.let { setUdpWarmupConfig(context, it) }
-    udpWarmupDraft = null
-}
-internal fun discardUdpWarmupDraft() { udpWarmupDraft = null }
+
+@Volatile private var udpWarmupDraftOwner: UdpWarmupDraft? = null
+private fun udpWarmupDraft(context: Context): UdpWarmupDraft =
+    udpWarmupDraftOwner ?: synchronized(ProtocolV2TransportLock) {
+        udpWarmupDraftOwner ?: UdpWarmupDraft({ udpWarmupConfig(context) }, { setUdpWarmupConfig(context, it) })
+            .also { udpWarmupDraftOwner = it }
+    }
+private object ProtocolV2TransportLock
+
+internal fun udpWarmupDraftConfig(context: Context): UdpWarmupConfig = udpWarmupDraft(context).staged()
+internal fun stageUdpWarmupConfig(context: Context, config: UdpWarmupConfig) { udpWarmupDraft(context).stage(config) }
+internal fun hasUdpWarmupDraft(): Boolean = udpWarmupDraftOwner?.hasDraft() == true
+internal fun commitUdpWarmupConfig(context: Context) { udpWarmupDraft(context).commit() }
+internal fun discardUdpWarmupDraft() { udpWarmupDraftOwner?.discard() }
 
 internal fun warmupLabel(config: UdpWarmupConfig, enabled: Boolean = true): String =
     if (!enabled || config.count == 0) "выключена"
