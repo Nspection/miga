@@ -130,7 +130,9 @@ public partial class MainViewModel
     /// Saved configuration that the service/tunnel has not confirmed yet. It is not a
     /// user draft: the user may apply it, but there is nothing to discard.
     /// </summary>
-    public bool HasAppliedLag => !_restoringEdits && (ReconnectRequired || _exchangeNeedsReload);
+    public bool HasAppliedLag => !_restoringEdits && (_appliedNetwork is not null
+        ? _effectiveConfig is not null && !NetworkEditorPlan.NetworkEquals(_appliedNetwork, _effectiveConfig)
+        : ReconnectRequired || _exchangeNeedsReload);
 
     /// <summary>The one source of truth for Apply visibility, title and the pending list.</summary>
     public bool HasPendingVpnChanges => HasUnsavedNetworkDraft || HasAppliedLag;
@@ -146,7 +148,9 @@ public partial class MainViewModel
             if (changes.Count == 0 && HasUnconfiguredNetworkDraft)
                 changes = [new PendingChange("unconfigured-profile", "Новое подключение ожидает сохранения", PendingChangeSource.Draft)];
             if (changes.Count == 0 && HasAppliedLag)
-                changes = [new PendingChange("saved-network", "Сохранённые сетевые настройки ожидают применения к текущему подключению", PendingChangeSource.PersistedNotApplied)];
+                changes = _appliedNetwork is not null && _effectiveConfig is not null
+                    ? NetworkEditorPlan.AsAppliedLag(NetworkEditorPlan.Describe(_appliedNetwork, _effectiveConfig))
+                    : [new PendingChange("saved-network", "Сохранённые сетевые настройки ожидают применения к текущему подключению", PendingChangeSource.PersistedNotApplied)];
             return changes;
         }
     }
@@ -353,6 +357,11 @@ public partial class MainViewModel
                 }
                 RestoreRoutingLibrary(desired);
                 AcceptActiveConfig(desired);
+                if (applyToService || !saveOnly)
+                {
+                    _appliedNetwork = NetworkEditorPlan.NetworkView(desired);
+                    NetworkAppliedState.Save(_configService.ConfigFilePath, desired);
+                }
             }
             finally { _restoringEdits = false; }
             foreach (var id in imported.Keys)

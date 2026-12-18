@@ -35,6 +35,7 @@ namespace MIGA_Agent.ViewModels
         private bool _savedDnsResolverEnabled = true;
         private string _savedRoutingMode = "split";
         private string _savedFullRoutingProfileId = "";
+        private ClientConfig? _appliedNetwork;
 
         public IReadOnlyList<string> LogLevels { get; } = new[] { "none", "error", "warning", "info", "debug" };
 
@@ -180,6 +181,7 @@ namespace MIGA_Agent.ViewModels
             try
             {
                 await LoadClientConfigAsync();
+                _appliedNetwork = NetworkAppliedState.Load(_configService.ConfigFilePath);
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("не установлена"))
             {

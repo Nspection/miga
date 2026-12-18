@@ -15,6 +15,7 @@ internal static class MIGA32Tests
         await CheckNeutralRemovalAsync(directory);
         CheckActivationInvariants();
         await CheckDisableBlockedAsync(directory);
+        await CheckAppliedNetworkCacheAsync(directory);
         Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, neutral removal, draft isolation and reopen passed");
     }
 
@@ -248,12 +249,38 @@ internal static class MIGA32Tests
     public class Decisions : DispatchProxy
     {
         public int CloseCalls { get; set; }
+        public UnsavedChangesDecision CloseDecision { get; set; } = UnsavedChangesDecision.Cancel;
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method?.Name == nameof(IDialogService.ShowUnsavedChangesDialog)) { CloseCalls++; return UnsavedChangesDecision.Cancel; }
+            if (method?.Name == nameof(IDialogService.ShowUnsavedChangesDialog)) { CloseCalls++; return CloseDecision; }
             if (method?.Name == nameof(IDialogService.ShowIssuesConfirmation)) return true;
             return method?.ReturnType == typeof(bool) ? true : null;
         }
+    }
+
+    private static async Task CheckAppliedNetworkCacheAsync(string directory)
+    {
+        var store = await CreateStoreAsync(directory, "applied-network");
+        var runtime = new Runtime(store, ServiceControllerStatus.Stopped);
+        var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>());
+        await model.Initialization;
+        model.TunnelMaxMss = "1300";
+        Check(await model.SaveAndApplyConfigurationAsync() && !model.HasAppliedLag, "initial Apply did not record applied network");
+        var reopenDecisions = DispatchProxy.Create<IDialogService, Decisions>();
+        ((Decisions)(object)reopenDecisions).CloseDecision = UnsavedChangesDecision.Save;
+        var closing2 = new MainViewModel(runtime, store, reopenDecisions);
+        await closing2.Initialization;
+        closing2.TunnelMaxMss = "1320";
+        Check(await closing2.ConfirmClosingAsync() && (await store.LoadAsync()).TunnelMaxMss == 1320,
+            "save-on-close did not persist only the network");
+        var reopened = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>());
+        await reopened.Initialization;
+        Check(reopened.HasAppliedLag && reopened.HasPendingVpnChanges && !reopened.HasUnsavedNetworkDraft &&
+            !reopened.NeedsCloseConfirmation && reopened.PendingChanges.Any(item => item.Text.StartsWith("TCP MSS") && item.Source == PendingChangeSource.PersistedNotApplied) &&
+            reopened.ApplyConfigurationCommand.CanExecute(null),
+            "MSS saved on close disappeared from applied-lag after reopen");
+        Check(await reopened.SaveAndApplyConfigurationAsync() && !reopened.HasAppliedLag && !reopened.HasPendingVpnChanges,
+            "Apply saved did not converge applied network");
     }
 
     private sealed class Runtime(ClientConfigService config, ServiceControllerStatus status) : ILocalServiceManager
