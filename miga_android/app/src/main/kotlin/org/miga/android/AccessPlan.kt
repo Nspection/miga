@@ -72,6 +72,12 @@ internal data class PortAccessCommit(
     val changed: Boolean,
 )
 
+internal data class PackageAccessCommit(
+    val settings: SavedSettings,
+    val imported: Set<String>,
+    val changed: Boolean,
+)
+
 /** A hash is enough for idempotency and recovery; the invitation itself never enters the journal. */
 internal fun accessFingerprint(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.trim().encodeToByteArray())
@@ -127,6 +133,38 @@ internal class AccessOperations(
 
     suspend fun recover() {
         persistent.recoverAccessJournal(journal)
+    }
+
+    /**
+     * MIGA-32 §3.4: a confirmed package import commits its access part (invitations and
+     * replaced credentials) durably and neutrally; routing/rules/activity of the package stay
+     * a network draft. A package without invitations keeps the old draft-only path.
+     */
+    suspend fun applyPackage(
+        editor: SettingsEditor,
+        preview: PackagePreview,
+        theme: ThemeChoice? = null,
+        persistTheme: suspend (ThemeChoice) -> Unit = {},
+    ): SavedSettings {
+        val stored = editor.read()
+        check(stored.decode() == preview.before) { "Настройки изменились. Повторите предпросмотр." }
+        val imported = preview.after.profiles.filter { it.secretRef in preview.secrets }.mapTo(mutableSetOf()) { it.id }
+        val commit = persistent.commitPackageAccess(preview.after, preview.secrets, preview.replacedRefs, journal)
+        var draft = preview.after
+        for (id in imported) {
+            val base = commit.settings.profiles.firstOrNull { it.id == id } ?: continue
+            val profile = draft.profiles.firstOrNull { it.id == id } ?: continue
+            if (profile.enabled == base.enabled) continue
+            val neutral = draft.copy(profiles = draft.profiles.map {
+                if (it.id == id) it.copy(enabled = base.enabled) else it
+            })
+            val required = neutral.full.profileId == id || neutral.activeProfileId == id || id in neutral.ruleUsers()
+            if (!required) draft = neutral
+        }
+        stored.checkWrite(draft, stored.routing)
+        editor.applyAccessCommit(commit.settings, draft)
+        if (theme != null) editor.saveTheme(theme, persistTheme)
+        return draft
     }
 }
 

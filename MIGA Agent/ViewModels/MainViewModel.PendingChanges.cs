@@ -160,6 +160,18 @@ public partial class MainViewModel
     public string PendingSummaryText => string.Join(Environment.NewLine, PendingChanges.Select(item =>
         (item.Source == PendingChangeSource.PersistedNotApplied ? "Сохранено, ждёт применения: " : "Ожидает применения: ") + item.Text));
 
+    /// <summary>MIGA-32 §3.9.5: deterministic reconnect hint shown beside the pending list.</summary>
+    public string PendingReconnectText
+    {
+        get
+        {
+            if (!HasPendingVpnChanges) return "";
+            if (_localState != ServiceControllerStatus.Running)
+                return "VPN выключен — применится при следующем подключении";
+            return "Потребуется переподключение VPN";
+        }
+    }
+
     private bool HasUnconfiguredNetworkDraft => Servers.Any(tab => !tab.CanShareProfile &&
         (tab.RedirectProcesses.Count != 0 || tab.RedirectIps.Count != 0 || tab.RedirectDomains.Count != 0 ||
          !string.IsNullOrWhiteSpace(tab.ServerIp)));
@@ -172,6 +184,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(PendingChanges));
         OnPropertyChanged(nameof(PendingChangeCount));
         OnPropertyChanged(nameof(PendingSummaryText));
+        OnPropertyChanged(nameof(PendingReconnectText));
         OnPropertyChanged(nameof(ApplyActionLabel));
         OnPropertyChanged(nameof(ApplyIssue));
         OnPropertyChanged(nameof(HasUnsavedChanges));

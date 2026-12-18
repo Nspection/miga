@@ -195,7 +195,23 @@ interface SettingsStore {
         error("Хранилище не поддерживает обновление списков")
     }
     suspend fun write(document: String, full: FullPreferences, theme: ThemeChoice?) = write(document, full)
+
+    /**
+     * Expected-document CAS (MIGA-32 §3.5). A persisted store must reject the write when the
+     * stored document/full/routing changed since [expected] was read. The draft editor has no
+     * concurrent writers (single editLock) and is allowed to use the default optimistic path.
+     */
+    suspend fun writeExpected(expected: StoredSettings, document: String, full: FullPreferences, theme: ThemeChoice? = null) {
+        write(document, full, theme)
+    }
+
+    suspend fun writeRoutingExpected(expected: StoredSettings, document: String, full: FullPreferences, theme: ThemeChoice?, routing: String) {
+        writeRouting(document, full, theme, expected.routing, routing)
+    }
 }
+
+/** The stored state changed between read and write: the caller keeps its input and retries. */
+class SettingsConflictException(message: String = "Настройки изменились. Повторите действие.") : IllegalStateException(message)
 
 interface SecretStore {
     suspend fun put(ref: String, keys: InvitationSecret)
@@ -381,7 +397,7 @@ class SettingsRepository(
         if (!raw.unavailable && raw.document != null && raw.document != encoded) {
             requireDisconnected()
             currentCoroutineContext().ensureActive()
-            withContext(NonCancellable) { settingsStore.write(encoded, saved.full) }
+            withContext(NonCancellable) { settingsStore.writeExpected(raw, encoded, saved.full) }
         }
         saved
     }
@@ -441,7 +457,7 @@ class SettingsRepository(
         // A write exception does not prove that DataStore did not commit: keep the new key.
         withContext(NonCancellable) {
             if (replacement != null) secretStore.put(newRef, replacement)
-            settingsStore.write(encoded, updated.full)
+            settingsStore.writeExpected(stored, encoded, updated.full)
             if (existing != null && replacement != null) {
                 try { secretStore.delete(existing.secretRef) }
                 catch (ex: CancellationException) { throw ex }
@@ -493,7 +509,8 @@ class SettingsRepository(
                 "Неверный запрос выдачи"
             }
         }
-        val old = settingsStore.read().decode()
+        val stored = settingsStore.read()
+        val old = stored.decode()
         if (id == null) {
             val existing = old.profiles.firstOrNull { sameAccessIdentity(it, qr) }
             if (existing != null) return@withLock AccessCommitResult(old, existing.id, created = false, repeated = true)
@@ -534,7 +551,7 @@ class SettingsRepository(
             entry = entry.copy(state = AccessJournalState.SECRET_STORED, credentialRef = newRef)
             record(entry)
             try {
-                settingsStore.write(encoded, updated.full)
+                settingsStore.writeExpected(stored, encoded, updated.full)
             } catch (ex: Exception) {
                 val committed = runCatching { settingsStore.read().decode() }.getOrNull()
                 if (committed != updated) {
@@ -597,7 +614,8 @@ class SettingsRepository(
         profileId: String, update: PortUpdate, journal: AccessJournalStore,
         operationId: String = UUID.randomUUID().toString(),
     ): PortAccessCommit = mutex.withLock {
-        val current = settingsStore.read().decode()
+        val stored = settingsStore.read()
+        val current = stored.decode()
         val profile = current.vpnProfiles.singleOrNull { it.id == profileId }
             ?: throw IllegalArgumentException("Профиль уже удалён")
         val secret = secretStore.get(profile.secretRef)
@@ -628,7 +646,7 @@ class SettingsRepository(
             entry = entry.copy(state = AccessJournalState.SECRET_STORED, credentialRef = newRef)
             record(entry)
             try {
-                settingsStore.write(encoded, updated.full)
+                settingsStore.writeExpected(stored, encoded, updated.full)
             } catch (ex: Exception) {
                 val committed = runCatching { settingsStore.read().decode() }.getOrNull()
                 if (committed != updated) {
@@ -656,6 +674,91 @@ class SettingsRepository(
         val savedProfile = saved.profiles.single { it.id == profileId }
         val session = SessionValidator.server(savedProfile, replacement, saved.protocolLimit.transport)
         PortAccessCommit(saved, savedProfile, session, changed = true)
+    }
+
+    /**
+     * MIGA-32 §3.4: durable access part of a confirmed package import. Every new/replaced
+     * credential is written to SecretStore + neutral profile row in Persisted together with
+     * its journal operation; routing, rules and activity of the package stay in the draft.
+     */
+    internal suspend fun commitPackageAccess(
+        after: SavedSettings, secrets: Map<String, InvitationSecret>, replacedRefs: Set<String>,
+        journal: AccessJournalStore, operationId: String = UUID.randomUUID().toString(),
+    ): PackageAccessCommit = mutex.withLock {
+        val before = settingsStore.read()
+        if (secrets.isEmpty()) return@withLock PackageAccessCommit(before.decode(), emptySet(), changed = false)
+        var stored = before
+        var updated = stored.decode()
+        var changed = false
+        val imported = mutableSetOf<String>()
+        var index = 0
+        for ((ref, secret) in secrets) {
+            index++
+            val target = after.profiles.firstOrNull { it.secretRef == ref }
+                ?: throw IllegalArgumentException("Профиль приглашения не найден")
+            val invite = parseServerQr(secret.invitation)
+            require(!invite.needsClaim) { "Откройте приглашение в разделе администрирования" }
+            SessionValidator.endpoint(invite.address, invite.firstPort.toString(), invite.lastPort.toString())
+            require(invite.address == target.address && invite.firstPort == target.firstPort && invite.lastPort == target.lastPort) {
+                "Invitation endpoint mismatch"
+            }
+            imported += target.id
+            val existing = updated.profiles.firstOrNull { it.id == target.id }
+            if (existing != null && existing.secretRef == ref && !existing.requiresInvitation) continue
+            val previousRef = existing?.secretRef
+            val profile = if (existing != null) {
+                existing.copy(
+                    name = target.name, address = target.address, firstPort = target.firstPort, lastPort = target.lastPort,
+                    secretRef = ref, requiresInvitation = false,
+                    enabled = if (existing.requiresInvitation) false else existing.enabled && !existing.hiddenFromRoutes,
+                )
+            } else {
+                ServerProfile(target.id, target.name, target.address, target.firstPort, target.lastPort, ref,
+                    requiresInvitation = false, enabled = false)
+            }
+            val next = routingDefaults(updated.copy(profiles = if (existing == null) updated.profiles + profile
+                else updated.profiles.map { if (it.id == profile.id) profile else it }))
+            val encoded = SettingsCodec.encode(next)
+            var entry = AccessJournalEntry("$operationId#$index", accessFingerprint(secret.invitation), invite.clientId,
+                profile.id, "", AccessJournalState.PREPARED)
+            fun record(e: AccessJournalEntry) { runCatching { journal.save(e) } }
+            currentCoroutineContext().ensureActive()
+            val saved = withContext(NonCancellable) {
+                record(entry)
+                try { secretStore.put(ref, secret) } catch (ex: Exception) {
+                    record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось сохранить доступ")); throw ex
+                }
+                entry = entry.copy(state = AccessJournalState.SECRET_STORED, credentialRef = ref); record(entry)
+                try { settingsStore.writeExpected(stored, encoded, next.full) } catch (ex: Exception) {
+                    val committed = runCatching { settingsStore.read().decode() }.getOrNull()
+                    if (committed != next) {
+                        runCatching { secretStore.delete(ref) }
+                        record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось сохранить настройки"))
+                        throw ex
+                    }
+                }
+                entry = entry.copy(state = AccessJournalState.ACCESS_STORED); record(entry)
+                val readBack = try { settingsStore.read() } catch (ex: Exception) {
+                    record(entry.copy(state = AccessJournalState.FAILED, error = "Не удалось проверить сохранение")); throw ex
+                }
+                if (readBack.decode().profiles.none { it.id == profile.id && it.secretRef == ref && !it.requiresInvitation }) {
+                    record(entry.copy(state = AccessJournalState.FAILED, error = "Сохранение доступа не подтверждено"))
+                    throw IllegalStateException("Не удалось подтвердить сохранение доступа. Повторите импорт.")
+                }
+                if (previousRef != null && previousRef != ref) {
+                    try { secretStore.delete(previousRef) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* An unused old key is safe to retain. */ }
+                }
+                record(entry.copy(state = AccessJournalState.COMPLETED, error = null))
+                readBack
+            }
+            stored = saved
+            updated = saved.decode()
+            changed = true
+        }
+        for (ref in replacedRefs) if (updated.profiles.none { it.secretRef == ref }) runCatching { secretStore.delete(ref) }
+        PackageAccessCommit(updated, imported, changed)
     }
 
     internal suspend fun portTargets(update: PortUpdate): List<ServerProfile> = mutex.withLock {
@@ -695,7 +798,8 @@ class SettingsRepository(
     suspend fun renameProfile(id: String, name: String, address: String): SavedSettings = mutex.withLock {
         // A display name is metadata: it may be saved immediately even while the tunnel
         // is active. Endpoint changes remain a network edit with their own validation.
-        val old = settingsStore.read().decode()
+        val stored = settingsStore.read()
+        val old = stored.decode()
         val existing = old.profiles.firstOrNull { it.id == id }
             ?: throw IllegalArgumentException("Profile no longer exists")
         require(name.isNotBlank() && name.length <= 80) { "Enter a profile name (up to 80 characters)" }
@@ -705,7 +809,7 @@ class SettingsRepository(
         val updated = old.copy(profiles = old.profiles.map { if (it.id == id) it.copy(name = name.trim()) else it })
         val encoded = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
-        withContext(NonCancellable) { settingsStore.write(encoded, updated.full); updated }
+        withContext(NonCancellable) { settingsStore.writeExpected(stored, encoded, updated.full); updated }
     }
 
     suspend fun deleteProfile(id: String): SavedSettings = deleteProfile(id, cascade = false) { false }
@@ -737,14 +841,15 @@ class SettingsRepository(
 
     internal suspend fun deleteAdministrationInvitations(targets: Map<String, String>,
                                                            unusedBySession: (String) -> Boolean): SavedSettings = mutex.withLock {
-        val old = settingsStore.read().decode()
+        val stored = settingsStore.read()
+        val old = stored.decode()
         val removed = old.profiles.filter { targets[it.id] == it.secretRef && old.administrationOnly(it) && unusedBySession(it.id) }
         if (removed.isEmpty()) return@withLock old
         val updated = old.copy(profiles = old.profiles - removed.toSet())
         val encoded = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
-            settingsStore.write(encoded, updated.full)
+            settingsStore.writeExpected(stored, encoded, updated.full)
             removed.forEach { profile ->
                 try { secretStore.delete(profile.secretRef) }
                 catch (ex: CancellationException) { throw ex }
@@ -755,7 +860,8 @@ class SettingsRepository(
     }
 
     private suspend fun deleteProfile(id: String, cascade: Boolean, unusedBySession: () -> Boolean): SavedSettings = mutex.withLock {
-        val old = settingsStore.read().decode()
+        val stored = settingsStore.read()
+        val old = stored.decode()
         if (!cascade || !unusedBySession()) requireDisconnected()
         val profile = old.profiles.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Профиль уже удалён")
         if (!cascade) require(id !in old.assignments.values && old.ipv4Rules.none { it.profileId == id } &&
@@ -764,7 +870,7 @@ class SettingsRepository(
         val encoded = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
-            settingsStore.write(encoded, updated.full)
+            settingsStore.writeExpected(stored, encoded, updated.full)
             // If write throws, its commit status is unknown. Retain the old key.
             try { secretStore.delete(profile.secretRef) }
             catch (ex: CancellationException) { throw ex }
@@ -1082,8 +1188,8 @@ class SettingsRepository(
             }
             try {
                 if (target != null && target != before.routing)
-                    settingsStore.writeRouting(document, updated.full, theme, before.routing, target)
-                else settingsStore.write(document, updated.full, theme)
+                    settingsStore.writeRoutingExpected(before, document, updated.full, theme, target)
+                else settingsStore.writeExpected(before, document, updated.full, theme)
             } catch (ex: Exception) {
                 val stored = runCatching { settingsStore.read().let { Triple(it.decode(), it.theme, it.routing) } }.getOrNull()
                 if (stored?.first != updated || stored.third != target || theme != null && stored.second != theme) {
@@ -1098,13 +1204,14 @@ class SettingsRepository(
 
     private suspend fun mutate(allowDuringSession: Boolean = false, change: (SavedSettings) -> SavedSettings): SavedSettings = mutex.withLock {
         if (!allowDuringSession) requireDisconnected()
+        val stored = settingsStore.read()
         val baseline = (settingsStore as? SettingsEditor)?.original
-        val changed = change(settingsStore.read().decode())
+        val changed = change(stored.decode())
         val updated = if (baseline != null) changed.activationReconciled(baseline, manualOverrides) else changed
         val encoded = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
-            settingsStore.write(encoded, updated.full)
+            settingsStore.writeExpected(stored, encoded, updated.full)
             updated
         }
     }

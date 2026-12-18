@@ -58,6 +58,8 @@ internal static class MIGA32Tests
         var reserve = invalidCase.Model.Servers.Single(tab => tab.ProfileId == b);
         Check(invalidCase.Model.AssignRoutingRules(RedirectKind.Domain, reserve, [], "work.example", (_, _) => true, out _) && reserve.Enabled,
             "the AC-F5 fixture rule did not auto-enable the reserve");
+        Check(invalidCase.Model.PendingReconnectText == "Потребуется переподключение VPN",
+            "the pending block did not announce the reconnect hint: " + invalidCase.Model.PendingReconnectText);
         // Build the conflicting combination the validator is the last line of defence for:
         // manual-off together with an active RULE cause (the public setters refuse it).
         var manual = (Dictionary<string, bool>)typeof(MainViewModel)
@@ -80,6 +82,7 @@ internal static class MIGA32Tests
         reserve.Enabled = true;
         Check(await invalidCase.Model.SaveAndApplyConfigurationAsync() && !invalidCase.Model.HasPendingVpnChanges &&
             invalidCase.Model.ApplyPreparedError.Length == 0 &&
+            invalidCase.Model.PendingReconnectText.Length == 0 &&
             (await invalidCase.Store.LoadAsync()).Servers.Single(tab => tab.ProfileId == b).Enabled,
             "Apply after fixing the inconsistent draft failed");
 
@@ -705,6 +708,8 @@ internal static class MIGA32Tests
         await reopened.Initialization;
         Check(reopened.HasAppliedLag && reopened.HasPendingVpnChanges && !reopened.HasUnsavedNetworkDraft &&
             !reopened.NeedsCloseConfirmation && reopened.PendingChanges.Any(item => item.Text.StartsWith("TCP MSS") && item.Source == PendingChangeSource.PersistedNotApplied) &&
+            reopened.PendingSummaryText.Contains("Сохранено, ждёт применения:", StringComparison.Ordinal) &&
+            reopened.PendingReconnectText.Length > 0 &&
             reopened.ApplyConfigurationCommand.CanExecute(null),
             "MSS saved on close disappeared from applied-lag after reopen");
         Check(await reopened.SaveAndApplyConfigurationAsync() && !reopened.HasAppliedLag && !reopened.HasPendingVpnChanges,

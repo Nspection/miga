@@ -83,14 +83,28 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
 
     override suspend fun write(document: String, full: FullPreferences) = write(document, full, null)
     override suspend fun write(document: String, full: FullPreferences, theme: ThemeChoice?) =
-        persist(document, full, theme, null, null)
+        persist(document, full, theme, null, null, null)
     override suspend fun writeRouting(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String) =
-        persist(document, full, theme, expected, routing)
-    private suspend fun persist(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String?) {
+        persist(document, full, theme, expected, routing, null)
+    override suspend fun writeExpected(expected: StoredSettings, document: String, full: FullPreferences, theme: ThemeChoice?) =
+        persist(document, full, theme, null, null, expected)
+    override suspend fun writeRoutingExpected(expected: StoredSettings, document: String, full: FullPreferences, theme: ThemeChoice?, routing: String) =
+        persist(document, full, theme, expected.routing, routing, expected)
+
+    private suspend fun persist(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String?,
+                               expectedState: StoredSettings?) {
         context.settingsDataStore.edit {
             migrate(it)
             val previous = it[routingKey]
             if (routing != null) check(previous == expected) { "Списки изменились. Повторите действие." }
+            if (expectedState != null) {
+                // Expected-document CAS inside the same DataStore transaction: a concurrent
+                // rename/log/access/Apply write makes this writer retry instead of overwriting it.
+                val currentDocument = it[this.document]
+                val currentFull = FullPreferences(it[fullEnabled] ?: false, it[fullProfile], it[fullStrict] ?: false)
+                if (currentDocument != expectedState.document || currentFull != expectedState.full || previous != expectedState.routing)
+                    throw SettingsConflictException()
+            }
             StoredSettings(it[this.document], routing = previous).checkWrite(SettingsCodec.decode(document), routing ?: previous)
             backup(it)
             if (routing != null) it[routingKey] = routing

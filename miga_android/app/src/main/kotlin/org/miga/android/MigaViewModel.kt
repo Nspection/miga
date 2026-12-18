@@ -645,9 +645,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal fun applyPackage(preview: PackagePreview, success: () -> Unit, failure: (String) -> Unit,
                               hasImportedMode: Boolean = false, importedTheme: ThemeChoice? = null) =
         change(success, failure, offerSplit = !hasImportedMode) {
-            val updated = repository.applyPackage(preview)
-            importedTheme?.let { editor.saveTheme(it, savedStore::writeTheme) }
-            updated
+            // Access (invitations/replaced credentials) is durable first; the package network
+            // (rules, routing, activity) stays a draft for the separate Apply.
+            access.applyPackage(editor, preview, importedTheme, savedStore::writeTheme)
         }
 
     private fun change(onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = {}, offerSplit: Boolean = true,
