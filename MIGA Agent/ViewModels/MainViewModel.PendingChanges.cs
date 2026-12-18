@@ -152,6 +152,8 @@ public partial class MainViewModel
     }
 
     public int PendingChangeCount => PendingChanges.Count;
+    public string PendingSummaryText => string.Join(Environment.NewLine, PendingChanges.Select(item =>
+        (item.Source == PendingChangeSource.PersistedNotApplied ? "Сохранено, ждёт применения: " : "Ожидает применения: ") + item.Text));
 
     private bool HasUnconfiguredNetworkDraft => Servers.Any(tab => !tab.CanShareProfile &&
         (tab.RedirectProcesses.Count != 0 || tab.RedirectIps.Count != 0 || tab.RedirectDomains.Count != 0 ||
@@ -164,6 +166,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(HasPendingVpnChanges));
         OnPropertyChanged(nameof(PendingChanges));
         OnPropertyChanged(nameof(PendingChangeCount));
+        OnPropertyChanged(nameof(PendingSummaryText));
         OnPropertyChanged(nameof(ApplyActionLabel));
         OnPropertyChanged(nameof(HasUnsavedChanges));
         OnPropertyChanged(nameof(WindowTitle));
@@ -273,6 +276,13 @@ public partial class MainViewModel
         EnsureProfilesCanBeSaved();
 
         var desired = CaptureClientConfig();
+        var invariantProblems = NetworkInvariants.Validate(desired);
+        if (invariantProblems.Count > 0)
+        {
+            ApplyPreparedError = "Нельзя применить: конфигурация не согласована. " + string.Join(" ", invariantProblems);
+            _dialogService.ShowWarning(ApplyPreparedError, "Нельзя применить");
+            return false;
+        }
         ClientConfigCodec.Validate(desired);
         bool applyToService = !saveOnly || previous.Config.Servers.Any(old => old.ProfileId != null &&
             desired.Servers.Any(entry => entry.ProfileId == old.ProfileId && entry.HiddenFromRoutes != old.HiddenFromRoutes));

@@ -238,6 +238,7 @@ namespace MIGA_Agent.ViewModels
         // ========== Публичные свойства ==========
 
         internal Func<ServerTabViewModel, bool>? CheckEnable { get; set; }
+        internal Func<ServerTabViewModel, bool>? CheckDisable { get; set; }
         private bool _enabled = true;
         public bool Enabled
         {
@@ -245,6 +246,11 @@ namespace MIGA_Agent.ViewModels
             set
             {
                 if (value && !_enabled && CheckEnable?.Invoke(this) == false)
+                {
+                    OnPropertyChanged();
+                    return;
+                }
+                if (!value && _enabled && CheckDisable?.Invoke(this) == false)
                 {
                     OnPropertyChanged();
                     return;

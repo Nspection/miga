@@ -570,6 +570,22 @@ class SettingsRepository(
     internal suspend fun setServerEnabled(id: String, enabled: Boolean) = mutate { old ->
         require(old.profiles.any { it.id == id }) { "Сервер удалён" }
         require(old.routeProfiles.any { it.id == id }) { "Сервер недоступен" }
+        if (!enabled) {
+            val profile = old.profiles.single { it.id == id }
+            require(!(old.full.enabled && old.full.profileId == id)) {
+                "Нельзя отключить основной сервер. Сначала выберите другой основной сервер."
+            }
+            val ruleUsers = buildList {
+                old.assignments.filterValues { it == id }.keys.forEach { add("Приложения: $it") }
+                old.ipv4Rules.filter { it.profileId == id }.forEach { add("IP: ${it.expression}") }
+                old.domainRules.filter { it.profileId == id }.forEach { add("Домен: ${it.pattern}") }
+                old.library.lists.filter { old.library.assignments[id]?.get(it.id) == true }.forEach { add("Список: ${it.name}") }
+            }
+            require(ruleUsers.isEmpty()) {
+                "Сервер «${profile.name}» используется правилами: ${ruleUsers.joinToString("; ")}. " +
+                    "Сначала переназначьте или удалите эти правила."
+            }
+        }
         val next = old.copy(profiles = old.profiles.map { if (it.id == id) it.copy(enabled = enabled) else it })
         if (enabled) next.requireConflictFree() else next
     }
@@ -864,6 +880,11 @@ class SettingsRepository(
                 ipRules.map { it.profileId } + domainRules.map { it.profileId }
             else emptySet()
         val required = saved.profiles.filter { it.id in needed }
+        require(required.none { !it.enabled || it.hiddenFromRoutes }) {
+            "Правила ссылаются на неактивный сервер: " +
+                required.filter { !it.enabled || it.hiddenFromRoutes }.joinToString { it.name } +
+                ". Сначала переназначьте или удалите эти правила."
+        }
         val pending = required.filter { it.requiresInvitation }
         require(pending.isEmpty()) {
             "Введите новое приглашение MIGA для серверов: ${pending.joinToString { it.name }}. Правила сохранены."

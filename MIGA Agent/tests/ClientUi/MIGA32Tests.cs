@@ -13,6 +13,8 @@ internal static class MIGA32Tests
         await CheckImmediateMetadataAsync(directory);
         await CheckLogLevelAndDraftIsolationAsync(directory);
         await CheckNeutralRemovalAsync(directory);
+        CheckActivationInvariants();
+        await CheckDisableBlockedAsync(directory);
         Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, neutral removal, draft isolation and reopen passed");
     }
 
@@ -175,6 +177,67 @@ internal static class MIGA32Tests
         Check(await activeModel.RemoveLocalProfileAsync(activeModel.Servers.Single(), false), "affected removal did not enter the draft path");
         Check((await activeStore.LoadAsync()).Servers.Count == 1 && activeModel.HasUnsavedNetworkDraft && activeModel.NeedsCloseConfirmation,
             "an enabled profile was deleted immediately instead of entering the network draft");
+    }
+
+    private static void CheckActivationInvariants()
+    {
+        var a = new string('a', 32);
+        var b = new string('b', 32);
+        var baseline = new ClientConfig
+        {
+            RoutingMode = "split", PrimaryProfileId = a,
+            Servers =
+            [
+                new ServerEntry { ProfileId = a, Enabled = true, ServerIp = "a.example" },
+                new ServerEntry { ProfileId = b, Enabled = false, ServerIp = "b.example" }
+            ]
+        };
+        var draft = System.Text.Json.JsonSerializer.Deserialize<ClientConfig>(System.Text.Json.JsonSerializer.Serialize(baseline))!;
+        draft.Servers[1].Enabled = true;
+        draft.Servers[1].RedirectDomains = ["work.example"];
+        draft.PrimaryProfileId = b;
+        var reasons = NetworkInvariants.Reasons(baseline, draft, b);
+        Check(reasons.Primary && reasons.RuleRefs.Count == 1 && !reasons.Base && reasons.DesiredEnabled,
+            "PRIMARY+RULE did not activate the reserve");
+        draft.Servers[1].RedirectDomains.Clear();
+        Check(NetworkInvariants.Reasons(baseline, draft, b).DesiredEnabled, "PRIMARY was lost after removing RULE");
+        draft.PrimaryProfileId = a;
+        Check(!NetworkInvariants.Reasons(baseline, draft, b).DesiredEnabled, "stale autoactivation survived after reasons disappeared");
+        Check(NetworkInvariants.Reasons(baseline, draft, b, manualOverride: true).DesiredEnabled,
+            "manual activation was lost after auto reasons disappeared");
+        var invalid = System.Text.Json.JsonSerializer.Deserialize<ClientConfig>(System.Text.Json.JsonSerializer.Serialize(baseline))!;
+        invalid.Servers[1].RedirectDomains = ["work.example"];
+        Check(NetworkInvariants.Validate(invalid).Any(line => line.Contains("ссыл")), "rule on inactive server passed validator");
+        invalid = System.Text.Json.JsonSerializer.Deserialize<ClientConfig>(System.Text.Json.JsonSerializer.Serialize(baseline))!;
+        invalid.PrimaryProfileId = b;
+        Check(NetworkInvariants.Validate(invalid).Any(line => line.Contains("Основной сервер")), "inactive primary passed validator");
+        invalid.Servers.RemoveAt(1);
+        Check(NetworkInvariants.Validate(invalid).Any(line => line.Contains("отсутствующий")), "deleted primary passed validator");
+    }
+
+    private static async Task CheckDisableBlockedAsync(string directory)
+    {
+        var store = await CreateStoreAsync(directory, "disable-invariants");
+        var config = await store.LoadAsync();
+        var a = new string('a', 32);
+        var b = new string('b', 32);
+        config.Servers.Add(new ServerEntry { ProfileId = b, CredentialId = b, ConnectionName = "Резерв", ServerIp = "b.example", Enabled = false });
+        await store.SaveAsync(config);
+        var model = new MainViewModel(new Runtime(store, ServiceControllerStatus.Stopped), store,
+            DispatchProxy.Create<IDialogService, Decisions>());
+        await model.Initialization;
+        var primary = model.Servers.Single(tab => tab.ProfileId == a);
+        primary.Enabled = false;
+        Check(primary.Enabled, "primary server was disabled");
+        var reserve = model.Servers.Single(tab => tab.ProfileId == b);
+        reserve.Enabled = true;
+        Check(model.AssignRoutingRules(RedirectKind.Domain, reserve, [], "work.example", (_, _) => true, out _),
+            "rule through reserve was rejected");
+        reserve.Enabled = false;
+        Check(reserve.Enabled, "rule-used server was disabled");
+        reserve.RedirectDomains.Clear();
+        reserve.Enabled = false;
+        Check(!reserve.Enabled, "unused reserve could not be disabled after removing its rules");
     }
 
     private static void Check(bool condition, string message)

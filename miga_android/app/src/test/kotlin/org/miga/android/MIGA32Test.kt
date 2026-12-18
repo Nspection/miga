@@ -118,4 +118,27 @@ class MIGA32Test {
         val withRule = base.copy(assignments = mapOf("org.example.app" to profile.id))
         assertFalse(sameAppliedNetwork(base, withRule))
     }
+
+    @Test fun ruleOrPrimaryServerCannotBeDisabledAndLegacySnapshotRejectsInactiveRuleTarget() = runBlocking {
+        val store = Store()
+        val repository = SettingsRepository(store, Secrets()) { false }
+        val a = repository.saveProfile(null, "A", "8.8.8.8", "12000", "12000", InvitationSecret(testInvitation())).profiles.single()
+        val b = repository.saveProfile(null, "B", "9.9.9.9", "12000", "12000",
+            InvitationSecret(testInvitation("9.9.9.9"))).profiles.single { it.name == "B" }
+        repository.editRules(b.id, RouteTab.DOMAINS, setOf("work.example"), true)
+        val before = repository.load()
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { repository.setServerEnabled(b.id, false) } }
+        assertEquals(before, repository.load())
+        repository.setFullProfile(a.id)
+        repository.setFullMode(true)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { repository.setServerEnabled(a.id, false) } }
+        assertEquals(true, repository.load().profiles.single { it.id == a.id }.enabled)
+
+        // Legacy/injected invalid state: a rule points to a disabled profile.
+        val invalid = before.copy(profiles = before.profiles.map { if (it.id == b.id) it.copy(enabled = false) else it })
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { repository.snapshot(emptySet(), true, invalid) }
+        }
+        Unit
+    }
 }

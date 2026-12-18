@@ -44,6 +44,26 @@ public partial class MainViewModel
         }
     }
 
+    private bool CanDisableRoutes(ServerTabViewModel server)
+    {
+        if (_restoringEdits || server.HiddenFromRoutes) return true;
+        bool primary = server.ProfileId is { Length: > 0 } id &&
+            ((IsFullRouting && FullRoutingProfileId == id) || (!IsFullRouting && PrimaryProfileId == id));
+        var refs = server.RedirectProcesses.Select(item => item.Value)
+            .Concat(server.RedirectDomains.Select(item => item.Value))
+            .Concat(server.RedirectIps.Select(item => item.Value)).ToArray();
+        if (primary || refs.Length != 0 || server.RuleBinding.Lists.Values.Any(value => value))
+        {
+            string reason = primary
+                ? "Нельзя отключить основной сервер. Сначала выберите другой основной сервер."
+                : $"Сервер «{server.DisplayName}» используется правилами: {string.Join(", ", refs)}. " +
+                  "Сначала переназначьте или удалите эти правила.";
+            _dialogService.ShowWarning(reason, "Сервер используется VPN");
+            return false;
+        }
+        return true;
+    }
+
     private bool CanEnableRoutes(ServerTabViewModel server)
     {
         if (!UsingRoutingLibrary || _restoringEdits || server.HiddenFromRoutes) return true;

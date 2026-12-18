@@ -263,6 +263,7 @@ namespace MIGA_Agent.ViewModels
         private void HookTabHandlers(ServerTabViewModel tab)
         {
             tab.CheckEnable = CanEnableRoutes;
+            tab.CheckDisable = CanDisableRoutes;
             tab.RemoveRequested += OnTabRemoveRequested;
             tab.PropertyChanged += OnTabPropertyChanged;
             tab.RedirectProcesses.CollectionChanged += OnTabItemsChanged;
@@ -274,6 +275,7 @@ namespace MIGA_Agent.ViewModels
         {
             _ruleComparisons.Remove(tab);
             tab.CheckEnable = null;
+            tab.CheckDisable = null;
             tab.RemoveRequested -= OnTabRemoveRequested;
             tab.PropertyChanged -= OnTabPropertyChanged;
             tab.RedirectProcesses.CollectionChanged -= OnTabItemsChanged;

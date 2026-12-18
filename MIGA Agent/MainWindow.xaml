@@ -334,11 +334,15 @@
                                 </Button.Style>
                                 <TextBlock Foreground="{Binding Foreground, ElementName=ApplyChangesButton}" Text="{Binding ApplyActionLabel}" TextWrapping="Wrap" TextAlignment="Center"/>
                             </Button>
-                            <ItemsControl ItemsSource="{Binding PendingChanges}" Margin="4,6,4,0" MaxHeight="110"
-                                          AutomationProperties.Name="Что ожидает применения">
+                            <!-- Owner UI requirement: normal panel shows at most 2-3 compact lines;
+                                 full pending text is available on hover/focus via ToolTip. -->
+                            <ItemsControl ItemsSource="{Binding PendingChanges}" Margin="4,6,4,0" MaxHeight="48"
+                                          ClipToBounds="True" Focusable="True" ToolTip="{Binding PendingSummaryText}"
+                                          AutomationProperties.Name="Что ожидает применения"
+                                          AutomationProperties.HelpText="{Binding PendingSummaryText}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding Text}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,3"
+                                        <TextBlock Text="{Binding Text}" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"
                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>

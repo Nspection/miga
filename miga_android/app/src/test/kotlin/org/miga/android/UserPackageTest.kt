@@ -315,8 +315,9 @@ class UserPackageTest {
         val access = UserPackageCodec.parse(testInvitation())
         val stage = staging.previewPackage(access, false, false)
         val id = staging.applyPackage(stage).profiles.single().id
-        staging.saveDomainRule(null, id, "example.org")
+        staging.setFullMode(false)
         staging.setServerEnabled(id, false)
+        staging.saveDomainRule(null, id, "example.org")
         editor.selectTheme(ThemeChoice.DARK)
         assertTrue(editor.hasChanges)
         assertEquals(ThemeChoice.DARK, editor.theme)

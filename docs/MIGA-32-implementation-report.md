@@ -8,6 +8,10 @@
 
 **Доработка после ревью round1 (в работе):** исправлено сравнение `sameAppliedNetwork` для `activeProfileId`, `dnsProfileId`, `captureMode` (Android); `DiscardNetworkDraft` очищает устаревший `ApplyPreparedError` (Windows). Попытка починить PFX-тест через `EphemeralKeySet`/`MachineKeySet` не удалась (SslStream: «platform does not support ephemeral keys» / «Отказано в доступе»), тест возвращён к исходному импорту; полный Windows ClientUi по-прежнему BLOCKED средой. Остальные 12+ блокеров ревью НЕ закрыты; ветка всё ещё не готова к повторному ревью.
 
+**Блок A (начат, не завершён):** добавлен чистый Windows `NetworkInvariants` (Reasons: BASE/PRIMARY/RULE/MANUAL/desiredEnabled; Validate: primary/full inactive/missing, rule/list on inactive server, full without primary), вызов validator перед Apply; Windows запрет отключения primary/rule-used сервера через `CheckDisable` с конкретным сообщением. Android `setServerEnabled(false)` запрещает отключение основного/rule-used сервера, `snapshot` fail-closed отклоняет legacy-правила на неактивном сервере. Автоактивация правила на выключенном сервере и ручной veto ещё не реализованы; попытка запретить `editRules(add)` сломала существующий UserPackageTest и откатана. Это только базовый срез: полноценные `ActivationFacts`/`DraftJournal`/`PendingProjection`, ручной veto и сворачивание auto-активации в UI, полный набор AC-F1–AC-F6 и остальные пункты B–F ещё не реализованы.
+
+**Дополнение владельца по UI (сохранено):** в Windows под кнопкой «Применить изменения» — компактный список изменений не более 2–3 строк (ItemsControl `MaxHeight=48`, `ClipToBounds`, `NoWrap`+`CharacterEllipsis`), полный текст — по наведению и фокусу (`ToolTip`/`AutomationProperties.HelpText` = `PendingSummaryText`). Android-эквивалент (краткая сводка 2–3 строки + полный список в шторке «Что ожидает применения») пока НЕ реализован; это остаётся в списке C/F.
+
 Архитектура: `EC139B96E492B9735A33CA4298BB51F4BA13C0CC403D034ADA3A06B96BE966E6`.
 Макет v4: `index.html` SHA-256 `6145075274E1439D41854A31B7DB13D438C8BAB75BAFD40C16B38815A195EEA1` (прочитан; использовались тексты и принципы «одна Apply», человеческие подписи, отсутствие постоянного «Применять нечего»).
 
@@ -63,6 +67,8 @@
 | Android компиляция Kotlin | `gradlew ... :app:compileDebugKotlin -PmigaServerAssets=D:\miga-dev\Build\MIGA-22\assets -x :app:verifyProtocolV2Libraries` → `evidence\android-compile-round1.log` | **PASS** (BUILD SUCCESSFUL) с обходом проверки stamp нативных библиотек |
 | Android unit tests | `gradlew ... :app:testDebugUnitTest ... -x :app:verifyProtocolV2Libraries` → `evidence\android-unit-all-round2.log` | **PASS** (BUILD SUCCESSFUL за 3m03s, exit 0): весь JVM-набор, включая новые `MIGA32Test` |
 | Android MIGA32Test после доработки `sameAppliedNetwork` | `:app:testDebugUnitTest --tests org.miga.android.MIGA32Test ... -x verifyProtocolV2Libraries` → `evidence\android-miga32-test.log` | **PASS** повторного прогона (BUILD SUCCESSFUL 2m48s, exit 0); до этого был 1 FAIL из-за неверного тест-ожидания `activeProfileId` |
+| Android после блока A | `evidence\android-miga32-invariants.log` (MIGA32Test) | PASS после исправления return type; добавлены тесты запрета выключения rule/full-сервера и legacy snapshot |
+| Android полный JVM | `evidence\android-unit-all-round3.log` | 570 tests, 1 FAIL: старый `UserPackageTest` выключал full-primary; после правки теста (сначала `setFullMode(false)`) точечный `UserPackageTest` PASS (`android-userpackage-recheck.log`, 3m11s). Полный набор после этой правки не перезапускался. |
 
 **Примечание по Android-сборке:** `verifyProtocolV2Libraries` падает (`Stale v2 library for arm64-v8a`) на скопированных из `D:\miga-dev\Build\android\jni` артефактах. Для unit-тестов проверка stamp исключалась ключом `-x`; это локальный обход, **не PASS** полной сборки APK. `generateServerAssets` использует переданный `-PmigaServerAssets` из base-артефактов MIGA-22; новый APK не выпускался.
 
