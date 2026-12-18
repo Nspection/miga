@@ -38,7 +38,10 @@ public static class NetworkEditorPlan
         var copy = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config))!;
         copy.ConfigVersion = 0;
         copy.LogLevel = "";
-        copy.RuleLists = copy.RuleLists.Select(list => list with { Name = "" }).ToList();
+        copy.RuleLists = copy.RuleLists.Select(list => list with
+        {
+            Name = "", Source = null, RemoteId = 0, Version = 0
+        }).ToList();
         copy.Servers = copy.Servers.Select(server =>
         {
             server.ConnectionName = "";
@@ -66,9 +69,9 @@ public static class NetworkEditorPlan
         if (persisted.RoutingMode != edited.RoutingMode)
             Add("routing-mode", $"Режим туннеля: {ModeLabel(persisted.RoutingMode)} → {ModeLabel(edited.RoutingMode)}");
         if (persisted.PrimaryProfileId != edited.PrimaryProfileId)
-            Add("primary", $"Основной сервер: {ProfileName(persisted, persisted.PrimaryProfileId)} → {ProfileName(edited, edited.PrimaryProfileId)}");
+            Add("primary", $"Основной сервер: {NameFor(persistedNames, persisted.PrimaryProfileId, persisted)} → {NameFor(editedNames, edited.PrimaryProfileId, edited)}");
         if (persisted.FullRoutingProfileId != edited.FullRoutingProfileId)
-            Add("full-primary", $"Сервер полного режима: {ProfileName(persisted, persisted.FullRoutingProfileId)} → {ProfileName(edited, edited.FullRoutingProfileId)}");
+            Add("full-primary", $"Сервер полного режима: {NameFor(persistedNames, persisted.FullRoutingProfileId, persisted)} → {NameFor(editedNames, edited.FullRoutingProfileId, edited)}");
         if (persisted.DnsResolverEnabled != edited.DnsResolverEnabled)
             Add("dns", $"Встроенный DNS: {OnOff(persisted.DnsResolverEnabled)} → {OnOff(edited.DnsResolverEnabled)}");
         if (persisted.TunnelMaxMss != edited.TunnelMaxMss)
@@ -114,8 +117,9 @@ public static class NetworkEditorPlan
             if (after.ContainsKey(key)) continue;
             var name = persistedNames.GetValueOrDefault(key, "");
             var label = string.IsNullOrWhiteSpace(name) ? "VPN-профиль" : $"«{name}»";
-            if (server.Enabled && !server.RequiresInvitation && !server.HiddenFromRoutes)
-                Add("remove:" + key, $"Удалить VPN-профиль {label}");
+            Add("remove:" + key, server.Enabled && !server.RequiresInvitation && !server.HiddenFromRoutes
+                ? $"Удалить VPN-профиль {label} — он активен и влияет на следующее подключение"
+                : $"Удалить VPN-профиль {label} с этого устройства");
         }
         if (changes.Count == 0 && !NetworkEquals(persisted, edited))
             Add("network", "Сетевые настройки изменены");
@@ -137,11 +141,13 @@ public static class NetworkEditorPlan
         !string.IsNullOrEmpty(server.SharedId) ? "shared:" + server.SharedId :
         $"endpoint:{server.ServerIp}:{server.ControlPorts.Start}:{server.ControlPorts.End}";
 
-    private static string ProfileName(ClientConfig config, string id)
+    private static string NameFor(IReadOnlyDictionary<string, string> names, string id, ClientConfig config)
     {
         if (string.IsNullOrWhiteSpace(id)) return "не выбран";
         var server = config.Servers.FirstOrDefault(entry => entry.ProfileId == id);
-        return server is null ? "не выбран" : string.IsNullOrWhiteSpace(server.ConnectionName) ? server.ServerIp : server.ConnectionName;
+        if (server is null) return "не выбран";
+        var name = names.GetValueOrDefault(ServerKey(server), "");
+        return string.IsNullOrWhiteSpace(name) ? server.ServerIp : name;
     }
 
     private static string ModeLabel(string mode) => mode == "full" ? "Полный" : "Раздельный";

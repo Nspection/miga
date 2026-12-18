@@ -12,6 +12,8 @@
 
 **Дополнение владельца по UI (сохранено):** в Windows под кнопкой «Применить изменения» — компактный список изменений не более 2–3 строк (ItemsControl `MaxHeight=48`, `ClipToBounds`, `NoWrap`+`CharacterEllipsis`), полный текст — по наведению и фокусу (`ToolTip`/`AutomationProperties.HelpText` = `PendingSummaryText`). Android-эквивалент (краткая сводка 2–3 строки + полный список в шторке «Что ожидает применения») пока НЕ реализован; это остаётся в списке C/F.
 
+**Следующий срез (не полный B/C):** Windows `NetworkEditorPlan.Describe` использует исходные имена профилей (не IP), удаление показывает и disabled/hidden/requiresInvitation-профили; `NetworkView` исключает RuleList.Source/RemoteId/Version. Добавлен немедленный CAS rename имени списка (`RenameRuleListImmediatelyAsync`) с отдельным именным путём в `RoutingEditor.Lists.Store`; состав по-прежнему остаётся сетевым draft. Android `LocalDeleteDialog` больше не обещает «при применении» для neutral-удаления (тексты разделены для disconnect/hide/neutral). Windows build PASS, `--miga32` PASS (`win-miga32-describe-list.log`). Полный `AppliedLag`/network_digest, neutral fail-closed, Android RemovalPlan/rotation/UDP/шторка и остальные пункты всё ещё НЕ реализованы.
+
 Архитектура: `EC139B96E492B9735A33CA4298BB51F4BA13C0CC403D034ADA3A06B96BE966E6`.
 Макет v4: `index.html` SHA-256 `6145075274E1439D41854A31B7DB13D438C8BAB75BAFD40C16B38815A195EEA1` (прочитан; использовались тексты и принципы «одна Apply», человеческие подписи, отсутствие постоянного «Применять нечего»).
 

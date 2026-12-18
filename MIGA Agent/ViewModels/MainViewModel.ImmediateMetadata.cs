@@ -11,6 +11,47 @@ public partial class MainViewModel
     private readonly SemaphoreSlim _metadataGate = new(1, 1);
     internal Task? LogLevelSaveTask { get; private set; }
 
+    /// <summary>Rule-list name is metadata; its membership stays in the network draft.</summary>
+    internal async Task RenameRuleListImmediatelyAsync(string id, string expectedOldName, string newName)
+    {
+        newName = newName.Trim();
+        if (newName.Length is < 1 or > 100) throw new InvalidOperationException("Введите название списка от 1 до 100 символов.");
+        if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning) throw new InvalidOperationException("Дождитесь завершения текущей операции.");
+        await _metadataGate.WaitAsync();
+        try
+        {
+            for (int attempt = 0; attempt <= 3; attempt++)
+            {
+                var snapshot = await _configService.ReadSnapshotAsync();
+                int index = snapshot.Config.RuleLists.FindIndex(list => list.Id == id);
+                if (index < 0) throw new IOException("Список уже удалён. Закройте редактор и откройте его заново.");
+                if (!string.Equals(snapshot.Config.RuleLists[index].Name, expectedOldName, StringComparison.Ordinal))
+                    throw new IOException("Название списка изменили в другом окне. Введённый текст сохранён — повторите.");
+                if (snapshot.Config.RuleLists.Any(list => list.Id != id && list.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("Список с таким именем уже есть.");
+                snapshot.Config.RuleLists[index] = snapshot.Config.RuleLists[index] with { Name = newName };
+                ClientConfigCodec.Validate(snapshot.Config);
+                if (await _configService.TrySaveWithRevisionAsync(snapshot.Config, snapshot) is null) continue;
+                _restoringEdits = true;
+                try
+                {
+                    if (_effectiveConfig is { } baseline)
+                    {
+                        int i = baseline.RuleLists.FindIndex(list => list.Id == id);
+                        if (i >= 0) baseline.RuleLists[i] = baseline.RuleLists[i] with { Name = newName };
+                    }
+                    int local = RuleLists.FindIndex(list => list.Id == id);
+                    if (local >= 0) RuleLists[local] = RuleLists[local] with { Name = newName };
+                }
+                finally { _restoringEdits = false; }
+                UpdatePendingEdits();
+                return;
+            }
+            throw new IOException("Название списка изменяется параллельно. Повторите действие.");
+        }
+        finally { _metadataGate.Release(); }
+    }
+
     public string ApplyActionLabel =>
         _applyingConfiguration ? "Применяем изменения…" :
         HasAppliedLag && !HasUnsavedNetworkDraft ? "Применить сохранённое" :
