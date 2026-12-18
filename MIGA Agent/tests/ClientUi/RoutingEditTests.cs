@@ -329,7 +329,11 @@ internal static class RoutingEditTests
 
         second.RuleBinding.Lists.Remove(current.Id);
         first.RuleBinding = first.RuleBinding with { Manual = true };
-        first.Enabled = false;
+        // R2 now rejects disabling a server that is used by rules. Build the legacy
+        // conflicting state directly to verify that re-enabling is still refused.
+        typeof(MIGA_Agent.ViewModels.ServerTabViewModel)
+            .GetField("_enabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(first, false);
         first.RuleBinding.Lists[current.Id] = true;
         first.Enabled = true;
         Check(!first.Enabled, "Enabling a server with conflicting lists was allowed");

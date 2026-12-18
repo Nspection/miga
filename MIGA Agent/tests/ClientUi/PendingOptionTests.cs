@@ -41,21 +41,26 @@ internal static class PendingOptionTests
         var tab = model.Servers.Single();
         var invitation = QuickVpsTests.MakeInvitation("test.example", 1, 2);
         await tab.ApplyInvitationAsync(invitation);
-        Check(tab.ProfileId == id && model.HasUnsavedChanges && !model.ReconnectRequired,
-            "replacing access with the same settings did not retain the profile and stage the change");
+        Check(tab.ProfileId == id && tab.StoredCredentialId == new string('b', 32) &&
+            (await store.LoadAsync()).Servers.Single().CredentialId == new string('b', 32) &&
+            !model.HasUnsavedChanges && !model.NeedsCloseConfirmation && !model.ReconnectRequired &&
+            !model.ApplyConfigurationCommand.CanExecute(null),
+            "replacing access with the same settings was not durable or created a network draft");
 
+        // A network draft that fails to apply keeps the already durable access for retry.
+        model.TunnelMaxMss = "1300";
         runtime.FailNextReload = true;
         Check(!await model.SaveAndApplyConfigurationAsync() &&
-            (await store.LoadAsync()).Servers.Single().CredentialId == null && model.HasUnsavedChanges &&
-            access.Removed.SequenceEqual([new string('b', 32)]), "failed reload did not restore the previous credential");
+            (await store.LoadAsync()).TunnelMaxMss == 1400 &&
+            (await store.LoadAsync()).Servers.Single().CredentialId == new string('b', 32) && model.HasUnsavedChanges &&
+            model.TunnelMaxMss == "1300", "failed reload rolled back the durable credential or lost the draft");
 
         Check(await model.SaveAndApplyConfigurationAsync(), "invitation replacement failed");
         var saved = await store.LoadAsync();
         Check(saved.FullRoutingProfileId == id && saved.PrimaryProfileId == id && saved.Servers.Single().ProfileId == id &&
-            saved.Servers.Single().CredentialId == new string('c', 32) &&
+            saved.Servers.Single().CredentialId == new string('b', 32) && saved.TunnelMaxMss == 1300 &&
             saved.Servers.Single().RedirectDomains.SequenceEqual(["rule.example"]) && tab.ProfileId == id &&
             !model.HasUnsavedChanges && runtime.Starts == 0 && runtime.Stops == 0 &&
-            access.Removed.SequenceEqual([new string('b', 32), id]) &&
             await model.ReadExchangeAccessAsync(id) == invitation, "replacement lost rules, selection, access or agent state");
         await model.RefreshHomeAsync();
         Check(model.HomeSessionConfirmed && access.LastStatusId == id, "session status stopped using the stable profile ID");
@@ -97,7 +102,7 @@ internal static class PendingOptionTests
 
         await model.ApplyOnlineControlPortsAsync(id, host, ab);
         var after = await store.ReadSnapshotAsync();
-        var saved = after.Config.Servers.Single();
+        var saved = after.Config.Servers.Single(row => row.ProfileId == id);
         Check(saved.ProfileId == id && saved.CredentialId == credential && saved.ControlPorts.Start == 42000 &&
             saved.ControlPorts.End == 42009 && saved.ConnectionName != tab.ConnectionName &&
             saved.RedirectDomains.SequenceEqual(["rule.example"]) && after.Config.TunnelMaxMss == previous.Config.TunnelMaxMss &&
@@ -123,9 +128,12 @@ internal static class PendingOptionTests
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var reopened = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), access);
         await reopened.Initialization;
-        var restored = reopened.Servers.Single();
+        var restored = reopened.Servers.Single(row => row.ProfileId == id);
         Check(restored.ProfileId == id && restored.StoredCredentialId == credential && restored.ControlPortsStart == 42000 &&
-            !reopened.HasUnsavedChanges && (await ReadStored()).FirstPort == 43000, "the reopened model did not retain the split state fixture");
+            !reopened.HasUnsavedNetworkDraft && reopened.HasAppliedLag && !reopened.NeedsCloseConfirmation &&
+            reopened.PendingChanges.Any(item => item.Key.StartsWith("ports:") && item.Source == PendingChangeSource.PersistedNotApplied) &&
+            (await ReadStored()).FirstPort == 43000,
+            "the reopened model did not retain the split state fixture");
         reopened.TunnelMaxMss = "1300";
         restored.RedirectDomains.Add(new("reopened-draft.example"));
         access.BeforeNextExport = () => throw new IOException("simulated protected read failure");
@@ -146,17 +154,19 @@ internal static class PendingOptionTests
 
         await restored.StageControlPortUpdateAsync(cd.GetRawText());
         var reconciled = await store.LoadAsync();
-        Check(reconciled.Servers.Single().ControlPorts.Start == 43000 && reconciled.Servers.Single().ControlPorts.End == 43009 &&
+        Check(reconciled.Servers.Single(row => row.ProfileId == id).ControlPorts.Start == 43000 &&
+            reconciled.Servers.Single(row => row.ProfileId == id).ControlPorts.End == 43009 &&
             reconciled.LogLevel == "warning" && reopened.LogLevel == "warning" && reopened.TunnelMaxMss == "1300" &&
-            reconciled.TunnelMaxMss == previous.Config.TunnelMaxMss && reconciled.Servers.Single().RedirectDomains.SequenceEqual(["rule.example"]) &&
+            reconciled.TunnelMaxMss == previous.Config.TunnelMaxMss &&
+            reconciled.Servers.Single(row => row.ProfileId == id).RedirectDomains.SequenceEqual(["rule.example"]) &&
             restored.ControlPortsStart == 44000 && reopened.HasUnsavedChanges && access.ActivePorts == (43000, 43009),
             "import did not repair the persisted baseline and keep the next range and rules staged");
 
         runtime.AfterReload = access.ActivateAsync;
-        Check(await reopened.SaveAndApplyConfigurationAsync(), "subsequent .miga-ports import did not apply after recovery");
-        var next = (await store.LoadAsync()).Servers.Single();
+        Check(await reopened.SaveAndApplyConfigurationAsync(), "subsequent .miga-ports import did not apply after recovery: " + reopened.ApplyPreparedError);
+        var next = (await store.LoadAsync()).Servers.Single(row => row.ProfileId == id);
         var stored = ProtocolInvitation.Parse(await reopened.ReadExchangeAccessAsync(id));
-        Check(next.ProfileId == id && next.CredentialId != credential && next.ControlPorts.Start == 44000 &&
+        Check(next.ProfileId == id && next.CredentialId == credential && next.ControlPorts.Start == 44000 &&
             next.ControlPorts.End == 44009 && stored.FirstPort == 44000 && stored.LastPort == 44009 &&
             access.ActivePorts == (44000, 44009) && next.RedirectDomains.Contains("reopened-draft.example") && !reopened.HasUnsavedChanges,
             "ordinary import did not reload the new ports with the same logical ID and saved draft");
@@ -165,7 +175,7 @@ internal static class PendingOptionTests
         var initiator = "vpn:" + stored.ClientId;
         await reopened.ApplyOnlineControlPortsAsync(id, host, direct, initiator);
         await reopened.ApplyOnlineControlPortsAsync(id, host, direct, initiator);
-        Check((await store.LoadAsync()).Servers.Single().ControlPorts.Start == 45000 &&
+        Check((await store.LoadAsync()).Servers.Single(row => row.ProfileId == id).ControlPorts.Start == 45000 &&
             ProtocolInvitation.Parse(await reopened.ReadExchangeAccessAsync(id)).FirstPort == 45000 &&
             access.ActivePorts == (44000, 44009), "direct port update changed an unrelated active tunnel");
         Console.WriteLine("Direct admin port update: identity, offline package and replay passed");
@@ -487,7 +497,7 @@ internal static class PendingOptionTests
                 throw new IOException("synthetic reload failure");
             }
             Applied++;
-            if (AfterReload != null) await AfterReload(snapshot.Config.Servers.Single());
+            if (AfterReload != null) await AfterReload(snapshot.Config.Servers.First(server => server.Enabled));
         }
     }
 

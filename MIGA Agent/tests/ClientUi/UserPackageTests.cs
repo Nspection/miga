@@ -44,11 +44,12 @@ internal static class UserPackageTests
         await model.Initialization;
         string update = """{"version":2,"host":"8.8.8.8","server_key":"sample","old_ports":[10000,15000],"new_ports":[16000,16001],"proof":"sample"}""";
         await model.Servers.Single().StageControlPortUpdateAsync(update);
-        Assert(profiles.ImportCount == 0 && profiles.UpdatedPorts.Count == 0 &&
-            (await config.LoadAsync()).Servers.Single().ControlPorts.Start == 10000, "port update modified saved access before Apply");
-        Assert(await model.SaveAndApplyConfigurationAsync() && profiles.UpdatedPorts.SequenceEqual([new string('c', 32)]) &&
-            profiles.Removed.SequenceEqual([id]) && (await config.LoadAsync()).Servers.Single().ControlPorts.Start == 16000,
-            "port update did not use isolated access and publish the new ports on Apply");
+        Assert(profiles.ImportCount == 0 && profiles.UpdatedPorts.SequenceEqual([id]) &&
+            (await config.LoadAsync()).Servers.Single().ControlPorts.Start == 10000,
+            "port update did not store the credential change immediately or touched saved ports before Apply");
+        Assert(await model.SaveAndApplyConfigurationAsync() && profiles.UpdatedPorts.SequenceEqual([id]) &&
+            profiles.ImportCount == 0 && (await config.LoadAsync()).Servers.Single().ControlPorts.Start == 16000,
+            "port update did not publish the new ports on Apply or repeated the credential update");
         var saved = await config.LoadAsync();
         Assert(saved.Servers.Single().SharedId != null && saved.Servers.Single().RedirectDomains.SequenceEqual(["manual.example"]),
             "port update left ordinary rules on the previous VPN key");
@@ -728,12 +729,18 @@ internal static class UserPackageTests
 
         var imported = UserPackageCodec.Decode(Encoding.UTF8.GetBytes(scanned!));
         var plan = await UserPackageExchange.PlanAsync(context.Current, imported, false, false, profiles.ExportAccessAsync);
+        bool qrStaged = await model.StageExchangeAsync(context, plan);
+        int qrImports = profiles.ImportCount;
+        int qrServers = (await config.LoadAsync()).Servers.Count;
+        bool qrDraft = model.HasUnsavedNetworkDraft;
+        bool qrApplied = await model.SaveAndApplyConfigurationAsync();
+        var qrFinal = await config.LoadAsync();
         Assert(imported.Legacy && plan.Access.Single().Invitation == invitation &&
             plan.Config.Servers.Single().RedirectDomains.Count == 0 &&
-            await model.StageExchangeAsync(context, plan) && profiles.ImportCount == 0 && (await config.LoadAsync()).Servers.Count == 0 &&
-            await model.SaveAndApplyConfigurationAsync() && profiles.ImportCount == 1 &&
-            (await config.LoadAsync()).Servers.Single().ServerIp == host,
-            "QR imports the current VPN access without local settings");
+            qrStaged && qrImports == 1 && qrServers == 1 && qrDraft && qrApplied && profiles.ImportCount == 1 &&
+            qrFinal.Servers.Single().ServerIp == host,
+            $"QR imports the current VPN access durably without local settings (staged={qrStaged} imports={qrImports} " +
+            $"servers={qrServers} draft={qrDraft} applied={qrApplied} finalServers={qrFinal.Servers.Count} error={model.ApplyPreparedError})");
         Console.WriteLine("Package WPF: QR selection, disabled and unavailable access, long-host QR decode/import, file preview scope and confirmation passed");
     }
 
@@ -761,8 +768,9 @@ internal static class UserPackageTests
         var plan = await UserPackageExchange.PlanAsync(context.Current, legacy, false, false, profiles.ExportAccessAsync);
         Assert(plan.Config.RoutingMode == "full" && plan.Config.FullRoutingProfileId == plan.Access.Single().Target.ProfileId &&
             plan.Changes.Any(change => change.Contains("режим полный")), "first invitation did not preview the default full route");
-        Assert(await model.StageExchangeAsync(context, plan) && profiles.ImportCount == 0 &&
-            (await config.LoadAsync()).Servers.Count == 0 && await model.SaveAndApplyConfigurationAsync(), "first invitation did not wait for Apply");
+        Assert(await model.StageExchangeAsync(context, plan) && profiles.ImportCount == 1 &&
+            (await config.LoadAsync()).Servers.Count == 1 && model.HasUnsavedNetworkDraft &&
+            await model.SaveAndApplyConfigurationAsync(), "first invitation was not saved durably or applied");
         var first = await config.LoadAsync();
         var id = first.Servers.Single().ProfileId;
         Assert(first.RoutingMode == "full" && first.FullRoutingProfileId == id &&
@@ -842,11 +850,25 @@ internal static class UserPackageTests
         var plan = await UserPackageExchange.PlanAsync(context.Current, legacy, false, false, profiles.ExportAccessAsync);
         Assert(plan.Config.RoutingMode == (existingProfile ? "split" : "full"), "running-service import preview chose the wrong mode");
         var beforeApply = await config.ReadSnapshotAsync();
-        Assert(await model.StageExchangeAsync(context, plan) && service.ReloadCount == 0 && profiles.ImportCount == 0 &&
-            (await config.ReadSnapshotAsync()).Revision == beforeApply.Revision, "import changed the active configuration before Apply");
+        Assert(await model.StageExchangeAsync(context, plan), "the confirmed access was not persisted");
+        var stagedAccess = await config.ReadSnapshotAsync();
+        Assert(service.ReloadCount == 0 && profiles.ImportCount == 1 &&
+            stagedAccess.Config.Servers.Count == beforeApply.Config.Servers.Count + 1 &&
+            stagedAccess.Config.Servers.Last().Enabled == false,
+            "the confirmed access was not persisted immediately or reload was requested");
+        if (existingProfile)
+        {
+            // Adding durable access for an unused profile must not create a network draft.
+            Assert(!model.HasPendingVpnChanges && !model.HasUnsavedNetworkDraft && !model.NeedsCloseConfirmation &&
+                !model.ApplyConfigurationCommand.CanExecute(null) && await model.SaveAndApplyConfigurationAsync() &&
+                service.ReloadCount == 0 && (await config.LoadAsync()).Servers.Count == 2,
+                "the access of an unused profile created a network draft or touched the tunnel");
+            Console.WriteLine("Running import passed (existing profile: neutral durable access)");
+            return;
+        }
         Assert(await model.SaveAndApplyConfigurationAsync() == !reloadFails, "apply outcome did not follow the reload result");
         var saved = await config.ReadSnapshotAsync();
-        Assert(service.ReloadCount >= 1 && saved.Config.Servers.Count == (reloadFails ? beforeApply.Config.Servers.Count : existingProfile ? 2 : 1),
+        Assert(service.ReloadCount >= 1 && saved.Config.Servers.Count == beforeApply.Config.Servers.Count + 1,
             "Apply did not write the import or restore the previous configuration after failure");
         Assert(model.HasUnsavedChanges == reloadFails, "failed apply did not retain the staged import");
         Console.WriteLine($"Running import passed (empty receipt={confirmedEmpty}, reload rejected={reloadFails}, existing profile={existingProfile})");
@@ -870,8 +892,6 @@ internal static class UserPackageTests
             model.SelectedServer == draft && model.HasUnsavedChanges && (await config.LoadAsync()).Servers.Count == 0,
             "exchange keeps incomplete local draft in the editor");
         var legacy = UserPackageCodec.Decode(Encoding.UTF8.GetBytes(Invitation()));
-        context = await model.ReadExchangeAsync();
-        plan = await UserPackageExchange.PlanAsync(context.Current, legacy, false, false, profiles.ExportAccessAsync);
         profiles.AfterImport = async () =>
         {
             var newer = await config.LoadAsync();
@@ -881,11 +901,16 @@ internal static class UserPackageTests
         model.Servers.Remove(draft);
         context = await model.ReadExchangeAsync();
         plan = await UserPackageExchange.PlanAsync(context.Current, legacy, false, false, profiles.ExportAccessAsync);
-        Assert(await model.StageExchangeAsync(context, plan) && !await model.SaveAndApplyConfigurationAsync(), "stale disk write passed");
+        Assert(await model.StageExchangeAsync(context, plan) && profiles.ImportCount == 1 && model.HasUnsavedNetworkDraft,
+            "the confirmed access was not saved durably");
         var current = await config.LoadAsync();
-        Assert(current.LogLevel == "debug" && current.Servers.Count == 0 &&
-            profiles.ImportCount == 1 && profiles.Removed.SequenceEqual([new string('c', 32)]) && service.ReloadCount == 0 && model.HasUnsavedChanges,
-            "stale apply did not clean up the new access or preserve the newer config and the open edits");
+        Assert(current.LogLevel == "debug" && current.Servers.Count == 1 && !current.Servers.Single().Enabled &&
+            service.ReloadCount == 0, "the concurrent logging change or the durable access was lost");
+        bool applyOk = await model.SaveAndApplyConfigurationAsync();
+        var appliedConfig = await config.LoadAsync();
+        Assert(applyOk && appliedConfig.LogLevel == "debug" &&
+            appliedConfig.Servers.Single().ServerIp == "8.8.8.8" && profiles.ImportCount == 1,
+            $"apply after the durable access lost the concurrent change, the network draft or re-imported the credential (ok={applyOk} log={appliedConfig.LogLevel} servers={appliedConfig.Servers.Count} ip={appliedConfig.Servers.FirstOrDefault()?.ServerIp} imports={profiles.ImportCount} error={model.ApplyPreparedError})");
     }
 
     private sealed class TemporaryConfig : IDisposable

@@ -117,3 +117,41 @@ $env:ANDROID_HOME='C:\Users\buglo\AppData\Local\Android\Sdk'
 - Ветка запушена в `origin` без merge в master; SHA кандидата — в финальном сообщении и `git log -1`.
 - Для продолжения нужно реализовать пункты 1–10 выше, добавить Compose/UI/instrumentation проверки и провести приёмочный прогон на выделенном стенде. Ни один production-сценарий из §5 (D/E/AC-F) не отмечен PASS, кроме локально покрытых unit-сценариев, перечисленных в таблице.
 - Секреты/реальные данные не вносились; тесты используют синтетические адреса и `testInvitation()`.
+
+## Доработка a2 (18.12.2026): durable AccessPlan на Windows
+
+**Сделано в этой попытке (поверх `ebaec708…`):**
+
+- `ViewModels/MainViewModel.AccessPlan.cs` — интеграция `AccessPlan`/`AccessJournal` в реальные пути импорта Windows:
+  - подтверждение пакета/приглашения (`StageExchangeAsync` с `preview.Access`) → `CommitExchangeAccessAsync`: `IClientProfileAccess.ImportNewAsync` вызывается сразу после подтверждения и получает известные `credentialRef` (идемпотентный импорт по identity), затем CAS-запись persisted-ссылки профиля (`ProfileId`/`CredentialId`, `RequiresInvitation=false`);
+  - `AccessJournal` (JSON-lite WAL рядом с config: `operationId`, fingerprint, clientId, targetProfileId, credentialRef, state; **без приглашения/секретов**) — `Prepared → SecretStored → AccessStored → Completed`; `RecoverAccessJournalAsync` на старте закрывает уже записанные операции и освобождает неиспользованный credential прерванной операции; статус enum сериализуется строками;
+  - durable-строка **нового** профиля network-neutral: `Enabled=false`, без правил/binding/primary; импорт доступа сам по себе не включает VPN. Реальный сетевой diff (primary/полный режим/правила/адрес/порты/протокол) остаётся в DraftNetwork;
+  - `NormalizeNeutralAccessDraft`: если единственное сетевое следствие импорта — включение профиля, не выбранного основным и не используемого правилами (проверяется `NetworkEditorPlan.Describe` + `NetworkInvariants.Validate`), профиль остаётся выключенным (как в макете «новый сервер сохраняется сразу и не активен»); при PRIMARY/RULE активация остаётся в черновике;
+  - `RebaseMetadataFromPersisted`: параллельные rename/log/имя списка не откатываются устаревшим снимком preview;
+  - `StageInvitationForTabDurablyAsync` — «Добавить/Изменить приглашение» в карточке сервера: credential + ссылка профиля сразу durable; адрес/порты/протокол/активность остаются draft; при замене credential старый освобождается после успеха;
+  - `ApplyControlPortUpdateAccessAsync` (из `StageControlPortUpdateAsync`) — подписанный offline-пакет портов сразу пишется в credential службы; диапазон портов в config остаётся сетевым черновиком → pending «Порты VPN: X→Y»; Apply больше не повторяет обновление credential;
+  - `CommitPreparedConfigurationAsync` больше не импортирует доступ (`PrepareEditedAccessAsync` удалён); при успешном Apply очищаются только `_pendingPortUpdates`/`_pendingInvitations`;
+  - тексты: `ServerTabViewModel.SetInvitationForEditing`, `AdminPanel.Cards`, `ManagedServerViewModel.QuickDevice`, `PackageExchangeWindow` — «доступ сохранён сразу; изменения работы VPN ожидают применения» вместо «нажмите Применить, чтобы сохранить доступ»;
+  - `MainWindow.RemoveVpnProfileAsync`: ошибка чтения админ-списка снова даёт отдельное сообщение «Не удалось прочитать список администрируемых серверов…» (регрессия от 13ad300), ошибки удаления/записи — «Повторить»;
+  - `NetworkInvariants.Validate`: правила скрытого admin-only профиля (`HiddenFromRoutes`) не считаются активным использованием — скрытие профиля с сохранёнными admin-правилами снова применимо;
+  - тестовый harness: CLI `--user-package`; `StagePortUpdate` delegate стал async.
+- **Тесты `MIGA32Tests` (в `--miga32`):** `CheckDurableInvitationAsync` (D1-neutral: импорт приглашения → durable строка доступа, нет Apply/«изменено»/close prompt, journal Completed без секрета; reopen без повторного импорта; повтор того же приглашения идемпотентен, ImportCount==1; импорт при существующем сетевом draft оставляет только TCP MSS pending; Discard не откатывает доступ; ошибка импорта → ничего не записано, повтор успешен) и `CheckDurablePortUpdateAsync` (D6: credential обновлён сразу, config-порты только в draft + pending «Порты VPN», Apply применяет без повторного обновления credential, reopen сохраняет, Discard откатывает только config-порты). `--miga32` PASS.
+- **Адаптированы устаревшие ожидания** существующих тестов под новую семантику (ImportCount/revision до Apply, durable доступ при neutral existingProfile, failed reload сохраняет durable доступ, applied-lag после online-портов, AfterReload fake, одиночные `.Single()` по серверам): `UserPackageTests`, `PendingOptionTests`, `QuickVpsTests`, `RoutingEditTests` (частично).
+
+**Фактические прогоны a2 (логи в `D:\miga-dev\.miga32-dev\evidence\`):**
+
+| Набор | Лог | Результат |
+|---|---|---|
+| `--miga32` | `win-a2--miga32.log`, `win-miga32-access-tests.log` | **PASS** |
+| `--user-package` (новый CLI) | `win-a2--user-package.log` | **PASS** |
+| `--pending-edits` | `win-a2--pending-edits.log` | **PASS** |
+| `--profile-removal` | `win-a2--profile-removal.log` | **PASS** |
+| `--configuration-policy` | `win-a2--configuration-policy.log` | **PASS** (один прогон упал на transient cleanup temp ~RF…TMP; повтор PASS) |
+| `--unified-servers` | `win-a2--unified-servers.log` | **PASS** |
+| `--miga-file-activation` | `win-a2--miga-file-activation.log` | **PASS** |
+| `--quick-vps` | `win-a2--quick-vps.log` | **FAIL** после исправления reissue: `close could not apply route hiding disabled` — legacy-фикстура с правилом на выключенном сервере теперь отклоняется `NetworkInvariants.Validate` перед Apply; нужно решение/следующий проход |
+| `--routing-editor` | `win-a2--routing-editor.log` | **FAIL**: `Enabling a server with conflicting lists was allowed` (обход CheckDisable в тесте уже добавлен частично) затем `Assigning a list enabled a server` — auto-активация RULE для списка ещё не реализована; ожидания теста старые |
+| `--admin-cards` | `win-a2--admin-cards.log` | **FAIL/BLOCKED среды**: `X509CertificateLoader.LoadPkcs12` / PFX ACL (как в round1) |
+| полный ClientUi | — | **не PASS** (останавливается на `--routing-editor`/`--admin-cards`; `AdministrationTransportTests` PFX) |
+
+**Остаётся (следующий проход):** Android в этой попытке не менялся (durable access/приглашения на Android, UDP-тесты, Compose/TalkBack, rotation — по предыдущему отчёту); Windows: R2 auto-активация RULE/PRIMARY/MANUAL + сворачивание (AC-F1…AC-F6), QuickVps/`--routing-editor` регрессии, полный `DraftJournal`/`PendingProjection`, координатор на всё Apply, полный info-popup/Escape/reconnect-указатель, `network_digest` в службе, полный ClientUi и D/E/AC-матрица, MSI/APK/device — BLOCKED. `AccessPlan` на Windows закрывает только durable-часть импорта приглашений/портов (D1/D6 unit), не полный §3.1–3.11.

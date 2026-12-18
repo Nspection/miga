@@ -417,7 +417,7 @@ internal static class QuickVpsTests
             finally { importWindowCheck.Stop(); }
             Check(!importWindowOpened, "connecting this device opened a separate import dialog");
             Check(remote.Requests.Count == 2 && remote.Requests.Distinct().Count() == 1 && remote.Created.Count == 1 &&
-                access.Imports == 0 && model.Servers.Count == 2 && model.HasUnsavedChanges && runtime.Changes == 0 &&
+                access.Imports == 1 && model.Servers.Count == 2 && model.HasUnsavedChanges && runtime.Changes == 0 &&
                 !reopened.ShowConnectThisDevice, "retry duplicated the issue/profile or changed the active VPN");
             Check(await model.SaveAndApplyConfigurationAsync() && access.Imports == 1 && runtime.Changes == 1,
                 "explicit apply did not save the issued access");
@@ -450,10 +450,10 @@ internal static class QuickVpsTests
 
             access.ImportedId = replacementId;
             await reopened.ConnectThisDeviceCommand.ExecuteAsync(null);
-            Check(!reopened.ShowConnectThisDevice && remote.Created.Count == 2 && access.Imports == 1 &&
+            Check(!reopened.ShowConnectThisDevice && remote.Created.Count == 2 && access.Imports == 2 &&
                 model.Servers.Count == 2 && runtime.Changes == 1 &&
                 model.Servers.Single(tab => tab.DisplayName == "NewYork").RedirectDomains.Any(rule => rule.Value == "preserve-after-revoke.example"),
-                "reissuing access duplicated the server, lost its rules, or changed the active VPN");
+                $"reissuing access duplicated the server, lost its rules, or changed the active VPN (show={reopened.ShowConnectThisDevice} created={remote.Created.Count} imports={access.Imports} servers={model.Servers.Count} changes={runtime.Changes} rules={string.Join(',', model.Servers.SelectMany(tab => tab.RedirectDomains).Select(r => r.Value))} tabs={string.Join(" | ", model.Servers.Select(tab => $"{tab.DisplayName}:{tab.ProfileId}:{tab.StoredCredentialId}:{tab.RequiresInvitation}:{tab.Enabled}:{tab.ServerIp}"))} values={string.Join(',', access.Values.Keys)})");
             Check(await model.SaveAndApplyConfigurationAsync() && access.Imports == 2 && runtime.Changes == 2,
                 "explicit apply did not replace the revoked invitation");
             reopened.DisconnectSsh();
