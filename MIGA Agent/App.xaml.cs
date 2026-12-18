@@ -79,7 +79,7 @@ namespace MIGA_Agent
                 {
                     if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
                     window.Activate();
-                    await window.OpenUserPackageAsync(invitation);
+                    await window.OpenUserPackageAsync(invitation, InvitationImportSource.External);
                 }
                 catch (Exception error)
                 {
@@ -100,6 +100,7 @@ namespace MIGA_Agent
             }
             if (!activationStopping.IsCancellationRequested)
                 _ = ClientFileActivation.ListenAsync(OpenInvitationAsync, activationStopping.Token);
+            window.RefreshInvitationRecovery();
         }
 
         private async Task ReportUpdateRecoveryAsync()

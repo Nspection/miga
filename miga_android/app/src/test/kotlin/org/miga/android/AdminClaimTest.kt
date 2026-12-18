@@ -11,9 +11,11 @@ import javax.crypto.spec.SecretKeySpec
 class AdminClaimTest {
     @Test fun previewIdentifiesServerAndConsequencesWithoutCredentials() {
         val qr = source()
-        val text = administrationImportNotice(qr)
-        assertTrue(text.contains(qr.address) && text.contains("Одноразовое") && text.contains("устройстве") && text.contains("сразу после"))
-        assertTrue(text.contains("VPN не включится") && text.contains("Маршруты"))
+        val admin = ImportInvitation("VPS", qr, InvitationOrigin.ADMINISTRATION)
+        val text = planInvitation(admin, qr, SavedSettings(), emptyMap(), emptySet(), null).description
+        assertTrue(text.contains(qr.address) && text.contains("Одноразовый") && text.contains("этому устройству"))
+        assertTrue(text.contains("Администрирование"))
+        assertFalse(text.contains("Мои серверы"))
         assertFalse(text.contains(qr.clientId) || text.contains(qr.invitation))
     }
 
@@ -40,17 +42,46 @@ class AdminClaimTest {
             assertEquals("capabilities", command.getString("operation"))
             fun hex(field: String) = Base64.getUrlDecoder().decode(invitationFields(qr.invitation)
                 .getString(field)).joinToString("") { "%02x".format(it) }
-            val verified = accepted!!.getString("id") == hex("client_id") &&
-                accepted!!.getString("secret") == hex("client_secret")
+            val verified = accepted?.getString("id") == hex("client_id") &&
+                accepted?.getString("secret") == hex("client_secret")
             return JSONObject().put("management", if (verified) 1 else 0)
         }
-        val first = claimAdminInvitation(source(), key(1), ::send)
+        val first = claimAdminInvitation(source(), key(1), canClaim = { claims == 0 }, request = ::send)
         assertEquals(1, claims)
         assertTrue(first.deviceBound)
         assertFalse(first.needsClaim)
         assertTrue(runCatching { first.requireShareable() }.isFailure)
-        assertEquals(first, claimAdminInvitation(source(), key(1), ::send))
-        assertTrue(runCatching { claimAdminInvitation(source(), key(2), ::send) }.isFailure)
+        assertEquals(first, claimAdminInvitation(source(), key(1), canClaim = { claims == 0 }, request = ::send))
+        assertTrue(runCatching {
+            claimAdminInvitation(source(), key(2), canClaim = { claims == 0 }, request = ::send)
+        }.isFailure)
+        assertEquals(1, claims)
+    }
+
+    @Test fun deferredAccessAndManagementArePlannedIndependentlyForEveryOrigin() {
+        val pending = source()
+        val bound = boundAdminInvitation(pending, key(1))
+        val plain = parseServerQr(testInvitation())
+        val profile = ServerProfile("existing", "VPS", bound.address, bound.firstPort, bound.lastPort, "saved",
+            enabled = false, hiddenFromRoutes = true)
+        val target = VpnAdminTarget(profile.id, VpnIdentity(bound.address, bound.publicKey), bound.clientId)
+        for (origin in InvitationOrigin.entries) {
+            val input = ImportInvitation("VPS", pending, origin)
+            val fresh = planInvitation(input, bound, SavedSettings(), emptyMap(), emptySet(), null)
+            assertEquals(origin == InvitationOrigin.MY_SERVERS, fresh.vpn)
+            assertTrue(fresh.admin)
+            val adminOnly = planInvitation(input, bound, SavedSettings(profiles = listOf(profile)),
+                mapOf(profile.id to target), setOf(profile.id), null)
+            assertEquals(origin == InvitationOrigin.MY_SERVERS, adminOnly.vpn)
+            assertFalse(adminOnly.admin)
+            val vpnOnly = planInvitation(input, bound, SavedSettings(profiles = listOf(profile.copy(hiddenFromRoutes = false))),
+                mapOf(profile.id to target), emptySet(), null)
+            assertFalse(vpnOnly.vpn)
+            assertTrue(vpnOnly.admin)
+            val other = planInvitation(input.copy(qr = plain), plain, SavedSettings(), emptyMap(), emptySet(), null)
+            assertTrue(other.vpn)
+            assertFalse(other.admin)
+        }
     }
 
     @Test fun claimAcknowledgementIsInsufficientAndLegacyInvitationsBypassClaim() = runBlocking {

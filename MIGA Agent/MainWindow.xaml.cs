@@ -416,7 +416,7 @@ namespace MIGA_Agent.Views
             switch (new MigaAddServerWindow(this).Read())
             {
                 case (MigaAddServerWindow.Method.Import, string payload):
-                    await OpenUserPackageAsync(payload);
+                    await OpenUserPackageAsync(payload, InvitationImportSource.MyServers);
                     break;
                 case (MigaAddServerWindow.Method.Ssh, _):
                     SetSection("Servers");
@@ -432,13 +432,14 @@ namespace MIGA_Agent.Views
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return false;
             try
             {
-                if (MIGA_Agent.Models.ProtocolInvitation.Parse(payload).RequiresClaim)
-                    return await model.SaveHiddenAdminInvitationAsync(payload, serverName, false);
+                var invitation = MIGA_Agent.Models.ProtocolInvitation.Parse(payload);
+                if (invitation.RequiresClaim)
+                    return await OpenInvitationImportAsync(payload, serverName, InvitationImportSource.LocalIssue);
                 var context = await model.ReadExchangeAsync();
-                var plan = await UserPackageExchange.PlanDeviceInvitationAsync(context.Current, payload, serverName,
+                var preview = await UserPackageExchange.PlanDeviceInvitationAsync(context.Current, payload, serverName,
                     model.ReadExchangeAccessAsync);
-                if (plan != null)
-                    await model.StageExchangeAsync(context, plan);
+                if (preview != null)
+                    await model.StageExchangeAsync(context, preview);
                 return true;
             }
             catch (Exception error)
@@ -449,12 +450,17 @@ namespace MIGA_Agent.Views
             }
         }
 
-        internal async Task<bool> OpenUserPackageAsync(string payload)
+        internal Task<bool> OpenUserPackageAsync(string payload) =>
+            OpenUserPackageAsync(payload, InvitationImportSource.Exchange);
+
+        internal async Task<bool> OpenUserPackageAsync(string payload, InvitationImportSource source, string? replacementId = null)
         {
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return false;
             try
             {
                 var package = MigaIncomingData.Decode(payload);
+                if (package.PersonalInvitation is { } personal)
+                    return await OpenInvitationImportAsync(personal.Invitation!, personal.Name, source, replacementId);
                 var owner = Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) ?? this;
                 var context = await model.ReadExchangeAsync();
                 var preview = PackageExchangeWindow.PreviewImport(owner, model, context, package);

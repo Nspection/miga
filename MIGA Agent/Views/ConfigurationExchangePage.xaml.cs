@@ -76,6 +76,11 @@ public partial class ConfigurationExchangePage : UserControl
         try
         {
             _package = MigaIncomingData.Decode(await ClientFileActivation.ReadFileAsync(path));
+            if (_package.PersonalInvitation is { } personal && Window.GetWindow(this) is MainWindow owner)
+            {
+                await owner.OpenInvitationImportAsync(personal.Invitation!, personal.Name, InvitationImportSource.Exchange);
+                return;
+            }
             _importContext = await model.ReadExchangeAsync();
             ShowImportOptions(_package);
             ImportContent.Visibility = Visibility.Visible;

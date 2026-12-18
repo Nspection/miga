@@ -481,19 +481,53 @@ class SettingsRepository(
         return stored.address == qr.address && stored.publicKey == qr.publicKey && stored.clientId == qr.clientId
     }
 
-    /** Identity lookup used by idempotent admin / device imports (no secret is returned). */
-    internal suspend fun findAccessProfile(address: String, publicKey: String, clientId: String): ServerProfile? = mutex.withLock {
-        settingsStore.read().decode().vpnProfiles.firstOrNull { profile ->
-            val secret = try { secretStore.get(profile.secretRef) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { return@firstOrNull false }
-            val stored = try { parseServerQr(secret.invitation) } catch (_: Exception) { return@firstOrNull false }
-            stored.address == address && stored.publicKey == publicKey && stored.clientId == clientId
-        }
+    internal suspend fun readInvitationState(): Pair<SavedSettings, Map<String, VpnAdminTarget>> = mutex.withLock {
+        val saved = settingsStore.read().decode()
+        val targets = saved.profiles.filterNot { it.requiresInvitation }.mapNotNull { profile ->
+            try {
+                val qr = parseServerQr(secretStore.get(profile.secretRef).invitation)
+                profile.id to VpnAdminTarget(profile.id, VpnIdentity(qr.address, qr.publicKey), qr.clientId)
+            } catch (_: SecretUnavailable) { null }
+            catch (_: IllegalArgumentException) { null }
+        }.toMap()
+        saved to targets
     }
 
-    internal suspend fun hasUsableProfile(id: String): Boolean = mutex.withLock {
-        settingsStore.read().decode().profiles.any { it.id == id && !it.requiresInvitation }
+    internal suspend fun commitInvitation(plan: InvitationPlan, qr: ServerQr, ref: String): AccessCommitResult = mutex.withLock {
+        val stored = settingsStore.read()
+        val before = stored.decode()
+        check(before == plan.before) { "Настройки изменились. Проверьте действия импорта." }
+        val target = plan.target
+        val useNew = target == null || target.requiresInvitation || plan.replace
+        val name = plan.input.name.trim()
+        require(name.isNotBlank() && name.length <= 80) { "Проверьте имя сервера" }
+        val next = if (target == null) ServerProfile(ref, name, qr.address, qr.firstPort, qr.lastPort, ref,
+            enabled = false, hiddenFromRoutes = !plan.vpn)
+        else target.copy(
+            address = if (useNew) qr.address else target.address,
+            firstPort = if (useNew) qr.firstPort else target.firstPort,
+            lastPort = if (useNew) qr.lastPort else target.lastPort,
+            secretRef = if (useNew) ref else target.secretRef,
+            requiresInvitation = false,
+            enabled = target.enabled && !target.requiresInvitation && !target.hiddenFromRoutes,
+            hiddenFromRoutes = target.hiddenFromRoutes && !plan.vpn,
+        )
+        val updated = before.copy(profiles = if (target == null) before.profiles + next else
+            before.profiles.map { if (it.id == next.id) next else it })
+        if (updated == before) return@withLock AccessCommitResult(before, next.id, created = false, repeated = true)
+        withContext(NonCancellable) {
+            if (useNew) {
+                val staged = try { secretStore.get(ref) } catch (_: SecretUnavailable) { null }
+                if (staged == null) secretStore.put(ref, InvitationSecret(qr.invitation))
+                else check(parseServerQr(staged.invitation).let { it.publicKey == qr.publicKey && it.clientId == qr.clientId }) {
+                    "Сохранённый доступ относится к другому приглашению."
+                }
+            }
+            settingsStore.writeExpected(stored, SettingsCodec.encode(updated), updated.full)
+            if (target != null && useNew && target.secretRef != ref && updated.profiles.none { it.secretRef == target.secretRef })
+                runCatching { secretStore.delete(target.secretRef) }
+        }
+        AccessCommitResult(updated, next.id, created = target == null, repeated = false)
     }
 
     /**

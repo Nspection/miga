@@ -29,10 +29,11 @@ internal fun ServerQr.requireShareable() {
 }
 
 @Synchronized
-internal fun deviceClaimKey(): SecretKey {
+internal fun deviceClaimKey(create: Boolean = true): SecretKey? {
     val alias = "miga_admin_claim_v1"
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     if (store.containsAlias(alias)) return store.getKey(alias, null) as SecretKey
+    if (!create) return null
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
     generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
         .setDigests(KeyProperties.DIGEST_SHA256).setKeySize(256).build())
@@ -59,6 +60,9 @@ internal fun boundAdminInvitation(source: ServerQr, key: SecretKey): ServerQr {
 }
 
 internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey,
+    request: suspend (ServerQr, JSONObject) -> JSONObject): ServerQr = claimAdminInvitation(source, key, null, request)
+
+internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey, canClaim: (() -> Boolean)?,
                                          request: suspend (ServerQr, JSONObject) -> JSONObject): ServerQr {
     require(source.needsClaim)
     val fields = invitationFields(source.invitation).put("protocol", "2.1")
@@ -78,27 +82,21 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey,
     val secret = derive("secret")
     fields.put("client_id", encode(id)).put("client_secret", encode(secret))
     val bound = invitation()
+    if (canClaim != null && verifyBoundInvitation(bound, request)) return bound
+    if (canClaim?.invoke() != false) {
+        try {
+            request(original, JSONObject().put("scope", "client").put("operation", "claim")
+                .put("id", hex(id)).put("secret", hex(secret)))
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* A fresh authenticated session proves ownership after a lost reply. */ }
+        if (verifyBoundInvitation(bound, request)) return bound
+    }
+    error("Не удалось подтвердить права администратора. Проверьте связь с VPS. Приглашение могло быть использовано на другом устройстве или отозвано.")
+}
+
+internal suspend fun verifyBoundInvitation(bound: ServerQr, request: suspend (ServerQr, JSONObject) -> JSONObject): Boolean =
     try {
-        request(original, JSONObject().put("scope", "client").put("operation", "claim")
-            .put("id", hex(id)).put("secret", hex(secret)))
-    } catch (cancelled: CancellationException) { throw cancelled }
-    catch (_: Exception) { /* Only a fresh authenticated session proves ownership. */ }
-    val verified = try {
         request(bound, JSONObject().put("scope", "client").put("operation", "capabilities"))
             .optInt("management") == 1
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (_: Exception) { false }
-    check(verified) {
-        "Не удалось подтвердить права. Проверьте соединение и повторите импорт на этом устройстве. Приглашение может быть уже использовано."
-    }
-    return bound
-}
-
-internal fun administrationImportNotice(qr: ServerQr): String {
-    if (!qr.needsClaim) return "Сервер " + qr.address + "\nПроверим права при подключении. " +
-        "Приглашение администратора откроет управление, обычное приглашение добавит VPN в «Мои серверы». Маршруты сохранятся."
-    val type = "Одноразовое приглашение администратора"
-    return "Сервер " + qr.address + "\n" + type + "\n\n" +
-        "Сервер добавится в администрирование. VPN не включится. Маршруты и текущие подключения не изменятся." +
-        if (qr.needsClaim) "\n\nУправление будет доступно сразу после успешного импорта и только на этом устройстве. Для другого понадобится новое приглашение." else ""
-}

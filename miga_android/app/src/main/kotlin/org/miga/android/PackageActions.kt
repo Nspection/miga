@@ -58,6 +58,13 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     var tab by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var pack by remember { mutableStateOf<UserPackage?>(null) }
+    var invitation by remember { mutableStateOf<ImportInvitation?>(null) }
+    val origin = when {
+        replacing != null -> InvitationOrigin.REPLACEMENT
+        importingAdmin -> InvitationOrigin.ADMINISTRATION
+        adding -> InvitationOrigin.MY_SERVERS
+        else -> InvitationOrigin.EXCHANGE
+    }
     var pastedInput by remember(importingAdmin, replacing?.id) { mutableStateOf<String?>(null) }
     var pasteError by remember { mutableStateOf("") }
     fun enterText(value: String) {
@@ -133,21 +140,23 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             finally { busy = false }
         }
     }
-    suspend fun recognize(text: String, qr: Boolean = false) {
+    suspend fun recognize(text: String, qr: Boolean = false, source: InvitationOrigin = origin) {
         require(!qr || protocols.recognizes(text))
         val incoming = withContext(Dispatchers.IO) { UserPackageCodec.parse(text) }
-        if (importingAdmin && incoming.servers.singleOrNull()?.invitation == null) {
-            message = "Для импорта нужно одно приглашение MIGA."
-            return
-        }
-        if (replacing == null || importingAdmin) pack = incoming else {
-            val invitation = requireNotNull(incoming.servers.singleOrNull()?.invitation)
-            model.importInvitation(replacing.id, replacing.name, invitation, onFinish, { message = it })
+        val personal = incoming.personalInvitation
+        if (personal != null) {
+            pack = null
+            invitation = ImportInvitation(personal.name, parseServerQr(checkNotNull(personal.invitation)), source,
+                replacing?.id.takeIf { source == InvitationOrigin.REPLACEMENT })
+        } else {
+            invitation = null
+            pack = incoming
         }
         message = ""
     }
-    suspend fun read(uri: android.net.Uri) {
+    suspend fun read(uri: android.net.Uri, source: InvitationOrigin = origin) {
         pack = null
+        invitation = null
         busy = true
         try {
             val (text, image) = withContext(Dispatchers.IO) {
@@ -158,7 +167,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                     else UserPackageCodec.readText(stream) to false
                 }
             }
-            recognize(text, qr = image)
+            recognize(text, qr = image, source = source)
         } catch (ex: CancellationException) { throw ex }
         catch (_: com.google.zxing.ReaderException) { message = "На изображении не найден QR-код MIGA." }
         catch (_: Exception) { message = "Не удалось распознать данные MIGA. Проверьте содержимое файла." }
@@ -225,7 +234,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     }
     LaunchedEffect(externalFile) {
         if (externalFile != null) {
-            read(externalFile)
+            read(externalFile, InvitationOrigin.EXTERNAL)
             onFileConsumed()
         }
     }
@@ -365,31 +374,19 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             confirmButton = {})
     }
     if (sharing == null && message.isNotEmpty()) Text(message)
+    invitation?.let { input ->
+        InvitationImportDialog(input, model, locked,
+            onClose = { invitation = null },
+            onSaved = {
+                invitation = null
+                message = "Доступ сохранён."
+                onFinish()
+            })
+    }
     if (adding || tab == 0) pack?.let { incoming ->
-        val oneTime = incoming.servers.singleOrNull()?.invitation?.let(::parseServerQr)?.needsClaim == true
-        if (importingAdmin || oneTime) {
-            val source = incoming.servers.single()
-            AlertDialog(onDismissRequest = { if (!busy) pack = null },
-                title = { Text("Импорт приглашения") },
-                text = { Text(administrationImportNotice(parseServerQr(checkNotNull(source.invitation)))) },
-                confirmButton = { TextButton(enabled = !busy && !locked, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            model.importAdministrativeInvitation(source.name, checkNotNull(source.invitation), replacing)
-                            pack = null
-                            onFinish()
-                        } catch (ex: CancellationException) { throw ex }
-                        catch (ex: Exception) { pack = null; model.report(ex) }
-                        finally { busy = false }
-                    }
-                }) { Text("Импортировать") } },
-                dismissButton = { TextButton({ pack = null }, enabled = !busy) { Text("Отмена") } })
-        } else {
-            ImportOptions(incoming, saved, theme, model, busy || locked, embedded = !adding,
-                onSaved = { pack = null; message = "Данные добавлены к изменениям"; onFinish() },
-                onDismiss = { pack = null })
-        }
+        ImportOptions(incoming, saved, theme, model, busy || locked, embedded = !adding,
+            onSaved = { pack = null; message = "Данные добавлены к изменениям"; onFinish() },
+            onDismiss = { pack = null })
     }
 }
 

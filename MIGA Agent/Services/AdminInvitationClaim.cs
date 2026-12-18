@@ -9,23 +9,90 @@ namespace MIGA_Agent.Services;
 
 internal static class AdminInvitationClaim
 {
-    internal static async Task<string> BindAsync(string invitation, string configPath)
+    internal static string? TryDerive(string invitation)
     {
-        var key = ReadDeviceKey();
-        try
-        {
-            return await BindAsync(invitation, key, async (value, command) =>
-            {
-                var identity = ProtocolInvitation.Parse(value);
-                using var session = await DirectServerAdminSession.OpenAsync(configPath, "",
-                    identity.ServerKeyFingerprint!, identity.ClientId!, value);
-                return await session.RequestAsync(Guid.NewGuid(), command, () => true);
-            });
-        }
+        var key = ReadDeviceKey(create: false);
+        if (key == null) return null;
+        try { return Derive(invitation, key).Bound; }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    internal static async Task<string> BindAsync(string invitation, byte[] key, Func<string, JsonElement, Task<JsonElement>> send)
+    internal static async Task VerifyBoundAsync(string value, string configPath)
+    {
+        if (!await HasManagementAsync(value, (access, command) => SendAsync(configPath, access, command)))
+            throw CannotVerify();
+    }
+
+    internal static async Task<string> BindAsync(string invitation, string configPath)
+    {
+        var key = ReadDeviceKey()!;
+        var marker = Path.Combine(UserStateDirectory.ForConfig(configPath),
+            "claim-" + InvitationImportJournal.Id(ProtocolInvitation.Parse(invitation)));
+        try
+        {
+            return await BindAsync(invitation, key, (value, command) =>
+                SendAsync(configPath, value, command, command.GetProperty("operation").GetString() == "claim" ? MarkClaim : null),
+                () => !File.Exists(marker));
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+
+        void MarkClaim()
+        {
+            using var state = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            state.WriteByte(1);
+            state.Flush(flushToDisk: true);
+        }
+    }
+
+    private static async Task<JsonElement> SendAsync(string configPath, string value, JsonElement command, Action? opened = null)
+    {
+        var identity = ProtocolInvitation.Parse(value);
+        using var session = await DirectServerAdminSession.OpenAsync(configPath, "",
+            identity.ServerKeyFingerprint!, identity.ClientId!, value);
+        opened?.Invoke();
+        return await session.RequestAsync(Guid.NewGuid(), command, () => true);
+    }
+
+    internal static async Task<string> BindAsync(string invitation, byte[] key, Func<string, JsonElement, Task<JsonElement>> send,
+        Func<bool>? startClaim = null)
+    {
+        var (input, bound) = Derive(invitation, key);
+        if (startClaim != null && await HasManagementAsync(bound, send)) return bound;
+        if (startClaim?.Invoke() != false)
+        {
+            var document = JsonNode.Parse(ProtocolInvitation.Decode(bound[6..]))!.AsObject();
+            var command = JsonSerializer.SerializeToElement(new
+            {
+                scope = "client", operation = "claim",
+                id = Hex(document["client_id"]!), secret = Hex(document["client_secret"]!)
+            });
+            try { await send(input, command); }
+            catch (Exception error) when (ConnectionLost(error)) { }
+            if (await HasManagementAsync(bound, send)) return bound;
+        }
+        throw CannotVerify();
+
+        static string Hex(JsonNode field) => Convert.ToHexStringLower(ProtocolInvitation.Decode(field.GetValue<string>()));
+    }
+
+    private static async Task<bool> HasManagementAsync(string bound, Func<string, JsonElement, Task<JsonElement>> send)
+    {
+        try
+        {
+            var result = await send(bound, JsonSerializer.SerializeToElement(new { operation = "capabilities" }));
+            return !result.TryGetProperty("error", out _) && result.TryGetProperty("management", out var right) &&
+                (right.ValueKind == JsonValueKind.True || right.ValueKind == JsonValueKind.Number && right.GetInt32() == 1);
+        }
+        catch (Exception error) when (ConnectionLost(error)) { return false; }
+    }
+
+    private static bool ConnectionLost(Exception error) =>
+        error is IOException or ServerAdminAccessException or OperationCanceledException or JsonException;
+
+    private static InvalidDataException CannotVerify() =>
+        new("Не удалось подтвердить права администратора. Проверьте связь с VPS. Приглашение могло быть использовано на другом устройстве или отозвано.");
+
+    private static (string Source, string Bound) Derive(string invitation, byte[] key)
     {
         var identity = ProtocolInvitation.Parse(invitation);
         if (!identity.RequiresClaim || key.Length != 32) throw new InvalidDataException();
@@ -41,25 +108,7 @@ internal static class AdminInvitationClaim
             "MIGA17"u8.CopyTo(id);
             document["client_id"] = Base64(id.AsSpan(0, 16));
             document["client_secret"] = Base64(secret);
-            var bound = Encode(document);
-            if (!ProtocolInvitation.Parse(bound).DeviceBound) throw new InvalidDataException();
-            var command = JsonSerializer.SerializeToElement(new
-            {
-                scope = "client", operation = "claim",
-                id = Convert.ToHexStringLower(id.AsSpan(0, 16)), secret = Convert.ToHexStringLower(secret)
-            });
-            try { await send(input, command); }
-            catch (Exception error) when (ConnectionLost(error)) { }
-            // A closed old session is expected. Only the new credentials can confirm the result.
-            try
-            {
-                var result = await send(bound, JsonSerializer.SerializeToElement(new { operation = "capabilities" }));
-                if (!result.TryGetProperty("error", out _) && result.TryGetProperty("management", out var right) &&
-                    (right.ValueKind == JsonValueKind.True || right.ValueKind == JsonValueKind.Number && right.GetInt32() == 1))
-                    return bound;
-            }
-            catch (Exception error) when (ConnectionLost(error)) { }
-            throw new InvalidDataException("Не удалось подтвердить права. Проверьте связь с VPS и повторите импорт на устройстве, где приглашение открыли впервые.");
+            return (input, Encode(document));
         }
         finally
         {
@@ -73,20 +122,20 @@ internal static class AdminInvitationClaim
             try { return HMACSHA256.HashData(key, data); }
             finally { CryptographicOperations.ZeroMemory(data); }
         }
-        static bool ConnectionLost(Exception error) =>
-            error is IOException or ServerAdminAccessException or OperationCanceledException or JsonException;
         static string Encode(JsonObject document) => "miga2:" + Base64(JsonSerializer.SerializeToUtf8Bytes(document));
         static string Base64(ReadOnlySpan<byte> bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
-    private static byte[] ReadDeviceKey()
+    private static byte[]? ReadDeviceKey(bool create = true)
     {
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIGA");
-        Directory.CreateDirectory(folder);
+        string folder = UserStateDirectory.BaseOverride ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIGA");
         string path = Path.Combine(folder, "admin-device.bin");
         byte[] purpose = "MIGA admin claim device v1"u8.ToArray();
         if (!File.Exists(path))
         {
+            if (!create) return null;
+            Directory.CreateDirectory(folder);
             byte[] random = RandomNumberGenerator.GetBytes(32);
             var temporary = path + "." + Guid.NewGuid().ToString("N");
             try

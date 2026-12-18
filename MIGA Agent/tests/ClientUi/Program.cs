@@ -158,6 +158,13 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--miga31-import"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga31-invitation-test-");
+                    await MigaIncomingDataTests.RunConfirmedAccessAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--configuration-exchange"])
                 {
                     await UserPackageTests.CheckSelectiveExportAsync();

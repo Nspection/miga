@@ -414,6 +414,13 @@ public partial class AdminPanel
     {
         var id = await model.SaveAdminInvitationProfileAsync(value, name, replaceObsolete: false);
         if (id == null) return false;
+        await RestoreAdministrativeProfileAsync(id);
+        return true;
+    }
+
+    internal async Task RestoreAdministrativeProfileAsync(string id)
+    {
+        if (!ready) throw new IOException("Не удалось открыть список администрирования.");
         if (removedProfileIds.Contains(id))
         {
             pendingWrites++;
@@ -435,35 +442,14 @@ public partial class AdminPanel
             }
         }
         await RefreshQuickProfilesAsync();
-        return true;
     }
 
     private async void ImportAdminInvitation_Click(object sender, RoutedEventArgs e)
     {
-        if (!ready || AdminModel is not { } model || Window.GetWindow(this) is not { } owner) return;
+        if (!ready || Window.GetWindow(this) is not MainWindow owner) return;
         if (new MigaAddServerWindow(owner, PickAdministrativeInvitationFile, administration: true).Read()
-            is not (MigaAddServerWindow.Method.Import, string payload)) return;
-        try
-        {
-            var source = MigaIncomingData.DecodeInvitation(payload);
-            var invitation = ProtocolInvitation.Parse(source.Invitation!);
-            if (!dialogs.ShowYesNo($"Добавить «{source.Name}» ({invitation.Host}) в администрирование? VPN и маршруты не изменятся." +
-                (invitation.RequiresClaim ? " Одноразовый доступ администратора привяжется к этому устройству." : ""), "Импорт приглашения")) return;
-            if (!invitation.RequiresClaim && !await VerifyLegacyInvitationAsync(source.Invitation!, invitation))
-                throw new InvalidDataException("Сервер не подтвердил права администратора. Для обычного VPN используйте «Мои серверы».");
-            if (!await ImportAdministrativeProfileAsync(model, source.Invitation!, source.Name))
-            {
-                dialogs.ShowWarning("Дождитесь завершения изменений конфигурации.", "Импорт приглашения");
-                return;
-            }
-            dialogs.ShowInfo("Приглашение сохранено в администрировании.");
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-            System.ComponentModel.Win32Exception or OperationCanceledException or NotSupportedException)
-        {
-            dialogs.ShowWarning(AdministrationImportMessage(error),
-                "Импорт приглашения");
-        }
+            is (MigaAddServerWindow.Method.Import, string payload))
+            await owner.OpenUserPackageAsync(payload, InvitationImportSource.Administration);
     }
 
     private async Task RestoreRouteProfileAsync(object sender)
@@ -539,22 +525,7 @@ public partial class AdminPanel
             {
                 if (new MigaAddServerWindow(main, PickAdministrativeInvitationFile, administration: true).Read()
                     is not (MigaAddServerWindow.Method.Import, string value)) return;
-                var source = MigaIncomingData.DecodeInvitation(value);
-                var parsed = ProtocolInvitation.Parse(source.Invitation!);
-                if (parsed.ServerKeyFingerprint != card.Fingerprint)
-                    throw new InvalidDataException("Ключ сервера отличается. Добавьте это приглашение отдельно.");
-                if (!card.Profiles.Contains(target)) return;
-                if (!parsed.RequiresClaim && !await VerifyLegacyInvitationAsync(source.Invitation!, parsed))
-                    throw new InvalidDataException("Требуется приглашение администратора этого сервера.");
-                if (!parsed.RequiresClaim && !dialogs.ShowYesNo($"Заменить доступ для «{target.Profile.DisplayName}» на {parsed.Host}? Маршруты сохранятся.",
-                    "Заменить приглашение администратора")) return;
-                if (card.Profiles.Contains(target) && target.Profile.ProfileId == target.Id)
-                {
-                    await target.Profile.ApplyInvitationAsync(source.Invitation!);
-                    dialogs.ShowInfo(AdminModel is { HasUnsavedNetworkDraft: true }
-                        ? "Новый доступ сохранён. Изменения работы VPN ожидают применения."
-                        : "Новый доступ сохранён.");
-                }
+                await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, target.Id);
                 return;
             }
             await ImportPortsAsync(main, target);

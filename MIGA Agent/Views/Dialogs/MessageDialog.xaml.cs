@@ -27,6 +27,14 @@ internal partial class MessageDialog : Window
     internal static bool Confirm(Window? owner, string message, string title, bool defaultYes = true) =>
         new MessageDialog(owner, message, title, confirmation: true, defaultYes).ShowDialog() == true;
 
+    internal static bool ConfirmAction(Window owner, string message, string title, string accept, string decline)
+    {
+        var dialog = new MessageDialog(owner, message, title, confirmation: true, defaultYes: false);
+        dialog.AcceptButton.Content = accept;
+        dialog.DeclineButton.Content = decline;
+        return dialog.ShowDialog() == true;
+    }
+
     internal static void ShowMessage(Window? owner, string message, string title) =>
         new MessageDialog(owner, message, title, confirmation: false, defaultYes: true).ShowDialog();
 

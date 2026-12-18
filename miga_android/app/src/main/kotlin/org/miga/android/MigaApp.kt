@@ -143,6 +143,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         editorName = Editor.ADD.name
     }
     val snack = remember { SnackbarHostState() }
+    val pendingInvitations by model.invitationRecovery.collectAsStateWithLifecycle()
+    var recoverInvitation by remember { mutableStateOf<ContinuingInvitation?>(null) }
+    LaunchedEffect(model) {
+        try { model.refreshInvitationRecovery() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { snack.showSnackbar("Не удалось прочитать журнал импорта приглашений.") }
+    }
     val serverScroll = rememberScrollState()
     val updateScroll = rememberScrollState()
     val updateUi by model.update.state.collectAsStateWithLifecycle()
@@ -224,6 +231,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         )
     }
     MaterialTheme(colorScheme = colors) {
+        recoverInvitation?.let { pending ->
+            InvitationImportDialog(pending.input, model, applying, { recoverInvitation = null }, {
+                recoverInvitation = null
+                scope.launch { snack.showSnackbar("Доступ сохранён.") }
+            }, recovery = pending)
+        }
         if (exitPrompt) AlertDialog(onDismissRequest = { exitPrompt = false },
             title = { Text("Применить изменения перед выходом?") },
             confirmButton = { TextButton({ exitPrompt = false; applyRules(true) }) { Text("Применить") } },
@@ -253,6 +266,17 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             containerColor = colors.background,
             contentColor = colors.onBackground,
             snackbarHost = { SnackbarHost(snack) },
+            topBar = {
+                if (editor == Editor.NONE && pendingInvitations.isNotEmpty() && saved != null) {
+                    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp)) {
+                        pendingInvitations.take(1).forEach { pending ->
+                            TextButton({ recoverInvitation = pending }, Modifier.heightIn(min = 48.dp), enabled = !applying) {
+                                Text("Продолжить импорт · ${pending.input.name}")
+                            }
+                        }
+                    }
+                }
+            },
             bottomBar = {
                 if (editor == Editor.NONE)
                     BoxWithConstraints {

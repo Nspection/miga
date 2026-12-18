@@ -153,11 +153,13 @@ internal static class AdministrationCardTests
 
     private static async Task SeedLegacyAccessAsync(AdminPanel panel, LocalInvitations access, params string[] ids)
     {
-        panel.VerifyLegacyAccess = _ => Task.FromResult(true);
         foreach (string id in ids)
-            Require(await panel.VerifyLegacyInvitationAsync(access.Values[id], ProtocolInvitation.Parse(access.Values[id])),
-                "failed to remember a legacy grant");
-        panel.VerifyLegacyAccess = null;
+        {
+            var invitation = ProtocolInvitation.Parse(access.Values[id]);
+            string path = panel.ProofPath(invitation.ServerKeyFingerprint!, invitation.ClientId!);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllTextAsync(path, "1");
+        }
     }
 
     private static async Task VerifyAutomaticSshAsync(string directory)

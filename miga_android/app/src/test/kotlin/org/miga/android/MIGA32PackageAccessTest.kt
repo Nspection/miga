@@ -89,6 +89,31 @@ class MIGA32PackageAccessTest {
         return PackagePreview(p.before, routingDefaults(p.after), p.changes, p.secrets, p.replacedRefs)
     }
 
+    @Test fun simpleInvitationRetriesTheSameCredentialAfterFailedSettingsWrite() = runBlocking {
+        val fixture = seeded()
+        val originalDocument = fixture.store.value
+        val (original, targets) = fixture.persistent.readInvitationState()
+        val qr = parseServerQr(invitation("9.9.9.9"))
+        val input = ImportInvitation("B", qr, InvitationOrigin.ADMINISTRATION)
+        val plan = planInvitation(input, qr, original, targets, emptySet(), null)
+        assertTrue(plan.vpn)
+        assertFalse(plan.admin)
+        assertEquals(originalDocument, fixture.store.value)
+        val ref = UUID.randomUUID().toString()
+        fixture.store.failWrites = 1
+        assertTrue(runCatching { fixture.persistent.commitInvitation(plan, qr, ref) }.exceptionOrNull() is IOException)
+        assertEquals(originalDocument, fixture.store.value)
+        val saved = fixture.persistent.commitInvitation(plan, qr, ref).settings
+        val added = saved.profiles.single { it.secretRef == ref }
+        assertFalse(added.hiddenFromRoutes)
+        assertFalse(added.enabled)
+        assertEquals(original.full, saved.full)
+        assertEquals(original.profiles, saved.profiles - added)
+        assertEquals(2, fixture.secrets.values.size)
+        val (reopened, reopenedTargets) = SettingsRepository(fixture.store, fixture.secrets) { false }.readInvitationState()
+        assertTrue(planInvitation(input, qr, reopened, reopenedTargets, emptySet(), null).empty)
+    }
+
     @Test fun packageInvitationWithoutNetworkIsDurableNeutralAndRepeatIsIdempotent() = runBlocking {
         val fixture = seeded()
         val source = row("B", "9.9.9.9", invitation("9.9.9.9"))

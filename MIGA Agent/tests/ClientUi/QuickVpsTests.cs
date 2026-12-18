@@ -44,7 +44,38 @@ internal static class QuickVpsTests
         }
         var old = await UserPackageExchange.PlanDeviceInvitationAsync(before, legacy, "Server", ReadAccess);
         Check(old?.Config.Servers.Single().Protocol == ServerProtocol.Auto, "legacy invitation lost compatibility selection");
+        payload["client_id"] = Base64Url("MIGA16"u8.ToArray().Concat(new byte[10]).ToArray());
+        string pending = "miga2:" + Base64Url(JsonSerializer.SerializeToUtf8Bytes(payload));
+        string? claimedId = null;
+        int claims = 0;
+        bool networkAvailable = true;
+        Task<JsonElement> SendAsync(string invitation, JsonElement command)
+        {
+            if (!networkAvailable) throw new IOException();
+            if (command.GetProperty("operation").GetString() == "claim")
+            {
+                claims++;
+                claimedId = command.GetProperty("id").GetString();
+                networkAvailable = false;
+                throw new IOException();
+            }
+            return Task.FromResult(JsonSerializer.SerializeToElement(new
+            {
+                management = string.Equals(claimedId, ProtocolInvitation.Parse(invitation).ClientId, StringComparison.OrdinalIgnoreCase)
+                    && claimedId != null ? 1 : 0
+            }));
+        }
+        try
+        {
+            await AdminInvitationClaim.BindAsync(pending, new byte[32], SendAsync, () => claims == 0);
+            throw new InvalidOperationException("reported success without verifying the activated invitation");
+        }
+        catch (InvalidDataException) { }
+        networkAvailable = true;
+        string recovered = await AdminInvitationClaim.BindAsync(pending, new byte[32], SendAsync, () => claims == 0);
+        Check(ProtocolInvitation.Parse(recovered).DeviceBound && claims == 1, "recovery activated the same invitation twice");
         Console.WriteLine("Invitation protocol: Windows quick and manual import preserve 2.0, 2.1 and legacy compatibility");
+        Console.WriteLine("One-time activation: lost reply recovered after reconnect, claim requests = 1.");
     }
 
     internal static async Task RunAsync(string root)

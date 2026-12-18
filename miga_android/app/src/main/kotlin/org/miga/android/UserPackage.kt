@@ -20,7 +20,12 @@ internal data class SharedServer(
 internal data class SharedRouting(val primary: String, val split: Boolean)
 internal data class SharedAndroidSettings(val theme: ThemeChoice, val strictFullMode: Boolean? = null)
 internal data class UserPackage(val servers: List<SharedServer>, val platform: String,
-    val routing: SharedRouting?, val legacy: Boolean = false, val settings: SharedAndroidSettings? = null)
+    val routing: SharedRouting?, val legacy: Boolean = false, val settings: SharedAndroidSettings? = null) {
+    val personalInvitation get() = servers.singleOrNull()?.takeIf {
+        routing == null && settings == null && it.invitation != null && !it.routesOnly &&
+            it.apps.isEmpty() && it.ipv4.isEmpty() && it.domains.isEmpty()
+    }
+}
 
 internal object UserPackageCodec {
     const val MAX_BYTES = 1_048_576

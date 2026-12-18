@@ -308,6 +308,10 @@
                                 <TextBlock Text="Настройки" VerticalAlignment="Center"/>
                             </StackPanel>
                         </RadioButton>
+                        <Button x:Name="RecoverInvitationButton" Click="RecoverInvitation_Click" Visibility="Collapsed"
+                                Style="{StaticResource ShellActionStyle}" AutomationProperties.Name="Продолжить импорт приглашения">
+                            <TextBlock Text="Продолжить импорт" TextWrapping="Wrap"/>
+                        </Button>
                     </StackPanel>
                     <StackPanel Grid.Row="1" Margin="8,0,8,16">
                         <TextBlock x:Name="AppVersionText" HorizontalAlignment="Center" Margin="0,0,0,4"

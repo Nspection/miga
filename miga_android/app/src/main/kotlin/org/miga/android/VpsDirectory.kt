@@ -134,8 +134,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
     var removedProfileIds by remember { mutableStateOf(store.getStringSet("removed_administration_profiles", null).orEmpty().toSet()) }
     fun save(next: List<Vps>, removed: Set<String> = removedProfileIds) {
-        store.edit().putString("servers", JSONArray(next.map { it.json() }).toString())
-            .putStringSet("removed_administration_profiles", removed).apply()
+        check(store.edit().putString("servers", JSONArray(next.map { it.json() }).toString())
+            .putStringSet("removed_administration_profiles", removed).commit()) {
+            "Не удалось сохранить список серверов."
+        }
         rows = next
         removedProfileIds = removed
     }
@@ -259,9 +261,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     var message by remember { mutableStateOf("") }
     val directoryProfiles by model.vpnDirectoryProfiles.collectAsState()
     val status by model.status.collectAsState()
-    LaunchedEffect(directoryProfiles.profiles, status.phase, status.servers.keys) {
-        model.recoverAdministrationGrants()
-    }
     var aliases by remember { mutableStateOf(store.all.filterKeys { it.startsWith("name:") }) }
     var renaming by remember { mutableStateOf<String?>(null) }
     val cards = administrationCards(rows, directoryProfiles.profiles, directoryProfiles.identities, removedProfileIds,

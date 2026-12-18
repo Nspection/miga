@@ -246,9 +246,6 @@ public partial class MainViewModel
 
     internal bool DirectAdminAllowed => _savedMaxProtocolVersion != "2.0";
 
-    internal Task<DirectServerAdminSession> OpenLegacyInvitationAsync(string value, string fingerprint, string clientId) =>
-        DirectServerAdminSession.OpenAsync(_configService.ConfigFilePath, "", fingerprint, clientId, value);
-
     internal async Task RenameAdministrativeProfileAsync(AdminCardProfile profile, string name)
     {
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress || !Servers.Contains(profile.Profile) ||

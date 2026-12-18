@@ -25,12 +25,14 @@ public static class UserStateDirectory
     public static string BaseDirectory => _baseOverride ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIGA Agent", "state");
 
-    public static string ForConfig(string configPath)
+    public static string ForConfig(string configPath) => ForConfig(configPath, create: true);
+
+    internal static string ForConfig(string configPath, bool create)
     {
         var full = Path.GetFullPath(configPath);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(full))).ToLowerInvariant()[..24];
         var directory = Path.Combine(BaseDirectory, "config-" + hash);
-        Directory.CreateDirectory(directory);
+        if (create) Directory.CreateDirectory(directory);
         return directory;
     }
 

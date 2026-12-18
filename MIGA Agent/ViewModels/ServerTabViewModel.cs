@@ -54,7 +54,7 @@ namespace MIGA_Agent.ViewModels
                 if (Path.GetExtension(dialog.FileName).Equals(".miga-ports", StringComparison.OrdinalIgnoreCase))
                     await StageControlPortUpdateAsync(value);
                 else
-                    await ApplyInvitationAsync(value);
+                    await OpenInvitationImportAsync(value);
             }
             catch (Exception error)
             {
@@ -71,9 +71,20 @@ namespace MIGA_Agent.ViewModels
             var dialog = new OpenFileDialog { Title = "QR приглашения", Filter = "Изображения (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
             if (dialog.ShowDialog() != true) return;
             IsBusy = true;
-            try { await ApplyInvitationAsync(InvitationQrReader.Read(dialog.FileName)); }
+            try { await OpenInvitationImportAsync(InvitationQrReader.Read(dialog.FileName)); }
             catch (Exception error) { _dialogService.ShowError(error is InvalidDataException ? error.Message : "Не удалось прочитать приглашение из QR."); }
             finally { IsBusy = false; }
+        }
+
+        private async Task OpenInvitationImportAsync(string value)
+        {
+            if (Application.Current.MainWindow is not Views.MainWindow main)
+            {
+                await ApplyInvitationAsync(value);
+                return;
+            }
+            if (!await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, ProfileId))
+                throw new OperationCanceledException("Импорт приглашения не завершён.");
         }
 
         public Task ApplyInvitationAsync(string value) => _stageInvitation(this, value);
@@ -95,7 +106,7 @@ namespace MIGA_Agent.ViewModels
         private void PasteInvitation()
         {
             if (IsBusy) return;
-            new InvitationWindow(ApplyInvitationAsync, false) { Owner = Application.Current.MainWindow }.ShowDialog();
+            new InvitationWindow(OpenInvitationImportAsync, false) { Owner = Application.Current.MainWindow }.ShowDialog();
         }
 
         [ObservableProperty]

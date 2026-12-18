@@ -13,7 +13,12 @@ internal sealed record SharedServer(string Id, string Name, string Host, int Fir
 internal sealed record SharedRouting(string Primary, bool Split);
 internal sealed record SharedProgramSettings(int? Mss, string? Log, bool? Dns, string Theme, bool? AndroidStrictFull = null);
 internal sealed record UserPackage(string Platform, IReadOnlyList<SharedServer> Servers, SharedRouting? Routing, bool Legacy = false,
-    SharedProgramSettings? Settings = null);
+    SharedProgramSettings? Settings = null)
+{
+    internal SharedServer? PersonalInvitation => Routing == null && Settings == null &&
+        Servers is [{ Invitation: not null, RoutesOnly: false } row] &&
+        row.Apps.Count == 0 && row.Ipv4.Count == 0 && row.Domains.Count == 0 ? row : null;
+}
 
 internal static class UserPackageCodec
 {

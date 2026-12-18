@@ -199,8 +199,6 @@ public partial class AdminPanel : UserControl, IDisposable
             var profiles = AdminModel is { } model && model.Initialization.IsCompletedSuccessfully
                 ? await model.ReadAdminCardProfilesAsync() : [];
             if (profileRefreshPending) continue;
-            await DiscoverAdministrativeProfilesAsync(profiles);
-            if (profileRefreshPending) continue;
             cardProfiles = profiles;
             RefreshCards();
             if (VpsDetails.Content is ServerAdministrationCard card && VpsDetails.IsVisible && !card.Busy)
