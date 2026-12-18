@@ -34,6 +34,8 @@
 
 **Windows pending info button (частично):** в боковой панели добавлена focusable `PendingInfoButton` с `AutomationProperties.Name/HelpText` и ToolTip полного `PendingSummaryText`, обработчик `ShowPendingDetails_Click` показывает полный список через `_dialogService.ShowInfo`; под ней ItemsControl остаётся max 3 строки с tooltip. `--miga32` PASS (`win-miga32-pending-info.log`). НЕ сделан кастомный Popup с закрытием Escape/focus-close, reconnect-указатель и source Draft/Saved в UI; ApplyIssue/координатор/AccessPlan не продвинуты.
 
+**AccessPlan (только типы, НЕ интегрировано):** добавлен `Models/AccessPlan.cs`: `AccessGrant` (TargetProfileId/CredentialRef/OperationId/Invitation/AdminBinding), `NetworkDelta` (Primary/Activity/Rules/Dns/Protocol/Ports + PendingLabels), `PendingNetworkDelta`, `AccessPlan`, `AccessJournalEntry`/`AccessJournal` с атомарной JSON-записью по operationId и поиском для восстановления. Windows build PASS. `_pendingInvitations`/`_pendingPortUpdates` по-прежнему в памяти и в сетевом pending, durable import доступа и отделение сети НЕ выполнены, D1/D6 тесты не добавлены; это заготовка контракта, не закрытие BLOCKER.
+
 Архитектура: `EC139B96E492B9735A33CA4298BB51F4BA13C0CC403D034ADA3A06B96BE966E6`.
 Макет v4: `index.html` SHA-256 `6145075274E1439D41854A31B7DB13D438C8BAB75BAFD40C16B38815A195EEA1` (прочитан; использовались тексты и принципы «одна Apply», человеческие подписи, отсутствие постоянного «Применять нечего»).
 
