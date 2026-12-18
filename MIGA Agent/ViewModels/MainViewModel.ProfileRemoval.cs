@@ -127,36 +127,41 @@ public partial class MainViewModel
 
     private bool IsNeutralRemoval(ServerTabViewModel tab, ClientConfig persisted, ClientConfig current)
     {
-        // Fail closed when AppliedNetwork is unknown or differs from Persisted: we cannot
-        // prove that the live tunnel/next-start plan does not use this profile.
-        if (_appliedNetwork is not null && !NetworkEditorPlan.NetworkEquals(_appliedNetwork, persisted)) return false;
         if (_pendingPackageRouting is not null || _pendingInvitations.Count > 0) return false;
         if (tab.ProfileId is not { Length: 32 } id || persisted.Servers.FirstOrDefault(row => row.ProfileId == id) is not { } target)
             return false;
-        if (target.Enabled || target.HiddenFromRoutes || target.RequiresInvitation ||
-            target.RedirectProcesses.Count != 0 || target.RedirectIps.Count != 0 || target.RedirectDomains.Count != 0 ||
-            target.Binding.Lists.Values.Any(value => value) ||
-            persisted.RoutingState?.Enabled == true || persisted.RuleLists.Count != 0 ||
+        if (HasRemovalDependency(persisted, id) || HasRemovalDependency(current, id) ||
+            _appliedNetwork is { } applied && HasRemovalDependency(applied, id) ||
             tab.RedirectProcesses.Count != 0 || tab.RedirectIps.Count != 0 ||
-            tab.RedirectDomains.Count != 0 || _pendingInvitations.ContainsKey(id) || _pendingPortUpdates.ContainsKey(id))
-            return false;
-        if (persisted.RoutingMode == "full" && persisted.FullRoutingProfileId == id ||
-            persisted.PrimaryProfileId == id || current.PrimaryProfileId == id ||
-            persisted.RoutingMode == "full" && current.RoutingMode == "full" && current.FullRoutingProfileId == id ||
-            current.FullRoutingProfileId == id)
-            return false;
-        if (persisted.PrimaryProfileId.Length == 0 && persisted.Servers.FirstOrDefault(HasVpnAccess)?.ProfileId == id)
+            tab.RedirectDomains.Count != 0 || _pendingPortUpdates.ContainsKey(id))
             return false;
         var draftEntry = current.Servers.FirstOrDefault(row => row.ProfileId == id);
         if (draftEntry is null || draftEntry.Enabled != target.Enabled || draftEntry.ServerIp != target.ServerIp ||
             draftEntry.ControlPorts.Start != target.ControlPorts.Start || draftEntry.ControlPorts.End != target.ControlPorts.End ||
             draftEntry.Protocol != target.Protocol || draftEntry.HiddenFromRoutes != target.HiddenFromRoutes ||
             draftEntry.RequiresInvitation != target.RequiresInvitation || draftEntry.CredentialId != target.CredentialId ||
-            draftEntry.Binding.Lists.Values.Any(value => value) ||
             !RulesEqual(draftEntry.RedirectProcesses, target.RedirectProcesses) ||
             !RulesEqual(draftEntry.RedirectIps, target.RedirectIps) || !RulesEqual(draftEntry.RedirectDomains, target.RedirectDomains))
             return false;
         return true;
+    }
+
+    private static bool HasRemovalDependency(ClientConfig config, string profileId)
+    {
+        if (config.PrimaryProfileId == profileId || config.FullRoutingProfileId == profileId ||
+            config.PrimaryProfileId.Length == 0 && config.Servers.FirstOrDefault(HasVpnAccess)?.ProfileId == profileId)
+            return true;
+        var rows = config.Servers.Where(row => row.ProfileId == profileId).Take(2).ToArray();
+        if (rows.Length > 1) return true;
+        var key = "vpn:" + profileId;
+        if (config.RoutingLists is { } legacy &&
+            (legacy.Lists.Any(list => list.Server == key) || legacy.Ordinary.Any(rules => rules.Server == key)))
+            return true;
+        return rows.FirstOrDefault() is { } row &&
+            (row.Enabled || row.HiddenFromRoutes || row.RequiresInvitation ||
+             row.RedirectProcesses.Count != 0 || row.RedirectIps.Count != 0 || row.RedirectDomains.Count != 0 ||
+             row.Binding.Lists.Count != 0 ||
+             config.PendingPackageRouting is { } pending && row.SharedId == pending.Primary);
     }
 
     private async Task<bool> RemoveNeutralProfileAsync(ServerTabViewModel tab, bool hasManagement)
@@ -177,20 +182,20 @@ public partial class MainViewModel
                 }
                 if (!IsNeutralRemoval(tab, snapshot.Config, CaptureClientConfig(validateMss: false)))
                     return false;
-                if (hasManagement)
-                {
-                    // Preserve the admin/SSH binding: only hide the VPN projection.
-                    target.HiddenFromRoutes = true;
-                    target.Enabled = false;
-                    target.LocalAdminOnly = true;
-                }
-                else snapshot.Config.Servers.Remove(target);
+                RemoveFromProjection(snapshot.Config, target, hasManagement);
                 ClientConfigCodec.Validate(snapshot.Config);
                 if (await _configService.TrySaveWithRevisionAsync(snapshot.Config, snapshot) is null) continue;
                 RemovePersistedTab(tab, hasManagement);
-                // F2: neutral removal does not touch the tunnel; the applied projection follows
-                // the persisted removal so no phantom applied-lag / Apply remains afterwards.
-                RecordAppliedNetwork(snapshot.Config);
+                // Only the removed profile can be reconciled with the live projection.
+                // Without a confirmed snapshot, retain the existing lag detection.
+                if (_appliedNetwork is { } applied && !HasRemovalDependency(applied, profileId) &&
+                    applied.Servers.Any(row => row.ProfileId == profileId))
+                {
+                    var projected = CloneConfig(applied);
+                    var appliedTarget = projected.Servers.First(row => row.ProfileId == profileId);
+                    RemoveFromProjection(projected, appliedTarget, hasManagement);
+                    RecordAppliedNetwork(projected);
+                }
                 RaisePendingStateChanged();
                 _notificationCenterShowNeutral(tab.DisplayName);
                 return true;
@@ -200,16 +205,25 @@ public partial class MainViewModel
         finally { _metadataGate.Release(); }
     }
 
+    private static void RemoveFromProjection(ClientConfig config, ServerEntry target, bool preserveAdmin)
+    {
+        if (!preserveAdmin)
+        {
+            config.Servers.Remove(target);
+            return;
+        }
+
+        target.HiddenFromRoutes = true;
+        target.Enabled = false;
+        target.LocalAdminOnly = true;
+    }
+
     private void RemovePersistedTab(ServerTabViewModel tab, bool preserveAdmin = false)
     {
         if (_effectiveConfig is { } baseline)
         {
             var target = baseline.Servers.FirstOrDefault(row => tab.ProfileId is { Length: 32 } id && row.ProfileId == id);
-            if (target is not null)
-            {
-                if (!preserveAdmin) baseline.Servers.Remove(target);
-                else { target.HiddenFromRoutes = true; target.Enabled = false; target.LocalAdminOnly = true; }
-            }
+            if (target is not null) RemoveFromProjection(baseline, target, preserveAdmin);
         }
         _pendingPackageRouting = _pendingPackageRouting?.Primary == tab.SharedId ? null : _pendingPackageRouting;
         DiscardProfileTab(tab);

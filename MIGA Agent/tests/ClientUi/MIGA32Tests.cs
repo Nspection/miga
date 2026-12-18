@@ -18,6 +18,7 @@ internal static class MIGA32Tests
         await CheckSavedListRenameAsync(directory);
         await CheckLogLevelAndDraftIsolationAsync(directory);
         await CheckNeutralRemovalAsync(directory);
+        await CheckNeutralRemovalAsync(directory, unconfirmed: true);
         CheckActivationInvariants();
         await CheckDisableBlockedAsync(directory);
         await CheckAppliedNetworkCacheAsync(directory);
@@ -627,13 +628,16 @@ internal static class MIGA32Tests
         return store;
     }
 
-    private static async Task CheckNeutralRemovalAsync(string directory)
+    private static async Task CheckNeutralRemovalAsync(string directory, bool unconfirmed = false)
     {
-        var store = new ClientConfigService(Path.Combine(directory, "neutral-remove.json"));
+        var store = new ClientConfigService(Path.Combine(directory, unconfirmed ? "neutral-unconfirmed.json" : "neutral-remove.json"));
         var main = new string('a', 32);
         var unused = new string('b', 32);
+        string listId = Guid.NewGuid().ToString();
         await store.SaveAsync(new ClientConfig
         {
+            RoutingState = unconfirmed ? null : new(1, true, true),
+            RuleLists = unconfirmed ? [] : [new(listId, "Другой список", [], ["other.example"], [])],
             RoutingMode = "full", FullRoutingProfileId = main, PrimaryProfileId = main,
             Servers =
             [
@@ -644,12 +648,25 @@ internal static class MIGA32Tests
         var runtime = new Runtime(store, ServiceControllerStatus.Running);
         var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>());
         await model.Initialization;
+        if (unconfirmed)
+        {
+            typeof(MainViewModel).GetField("_exchangeNeedsReload", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(model, true);
+            Check(model.HasAppliedLag && NetworkAppliedState.Load(store.ConfigFilePath) == null,
+                "test requires an unconfirmed running service without an applied snapshot");
+            var reserve = model.Servers.Single(item => item.ProfileId == unused);
+            Check(await model.RemoveLocalProfileAsync(reserve, false) && (await store.LoadAsync()).Servers.Count == 1 &&
+                  model.HasAppliedLag && model.HasPendingVpnChanges && NetworkAppliedState.Load(store.ConfigFilePath) == null,
+                "neutral deletion incorrectly confirmed a pending service reload");
+            return;
+        }
         var tab = model.Servers.Single(item => item.ProfileId == unused);
         int starts = runtime.Starts, stops = runtime.Stops, applied = runtime.Applied;
         model.TunnelMaxMss = "1300";
         Check(await model.RemoveLocalProfileAsync(tab, hasManagement: false), "neutral removal was refused");
         var saved = await store.ReadSnapshotAsync();
         Check(saved.Config.Servers.Count == 1 && saved.Config.Servers.Single().ProfileId == main &&
+            saved.Config.RuleLists.Single().Id == listId &&
             model.Servers.Count == 1 && model.PendingChanges.Any(item => item.Text.StartsWith("TCP MSS")) &&
             runtime.Starts == starts && runtime.Stops == stops && runtime.Applied == applied,
             "neutral removal was not immediate, was not durable, disturbed another draft or touched the tunnel");
