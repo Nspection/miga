@@ -46,6 +46,7 @@ public partial class MainViewModel
 
     private bool CanDisableRoutes(ServerTabViewModel server)
     {
+        if (_reconcilingActivation) return true;
         if (_restoringEdits || server.HiddenFromRoutes) return true;
         bool primary = server.ProfileId is { Length: > 0 } id &&
             ((IsFullRouting && FullRoutingProfileId == id) || (!IsFullRouting && PrimaryProfileId == id));
@@ -61,11 +62,16 @@ public partial class MainViewModel
             _dialogService.ShowWarning(reason, "Сервер используется VPN");
             return false;
         }
+        if (!_editingRoutingBatch && server.ProfileId is { Length: 32 } disabledId)
+            _manualOverrides[disabledId] = false;
         return true;
     }
 
     private bool CanEnableRoutes(ServerTabViewModel server)
     {
+        if (_reconcilingActivation) return true;
+        if (!_restoringEdits && !_editingRoutingBatch && server.ProfileId is { Length: 32 } enabledId)
+            _manualOverrides[enabledId] = true;
         if (!UsingRoutingLibrary || _restoringEdits || server.HiddenFromRoutes) return true;
         int index = SavedClientProfiles.ToList().IndexOf(server);
         if (index < 0) return true;

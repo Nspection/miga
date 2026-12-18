@@ -104,6 +104,7 @@ public partial class MainViewModel
     private void UpdatePendingEdits()
     {
         if (_restoringEdits || _effectiveConfig is null) return;
+        ReconcileActivation();
         var edits = GetPendingEdits();
         _pendingOptions = edits with { RulesChanged = false };
         RaisePendingStateChanged();
@@ -355,6 +356,7 @@ public partial class MainViewModel
                 }
             }
             finally { _restoringEdits = false; }
+            ClearManualOverrides();
             // Access (invitations, credentials, port packages) was written durably at
             // confirmation time; the draft now only carries the network delta.
             _pendingInvitations.Clear();

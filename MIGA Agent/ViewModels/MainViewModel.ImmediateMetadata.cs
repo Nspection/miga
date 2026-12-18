@@ -197,6 +197,7 @@ public partial class MainViewModel
     internal void DiscardNetworkDraft()
     {
         if (_effectiveConfig is not { } persisted) return;
+        ClearManualOverrides();
         _pendingInvitations.Clear();
         _pendingPortUpdates.Clear();
         _pendingPackageRouting = persisted.PendingPackageRouting;

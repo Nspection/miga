@@ -213,6 +213,7 @@ namespace MIGA_Agent.ViewModels
         private void ShowClientConfig(ClientConfig config, ClientConfig? persisted = null, bool offerSplit = false)
         {
             _restoringEdits = true;
+            ClearManualOverrides();
             _effectiveConfig = null;
             foreach (var tab in Servers) UnhookTabHandlers(tab);
             Servers.Clear();

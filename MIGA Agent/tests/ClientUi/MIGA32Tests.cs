@@ -21,7 +21,86 @@ internal static class MIGA32Tests
         await CheckAppliedNetworkCacheAsync(directory);
         await CheckDurableInvitationAsync(directory);
         await CheckDurablePortUpdateAsync(directory);
+        await CheckActivationFlowAsync(directory);
         Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, durable access, neutral removal, draft isolation and reopen passed");
+    }
+
+    private static async Task CheckActivationFlowAsync(string directory)
+    {
+        async Task<(ClientConfigService Store, Runtime Runtime, MainViewModel Model, ServerTabViewModel A, ServerTabViewModel B)> OpenAsync(string name)
+        {
+            var store = new ClientConfigService(Path.Combine(directory, name + ".json"));
+            var a = new string('a', 32);
+            var b = new string('b', 32);
+            await store.SaveAsync(new ClientConfig
+            {
+                RoutingMode = "split", PrimaryProfileId = a,
+                Servers =
+                [
+                    new ServerEntry { ProfileId = a, CredentialId = a, ConnectionName = "Рабочий", ServerIp = "work.example", Enabled = true },
+                    new ServerEntry { ProfileId = b, CredentialId = b, ConnectionName = "Лаборатория", ServerIp = "lab.example", Enabled = false }
+                ]
+            });
+            var runtime = new Runtime(store, ServiceControllerStatus.Stopped);
+            var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), new FakeAccess());
+            await model.Initialization;
+            return (store, runtime, model, model.Servers.Single(tab => tab.ProfileId == a), model.Servers.Single(tab => tab.ProfileId == b));
+        }
+
+        // AC-F1: RULE auto-enables the reserve; PRIMARY keeps it active after the rule is removed.
+        var one = await OpenAsync("activation-f1");
+        Check(one.Model.AssignRoutingRules(RedirectKind.Domain, one.B, [], "work.example", (_, _) => true, out _),
+            "rule through the inactive reserve was rejected");
+        Check(one.B.Enabled && one.Model.HasUnsavedNetworkDraft, "RULE did not auto-enable the reserve in the draft");
+        Check(await one.Model.ChooseHomeProfileAsync(one.B) && one.B.Enabled, "choosing the reserve as primary failed");
+        Check(one.Model.DeleteServerRoutingRules(RedirectKind.Domain, one.B, one.B.RedirectDomains.ToArray()) == 1,
+            "could not remove the rule before Apply");
+        Check(one.B.Enabled, "removing the last rule deactivated a PRIMARY server");
+        Check(await one.Model.SaveAndApplyConfigurationAsync() && !one.Model.HasPendingVpnChanges, "AC-F1 apply failed");
+        var savedOne = await one.Store.LoadAsync();
+        Check(savedOne.PrimaryProfileId == one.B.ProfileId &&
+            savedOne.Servers.Single(tab => tab.ProfileId == one.B.ProfileId).Enabled &&
+            one.Model.HomePrimary?.ProfileId == one.B.ProfileId,
+            "AC-F1 did not persist primary+enabled for the reserve");
+
+        // AC-F2: select the reserve primary, then return to the original -> automatic activation and pending disappear.
+        var two = await OpenAsync("activation-f2");
+        Check(await two.Model.ChooseHomeProfileAsync(two.B) && two.B.Enabled && two.Model.HasUnsavedNetworkDraft,
+            "AC-F2 primary did not enable the reserve");
+        Check(await two.Model.ChooseHomeProfileAsync(two.A) && !two.B.Enabled && two.A.Enabled,
+            "AC-F2 returning to the previous primary left the reserve auto-enabled");
+        Check(!two.Model.HasPendingVpnChanges && two.Model.PendingChanges.Count == 0 &&
+            !two.Model.ApplyConfigurationCommand.CanExecute(null),
+            "AC-F2 revert to the initial state left pending changes");
+
+        // AC-F3: explicit manual activation survives rule removal; manual-off veto is not overridden.
+        var three = await OpenAsync("activation-f3");
+        three.B.Enabled = true;
+        Check(three.B.Enabled && three.Model.ManualOverrideOf(three.B.ProfileId!) == true, "manual activation was not recorded");
+        Check(three.Model.AssignRoutingRules(RedirectKind.Domain, three.B, [], "work.example", (_, _) => true, out _),
+            "rule on a manually enabled reserve was rejected");
+        Check(three.Model.DeleteServerRoutingRules(RedirectKind.Domain, three.B, three.B.RedirectDomains.ToArray()) == 1 &&
+            three.B.Enabled, "manual activation did not survive removing the last rule");
+        three.B.Enabled = false;
+        Check(!three.B.Enabled && three.Model.ManualOverrideOf(three.B.ProfileId!) == false,
+            "manual disable of an unused reserve was refused");
+        Check(three.Model.AssignRoutingRules(RedirectKind.Domain, three.B, [], "work.example", (_, _) => true, out _) &&
+            !three.B.Enabled, "manual-off veto was overridden by automation");
+        Check(three.Model.DeleteServerRoutingRules(RedirectKind.Domain, three.B, three.B.RedirectDomains.ToArray()) == 1 &&
+            three.Model.PendingChanges.Count == 0 && !three.Model.HasPendingVpnChanges,
+            "veto revert did not clear the pending state");
+
+        // AC-F4: several rules keep the server active until the last one is removed.
+        var four = await OpenAsync("activation-f4");
+        Check(four.Model.AssignRoutingRules(RedirectKind.Domain, four.B, [], "one.example", (_, _) => true, out _) &&
+            four.Model.AssignRoutingRules(RedirectKind.Domain, four.B, [], "two.example", (_, _) => true, out _) &&
+            four.B.Enabled, "two rules did not keep the reserve active");
+        var oneRule = four.B.RedirectDomains.First();
+        Check(four.Model.DeleteServerRoutingRules(RedirectKind.Domain, four.B, [oneRule]) == 1 && four.B.Enabled,
+            "removing one of two rules deactivated the reserve");
+        Check(four.Model.DeleteServerRoutingRules(RedirectKind.Domain, four.B, four.B.RedirectDomains.ToArray()) == 1 &&
+            !four.B.Enabled && !four.Model.HasPendingVpnChanges,
+            "removing the last rule did not collapse the automatic activation back to the baseline");
     }
 
     private static async Task CheckDurableInvitationAsync(string directory)

@@ -303,7 +303,8 @@ public partial class MainViewModel
     private bool EditHomeRouting(ServerTabViewModel? profile, bool full)
     {
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress || ApplyConfigurationCommand.IsRunning ||
-            Servers.Any(server => server.IsBusy) || profile?.CanUseForFullRouting != true || !Servers.Contains(profile)) return false;
+            Servers.Any(server => server.IsBusy) || profile is null || !Servers.Contains(profile) ||
+            profile.HiddenFromRoutes || profile.RequiresInvitation || string.IsNullOrWhiteSpace(profile.ProfileId)) return false;
         SetRoutingSelection(profile, full);
         return true;
     }
@@ -313,6 +314,9 @@ public partial class MainViewModel
         FullRoutingServer = full ? profile : null;
         SplitPrimaryServer = profile;
         RoutingMode = full ? "full" : "split";
+        // PRIMARY is an activation reason: selecting a reserve as the main server
+        // enables it in the draft; returning to the previous one removes only PRIMARY.
+        ReconcileActivation();
     }
 
     public async Task AddInvitationAsync(string value)
