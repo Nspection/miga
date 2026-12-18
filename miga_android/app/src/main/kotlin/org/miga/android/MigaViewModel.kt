@@ -548,16 +548,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             id !in directory.getStringSet("removed_administration_profiles", null).orEmpty()
     }
 
-    private fun neutralRemoval(settings: SavedSettings, id: String): Boolean {
-        val profile = settings.profiles.firstOrNull { it.id == id } ?: return false
-        if (profile.requiresInvitation || profile.enabled || profile.hiddenFromRoutes) return false
-        if (settings.full.profileId == id || settings.activeProfileId == id || settings.dnsProfileId == id ||
-            settings.primaryVpnProfile?.id == id) return false
-        if (id in settings.assignments.values || settings.ipv4Rules.any { it.profileId == id } ||
-            settings.domainRules.any { it.profileId == id }) return false
-        if (settings.library.assignments[id]?.values?.any { it } == true) return false
-        return true
-    }
+    private fun sessionUsesProfile(id: String): Boolean =
+        preparedSettings?.profiles?.containsKey(id) == true ||
+            VpnState.status.value.phase in setOf(Phase.PREPARING, Phase.STARTING) ||
+            MigaVpnService.current?.usesProfile(id) == true
 
     internal fun deleteConnection(id: String) {
         viewModelScope.launch {
@@ -567,20 +561,22 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 editLock.withLock {
+                    check(!applySession.isApplying) { "Дождитесь завершения применения." }
                     val draft = editor.read().decode()
                     val committed = editor.original
                     val admin = administers(id)
                     val plan = analyzeRemoveProfile(id, draft, VpnState.applied.value,
-                        MigaVpnService.current?.usesProfile(id) == true, admin)
+                        sessionUsesProfile(id), admin, saved = committed)
                     if (plan.isNeutral) {
-                        if (plan.adminOnly) {
-                            // Preserve the admin/SSH binding; immediately hide only the VPN projection.
-                            val updated = persistent.setRouteVisibility(id, hidden = true, allowDuringSession = true)
-                            editor.syncCommittedProfile(updated, id)
-                            publish(editor.read().decode())
-                        } else {
-                            val updated = persistent.deleteConnection(id) { true }
-                            publish(editor.removeCommittedProfiles(updated, setOf(id), cascade = false))
+                        withContext(NonCancellable) {
+                            val updated = persistent.removeNeutralConnection(id, committed, draft, plan.adminOnly,
+                                applied = { VpnState.applied.value }, usedBySession = { sessionUsesProfile(id) })
+                            if (plan.adminOnly) {
+                                editor.syncCommittedProfile(updated, id)
+                                publish(editor.read().decode())
+                            } else {
+                                publish(editor.removeCommittedProfiles(updated, setOf(id)))
+                            }
                         }
                     } else {
                         val updated = if (admin) repository.setRouteVisibility(id, hidden = true)
@@ -596,7 +592,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun removalPlan(id: String): AndroidRemovalPlan = editLock.withLock {
         analyzeRemoveProfile(id, editor.read().decode(), VpnState.applied.value,
-            MigaVpnService.current?.usesProfile(id) == true, administers(id))
+            sessionUsesProfile(id), administers(id), saved = editor.original)
     }
     fun setFullMode(enabled: Boolean) = change { repository.setFullMode(enabled) }
     fun setFullProfile(id: String) = change { repository.setFullProfile(id) }
@@ -702,19 +698,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
      */
     internal fun submitRuleList(expected: SavedSettings, result: SavedSettings,
                                 success: () -> Unit = {}, failure: (String) -> Unit = {}) =
-        change(success, failure) {
-            val current = editor.read().decode()
-            require(current == expected || routingDefaults(current) == expected) { "Настройки изменились. Повторите просмотр." }
-            val oldNames = current.library.lists.associate { it.id to it.name }
-            for (list in result.library.lists) {
-                val oldName = oldNames[list.id] ?: continue
-                if (oldName != list.name) {
-                    val committed = persistent.renameRuleList(list.id, list.name)
-                    editor.renameSavedRuleList(list.id, committed.library.lists.first { it.id == list.id }.name)
-                }
-            }
-            repository.commitRoutes(routingDefaults(editor.read().decode()), result)
-        }
+        change(success, failure) { editor.submitRuleList(expected, result, persistent, repository) }
 
     internal fun changeLists(list: RuleList? = null, importKey: String? = null, update: (RuleLibrary) -> RuleLibrary) = change {
         val updated = repository.changeLists(update)

@@ -2,28 +2,24 @@ package org.miga.android
 
 data class AndroidRemovalPlan(val isNeutral: Boolean, val dependencies: List<String>, val adminOnly: Boolean)
 
-/**
- * Pure fail-closed Android removal plan. Neutrality is decided from the current network
- * draft (P/D) and live service usage. A null applied snapshot is the normal "VPN is off"
- * state — VpnState.applied is cleared when the tunnel stops — so it is NOT an unknown
- * state: without live usage and without P/D dependencies the removal stays neutral.
- */
 internal fun analyzeRemoveProfile(
     profileId: String,
     draft: SavedSettings,
     applied: SavedSettings?,
     liveUsesProfile: Boolean,
     administers: Boolean,
+    saved: SavedSettings = draft,
 ): AndroidRemovalPlan {
-    val profile = draft.profiles.firstOrNull { it.id == profileId }
-        ?: return AndroidRemovalPlan(false, listOf("Профиль уже удалён или изменился."), false)
+    if (draft.profiles.none { it.id == profileId })
+        return AndroidRemovalPlan(false, listOf("Профиль уже удалён или изменился."), false)
     val reasons = mutableListOf<String>()
     if (liveUsesProfile) reasons += "Профиль используется действующим VPN-подключением."
     reasons += dependencies(draft, profileId)
+    if (saved != draft) reasons += dependencies(saved, profileId).map { "Сохранено: $it" }
+    if (saved.profiles.none { it.id == profileId }) reasons += "Профиль ещё не сохранён."
     // Only a running tunnel has an applied snapshot. When it is null (VPN off) there is no
     // applied usage to account for; the live service check above still fails closed.
     if (applied != null) reasons += dependencies(applied, profileId).map { "Сейчас: $it" }
-    if (profile.enabled) reasons += "Профиль отмечен активным и участвует в следующем подключении."
     return AndroidRemovalPlan(reasons.isEmpty(), reasons.distinct(), administers && reasons.isEmpty())
 }
 
@@ -37,6 +33,8 @@ internal fun localDeleteMessage(disconnect: Boolean, hide: Boolean, dependencies
     }
 
 private fun dependencies(settings: SavedSettings, id: String): List<String> = buildList {
+    if (settings.profiles.any { it.id == id && it.enabled })
+        add("Профиль отмечен активным и участвует в следующем подключении.")
     if (settings.full.profileId == id) add("выбран основным для полного режима.")
     if (settings.activeProfileId == id) add("выбран активным профилем.")
     if (settings.primaryVpnProfile?.id == id) add("используется как основной сервер.")

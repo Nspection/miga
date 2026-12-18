@@ -743,8 +743,10 @@ namespace MIGA_Agent.ViewModels
                 try
                 {
                     var loaded = await _configService.ReadSnapshotAsync();
-                    _appliedNetwork = CloneConfig(loaded.Config);
-                    NetworkAppliedState.Save(_configService.ConfigFilePath, loaded.Config);
+                    if (revision is null || loaded.Revision == revision)
+                    {
+                        RecordAppliedNetwork(loaded.Config);
+                    }
                     RaisePendingStateChanged();
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -756,6 +758,12 @@ namespace MIGA_Agent.ViewModels
             if (error == null) _dialogService.ShowInfo(success);
             else _dialogService.ShowError(error, failure);
             return error == null;
+        }
+
+        private void RecordAppliedNetwork(ClientConfig config)
+        {
+            _appliedNetwork = CloneConfig(config);
+            NetworkAppliedState.Save(_configService.ConfigFilePath, _appliedNetwork);
         }
 
         private async Task<bool> ReloadLocalServiceAsync(bool quietWhenStopped = false, string? expectedRevision = null, bool reportOutcome = true)

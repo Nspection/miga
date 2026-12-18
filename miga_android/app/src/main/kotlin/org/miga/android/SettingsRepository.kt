@@ -844,6 +844,29 @@ class SettingsRepository(
     internal suspend fun deleteConnection(id: String, unusedBySession: () -> Boolean) =
         deleteProfile(id, cascade = true, unusedBySession)
 
+    internal suspend fun removeNeutralConnection(
+        id: String, expected: SavedSettings, draft: SavedSettings, hide: Boolean,
+        applied: () -> SavedSettings?, usedBySession: () -> Boolean,
+    ): SavedSettings = mutex.withLock {
+        val stored = settingsStore.read()
+        val old = stored.decode()
+        require(old == expected) { "Настройки изменились. Повторите удаление." }
+        val plan = analyzeRemoveProfile(id, draft, applied(), usedBySession(), hide, saved = old)
+        require(plan.isNeutral) { plan.dependencies.joinToString(" ") }
+        val profile = old.profiles.single { it.id == id }
+        val updated = if (hide) old.copy(profiles = old.profiles.map {
+            if (it.id == id) it.copy(hiddenFromRoutes = true) else it
+        }) else old.copy(profiles = old.profiles.filterNot { it.id == id }, library = old.library.without(id))
+        val encoded = SettingsCodec.encode(updated)
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            require(!usedBySession()) { "Профиль используется действующим VPN-подключением." }
+            settingsStore.writeExpected(stored, encoded, updated.full)
+            if (!hide) deleteUnusedSecret(profile.secretRef)
+            updated
+        }
+    }
+
     internal suspend fun deleteAdministrationInvitations(targets: Map<String, String>,
                                                            unusedBySession: (String) -> Boolean): SavedSettings = mutex.withLock {
         val stored = settingsStore.read()
@@ -876,12 +899,16 @@ class SettingsRepository(
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
             settingsStore.writeExpected(stored, encoded, updated.full)
-            // If write throws, its commit status is unknown. Retain the old key.
-            try { secretStore.delete(profile.secretRef) }
-            catch (ex: CancellationException) { throw ex }
-            catch (_: Exception) { /* An unused key is safe to retain. */ }
+            deleteUnusedSecret(profile.secretRef)
             updated
         }
+    }
+
+    private suspend fun deleteUnusedSecret(ref: String) {
+        // If the settings write throws, its commit status is unknown. Retain the old key.
+        try { secretStore.delete(ref) }
+        catch (ex: CancellationException) { throw ex }
+        catch (_: Exception) { /* An unused key is safe to retain. */ }
     }
 
     internal suspend fun commitRoutes(expected: SavedSettings, result: SavedSettings) = mutate(allowDuringSession = true) {

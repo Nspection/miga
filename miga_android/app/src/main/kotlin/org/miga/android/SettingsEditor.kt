@@ -87,6 +87,21 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
     }
 
     /** F6: sync both editor baselines after an immediate durable rule-list rename. */
+    suspend fun submitRuleList(expected: SavedSettings, result: SavedSettings,
+                               persistent: SettingsRepository, repository: SettingsRepository): SavedSettings {
+        val current = read().decode()
+        require(current == expected || routingDefaults(current) == expected) { "Настройки изменились. Повторите просмотр." }
+        val oldNames = current.library.lists.associate { it.id to it.name }
+        for (list in result.library.lists) {
+            val oldName = oldNames[list.id] ?: continue
+            if (oldName != list.name && original.library.lists.any { it.id == list.id }) {
+                val committed = persistent.renameRuleList(list.id, list.name)
+                renameSavedRuleList(list.id, committed.library.lists.first { it.id == list.id }.name)
+            }
+        }
+        return repository.commitRoutes(routingDefaults(read().decode()), result)
+    }
+
     fun renameSavedRuleList(id: String, name: String) {
         fun StoredSettings.renamed(): StoredSettings {
             val settings = decode()
@@ -109,7 +124,9 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
     fun syncCommittedProfile(committed: SavedSettings, profileId: String) {
         val updated = committed.profiles.single { it.id == profileId }
         val draft = edited.decode()
-        val next = draft.copy(profiles = draft.profiles.map { if (it.id == profileId) updated else it })
+        val next = draft.copy(profiles = draft.profiles.map {
+            if (it.id == profileId) it.copy(hiddenFromRoutes = updated.hiddenFromRoutes) else it
+        })
         saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
         edited = edited.copy(document = SettingsCodec.encode(next))
     }
@@ -154,7 +171,8 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         val draft = edited.decode()
         val deleted = draft.profiles.filter { it.id in profileIds }
         val next = if (cascade) deleted.fold(draft) { state, profile -> state.withoutProfile(profile.id) }
-            else draft.copy(profiles = draft.profiles - deleted.toSet())
+            else draft.copy(profiles = draft.profiles - deleted.toSet(),
+                library = deleted.fold(draft.library) { library, profile -> library.without(profile.id) })
         deleted.forEach { delete(it.secretRef) }
         saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
         edited = edited.copy(document = SettingsCodec.encode(next), full = next.full)

@@ -41,9 +41,7 @@ class MIGA32Round2Test {
             if (it.id == list.id) it.copy(name = "Новое", domains = listOf("work.example")) else it
         }))
         // Name → durable immediately; composition → only the network draft.
-        persistent.renameRuleList(list.id, "Новое")
-        editor.renameSavedRuleList(list.id, "Новое")
-        draft.commitRoutes(editor.read().decode(), renamed)
+        editor.submitRuleList(before, renamed, persistent, draft)
 
         val committed = store.read().decode().library.lists.single()
         assertEquals("Новое", committed.name)
@@ -60,6 +58,78 @@ class MIGA32Round2Test {
         assertEquals("Новое", editor.read().decode().library.lists.single().name)
         assertTrue(editor.read().decode().library.lists.single().domains.isEmpty())
         assertEquals("Новое", store.read().decode().library.lists.single().name)
+    }
+
+    @Test fun renamingUnsavedListStaysInDraft() = runBlocking {
+        val store = Store()
+        val secrets = Secrets()
+        val persistent = SettingsRepository(store, secrets) { false }
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val draft = SettingsRepository(editor, editor) { false }
+        val list = RuleList(UUID.randomUUID().toString(), "Первое")
+        val before = draft.changeLists { it.store(list) }
+        val renamed = before.copy(library = before.library.store(list.copy(name = "Второе")))
+
+        editor.submitRuleList(before, renamed, persistent, draft)
+        assertEquals("Второе", editor.read().decode().library.lists.single().name)
+        assertTrue(store.read().decode().library.lists.isEmpty())
+        editor.discard()
+        assertTrue(editor.read().decode().library.lists.isEmpty())
+    }
+
+    @Test fun discardingProfileDeletionRestoresSavedRuleAndProfileWithVpnOff() = runBlocking {
+        val a = ServerProfile(UUID.randomUUID().toString(), "A", "192.0.2.1", 443, 443, UUID.randomUUID().toString())
+        val b = ServerProfile(UUID.randomUUID().toString(), "B", "192.0.2.2", 443, 443, UUID.randomUUID().toString())
+        val store = Store()
+        val secrets = Secrets()
+        store.write(SettingsCodec.encode(SavedSettings(profiles = listOf(a, b),
+            assignments = mapOf("org.example.app" to b.id))), FullPreferences())
+        val editor = SettingsEditor(secrets)
+        editor.load(store.read())
+        val saved = editor.original
+        val draft = saved.copy(assignments = emptyMap(), profiles = listOf(a, b.copy(enabled = false)))
+        editor.write(SettingsCodec.encode(draft), draft.full)
+        assertFalse(analyzeRemoveProfile(b.id, draft, null, false, false, saved).isNeutral)
+        val persistent = SettingsRepository(store, secrets) { false }
+        for (hide in listOf(false, true)) {
+            val rejected = runCatching {
+                persistent.removeNeutralConnection(b.id, saved, draft, hide, { null }, { false })
+            }
+            assertTrue(rejected.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(saved, store.read().decode())
+        }
+        SettingsRepository(editor, editor) { false }.deleteConnection(b.id) { true }
+        assertTrue(editor.read().decode().profiles.none { it.id == b.id })
+        editor.discard()
+        assertEquals(saved, editor.read().decode())
+        assertEquals(b.id, editor.read().decode().assignments["org.example.app"])
+    }
+
+    @Test fun neutralRemovalRechecksSavedAndLiveStateBeforeWriting() = runBlocking {
+        val profile = ServerProfile(UUID.randomUUID().toString(), "B", "192.0.2.2", 443, 443, UUID.randomUUID().toString(), enabled = false)
+        val store = Store()
+        val secrets = Secrets()
+        val initial = SavedSettings(profiles = listOf(profile))
+        store.write(SettingsCodec.encode(initial), initial.full)
+        val saved = store.read().decode()
+        val persistent = SettingsRepository(store, secrets) { false }
+
+        val changed = saved.copy(profiles = listOf(profile.copy(enabled = true)))
+        store.write(SettingsCodec.encode(changed), changed.full)
+        val stale = runCatching {
+            persistent.removeNeutralConnection(profile.id, saved, saved, false, { null }, { false })
+        }
+        assertTrue(stale.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(changed, store.read().decode())
+
+        store.write(SettingsCodec.encode(saved), saved.full)
+        var checks = 0
+        val started = runCatching {
+            persistent.removeNeutralConnection(profile.id, saved, saved, false, { null }, { ++checks > 1 })
+        }
+        assertTrue(started.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(saved, store.read().decode())
     }
 
     @Test fun applySessionErrorClearedOnDiscard() {

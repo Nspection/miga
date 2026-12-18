@@ -68,6 +68,7 @@ internal static class QuickVpsTests
         await CheckAdministrativeInvitationImportAsync(root);
         await CheckSupersededInstallationAsync(root);
         await CheckRouteVisibilityOnCloseAsync(root);
+        await CheckAppliedCacheWriteFailureAsync(root);
         await CheckNavigationAsync(root, split: false);
         await CheckNavigationAsync(root, split: true);
         Console.WriteLine("VPS issuance resumes with the original request ID and WPF navigation preserves the live profile");
@@ -252,9 +253,10 @@ internal static class QuickVpsTests
 
     private static async Task CheckRouteVisibilityOnCloseAsync(string root)
     {
-        foreach (string scenario in new[] { "split", "full", "ip", "domain", "disabled" })
+        foreach (string scenario in new[] { "split", "sole", "full", "ip", "domain", "disabled" })
         {
-            bool sole = scenario == "full";
+            bool sole = scenario == "sole";
+            bool full = sole || scenario == "full";
             var config = new ClientConfigService(Path.Combine(root, "hide-close-" + scenario, "client.json"));
             var first = new string('a', 32);
             var second = new string('b', 32);
@@ -270,32 +272,81 @@ internal static class QuickVpsTests
             var disabled = new ServerEntry { ProfileId = third, ServerIp = "disabled.example", Enabled = false };
             await config.SaveAsync(new ClientConfig
             {
-                RoutingMode = sole ? "full" : "split", FullRoutingProfileId = sole ? first : "", PrimaryProfileId = first,
+                RoutingMode = full ? "full" : "split", FullRoutingProfileId = full ? first : "", PrimaryProfileId = first,
                 Servers = sole ? [owner] : scenario == "disabled" ? [owner, candidate, disabled] : [owner, candidate]
             });
             var access = new Profiles();
             access.Values[first] = MakeInvitation(Host, 1, 2);
             access.Values[second] = MakeInvitation(OtherHost, 2, 3);
             access.Values[third] = MakeInvitation("disabled.example", 3, 4);
+            NetworkAppliedState.Save(config.ConfigFilePath, (await config.ReadSnapshotAsync()).Config);
             var runtime = new RunningService { StopChangesStatus = true, AcceptAnyRevision = true };
             var model = new MainViewModel(runtime, config, DispatchProxy.Create<IDialogService, TestDialogs>(), access);
             await model.Initialization;
             var profile = (await model.ReadAdminCardProfilesAsync()).Single(row => row.Id == first);
             Check(model.StageRouteVisibility(profile, true), "could not stage route hiding " + scenario);
-            Check(await model.ConfirmClosingAsync(), "close could not apply route hiding " + scenario);
+            Check(await model.ConfirmClosingAsync(), "close could not save route hiding " + scenario);
+            Check(runtime.Changes == 0 && runtime.GetStatus() == ServiceControllerStatus.Running,
+                "save on close touched the running service " + scenario);
+            Check(model.HasAppliedLag && NetworkAppliedState.Load(config.ConfigFilePath)?.Servers
+                .Single(row => row.ProfileId == first) is { Enabled: true, HiddenFromRoutes: false },
+                "close changed the applied projection " + scenario);
             var saved = (await config.ReadSnapshotAsync()).Config;
             Check(saved.Servers.Single(row => row.ProfileId == first) is { Enabled: false, HiddenFromRoutes: true },
                 "close did not save the hidden profile " + scenario);
             if (sole)
-                Check(runtime.GetStatus() == ServiceControllerStatus.Stopped && runtime.Stops == 1 && runtime.Reloads == 0,
-                    "closing while hiding the only profile left capture running");
+                Check(saved.Servers.Count == 1 && saved.Servers.All(row => !row.Enabled),
+                    "close kept an enabled route after hiding the only profile");
             else if (scenario == "split")
-                Check(saved.RoutingMode == "split" && saved.PrimaryProfileId == second && runtime.Reloads == 1 && runtime.Stops == 0,
-                    "closing with another split route did not reload the applied rules");
+                Check(saved.RoutingMode == "split" && saved.PrimaryProfileId == second &&
+                    saved.Servers.Single(row => row.ProfileId == second).RedirectProcesses.SequenceEqual(["fallback.exe"]),
+                    "close lost the remaining split route");
             else
-                Check(saved.RoutingMode == "full" && saved.FullRoutingProfileId == second && runtime.Stops == 1 && runtime.Starts == 1,
-                    "a hidden sole " + scenario + " rule prevented full mode on the remaining route");
+                Check(saved.RoutingMode == "full" && saved.FullRoutingProfileId == second,
+                    "route hiding did not save full mode on the remaining profile " + scenario);
         }
+    }
+
+    private static async Task CheckAppliedCacheWriteFailureAsync(string root)
+    {
+        var config = new ClientConfigService(Path.Combine(root, "applied-cache-locked", "client.json"));
+        var first = new string('a', 32);
+        var reserve = new string('b', 32);
+        await config.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = first,
+            Servers =
+            [
+                new() { ProfileId = first, ServerIp = Host, RedirectDomains = ["original.example"] },
+                new() { ProfileId = reserve, ServerIp = OtherHost, Enabled = false }
+            ]
+        });
+        NetworkAppliedState.Save(config.ConfigFilePath, (await config.ReadSnapshotAsync()).Config);
+        var access = new Profiles();
+        access.Values[first] = MakeInvitation(Host, 1, 2);
+        access.Values[reserve] = MakeInvitation(OtherHost, 2, 3);
+        var runtime = new RunningService { StopChangesStatus = true, AcceptAnyRevision = true };
+        MainViewModel Open() => new(runtime, config, DispatchProxy.Create<IDialogService, TestDialogs>(), access);
+        var model = Open();
+        await model.Initialization;
+
+        using var locked = File.Open(NetworkAppliedState.PathFor(config.ConfigFilePath), FileMode.Open, FileAccess.Read, FileShare.Read);
+        model.TunnelMaxMss = "1300";
+        Check(await model.SaveAndApplyConfigurationAsync() && !model.HasAppliedLag &&
+            (await config.ReadSnapshotAsync()).Config.TunnelMaxMss == 1300 &&
+            NetworkAppliedState.Load(config.ConfigFilePath)?.TunnelMaxMss == 1300,
+            "confirmed Apply reported failure or left a stale projection when the cache was locked");
+
+        int changes = runtime.Changes;
+        Check(await model.RemoveLocalProfileAsync(model.Servers.Single(row => row.ProfileId == reserve), hasManagement: false) &&
+            runtime.Changes == changes && !model.HasPendingVpnChanges &&
+            (await config.ReadSnapshotAsync()).Config.Servers.All(row => row.ProfileId != reserve) &&
+            NetworkAppliedState.Load(config.ConfigFilePath)?.Servers.All(row => row.ProfileId != reserve) == true,
+            "neutral removal reported failure or left a stale projection when the cache was locked");
+
+        var reopened = Open();
+        await reopened.Initialization;
+        Check(!reopened.HasAppliedLag, "reopening loaded the obsolete applied projection after cache recovery");
     }
 
     private static async Task CheckIssueAsync(string root, bool loseReply, string? wrongId = null, string? realResponse = null, bool revokePrior = false)

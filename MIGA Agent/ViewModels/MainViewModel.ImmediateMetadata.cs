@@ -20,6 +20,15 @@ public partial class MainViewModel
         await _metadataGate.WaitAsync();
         try
         {
+            // A list created in this draft has no persisted name to update yet.
+            if (_effectiveConfig is { } saved && !saved.RuleLists.Any(list => list.Id == id))
+            {
+                int draft = RuleLists.FindIndex(list => list.Id == id && list.Name == expectedOldName);
+                if (draft < 0) throw new IOException("Список изменился. Откройте его заново.");
+                RuleLists[draft] = RuleLists[draft] with { Name = newName };
+                UpdatePendingEdits();
+                return;
+            }
             for (int attempt = 0; attempt <= 3; attempt++)
             {
                 var snapshot = await _configService.ReadSnapshotAsync();

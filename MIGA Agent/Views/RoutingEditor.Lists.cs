@@ -340,16 +340,16 @@ public partial class RoutingEditor
         var parent = Window.GetWindow(this);
         RuleCompositionWindow? dialog = null;
         dialog = new(before ?? new(Guid.NewGuid().ToString(), "", [], [], []),
-            assignment, owners, result =>
+            assignment, owners, storeAsync: result =>
             {
                 if (before != null && !model.RuleLists.Contains(before))
                     throw new InvalidDataException("Список изменился. Откройте его заново.");
-                return Store(result, dialog!);
+                return StoreAsync(result, dialog!);
             }, editing: before != null) { Owner = parent, Icon = parent.Icon };
         if (dialog.ShowDialog() == true) Changed();
     }
 
-    private bool Store(Rules list, Window dialog)
+    private async Task<bool> StoreAsync(Rules list, Window dialog)
     {
         var all = _model!.RuleLists;
         int index = all.FindIndex(l => l.Id == list.Id);
@@ -357,28 +357,20 @@ public partial class RoutingEditor
             throw new InvalidDataException("Этот список уже добавлен.");
         if (all.Any(l => l.Id != list.Id && l.Name.Equals(list.Name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Список с таким именем уже есть.");
-        if (index >= 0 && all[index].Name != list.Name)
-        {
-            // F6: the name is metadata and is persisted immediately even when the same edit
-            // also changes the composition (which continues as a draft below); comparing the
-            // other fields must not be a precondition for saving the name.
-            var previous = all[index];
-            try { Task.Run(() => _model.RenameRuleListImmediatelyAsync(list.Id, previous.Name, list.Name)).GetAwaiter().GetResult(); }
-            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
-            {
-                throw new InvalidDataException(error.Message, error);
-            }
-            all[index] = previous with { Name = list.Name };
-            if ((previous with { Name = list.Name }) == list)
-            {
-                Changed();
-                return true;
-            }
-        }
         if (index >= 0) list = list with { InactiveIpv6 = all[index].InactiveIpv6, UnassignedEnabled = all[index].UnassignedEnabled };
+        var previous = index < 0 ? null : all[index];
+        if (previous != null && (previous with { Name = list.Name }) == list)
+        {
+            if (previous.Name != list.Name)
+                await _model.RenameRuleListImmediatelyAsync(list.Id, previous.Name, list.Name);
+            return true;
+        }
         var candidate = _model.RoutingSnapshot();
         if (index < 0) candidate.RuleLists.Add(list); else candidate.RuleLists[index] = list;
-        if (!ResolveNamedEdits(candidate, [list], dialog)) return false;
+        if (!ResolveNamedEdits(candidate, [list], dialog, applyBindings: false)) return false;
+        if (previous != null && previous.Name != list.Name)
+            await _model.RenameRuleListImmediatelyAsync(list.Id, previous.Name, list.Name);
+        ApplyBindings(candidate, _model.SavedClientProfiles.ToArray());
         if (index < 0) all.Add(list); else all[index] = candidate.RuleLists[index];
         return true;
     }

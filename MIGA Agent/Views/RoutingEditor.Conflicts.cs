@@ -87,7 +87,7 @@ public partial class RoutingEditor
         return affected;
     }
 
-    private bool ResolveNamedEdits(ClientConfig candidate, IEnumerable<Rules> edited, Window owner)
+    private bool ResolveNamedEdits(ClientConfig candidate, IEnumerable<Rules> edited, Window owner, bool applyBindings = true)
     {
         var servers = _model!.SavedClientProfiles.ToArray();
         RulePlan.Validate(candidate);
@@ -105,7 +105,7 @@ public partial class RoutingEditor
         }
         RulePlan.Validate(candidate);
         _ = RulePlan.Encode(candidate, new());
-        ApplyBindings(candidate, servers);
+        if (applyBindings) ApplyBindings(candidate, servers);
         return true;
     }
 

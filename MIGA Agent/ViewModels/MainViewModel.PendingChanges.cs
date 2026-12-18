@@ -395,13 +395,7 @@ public partial class MainViewModel
                 }
                 RestoreRoutingLibrary(desired);
                 AcceptActiveConfig(desired);
-                if (applyToService || !saveOnly)
-                {
-                    // Keep the applied snapshot WITH human names (comparisons strip names via
-                    // NetworkEditorPlan.NetworkEquals); the cache is also user-writable (F1/F2).
-                    _appliedNetwork = CloneConfig(desired);
-                    NetworkAppliedState.Save(_configService.ConfigFilePath, desired);
-                }
+                if (applyToService) RecordAppliedNetwork(desired);
             }
             finally { _restoringEdits = false; }
             ClearManualOverrides();

@@ -20,7 +20,8 @@ public partial class RuleCompositionWindow : Window
     private readonly Dictionary<string, string> owners;
     private readonly HashSet<string> selected = new(Compare);
     private readonly HashSet<string> existing = new(Compare);
-    private readonly Func<RuleList, bool>? save;
+    private readonly Func<RuleList, Task<bool>>? save;
+    private bool saving;
 
     private readonly bool picker;
     private bool done;
@@ -31,14 +32,15 @@ public partial class RuleCompositionWindow : Window
     private ExeAvatar.Catalog? catalog;
 
     internal RuleCompositionWindow(RuleList list, string assignment, Dictionary<string, string> usage,
-        Func<RuleList, bool>? store = null, bool editing = false, ExeAvatar.Catalog? source = null)
+        Func<RuleList, bool>? store = null, bool editing = false, ExeAvatar.Catalog? source = null,
+        Func<RuleList, Task<bool>>? storeAsync = null)
     {
         original = list;
         owners = usage;
         fields = [list.Apps, list.Domains, list.Ips];
-        save = store;
+        save = storeAsync ?? (store == null ? null : item => Task.FromResult(store(item)));
 
-        picker = store == null;
+        picker = save == null;
         catalog = source;
         InitializeComponent();
         var colors = ThemePreference.DarkFrame
@@ -366,13 +368,15 @@ public partial class RuleCompositionWindow : Window
     }
     private void ClosingEditor(object? sender, CancelEventArgs e)
     {
+        if (saving && !done) { e.Cancel = true; return; }
         if (!done && !picker && (ListName.Text != original.Name || !fields[0].SequenceEqual(original.Apps) ||
             !fields[1].SequenceEqual(original.Domains) || !fields[2].SequenceEqual(original.Ips) ||
             Bulk.Visibility == Visibility.Visible && Raw.Text.Length > 0))
             e.Cancel = !Confirm("Отменить изменения?", "Черновик будет удалён. Сохранённые списки останутся без изменений.", "Отбросить");
     }
-    private void SaveClicked(object sender, RoutedEventArgs e)
+    private async void SaveClicked(object sender, RoutedEventArgs e)
     {
+        if (saving) return;
         if (!picker && string.IsNullOrWhiteSpace(ListName.Text))
         {
             Error.Text = "Введите название списка";
@@ -381,14 +385,18 @@ public partial class RuleCompositionWindow : Window
         }
         try
         {
-            if (save != null && !save(original with { Name = ListName.Text.Trim(), Apps = fields[0], Domains = fields[1], Ips = fields[2] })) return;
+            saving = true;
+            IsEnabled = false;
+            if (save != null && !await save(original with { Name = ListName.Text.Trim(), Apps = fields[0], Domains = fields[1], Ips = fields[2] })) return;
             done = true;
             DialogResult = true;
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
-            if (Confirm("Сбой записи", "Сохранённые данные не изменились. Повторите попытку или вернитесь к редактированию.\n" + ex.Message, "Повторить")) Dispatcher.InvokeAsync(() => SaveClicked(sender, e));
+            if (Confirm("Сбой записи", "Сохранённые данные не изменились. Повторите попытку или вернитесь к редактированию.\n" + ex.Message, "Повторить"))
+                _ = Dispatcher.InvokeAsync(() => SaveClicked(sender, e));
         }
         catch (Exception ex) { Error.Text = ex.Message; }
+        finally { saving = false; IsEnabled = true; }
     }
 }

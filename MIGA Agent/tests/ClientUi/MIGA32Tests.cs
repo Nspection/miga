@@ -15,6 +15,7 @@ internal static class MIGA32Tests
     {
         CheckProjection();
         await CheckImmediateMetadataAsync(directory);
+        await CheckSavedListRenameAsync(directory);
         await CheckLogLevelAndDraftIsolationAsync(directory);
         await CheckNeutralRemovalAsync(directory);
         CheckActivationInvariants();
@@ -509,6 +510,30 @@ internal static class MIGA32Tests
         Check(NetworkEditorPlan.Describe(baseline, baseline).Count == 0, "equal documents produced pending changes");
     }
 
+    private static async Task CheckSavedListRenameAsync(string directory)
+    {
+        var store = await CreateStoreAsync(directory, "rename-with-composition");
+        var saved = await store.LoadAsync();
+        saved.RoutingState = new(1, true, true);
+        string id = Guid.NewGuid().ToString();
+        saved.RuleLists.Add(new(id, "Список", [], ["original.example"], []));
+        await store.SaveAsync(saved);
+        var runtime = new Runtime(store, ServiceControllerStatus.Running);
+        var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>());
+        await model.Initialization;
+        model.RuleLists[0] = model.RuleLists[0] with { Domains = ["draft.example"] };
+        model.ListsChanged();
+        await model.RenameRuleListImmediatelyAsync(id, "Список", "Новое имя");
+        var persisted = (await store.LoadAsync()).RuleLists.Single();
+        Check(persisted.Name == "Новое имя" && persisted.Domains.Single() == "original.example" &&
+              model.RuleLists.Single().Domains.Single() == "draft.example",
+            "renaming a saved list persisted or discarded draft membership");
+        model.DiscardNetworkDraft();
+        Check(model.RuleLists.Single().Name == "Новое имя" &&
+              model.RuleLists.Single().Domains.Single() == "original.example" && !model.HasUnsavedNetworkDraft,
+            "discard reverted a saved list name or retained draft membership");
+    }
+
     private static async Task CheckImmediateMetadataAsync(string directory)
     {
         var store = await CreateStoreAsync(directory, "immediate-rename");
@@ -519,6 +544,16 @@ internal static class MIGA32Tests
         var tab = model.Servers.Single();
         var before = await store.ReadSnapshotAsync();
         int starts = runtime.Starts, stops = runtime.Stops, applied = runtime.Applied;
+
+        var listId = Guid.NewGuid().ToString();
+        model.RuleLists.Add(new(listId, "Черновик", [], ["draft.example"], []));
+        model.ListsChanged();
+        await model.RenameRuleListImmediatelyAsync(listId, "Черновик", "Новое имя");
+        Check(model.RuleLists.Single(list => list.Id == listId).Name == "Новое имя" &&
+              (await store.ReadSnapshotAsync()).Revision == before.Revision,
+            "renaming a draft-only list persisted its membership or lost its name");
+        model.RuleLists.RemoveAll(list => list.Id == listId);
+        model.ListsChanged();
 
         model.TunnelMaxMss = "1320";
         Check(model.HasUnsavedNetworkDraft && model.HasPendingVpnChanges && model.NeedsCloseConfirmation &&

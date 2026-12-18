@@ -258,8 +258,8 @@ internal static class UserPackageTests
             var projectLink = (System.Windows.Documents.Hyperlink)shell.FindName("ProjectLink");
             var linkText = (TextBlock)projectLink.Parent;
             await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.DataBind);
-            Assert(applyPanel.Visibility == Visibility.Visible && apply.Visibility == Visibility.Visible && !apply.IsEnabled,
-                "Apply must remain visible and disabled without changes");
+            Assert(applyPanel.Visibility == Visibility.Collapsed && !apply.IsEnabled,
+                "Apply must be hidden without network changes");
             var applyLabel = (TextBlock)apply.Content;
             ButtonBase[] iconButtons = [(Button)shell.FindName("RefreshDiagnosticsStatusButton"),
                 (ToggleButton)shell.FindName("MssHelpButton"), (ToggleButton)shell.FindName("DnsHelpButton")];
@@ -292,11 +292,15 @@ internal static class UserPackageTests
                 var right = label.TranslatePoint(new Point(label.ActualWidth, 0), menu).X;
                 Assert(label.ActualWidth > 0 && right <= menu.ActualWidth - menu.Padding.Right,
                     "Import / Export label is clipped at the minimum window width");
-                Assert(apply.ActualWidth > 0 && apply.ActualWidth < menu.ActualWidth, "Apply stretches across the full sidebar width");
+                Assert(applyPanel.Visibility == Visibility.Collapsed, "Navigation exposed Apply without a draft");
             }
 
             ((RadioButton)shell.FindName("NavRoutes")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             runningModel.LogLevel = "debug";
+            if (runningModel.LogLevelSaveTask is { } save) await save;
+            Assert(applyPanel.Visibility == Visibility.Collapsed && (await footerConfig.LoadAsync()).LogLevel == "debug",
+                "Log level must persist without exposing Apply");
+            runningModel.TunnelMaxMss = runningModel.TunnelMaxMss == "1320" ? "1310" : "1320";
             await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.DataBind);
             Assert(((FrameworkElement)shell.FindName("HomePanel")).Visibility == Visibility.Collapsed,
                 "routing navigation did not leave the tunnel page");
@@ -321,6 +325,7 @@ internal static class UserPackageTests
                     neededWidth <= arrangedWidth + 1, $"Transfer button on {tabName} needs {neededWidth} and has {arrangedWidth}");
             }
             Assert(applyPanel.Visibility == Visibility.Visible && apply.IsEnabled, "pending changes did not enable Apply");
+            Assert(apply.ActualWidth > 0 && apply.ActualWidth < menu.ActualWidth, "Apply stretches across the full sidebar width");
             var navigation = (RadioButton)shell.FindName("NavRoutes");
             navigation.IsChecked = true;
             navigation.ApplyTemplate();
