@@ -73,7 +73,7 @@ private object VpnJournal {
 @Composable internal fun JournalControls() {
     val context = LocalContext.current.applicationContext
     var level by remember { mutableStateOf(VpnJournal.level(context)) }
-    var warmup by remember { mutableStateOf(udpWarmupConfig(context)) }
+    var warmup by remember { mutableStateOf(udpWarmupDraftConfig(context)) }
     var editingWarmup by remember { mutableStateOf<UdpWarmupConfig?>(null) }
     var open by remember { mutableStateOf(false) }
     var content by remember { mutableStateOf("") }
@@ -169,7 +169,7 @@ private object VpnJournal {
                         pauseMs = pause.toIntOrNull()?.coerceIn(0, 1000) ?: 150,
                         content = if (handshake) 1 else 0,
                     )
-                    setUdpWarmupConfig(context, next)
+                    stageUdpWarmupConfig(context, next)
                     warmup = next
                     editingWarmup = null
                 }) { Text("Сохранить") }

@@ -674,6 +674,20 @@ internal fun setUdpWarmupConfig(context: Context, config: UdpWarmupConfig) {
         .apply()
 }
 
+// MIGA-32: warmup is a next-connection network draft, not an immediate preference.
+@Volatile private var udpWarmupDraft: UdpWarmupConfig? = null
+internal fun udpWarmupDraftConfig(context: Context): UdpWarmupConfig =
+    udpWarmupDraft ?: udpWarmupConfig(context)
+internal fun stageUdpWarmupConfig(context: Context, config: UdpWarmupConfig) {
+    udpWarmupDraft = config.takeIf { it != udpWarmupConfig(context) }
+}
+internal fun hasUdpWarmupDraft(): Boolean = udpWarmupDraft != null
+internal fun commitUdpWarmupConfig(context: Context) {
+    udpWarmupDraft?.let { setUdpWarmupConfig(context, it) }
+    udpWarmupDraft = null
+}
+internal fun discardUdpWarmupDraft() { udpWarmupDraft = null }
+
 internal fun warmupLabel(config: UdpWarmupConfig, enabled: Boolean = true): String =
     if (!enabled || config.count == 0) "выключена"
     else "${config.count}×${config.size} Б" +

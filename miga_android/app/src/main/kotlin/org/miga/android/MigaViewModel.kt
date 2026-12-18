@@ -669,7 +669,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         mutableRouting.value = editor.routingView()
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
-        mutableDirty.value = editor.networkChanged
+        mutableDirty.value = editor.networkChanged || hasUdpWarmupDraft()
     }
 
     internal fun answerSplit(enable: Boolean) {
@@ -695,6 +695,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             editLock.withLock {
                 editor.discard()
+                discardUdpWarmupDraft()
                 catalogImports.discard()
                 mutableSplitPrompt.value = false
                 publish(routingDefaults(editor.original))
@@ -704,7 +705,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun applyEdits(updateVpn: suspend (SavedSettings) -> (suspend () -> Unit)?) {
         editLock.withLock {
-            if (!editor.networkChanged) return
+            if (!editor.networkChanged && !hasUdpWarmupDraft()) return
             val changes = editor.changes()
             val draft = editor.read()
             if (!changes.after.full.enabled) {
@@ -716,6 +717,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 val importedTheme = editor.theme.takeIf { it != editor.originalTheme }
                 persistent.applyPackage(changes, allowDuringSession = true, theme = importedTheme,
                     draft = draft, expectedRouting = editor.originalRouting)
+                commitUdpWarmupConfig(getApplication())
             } catch (e: Exception) {
                 rollback?.invoke()
                 throw e
