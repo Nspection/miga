@@ -2844,6 +2844,146 @@ internal static class UpdaterTests
             cases++;
         }
 
+        // ---- v2 confirmation text: cached package vs download, warnings preserved ----------
+        {
+            var confirmSize = 12_345_678L;
+            var textDownload = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: false, pendingReboot: false);
+            var textCached = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: false, pendingReboot: false, packageCached: true);
+            Check(textDownload.StartsWith($"Скачается {UpdateTexts.FormatSize(confirmSize)}.\n", StringComparison.Ordinal) &&
+                  !textDownload.Contains("Пакет уже скачан.", StringComparison.Ordinal),
+                "a missing package keeps the download promise and its size");
+            Check(textCached.StartsWith("Пакет уже скачан.\n", StringComparison.Ordinal) &&
+                  !textCached.Contains("Скачается ", StringComparison.Ordinal),
+                "a usable cached package changes the promise to «Пакет уже скачан.» with no download text");
+            Check(UpdateTexts.ConfirmAcceptFor(false) == UpdateTexts.ConfirmAccept &&
+                  UpdateTexts.ConfirmAcceptFor(false) == "Скачать и установить" &&
+                  UpdateTexts.ConfirmAcceptFor(true) == UpdateTexts.ConfirmAcceptCached &&
+                  UpdateTexts.ConfirmAcceptFor(true) == "Установить",
+                "the explicit action is «Установить» only for a cached package");
+            var textDownloadWarn = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: true, pendingReboot: true);
+            var textCachedWarn = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: true, pendingReboot: true, packageCached: true);
+            Check(textDownloadWarn.Contains("Туннель прервётся.\n", StringComparison.Ordinal) &&
+                  textDownloadWarn.Contains("Windows ожидает перезагрузки", StringComparison.Ordinal) &&
+                  textCachedWarn.EndsWith(textDownloadWarn[(textDownloadWarn.IndexOf('\n') + 1)..], StringComparison.Ordinal),
+                "tunnel and pending-reboot warnings are identical in both confirmation branches");
+            cases++;
+        }
+
+        // ---- v2 cache criteria: current candidate + exact size + SHA-256 --------------------
+        {
+            var cacheRulesRoot = fixture.NewRoot();
+            var cacheRulesOptions = fixture.Options(cacheRulesRoot);
+            var cacheRulesBytes = Encoding.UTF8.GetBytes("MIGA-22 cached package fixture, not an MSI");
+            var cacheRulesSha = Convert.ToHexString(SHA256.HashData(cacheRulesBytes)).ToLowerInvariant();
+            var cacheRulesCandidate = fixture.Verify(fixture.Manifest(), cacheRulesOptions) with
+            {
+                Artifact = new UpdateArtifact("msi",
+                    "https://45.90.16.221/update/releases/1.3.36/MIGA-1.3.36-x64.msi",
+                    cacheRulesBytes.Length, cacheRulesSha, null)
+            };
+            var cacheRulesTarget = UpdatePackageCache.TargetPath(cacheRulesCandidate, cacheRulesOptions);
+            Check(cacheRulesTarget == Path.Combine(cacheRulesOptions.UpdatesRoot, "1.3.36", "MIGA-1.3.36-x64.msi"),
+                "the cache target is the downloader's staging path for the current product version");
+            Check(!UpdatePackageCache.HasExpectedFileSize(cacheRulesCandidate, cacheRulesOptions) &&
+                  !UpdatePackageCache.IsUsable(cacheRulesCandidate, cacheRulesOptions) &&
+                  !await UpdatePackageCache.IsUsableAsync(cacheRulesCandidate, cacheRulesOptions),
+                "a missing package is not a cached package");
+            Directory.CreateDirectory(Path.GetDirectoryName(cacheRulesTarget)!);
+            File.WriteAllBytes(cacheRulesTarget, cacheRulesBytes[..^1]);
+            Check(!UpdatePackageCache.HasExpectedFileSize(cacheRulesCandidate, cacheRulesOptions) &&
+                  !UpdatePackageCache.IsUsable(cacheRulesCandidate, cacheRulesOptions),
+                "a file of the wrong size is not a cached package");
+            var cacheRulesWrong = new byte[cacheRulesBytes.Length];
+            cacheRulesBytes.CopyTo(cacheRulesWrong, 0);
+            cacheRulesWrong[0] ^= 0x7f;
+            File.WriteAllBytes(cacheRulesTarget, cacheRulesWrong);
+            Check(UpdatePackageCache.HasExpectedFileSize(cacheRulesCandidate, cacheRulesOptions) &&
+                  !UpdatePackageCache.IsUsable(cacheRulesCandidate, cacheRulesOptions) &&
+                  !await UpdatePackageCache.IsUsableAsync(cacheRulesCandidate, cacheRulesOptions),
+                "a same-size file with a wrong SHA-256 is not a cached package");
+            File.WriteAllBytes(cacheRulesTarget, cacheRulesBytes);
+            Check(UpdatePackageCache.IsUsable(cacheRulesCandidate, cacheRulesOptions) &&
+                  await UpdatePackageCache.IsUsableAsync(cacheRulesCandidate, cacheRulesOptions),
+                "the exact candidate bytes with the signed size and SHA-256 are a cached package");
+            var cacheRulesOtherVersion = cacheRulesCandidate with
+            {
+                Windows = cacheRulesCandidate.Windows with { ProductVersion = "1.3.37" }
+            };
+            var cacheRulesOtherKind = cacheRulesCandidate with
+            {
+                Artifact = cacheRulesCandidate.Artifact with { Kind = "msp" }
+            };
+            Check(UpdatePackageCache.TargetPath(cacheRulesOtherVersion, cacheRulesOptions) != cacheRulesTarget &&
+                  !UpdatePackageCache.IsUsable(cacheRulesOtherVersion, cacheRulesOptions) &&
+                  UpdatePackageCache.TargetPath(cacheRulesOtherKind, cacheRulesOptions) != cacheRulesTarget &&
+                  !UpdatePackageCache.IsUsable(cacheRulesOtherKind, cacheRulesOptions),
+                "a different target version or artifact kind never reuses the file of the current candidate");
+            Check(!UpdatePackageCache.IsUsable(cacheRulesCandidate, fixture.Options(fixture.NewRoot())),
+                "a file under another updates root is not this candidate's cache");
+            cases++;
+        }
+
+        // ---- v2 downloader: cached-only consent never turns into a silent download ---------
+        {
+            var cacheGateRoot = fixture.NewRoot();
+            var cacheGateOptions = fixture.Options(cacheGateRoot);
+            var cacheGateBytes = Encoding.UTF8.GetBytes("MIGA-22 cached-only consent fixture bytes");
+            var cacheGateSha = Convert.ToHexString(SHA256.HashData(cacheGateBytes)).ToLowerInvariant();
+            var cacheGateCandidate = fixture.Verify(fixture.Manifest(), cacheGateOptions) with
+            {
+                Artifact = new UpdateArtifact("msi",
+                    "https://45.90.16.221/update/releases/1.3.36/MIGA-1.3.36-x64.msi",
+                    cacheGateBytes.Length, cacheGateSha, null)
+            };
+            var cacheGateTarget = UpdatePackageCache.TargetPath(cacheGateCandidate, cacheGateOptions);
+            Directory.CreateDirectory(Path.GetDirectoryName(cacheGateTarget)!);
+            File.WriteAllBytes(cacheGateTarget, cacheGateBytes);
+            using var cacheGateHttp = new MutableBytesHandler(cacheGateBytes);
+            var cacheGateDownloader = new PackageDownloader(cacheGateOptions, new HttpClient(cacheGateHttp));
+            var cachedPackage = await cacheGateDownloader.DownloadAsync(cacheGateCandidate, null,
+                CancellationToken.None, allowNetworkDownload: false);
+            Check(cachedPackage.Path == cacheGateTarget && cachedPackage.Size == cacheGateBytes.Length &&
+                  cachedPackage.Sha256 == cacheGateSha && cacheGateHttp.Calls == 0,
+                "a cached-only download consent returns the verified cache without any HTTP request");
+            var cachedAgain = await cacheGateDownloader.DownloadAsync(cacheGateCandidate, null, CancellationToken.None);
+            Check(cachedAgain.Sha256 == cacheGateSha && cacheGateTarget == cachedAgain.Path && cacheGateHttp.Calls == 0,
+                "the normal download path reuses exactly the same verified cache without any HTTP request");
+
+            var gateWrong = new byte[cacheGateBytes.Length];
+            cacheGateBytes.CopyTo(gateWrong, 0);
+            gateWrong[1] ^= 0x55;
+            File.WriteAllBytes(cacheGateTarget, gateWrong);
+            try
+            {
+                _ = await cacheGateDownloader.DownloadAsync(cacheGateCandidate, null, CancellationToken.None,
+                    allowNetworkDownload: false);
+                throw new Exception("cached-only consent downloaded after the cached bytes changed");
+            }
+            catch (UpdateFailure cacheLost) when (cacheLost.WireCode == UpdatePackageCache.LostWireCode) { }
+            Check(cacheGateHttp.Calls == 0 && File.Exists(cacheGateTarget) &&
+                  !File.Exists(cacheGateTarget + ".partial"),
+                "a corrupted cache is refused without network or partial files when only the cached install was confirmed");
+            Check(UpdateTexts.ForWireCode(UpdatePackageCache.LostWireCode) == UpdateTexts.PackageCacheLost,
+                "UPD_CACHE_LOST has a user-facing explanation that no download was started");
+
+            File.Delete(cacheGateTarget);
+            try
+            {
+                _ = await cacheGateDownloader.DownloadAsync(cacheGateCandidate, null, CancellationToken.None,
+                    allowNetworkDownload: false);
+                throw new Exception("cached-only consent downloaded after the cache disappeared");
+            }
+            catch (UpdateFailure cacheLost) when (cacheLost.WireCode == UpdatePackageCache.LostWireCode) { }
+            Check(cacheGateHttp.Calls == 0, "a missing cache is refused without network when only install was confirmed");
+
+            var downloadedAgain = await cacheGateDownloader.DownloadAsync(cacheGateCandidate, null,
+                CancellationToken.None);
+            Check(cacheGateHttp.Calls == 1 && UpdatePackageCache.IsUsable(cacheGateCandidate, cacheGateOptions) &&
+                  downloadedAgain.Sha256 == cacheGateSha && downloadedAgain.Path == cacheGateTarget,
+                "after an explicit download consent the same candidate is downloaded and published normally");
+            cases++;
+        }
+
         Console.WriteLine($"MIGA-22 notification tests: {cases} case groups passed");
         return cases;
     }

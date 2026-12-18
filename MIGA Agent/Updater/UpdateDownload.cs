@@ -18,6 +18,71 @@ namespace MIGA_Agent.Updater
     public sealed record DownloadedPackage(string Path, string Kind, string Version, long Size, string Sha256);
 
     /// <summary>
+    /// Resolves and validates a package that a previous attempt already downloaded. This is
+    /// the single set of cache rules for the confirmation text and for the downloader itself:
+    /// the file belongs to the current candidate (product version and artifact kind), exists,
+    /// has the signed size and its SHA-256 equals the signed hash. Only the hash is expensive,
+    /// so the UI first checks existence and size and hashes off the UI thread.
+    /// </summary>
+    public static class UpdatePackageCache
+    {
+        /// <summary>Consent covered installing the cached package only and the cache is gone.</summary>
+        public const string LostWireCode = "UPD_CACHE_LOST";
+
+        public static string TargetPath(UpdateCandidate candidate, UpdateOptions options)
+        {
+            var extension = candidate.Artifact.Kind == "msp" ? "msp" : "msi";
+            var staging = Path.Combine(options.UpdatesRoot, SafeSegment(candidate.Windows.ProductVersion));
+            var fileName = $"MIGA-{SafeSegment(candidate.Windows.ProductVersion)}-x64.{extension}";
+            return Path.Combine(staging, fileName);
+        }
+
+        /// <summary>Cheap metadata-only pre-check: a candidate file with the signed size exists.</summary>
+        public static bool HasExpectedFileSize(UpdateCandidate candidate, UpdateOptions options)
+        {
+            try
+            {
+                var target = TargetPath(candidate, options);
+                return File.Exists(target) && new FileInfo(target).Length == candidate.Artifact.Size;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or NotSupportedException)
+            {
+                return false;
+            }
+        }
+
+        public static bool IsUsable(string target, UpdateCandidate candidate)
+        {
+            try
+            {
+                return File.Exists(target) &&
+                       new FileInfo(target).Length == candidate.Artifact.Size &&
+                       string.Equals(InstalledRelease.HashFile(target), candidate.Artifact.Sha256, StringComparison.Ordinal);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or NotSupportedException)
+            {
+                return false;
+            }
+        }
+
+        public static bool IsUsable(UpdateCandidate candidate, UpdateOptions options) =>
+            IsUsable(TargetPath(candidate, options), candidate);
+
+        public static Task<bool> IsUsableAsync(UpdateCandidate candidate, UpdateOptions options,
+            CancellationToken cancellationToken = default) =>
+            Task.Run(() => IsUsable(candidate, options), cancellationToken);
+
+        private static string SafeSegment(string value)
+        {
+            var chars = value.Select(character =>
+                char.IsLetterOrDigit(character) || character is '.' or '-' or '_' ? character : '_').ToArray();
+            return new string(chars);
+        }
+    }
+
+    /// <summary>
     /// HTTPS-only transport: no redirects, no proxy, TLS 1.2+, host allowlist and
     /// a hard response size limit (ARCH-A-SECURITY В§6.1).
     /// </summary>
@@ -178,13 +243,14 @@ namespace MIGA_Agent.Updater
         }
 
         public async Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool allowNetworkDownload = true)
         {
             var uri = new Uri(candidate.Artifact.Url);
             // The same-origin rule was already enforced by the verifier against the manifest
             // origin; here only the transport shape (https/443/no userinfo/fragment) is checked.
             UpdateHttp.ValidateShape(uri, options, artifact: true);
-            var staging = Path.Combine(options.UpdatesRoot, SafeSegment(candidate.Windows.ProductVersion));
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            var staging = Path.GetDirectoryName(target)!;
             try
             {
                 Directory.CreateDirectory(staging);
@@ -196,14 +262,9 @@ namespace MIGA_Agent.Updater
                 throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
                     "cannot prepare download directory: " + error.Message, error);
             }
-            var extension = candidate.Artifact.Kind == "msp" ? "msp" : "msi";
-            var fileName = $"MIGA-{SafeSegment(candidate.Windows.ProductVersion)}-x64.{extension}";
-            var target = Path.Combine(staging, fileName);
             var partial = target + ".partial";
 
-            if (File.Exists(target) &&
-                new FileInfo(target).Length == candidate.Artifact.Size &&
-                string.Equals(InstalledRelease.HashFile(target), candidate.Artifact.Sha256, StringComparison.Ordinal))
+            if (await UpdatePackageCache.IsUsableAsync(candidate, options, cancellationToken).ConfigureAwait(false))
             {
                 // Verified package from a previous attempt (cancel/busy/failed) is reused:
                 // no HTTP request, so «Повторить обновление» does not download again.
@@ -211,6 +272,13 @@ namespace MIGA_Agent.Updater
                                $"sha256={candidate.Artifact.Sha256} (no download)");
                 return new DownloadedPackage(target, candidate.Artifact.Kind, candidate.Windows.ProductVersion,
                     candidate.Artifact.Size, candidate.Artifact.Sha256);
+            }
+            if (!allowNetworkDownload)
+            {
+                // The user agreed to install the cached package only. A lost or changed cache
+                // needs a new explicit consent for downloading; never silently fetch the file.
+                throw new UpdateFailure(UpdatePackageCache.LostWireCode, UpdateTexts.PackageCacheLost,
+                    "cached package is no longer usable and this consent covered installation only");
             }
 
             Delete(partial);
@@ -328,13 +396,6 @@ namespace MIGA_Agent.Updater
         public void Dispose()
         {
             if (ownsClient) client.Dispose();
-        }
-
-        private static string SafeSegment(string value)
-        {
-            var chars = value.Select(character =>
-                char.IsLetterOrDigit(character) || character is '.' or '-' or '_' ? character : '_').ToArray();
-            return new string(chars);
         }
 
         private static FileStream OpenPartial(string path)

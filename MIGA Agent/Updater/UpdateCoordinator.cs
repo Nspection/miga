@@ -484,8 +484,8 @@ namespace MIGA_Agent.Updater
         }
 
         public Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
-            CancellationToken cancellationToken) =>
-            downloader.DownloadAsync(candidate, progress, cancellationToken);
+            CancellationToken cancellationToken, bool allowNetworkDownload = true) =>
+            downloader.DownloadAsync(candidate, progress, cancellationToken, allowNetworkDownload);
 
         /// <summary>Final integrity and package identity check immediately before installation.</summary>
         public void VerifyDownloadedPackage(UpdateCandidate candidate, DownloadedPackage package)

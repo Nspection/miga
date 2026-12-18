@@ -40,6 +40,47 @@ namespace MIGA_Agent.Views
             return accepted;
         }
 
+        /// <summary>
+        /// Confirmation for starting an update installation (card and «Версия и обновления»).
+        /// Approved v2 layout: «Отмена» is the first (left) button and owns the initial
+        /// keyboard/logical focus and the default/Enter action; the explicit install action
+        /// is on the right and is never the default. This is deliberately a separate method:
+        /// the generic <see cref="Confirm"/> keeps its existing focus order and Accept as the
+        /// default for source reset, unsaved changes, service stop and every other prompt.
+        /// </summary>
+        public static bool ConfirmInstall(Window? owner, string title, string message, string accept, string cancel)
+        {
+            var window = CreateWindow(owner, title, message, autoFocusFirstButton: false);
+            var accepted = false;
+            var panel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 18, 0, 0)
+            };
+            // Visual order (left to right) and focus/default order are explicit: cancel first.
+            var cancelButton = MakeButton(cancel, 100);
+            cancelButton.IsCancel = true;
+            cancelButton.IsDefault = true;
+            cancelButton.Click += (_, _) => window.Close();
+            var acceptButton = MakeButton(accept, 130);
+            acceptButton.IsDefault = false;
+            acceptButton.IsCancel = false;
+            acceptButton.Click += (_, _) => { accepted = true; window.Close(); };
+            panel.Children.Add(cancelButton);
+            panel.Children.Add(acceptButton);
+            ((StackPanel)window.Content).Children.Add(panel);
+            window.Loaded += (_, _) =>
+            {
+                window.Activate();
+                // Both logical focus in the dialog's focus scope and the WPF keyboard focus.
+                cancelButton.Focus();
+                Keyboard.Focus(cancelButton);
+            };
+            window.ShowDialog();
+            return accepted;
+        }
+
         public static void Info(Window? owner, string title, string message, string button = "Понятно")
         {
             var window = CreateWindow(owner, title, message);
@@ -58,7 +99,7 @@ namespace MIGA_Agent.Views
             window.ShowDialog();
         }
 
-        private static Window CreateWindow(Window? owner, string title, string message)
+        private static Window CreateWindow(Window? owner, string title, string message, bool autoFocusFirstButton = true)
         {
             var text = new TextBlock
             {
@@ -88,12 +129,15 @@ namespace MIGA_Agent.Views
                 WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
                 Owner = owner
             };
-            window.Loaded += (_, _) =>
+            if (autoFocusFirstButton)
             {
-                window.Activate();
-                var first = FindFirstButton(window);
-                first?.Focus();
-            };
+                window.Loaded += (_, _) =>
+                {
+                    window.Activate();
+                    var first = FindFirstButton(window);
+                    first?.Focus();
+                };
+            }
             return window;
         }
 

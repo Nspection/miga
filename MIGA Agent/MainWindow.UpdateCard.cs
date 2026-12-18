@@ -346,7 +346,7 @@ namespace MIGA_Agent.Views
             HideUpdateCard();
         }
 
-        private void UpdateNoticeInstall_Click(object sender, RoutedEventArgs e)
+        private async void UpdateNoticeInstall_Click(object sender, RoutedEventArgs e)
         {
             if (_updateCoordinator == null || _updateCardController == null) return;
             if (_updateCoordinator.IsInstallOperationInProgress)
@@ -359,6 +359,7 @@ namespace MIGA_Agent.Views
             // second install flow while the first one is still being decided.
             if (_updateInstallPromptActive) return;
             UpdateOffer? offer = null;
+            var cachedPackage = false;
             _updateInstallPromptActive = true;
             try
             {
@@ -366,13 +367,29 @@ namespace MIGA_Agent.Views
                 if (offer == null || _updateCardController.OfferKey == null ||
                     !string.Equals(offer.Context.Key, _updateCardController.OfferKey, StringComparison.Ordinal))
                     return;
+                // A cached package changes the consent text and its action ("Пакет уже скачан."
+                // / "Установить"). Existence and size are cheap metadata; hashing runs off the
+                // UI thread and only when a file with the signed size actually exists. Without
+                // such a file there is no await and the dialog opens synchronously as before.
+                if (UpdatePackageCache.HasExpectedFileSize(offer.Candidate, _updateCoordinator.Options))
+                {
+                    cachedPackage = await UpdatePackageCache.IsUsableAsync(offer.Candidate, _updateCoordinator.Options);
+                    // The offer may have changed while the hash was being computed.
+                    var refreshed = CurrentValidUpdateOffer(DateTimeOffset.UtcNow);
+                    if (refreshed == null || _updateCardController.OfferKey == null ||
+                        !string.Equals(_updateCardController.OfferKey, offer.Context.Key, StringComparison.Ordinal) ||
+                        !string.Equals(refreshed.Context.Key, offer.Context.Key, StringComparison.Ordinal))
+                        return;
+                    offer = refreshed;
+                }
                 var tunnel = _updateCoordinator.Preflight.ReadTunnelServices();
                 var pendingReboot = InstalledRelease.PendingReboot();
-                if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(offer.Candidate.Windows.ProductVersion),
-                        UpdateTexts.ConfirmMessage(offer.Candidate.Artifact.Size, tunnel.TunnelActive, pendingReboot),
-                        UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton))
+                if (!UpdateDialog.ConfirmInstall(this, UpdateTexts.ConfirmTitle(offer.Candidate.Windows.ProductVersion),
+                        UpdateTexts.ConfirmMessage(offer.Candidate.Artifact.Size, tunnel.TunnelActive, pendingReboot,
+                            cachedPackage),
+                        UpdateTexts.ConfirmAcceptFor(cachedPackage), UpdateTexts.CancelButton))
                 {
-                    // Cancel or closing the confirmation: stay on the current screen, keep
+                    // Cancel, Esc or closing the confirmation: stay on the current screen, keep
                     // the same card and its original first-frame mark, download nothing.
                     return;
                 }
@@ -397,7 +414,7 @@ namespace MIGA_Agent.Views
             HideUpdateCard();
             var window = OpenOrActivateUpdateWindow();
             if (window == null) return;
-            window.BeginInstallFromNotification(accepted);
+            window.BeginInstallFromNotification(accepted, cachedPackage);
         }
 
         private void ActivateExistingUpdateWindow()

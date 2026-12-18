@@ -93,9 +93,14 @@ namespace MIGA_Agent.Updater
 
         public static string ConfirmTitle(string version) => $"Обновить MIGA до {version}?";
 
-        public static string ConfirmMessage(long sizeBytes, bool tunnelActive, bool pendingReboot)
+        /// <summary>
+        /// The install confirmation message. When the exact verified package is already in
+        /// the cache the v2 text says so instead of promising a download. The warnings are
+        /// identical in both branches.
+        /// </summary>
+        public static string ConfirmMessage(long sizeBytes, bool tunnelActive, bool pendingReboot, bool packageCached = false)
         {
-            var text = $"Скачается {FormatSize(sizeBytes)}.\n" +
+            var text = (packageCached ? PackageAlreadyDownloaded : $"Скачается {FormatSize(sizeBytes)}.") + "\n" +
                        "MIGA закроется на 1–2 минуты.\n";
             if (tunnelActive) text += "Туннель прервётся.\n";
             text += "Настройки, приглашения и маршруты сохранятся.";
@@ -104,7 +109,16 @@ namespace MIGA_Agent.Updater
             return text;
         }
 
+        public const string PackageAlreadyDownloaded = "Пакет уже скачан.";
         public const string ConfirmAccept = "Скачать и установить";
+        public const string ConfirmAcceptCached = "Установить";
+
+        /// <summary>Explicit action label for the confirmation: install only vs download and install.</summary>
+        public static string ConfirmAcceptFor(bool packageCached) => packageCached ? ConfirmAcceptCached : ConfirmAccept;
+
+        /// <summary>Shown when the cached package disappeared after a consent to install only.</summary>
+        public const string PackageCacheLost =
+            "Пакет обновления больше не найден в кэше. Загрузка не начата — подтвердите её ещё раз.";
 
         public static string Downloading(long received, long total) =>
             $"Скачиваем {FormatSize(received).Replace(" МБ", "")} из {FormatSize(total)}…";
@@ -341,6 +355,7 @@ namespace MIGA_Agent.Updater
             "UPD_REVOKED" or "UPD_KEY_REVOKED" or "UPD_REVOKED_OFFERED" => SourceRevoked,
             "UPD_PLATFORM" or "UPD_APPLICABILITY" or "UPD_DOWNGRADE" => SourceNoPlatform,
             "UPD_SIZE" or "UPD_HASH" => SourceArtifact,
+            "UPD_CACHE_LOST" => PackageCacheLost,
             _ => SourceCheckFailed
         };
 

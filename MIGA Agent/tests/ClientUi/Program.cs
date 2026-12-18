@@ -126,6 +126,22 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--update-dialog", var dialogScreenshotDirectory, var dialogLogDirectory])
+                {
+                    // MIGA-22 review 8: real install confirmation (card and manual path) in
+                    // isolated off-screen WPF windows. Test data stays in Build/test-tmp.
+                    var repositoryRoot = new DirectoryInfo(AppContext.BaseDirectory);
+                    while (repositoryRoot != null && !File.Exists(Path.Combine(repositoryRoot.FullName, "miga.slnx")))
+                        repositoryRoot = repositoryRoot.Parent;
+                    if (repositoryRoot == null) throw new Exception("repository root was not found above " + AppContext.BaseDirectory);
+                    directory = Directory.CreateDirectory(Path.Combine(repositoryRoot.FullName, "Build", "test-tmp",
+                        "update-dialog-" + Guid.NewGuid().ToString("N")));
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    await UpdateDialogUiTests.RunAsync(directory.FullName, Path.GetFullPath(dialogScreenshotDirectory),
+                        Path.GetFullPath(dialogLogDirectory));
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--invitation-protocol"])
                 {
                     await QuickVpsTests.CheckInvitationProtocolAsync();

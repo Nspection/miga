@@ -23,6 +23,7 @@ namespace MIGA_Agent.Views
         private bool closing;
         private bool restartRequired;
         private bool operationHeld;
+        private bool installFlowActive;
 
         private void ClearOffer()
         {
@@ -85,7 +86,7 @@ namespace MIGA_Agent.Views
         /// candidate and the same confirmation/download/verification/install pipeline as the
         /// settings page; an active operation is never duplicated.
         /// </summary>
-        internal void BeginInstallFromNotification(UpdateOffer offer)
+        internal void BeginInstallFromNotification(UpdateOffer offer, bool cachedPackage = false)
         {
             if (installing || closing || restartRequired || coordinator.IsInstallOperationInProgress ||
                 downloadCancellation != null) return;
@@ -97,7 +98,8 @@ namespace MIGA_Agent.Views
             // after the user accepted it. Do not ask a second time; all other checks below
             // (current offer/context, free space, single operation gate, revalidation before
             // installer hand-off) still apply unchanged.
-            _ = BeginInstallFlowAsync(current.Candidate, alreadyConfirmed: true);
+            // cachedPackage says the consent covered installing the cached package only.
+            _ = BeginInstallFlowAsync(current.Candidate, alreadyConfirmed: true, cachedConsent: cachedPackage);
         }
 
         private void ShowChecking()
@@ -367,112 +369,174 @@ namespace MIGA_Agent.Views
         /// await; all later duplicate entries are refused until completion, failure or safe
         /// cancellation.
         /// </summary>
-        private async Task BeginInstallFlowAsync(UpdateCandidate selected, bool alreadyConfirmed = false)
+        private async Task BeginInstallFlowAsync(UpdateCandidate selected, bool alreadyConfirmed = false, bool cachedConsent = false)
         {
-            if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
+            if (installFlowActive || installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
                 downloadCancellation != null || !IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
                     coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel)))
                 return;
-            var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
-                coordinator.CurrentSource, coordinator.Options.Channel);
-            if (!alreadyConfirmed)
-            {
-                // The retained error card stays visible until the user really starts a new
-                // attempt: cancelling the confirmation must not erase the 1602/1603 state.
-                var tunnel = coordinator.Preflight.ReadTunnelServices();
-                var pendingReboot = InstalledRelease.PendingReboot();
-                if (!UpdateDialog.Confirm(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
-                        UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot),
-                        UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton))
-                    return;
-            }
-            if (!IsSameCurrentOffer(expected))
-            {
-                StatusText.Text = UpdateTexts.OfferChanged;
-                return;
-            }
-
-            var space = coordinator.Preflight.CheckFreeSpace(selected);
-            if (!space.Ok)
-            {
-                StatusText.Text = UpdateTexts.NotEnoughSpace(space.Required, space.Available);
-                return;
-            }
-
-            if (!coordinator.TryBeginInstallOperation())
-            {
-                StatusText.Text = UpdateTexts.OperationInProgress;
-                return;
-            }
-            operationHeld = true;
-            // A fresh attempt supersedes the retained one; the marker is rewritten by Launch.
-            HideErrorActions();
-            downloadCancellation = new CancellationTokenSource();
-            var token = downloadCancellation.Token;
-            InstallButton.Visibility = Visibility.Collapsed;
-            DetailsButton.IsEnabled = false;
-            SetCheckEnabled(false);
-            Progress.Visibility = Visibility.Visible;
-            Progress.IsIndeterminate = false;
-            Progress.Value = 0;
-            CancelDownloadButton.Visibility = Visibility.Visible;
-            StatusText.Text = UpdateTexts.Downloading(0, selected.Artifact.Size);
+            installFlowActive = true;
             try
             {
+                var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
+                    coordinator.CurrentSource, coordinator.Options.Channel);
+                if (!alreadyConfirmed)
+                {
+                    // The retained error card stays visible until the user really starts a new
+                    // attempt: cancelling the confirmation must not erase the 1602/1603 state.
+                    // Cache probe: existence/size are cheap metadata; only a file of the signed
+                    // size is hashed, off the UI thread. Without such a file there is no await
+                    // and the dialog opens synchronously.
+                    var packageCached = false;
+                    if (UpdatePackageCache.HasExpectedFileSize(selected, coordinator.Options))
+                        packageCached = await UpdatePackageCache.IsUsableAsync(selected, coordinator.Options);
+                    if (!IsSameCurrentOffer(expected))
+                    {
+                        StatusText.Text = UpdateTexts.OfferChanged;
+                        return;
+                    }
+                    cachedConsent = packageCached;
+                    var tunnel = coordinator.Preflight.ReadTunnelServices();
+                    var pendingReboot = InstalledRelease.PendingReboot();
+                    if (!UpdateDialog.ConfirmInstall(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
+                            UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot, packageCached),
+                            UpdateTexts.ConfirmAcceptFor(packageCached), UpdateTexts.CancelButton))
+                        return;
+                }
                 if (!IsSameCurrentOffer(expected))
-                    throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
-                var progress = new Progress<UpdateDownloadProgress>(value =>
                 {
-                    if (value.Total > 0) Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
-                    StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
-                });
-                package = await coordinator.DownloadAsync(selected, progress, token);
-                CancelDownloadButton.Visibility = Visibility.Collapsed;
-                Progress.IsIndeterminate = true;
-                StatusText.Text = UpdateTexts.Verifying;
-                await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
-                Progress.IsIndeterminate = false;
-                Progress.Value = 100;
-                // B5: the signed manifest / applicability / revocation state is checked
-                // again right before the verified bytes (including a cached package) may
-                // reach the installer. A changed offer, revocation or expiry aborts safely.
-                if (!await RevalidateBeforeInstallerAsync(expected, token))
-                {
-                    package = null;
-                    ResetDownloadUi(selected);
+                    StatusText.Text = UpdateTexts.OfferChanged;
                     return;
                 }
-                await InstallAsync(selected, package, token);
-            }
-            catch (OperationCanceledException)
-            {
-                package = null;
-                StatusText.Text = "Загрузка отменена.";
-                ResetDownloadUi(selected);
-            }
-            catch (UpdateFailure failure)
-            {
-                package = null;
-                UpdateLog.Warn($"update stopped {failure.WireCode}: {failure.Message}");
-                ResetDownloadUi(selected);
-                ShowFailure(failure.UserText);
-            }
-            catch (Exception error)
-            {
-                package = null;
-                UpdateLog.Error("update failed", error);
-                ResetDownloadUi(selected);
-                ShowFailure(UpdateTexts.Authenticity);
+
+                var space = coordinator.Preflight.CheckFreeSpace(selected);
+                if (!space.Ok)
+                {
+                    StatusText.Text = UpdateTexts.NotEnoughSpace(space.Required, space.Available);
+                    return;
+                }
+
+                if (!coordinator.TryBeginInstallOperation())
+                {
+                    StatusText.Text = UpdateTexts.OperationInProgress;
+                    return;
+                }
+                operationHeld = true;
+                // A fresh attempt supersedes the retained one; the marker is rewritten by Launch.
+                HideErrorActions();
+                downloadCancellation = new CancellationTokenSource();
+                var token = downloadCancellation.Token;
+                InstallButton.Visibility = Visibility.Collapsed;
+                DetailsButton.IsEnabled = false;
+                SetCheckEnabled(false);
+                Progress.Visibility = Visibility.Visible;
+                Progress.IsIndeterminate = false;
+                Progress.Value = 0;
+                CancelDownloadButton.Visibility = Visibility.Visible;
+                StatusText.Text = UpdateTexts.Downloading(0, selected.Artifact.Size);
+                try
+                {
+                    if (!IsSameCurrentOffer(expected))
+                        throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                    var progress = new Progress<UpdateDownloadProgress>(value =>
+                    {
+                        if (value.Total > 0) Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
+                        StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
+                    });
+                    while (true)
+                    {
+                        try
+                        {
+                            // cachedConsent ("Установить") covers installing the already verified
+                            // package only. The downloader repeats the complete size+SHA256 cache
+                            // check at the operation and refuses the network when it is gone.
+                            package = await coordinator.DownloadAsync(selected, progress, token,
+                                allowNetworkDownload: !cachedConsent);
+                            break;
+                        }
+                        catch (UpdateFailure cacheLost) when (cachedConsent &&
+                            cacheLost.WireCode == UpdatePackageCache.LostWireCode)
+                        {
+                            package = null;
+                            // The package disappeared after a consent to install only: never
+                            // download it without a new explicit confirmation.
+                            Progress.Visibility = Visibility.Collapsed;
+                            CancelDownloadButton.Visibility = Visibility.Collapsed;
+                            StatusText.Text = "";
+                            var tunnel = coordinator.Preflight.ReadTunnelServices();
+                            var pendingReboot = InstalledRelease.PendingReboot();
+                            var downloadAccepted = UpdateDialog.ConfirmInstall(this,
+                                UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
+                                UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot,
+                                    packageCached: false),
+                                UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton);
+                            if (!downloadAccepted)
+                            {
+                                StatusText.Text = UpdateTexts.PackageCacheLost;
+                                ResetDownloadUi(selected);
+                                return;
+                            }
+                            if (!IsSameCurrentOffer(expected))
+                                throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                            cachedConsent = false;
+                            Progress.Visibility = Visibility.Visible;
+                            Progress.IsIndeterminate = false;
+                            Progress.Value = 0;
+                            CancelDownloadButton.Visibility = Visibility.Visible;
+                            StatusText.Text = UpdateTexts.Downloading(0, selected.Artifact.Size);
+                        }
+                    }
+                    CancelDownloadButton.Visibility = Visibility.Collapsed;
+                    Progress.IsIndeterminate = true;
+                    StatusText.Text = UpdateTexts.Verifying;
+                    await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
+                    Progress.IsIndeterminate = false;
+                    Progress.Value = 100;
+                    // B5: the signed manifest / applicability / revocation state is checked
+                    // again right before the verified bytes (including a cached package) may
+                    // reach the installer. A changed offer, revocation or expiry aborts safely.
+                    if (!await RevalidateBeforeInstallerAsync(expected, token))
+                    {
+                        package = null;
+                        ResetDownloadUi(selected);
+                        return;
+                    }
+                    await InstallAsync(selected, package, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    package = null;
+                    StatusText.Text = "Загрузка отменена.";
+                    ResetDownloadUi(selected);
+                }
+                catch (UpdateFailure failure)
+                {
+                    package = null;
+                    UpdateLog.Warn($"update stopped {failure.WireCode}: {failure.Message}");
+                    ResetDownloadUi(selected);
+                    ShowFailure(failure.UserText);
+                }
+                catch (Exception error)
+                {
+                    package = null;
+                    UpdateLog.Error("update failed", error);
+                    ResetDownloadUi(selected);
+                    ShowFailure(UpdateTexts.Authenticity);
+                }
+                finally
+                {
+                    downloadCancellation?.Dispose();
+                    downloadCancellation = null;
+                    if (operationHeld)
+                    {
+                        operationHeld = false;
+                        coordinator.EndInstallOperation();
+                    }
+                }
             }
             finally
             {
-                downloadCancellation?.Dispose();
-                downloadCancellation = null;
-                if (operationHeld)
-                {
-                    operationHeld = false;
-                    coordinator.EndInstallOperation();
-                }
+                installFlowActive = false;
             }
         }
 

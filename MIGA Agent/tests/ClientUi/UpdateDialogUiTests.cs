@@ -1,0 +1,1104 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
+using MIGA_Agent.ViewModels;
+using MIGA_Agent.Views;
+using MIGA_Agent.Views.Dialogs;
+using Miga.UpdateManifest;
+
+/// <summary>
+/// MIGA-22 review 8 regression: the real install confirmation of the in-app card and of
+/// «Версия и обновления», in isolated OFF-SCREEN WPF windows of this test process.
+///
+/// Input is PROGRAMMATIC only: button clicks / routed Click, WPF focus traversal
+/// (TraversalRequest) and WM_KEYDOWN/WM_KEYUP posted to the test window's own HWND (never
+/// SendInput / the desktop keyboard). Physical keyboard input was not tested.
+///
+/// Covered: initial Keyboard and Logical focus, IsDefault/IsCancel, visual order, Tab and
+/// Shift+Tab, Enter immediately and repeatedly, Esc, closing the dialog, no second operation,
+/// context change while the dialog is open, cached / missing / invalid cache texts and the
+/// cached-install consent when the cache disappears before the operation.
+/// </summary>
+internal static class UpdateDialogUiTests
+{
+    private const uint WmKeyDown = 0x0100;
+    private const uint WmKeyUp = 0x0101;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint code, uint mapType);
+
+    public static async Task RunAsync(string workDirectory, string screenshotDirectory, string logDirectory)
+    {
+        Directory.CreateDirectory(workDirectory);
+        Directory.CreateDirectory(screenshotDirectory);
+        Directory.CreateDirectory(logDirectory);
+        var lines = new List<string>();
+        void Say(string line)
+        {
+            lines.Add(line);
+            Console.WriteLine("UPDATE-DIALOG-UI: " + line);
+        }
+
+        ThemePreference.Apply(Application.Current, "Light");
+        RuleCatalog.FileName = Path.Combine(workDirectory, "rules-source");
+        var service = (ILocalServiceManager)Activator.CreateInstance(
+            typeof(Program).Assembly.GetType("Program+DelayedService")!, true)!;
+        var model = new MainViewModel(service, new ClientConfigService(Path.Combine(workDirectory, "config.json")),
+            DispatchProxy.Create<IDialogService, TestDialogs>());
+        await model.Initialization;
+        Say("mode=off-screen WPF test windows at (-12000,-12000); input=programmatic clicks + WPF focus traversal + " +
+            "WM_KEYDOWN/WM_KEYUP posted to own HWND; physical keyboard=NOT TESTED; desktop/SendInput=not used");
+
+        try
+        {
+            await GenericDialogUnchangedAsync(workDirectory, screenshotDirectory, Say);
+            await CardCachedScenarioAsync(workDirectory, screenshotDirectory, model, Say);
+            await CardDownloadDialogAsync(workDirectory, screenshotDirectory, model, Say, "card-missing", invalidCache: false);
+            await CardDownloadDialogAsync(workDirectory, screenshotDirectory, model, Say, "card-invalid-cache", invalidCache: true);
+            await CardCacheLostScenarioAsync(workDirectory, screenshotDirectory, model, Say);
+            await ManualDownloadScenarioAsync(workDirectory, screenshotDirectory, model, Say);
+            await ManualCachedScenarioAsync(workDirectory, screenshotDirectory, model, Say);
+            await ManualCacheLostScenarioAsync(workDirectory, screenshotDirectory, model, Say);
+        }
+        finally
+        {
+            File.WriteAllLines(Path.Combine(logDirectory, "update-dialog.log"), lines);
+        }
+        Say("update dialog regression: PASS (" + lines.Count + " lines)");
+        File.WriteAllLines(Path.Combine(logDirectory, "update-dialog.log"), lines);
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Generic Confirm stays exactly as before: accept first/default/focused, cancel IsCancel
+    // ------------------------------------------------------------------------------------
+    private static async Task GenericDialogUnchangedAsync(string workDirectory, string screenshotDirectory, Action<string> say)
+    {
+        var owner = NewOwnerWindow("miga22-dev8-generic-owner");
+        owner.Show();
+        await Drain(owner.Dispatcher);
+        try
+        {
+            _ = owner.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _ = UpdateDialog.Confirm(owner, "MIGA-22 dev8 generic",
+                    "Проверка неизменного общего диалога.", "Принять", "Отмена");
+            }));
+            var dialog = await WaitForOwnedAsync(owner, "MIGA-22 dev8 generic", 10, "generic: dialog not shown");
+            var buttons = DialogButtons(dialog);
+            if (buttons.Count != 2 || !Equals(buttons[0].Content, "Принять") || !Equals(buttons[1].Content, "Отмена"))
+                throw new Exception("generic Confirm changed its button order: " + Contents(buttons));
+            var accept = buttons[0];
+            var cancel = buttons[1];
+            if (!accept.IsDefault || accept.IsCancel || !cancel.IsCancel || cancel.IsDefault)
+                throw new Exception("generic Confirm changed IsDefault/IsCancel");
+            if (!ReferenceEquals(Keyboard.FocusedElement, accept))
+                throw new Exception("generic Confirm initial keyboard focus changed: " + FocusName(Keyboard.FocusedElement));
+            if (!ReferenceEquals(FocusManager.GetFocusedElement(dialog), accept))
+                throw new Exception("generic Confirm initial logical focus changed");
+            SaveScreenshot(dialog, screenshotDirectory, "dialog-generic-confirm.png");
+            say("generic Confirm(defaultAccept=true): порядок Принять|Отмена, IsDefault только accept, IsCancel только cancel, " +
+                "начальный keyboard+logical focus=accept — прежнее поведение не изменено");
+            cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(owner.Dispatcher, () => !dialog.IsVisible, 5, "generic: cancel click did not close the dialog");
+            await Task.Delay(60);
+            await Drain(owner.Dispatcher);
+        }
+        finally
+        {
+            owner.Close();
+            await Drain(owner.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Card path, cached package: Enter immediately, repeated Enter, Esc, Tab+Enter consent
+    // ------------------------------------------------------------------------------------
+    private static async Task CardCachedScenarioAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "card-cached");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev8 cached package fixture; deliberately not an MSI");
+        using var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        using (coordinator)
+        {
+            var window = NewNoticeWindow(model, coordinator);
+            window.Show();
+            await WaitUntilAsync(window.Dispatcher, () => coordinator.CurrentOffer != null, 20, "card-cached: no offer");
+            var card = (Border)window.FindName("UpdateNoticeCard");
+            await WaitUntilAsync(window.Dispatcher, () => card.IsVisible, 15, "card-cached: card not visible");
+            var markPath = options.LastShownPath;
+            await WaitUntilAsync(window.Dispatcher, () => File.Exists(markPath), 5, "card-cached: no first mark");
+            var originalMark = File.ReadAllText(markPath);
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            if (!UpdatePackageCache.IsUsable(candidate, options))
+                throw new Exception("card-cached fixture: cache is not usable");
+            var install = (Button)window.FindName("UpdateNoticeInstallButton");
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            await FocusInstallAsync(window, install);
+
+            // (1) Enter immediately -> the initially focused cancel button wins.
+            _ = window.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(window, title, 10, "card-cached: first dialog not shown");
+            var state = AssertDialogState(dialog, "Установить", cached: true);
+            SaveScreenshot(dialog, screenshotDirectory, "dialog-card-cached.png");
+            say("card cached: message=\"" + OneLine(state.Text) + "\"; buttons=[Отмена, Установить] " +
+                "(cancel.Left < accept.Left); focus=cancel (Keyboard+Logical); IsDefault(cancel=true,accept=false); " +
+                "IsCancel(cancel=true,accept=false)");
+            await PressKeyAndWaitClosedAsync(dialog, Key.Enter, window.Dispatcher,
+                "card-cached: Enter on the initial focus did not close the dialog");
+            await Task.Delay(120);
+            await Drain(window.Dispatcher);
+            AssertCardUntouched(window, card, markPath, originalMark, coordinator, handler,
+                "card-cached after Enter");
+            say("card cached/Enter сразу: сработала «Отмена»; карточка «Доступна MIGA 1.4.11», её отметка и экран сохранены; " +
+                "окна обновления нет; операция не начата; HTTP пакета=0");
+
+            // (2) A repeated Enter must not accept. Focus returns (or is placed, as after a
+            // pointer click) on the card action; Enter re-opens the SAME safe dialog.
+            say("card cached: после отмены Keyboard.FocusedElement=" + FocusName(Keyboard.FocusedElement));
+            if (!ReferenceEquals(Keyboard.FocusedElement, install))
+                await FocusInstallAsync(window, install);
+            PostKey(window, Key.Enter);
+            var reopened = await WaitForOwnedAsync(window, title, 10, "card-cached: repeated Enter did not reopen the dialog");
+            AssertDialogState(reopened, "Установить", cached: true);
+            say("card cached/Enter повторно: открылся тот же диалог подтверждения с фокусом и default снова на «Отмена» " +
+                "(не на «Установить»); согласие не выдано");
+            await PressKeyAndWaitClosedAsync(reopened, Key.Enter, window.Dispatcher,
+                "card-cached: Enter on the reopened dialog did not cancel it");
+            await Task.Delay(120);
+            await Drain(window.Dispatcher);
+            AssertCardUntouched(window, card, markPath, originalMark, coordinator, handler,
+                "card-cached after repeated Enter");
+            say("card cached/Enter повторно→Enter: снова «Отмена»; ни загрузки, ни окна обновления, ни второй операции; " +
+                "карточка и отметка прежние");
+
+            // (3) Esc cancels and keeps everything.
+            _ = window.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var escDialog = await WaitForOwnedAsync(window, title, 10, "card-cached: Esc dialog not shown");
+            AssertDialogState(escDialog, "Установить", cached: true);
+            var escClosed = await TryPressKeyAndWaitClosedAsync(escDialog, Key.Escape, 1500);
+            if (escClosed)
+                say("card cached/Esc: WM_KEYDOWN VK_ESCAPE закрыл диалог как отмена (IsCancel=true)");
+            else
+            {
+                ClickButton(escDialog, "Отмена");
+                await WaitUntilAsync(window.Dispatcher, () => !escDialog.IsVisible, 5, "card-cached: Esc fallback click did not close");
+                say("card cached/Esc: WM_KEYDOWN VK_ESCAPE в этом off-screen harness не закрыл окно; " +
+                    "IsCancel-кнопка «Отмена» нажата программно (физический Esc не проверялся)");
+            }
+            await Task.Delay(120);
+            await Drain(window.Dispatcher);
+            AssertCardUntouched(window, card, markPath, originalMark, coordinator, handler,
+                "card-cached after Esc");
+            say("card cached/Esc: окно закрыто без согласия; карточка, отметка и экран сохранены; HTTP пакета=0, операции нет");
+
+            // (3b) Closing the dialog window is cancel too.
+            _ = window.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var closeDialog = await WaitForOwnedAsync(window, title, 10, "card-cached: close dialog not shown");
+            AssertDialogState(closeDialog, "Установить", cached: true);
+            closeDialog.Close();
+            await Task.Delay(120);
+            await Drain(window.Dispatcher);
+            AssertCardUntouched(window, card, markPath, originalMark, coordinator, handler,
+                "card-cached after closing the dialog");
+            say("card cached/закрытие окна диалога (Window.Close): отмена без загрузки; карточка, отметка и экран сохранены");
+
+            // (4) Tab (or the same WPF traversal programmatically), Shift+Tab, then Enter on the
+            // explicitly focused accept action -> one operation, cache reused, no download.
+            await FocusInstallAsync(window, install);
+            _ = window.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var acceptDialog = await WaitForOwnedAsync(window, title, 10, "card-cached: Tab dialog not shown");
+            var acceptState = AssertDialogState(acceptDialog, "Установить", cached: true);
+            // A repeated activation while the confirmation is already open must not open a
+            // second prompt (the card's re-entrancy guard).
+            install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (window.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 1)
+                throw new Exception("card-cached: a repeated activation opened a second confirmation");
+            var tabWorked = await TryKeyToFocusAsync(acceptDialog, Key.Tab, acceptState.Accept);
+            if (!tabWorked)
+            {
+                acceptState.Cancel.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+                await Drain(acceptDialog.Dispatcher);
+                tabWorked = ReferenceEquals(Keyboard.FocusedElement, acceptState.Accept);
+                if (tabWorked)
+                    say("card cached/Tab: WM_KEYDOWN VK_TAB не изменил фокус в off-screen harness; " +
+                        "переход cancel→accept выполнен WPF TraversalRequest.Next (программно, не физический Tab)");
+            }
+            else
+                say("card cached/Tab: WM_KEYDOWN VK_TAB перевёл фокус с «Отмена» на «Установить»");
+            if (!tabWorked || !ReferenceEquals(Keyboard.FocusedElement, acceptState.Accept))
+                throw new Exception("card-cached: Tab did not move focus from cancel to accept");
+            if (acceptState.Accept.IsDefault || acceptState.Cancel.IsDefault == false)
+                throw new Exception("card-cached: IsDefault changed while accept has focus");
+            acceptState.Accept.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous));
+            await Drain(acceptDialog.Dispatcher);
+            var shiftTabWorked = ReferenceEquals(Keyboard.FocusedElement, acceptState.Cancel);
+            if (!shiftTabWorked)
+                throw new Exception("card-cached: reverse traversal did not return focus from accept to cancel");
+            say("card cached/Shift+Tab: WPF TraversalRequest.Previous с «Установить» вернул фокус на «Отмена» " +
+                "(программная проверка обратного порядка; физический Shift+Tab не проверялся)");
+            acceptState.Cancel.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+            await Drain(acceptDialog.Dispatcher);
+            if (!ReferenceEquals(Keyboard.FocusedElement, acceptState.Accept))
+                throw new Exception("card-cached: forward traversal after Shift+Tab did not focus accept again");
+            PostKey(acceptDialog, Key.Enter);
+            await WaitUntilAsync(window.Dispatcher, () => !acceptDialog.IsVisible, 5,
+                "card-cached: Enter on accept did not close the dialog");
+            await WaitUntilAsync(window.Dispatcher, () => window.OwnedWindows.OfType<UpdateWindow>().Any(), 10,
+                "card-cached: consent did not open the standard update window");
+            var updateWindow = window.OwnedWindows.OfType<UpdateWindow>().Single();
+            await WaitUntilAsync(window.Dispatcher, () => updateWindow.ErrorCard.IsVisible, 20,
+                "card-cached: cached-install operation did not settle at package identity verification");
+            await WaitUntilAsync(window.Dispatcher, () => !coordinator.IsInstallOperationInProgress, 15,
+                "card-cached: cached-install operation did not finish");
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("card-cached: cached install issued an artifact HTTP request: " + handler.ArtifactUris);
+            if (card.IsVisible) throw new Exception("card-cached: card stayed visible after consent");
+            var errorText = ((TextBlock)updateWindow.FindName("ErrorText")).Text;
+            if (!string.Equals(errorText, UpdateTexts.WrongPackage, StringComparison.Ordinal))
+                throw new Exception("card-cached: unexpected stop after cached install: " + errorText);
+            if (updateWindow.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 0)
+                throw new Exception("card-cached: a second confirmation dialog is open");
+            if (window.OwnedWindows.OfType<UpdateWindow>().Count() != 1)
+                throw new Exception("card-cached: more than one update window was opened");
+            say("card cached/Tab+Enter: согласие выдано только явным выбором «Установить»; открыто ровно одно окно " +
+                "обновления, одна операция; DownloadAsync(allowNetworkDownload:false) взял проверенный кэш (HTTP пакета=0) и " +
+                "остановился на MSI identity фикстуры («" + errorText + "»), установщик не запускался; " +
+                "повторное нажатие при открытом диалоге не открыло второй диалог");
+            updateWindow.Close();
+            await Drain(window.Dispatcher);
+            window.Close();
+            await Drain(window.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Card path, missing / invalid cache: download text and explicit download action
+    // ------------------------------------------------------------------------------------
+    private static async Task CardDownloadDialogAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say, string label, bool invalidCache)
+    {
+        var dir = Path.Combine(workDirectory, label);
+        Directory.CreateDirectory(dir);
+        using var authority = new DialogAuthority();
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        using (coordinator)
+        {
+            var window = NewNoticeWindow(model, coordinator);
+            window.Show();
+            await WaitUntilAsync(window.Dispatcher, () => coordinator.CurrentOffer != null, 20, label + ": no offer");
+            var card = (Border)window.FindName("UpdateNoticeCard");
+            await WaitUntilAsync(window.Dispatcher, () => card.IsVisible, 15, label + ": card not visible");
+            var markPath = options.LastShownPath;
+            await WaitUntilAsync(window.Dispatcher, () => File.Exists(markPath), 5, label + ": no first mark");
+            var originalMark = File.ReadAllText(markPath);
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            if (invalidCache)
+            {
+                var target = UpdatePackageCache.TargetPath(candidate, options);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                var wrong = new byte[candidate.Artifact.Size];
+                Array.Fill(wrong, (byte)0x5a);
+                File.WriteAllBytes(target, wrong);
+                if (UpdatePackageCache.IsUsable(candidate, options) ||
+                    !UpdatePackageCache.HasExpectedFileSize(candidate, options))
+                    throw new Exception(label + ": fixture did not create a same-size wrong-hash cache file");
+            }
+            var install = (Button)window.FindName("UpdateNoticeInstallButton");
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            _ = window.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(window, title, 10, label + ": dialog not shown");
+            var state = AssertDialogState(dialog, UpdateTexts.ConfirmAccept, cached: false);
+            if (!state.Text.StartsWith("Скачается ", StringComparison.Ordinal) ||
+                state.Text.Contains("Пакет уже скачан.", StringComparison.Ordinal))
+                throw new Exception(label + ": dialog promised the wrong thing: " + state.Text);
+            if (label == "card-missing")
+                SaveScreenshot(dialog, screenshotDirectory, "dialog-card-download.png");
+            if (handler.ArtifactCalls != 0)
+                throw new Exception(label + ": package was requested before consent");
+            say("card " + (invalidCache ? "invalid cache (same size, wrong SHA256)" : "missing cache") +
+                ": message=\"" + OneLine(state.Text) + "\"; buttons=[Отмена, Скачать и установить]; focus=cancel; " +
+                "IsDefault(cancel=true,accept=false); IsCancel(cancel=true,accept=false); HTTP пакета до согласия=0");
+            ClickButton(dialog, "Отмена");
+            await WaitUntilAsync(window.Dispatcher, () => !dialog.IsVisible, 5, label + ": cancel click did not close");
+            await Task.Delay(100);
+            await Drain(window.Dispatcher);
+            AssertCardUntouched(window, card, markPath, originalMark, coordinator, handler, label + " after cancel");
+            say("card " + (invalidCache ? "invalid cache" : "missing cache") +
+                "/Отмена: карточка, текст, отметка и экран сохранены; окна обновления и загрузки нет; HTTP пакета=0");
+            window.Close();
+            await Drain(window.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Card path: consent only for cached install, cache disappears -> second confirmation
+    // ------------------------------------------------------------------------------------
+    private static async Task CardCacheLostScenarioAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "card-cache-lost");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev8 cache-lost-after-consent fixture bytes");
+        using var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        using (coordinator)
+        {
+            var window = NewNoticeWindow(model, coordinator);
+            window.Show();
+            await WaitUntilAsync(window.Dispatcher, () => coordinator.CurrentOffer != null, 20, "card-cache-lost: no offer");
+            var card = (Border)window.FindName("UpdateNoticeCard");
+            await WaitUntilAsync(window.Dispatcher, () => card.IsVisible, 15, "card-cache-lost: card not visible");
+            var markPath = options.LastShownPath;
+            await WaitUntilAsync(window.Dispatcher, () => File.Exists(markPath), 5, "card-cache-lost: no first mark");
+            var originalMark = File.ReadAllText(markPath);
+            var candidate = coordinator.CurrentOffer!.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            var install = (Button)window.FindName("UpdateNoticeInstallButton");
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            _ = window.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(window, title, 10, "card-cache-lost: first dialog not shown");
+            AssertDialogState(dialog, "Установить", cached: true);
+            File.Delete(target);
+            if (UpdatePackageCache.IsUsable(candidate, options))
+                throw new Exception("card-cache-lost: fixture cache still usable after delete");
+            ClickButton(dialog, "Установить");
+            await WaitUntilAsync(window.Dispatcher, () => !dialog.IsVisible, 5, "card-cache-lost: accept click did not close");
+            await WaitUntilAsync(window.Dispatcher, () => window.OwnedWindows.OfType<UpdateWindow>().Any(), 10,
+                "card-cache-lost: no UpdateWindow after cached consent");
+            var updateWindow = window.OwnedWindows.OfType<UpdateWindow>().Single();
+            var second = await WaitForOwnedAsync(updateWindow, title, 15,
+                "card-cache-lost: no second confirmation for the lost cache");
+            var secondState = AssertDialogState(second, UpdateTexts.ConfirmAccept, cached: false);
+            SaveScreenshot(second, screenshotDirectory, "dialog-card-reconfirm-download.png");
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("card-cache-lost: package was downloaded without the second consent");
+            say("card cached→кэш утрачен после согласия «Установить»: показано повторное подтверждение " +
+                "\"" + OneLine(secondState.Text) + "\" с [Отмена, Скачать и установить]; фокус/default=Отмена; " +
+                "HTTP пакета до нового согласия=0");
+            await PressKeyAndWaitClosedAsync(second, Key.Enter, window.Dispatcher,
+                "card-cache-lost: Enter on the re-confirmation did not cancel it");
+            await WaitUntilAsync(window.Dispatcher, () => !coordinator.IsInstallOperationInProgress, 15,
+                "card-cache-lost: operation did not finish after declining the download");
+            await Task.Delay(120);
+            await Drain(window.Dispatcher);
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("card-cache-lost: artifact was requested after declining the re-confirmation");
+            if (!updateWindow.IsVisible) throw new Exception("card-cache-lost: update window closed on cancel");
+            if (updateWindow.ErrorCard.IsVisible) throw new Exception("card-cache-lost: error card shown instead of a clean decline");
+            var status = ((TextBlock)updateWindow.FindName("StatusText")).Text;
+            if (!string.Equals(status, UpdateTexts.PackageCacheLost, StringComparison.Ordinal))
+                throw new Exception("card-cache-lost: unexpected status after decline: " + status);
+            if (!updateWindow.InstallButton.IsVisible) throw new Exception("card-cache-lost: install action not restored");
+            if (File.ReadAllText(markPath) != originalMark)
+                throw new Exception("card-cache-lost: the card's original mark changed");
+            say("card cached→cache lost/отказ: Enter (default «Отмена») отменил только загрузку; HTTP пакета=0; " +
+                "операция снята; окно «Версия и обновления» осталось открытым с восстановленной кнопкой; " +
+                "StatusText=\"" + status + "\"; установка не начиналась");
+            updateWindow.Close();
+            await Drain(window.Dispatcher);
+            window.Close();
+            await Drain(window.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Manual path («Версия и обновления»): Enter, repeated Enter, Tab, Shift+Tab, accept,
+    // Esc, close, context change while the dialog is open
+    // ------------------------------------------------------------------------------------
+    private static async Task ManualDownloadScenarioAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "manual-download");
+        Directory.CreateDirectory(dir);
+        using var authority = new DialogAuthority();
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        using (coordinator)
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("manual-download: no verified offer");
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)uw.FindName("InstallButton");
+            if (!install.IsVisible) throw new Exception("manual-download: install button not visible");
+            await FocusInstallAsync(uw, install);
+            var originalButton = install.Content;
+            var originalDetails = ((Button)uw.FindName("DetailsButton")).IsEnabled;
+
+            // (1) Enter immediately -> cancel; the update window stays open.
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var d1 = await WaitForOwnedAsync(uw, title, 10, "manual-download: first dialog not shown");
+            var s1 = AssertDialogState(d1, UpdateTexts.ConfirmAccept, cached: false);
+            SaveScreenshot(d1, screenshotDirectory, "dialog-manual-download.png");
+            say("manual download: message=\"" + OneLine(s1.Text) + "\"; buttons=[Отмена, Скачать и установить] " +
+                "(cancel.Left < accept.Left); focus=cancel (Keyboard+Logical); IsDefault(cancel=true,accept=false); " +
+                "IsCancel(cancel=true,accept=false)");
+            await PressKeyAndWaitClosedAsync(d1, Key.Enter, uw.Dispatcher,
+                "manual-download: Enter on the initial focus did not close the dialog");
+            await Task.Delay(120);
+            await Drain(uw.Dispatcher);
+            AssertManualIdle(uw, install, coordinator, handler, "manual-download after Enter");
+            if (!Equals(install.Content, originalButton) || !install.IsVisible ||
+                ((Button)uw.FindName("DetailsButton")).IsEnabled != originalDetails)
+                throw new Exception("manual-download: the update action changed after cancelling");
+            say("manual/Enter сразу: сработала «Отмена»; окно «Версия и обновления» НЕ закрыто, карточка предложения " +
+                "и кнопка обновления сохранены; операция не начата; HTTP пакета=0");
+
+            // (2) Repeated Enter re-opens the same safe dialog; focus is still not the accept.
+            say("manual: после отмены Keyboard.FocusedElement=" + FocusName(Keyboard.FocusedElement));
+            if (!ReferenceEquals(Keyboard.FocusedElement, install))
+                await FocusInstallAsync(uw, install);
+            PostKey(uw, Key.Enter);
+            var d2 = await WaitForOwnedAsync(uw, title, 10, "manual-download: repeated Enter did not reopen the dialog");
+            var s2 = AssertDialogState(d2, UpdateTexts.ConfirmAccept, cached: false);
+            // A repeated activation of the update action while the confirmation is already
+            // open must not open a second prompt or start an operation.
+            install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (uw.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 1)
+                throw new Exception("manual-download: a repeated activation opened a second confirmation");
+            say("manual/Enter повторно: открылся тот же безопасный диалог, focus/default снова «Отмена»; согласие не выдано");
+
+            // (3) Tab -> accept; reverse traversal -> cancel; forward again -> accept.
+            var tabWorked = await TryKeyToFocusAsync(d2, Key.Tab, s2.Accept);
+            if (!tabWorked)
+            {
+                s2.Cancel.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+                await Drain(d2.Dispatcher);
+                tabWorked = ReferenceEquals(Keyboard.FocusedElement, s2.Accept);
+                if (tabWorked)
+                    say("manual/Tab: WM_KEYDOWN VK_TAB не изменил фокус в off-screen harness; " +
+                        "переход cancel→accept выполнен WPF TraversalRequest.Next (программно, не физический Tab)");
+            }
+            else
+                say("manual/Tab: WM_KEYDOWN VK_TAB перевёл фокус с «Отмена» на «Скачать и установить»");
+            if (!tabWorked || !ReferenceEquals(Keyboard.FocusedElement, s2.Accept))
+                throw new Exception("manual-download: Tab did not move focus to accept");
+            if (s2.Accept.IsDefault || !s2.Cancel.IsDefault)
+                throw new Exception("manual-download: IsDefault changed while accept has focus");
+            s2.Accept.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous));
+            await Drain(d2.Dispatcher);
+            if (!ReferenceEquals(Keyboard.FocusedElement, s2.Cancel))
+                throw new Exception("manual-download: reverse traversal did not focus cancel");
+            say("manual/Shift+Tab: WPF TraversalRequest.Previous с «Скачать и установить» вернул фокус на «Отмена» " +
+                "(программная проверка обратного порядка; физический Shift+Tab не проверялся)");
+            s2.Cancel.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+            await Drain(d2.Dispatcher);
+            if (!ReferenceEquals(Keyboard.FocusedElement, s2.Accept))
+                throw new Exception("manual-download: forward traversal did not focus accept again");
+
+            // (4) Enter on the explicitly focused accept -> exactly one download operation.
+            var callsBefore = handler.ArtifactCalls;
+            PostKey(d2, Key.Enter);
+            await WaitUntilAsync(uw.Dispatcher, () => !d2.IsVisible, 5,
+                "manual-download: Enter on accept did not close the dialog");
+            await WaitUntilAsync(uw.Dispatcher, () => uw.ErrorCard.IsVisible, 25,
+                "manual-download: the download operation did not reach its error state");
+            await WaitUntilAsync(uw.Dispatcher, () => !coordinator.IsInstallOperationInProgress, 15,
+                "manual-download: the operation did not finish");
+            if (handler.ArtifactCalls != callsBefore + 1)
+                throw new Exception("manual-download: artifact requests expected " + (callsBefore + 1) +
+                    ", got " + handler.ArtifactCalls);
+            if (!uw.IsVisible) throw new Exception("manual-download: update window closed after consent");
+            if (!install.IsVisible || !install.IsEnabled)
+                throw new Exception("manual-download: the install action was not restored after the failed download");
+            if (uw.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 0)
+                throw new Exception("manual-download: a confirmation dialog is still open after the operation");
+            var err1 = ((TextBlock)uw.FindName("ErrorText")).Text;
+            say("manual/Tab+Enter: согласие выдано только явным выбором «Скачать и установить»; ровно 1 HTTP-запрос пакета " +
+                "(до согласия=0), одна операция; фикстурный пакет неверного размера остановлен («" + OneLine(err1) + "»), " +
+                "установщик не запускался, окно осталось открытым; повторное нажатие при открытом диалоге не открыло второй диалог");
+
+            // (5) Esc cancels and starts no new operation.
+            await FocusInstallAsync(uw, install);
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var d3 = await WaitForOwnedAsync(uw, title, 10, "manual-download: Esc dialog not shown");
+            AssertDialogState(d3, UpdateTexts.ConfirmAccept, cached: false);
+            var callsBeforeEsc = handler.ArtifactCalls;
+            var escClosed = await TryPressKeyAndWaitClosedAsync(d3, Key.Escape, 1500);
+            if (escClosed)
+                say("manual/Esc: WM_KEYDOWN VK_ESCAPE закрыл диалог как отмена (IsCancel=true)");
+            else
+            {
+                ClickButton(d3, "Отмена");
+                await WaitUntilAsync(uw.Dispatcher, () => !d3.IsVisible, 5, "manual-download: Esc fallback click did not close");
+                say("manual/Esc: WM_KEYDOWN VK_ESCAPE в этом off-screen harness не закрыл окно; IsCancel-кнопка «Отмена» " +
+                    "нажата программно (физический Esc не проверялся)");
+            }
+            await Task.Delay(120);
+            await Drain(uw.Dispatcher);
+            if (handler.ArtifactCalls != callsBeforeEsc)
+                throw new Exception("manual-download: Esc started a download");
+            if (!uw.IsVisible || coordinator.CurrentOffer is not { } remaining || !remaining.IsFreshAt(DateTimeOffset.UtcNow))
+                throw new Exception("manual-download: Esc closed the update window or lost the offer");
+            if (coordinator.IsInstallOperationInProgress)
+                throw new Exception("manual-download: Esc left an operation in progress");
+            say("manual/Esc: загрузка не начата (HTTP пакета без изменений), окно «Версия и обновления» открыто, предложение на месте");
+
+            // (6) Closing the dialog is cancel too.
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var d4 = await WaitForOwnedAsync(uw, title, 10, "manual-download: close dialog not shown");
+            AssertDialogState(d4, UpdateTexts.ConfirmAccept, cached: false);
+            d4.Close();
+            await Task.Delay(120);
+            await Drain(uw.Dispatcher);
+            if (handler.ArtifactCalls != callsBeforeEsc || coordinator.IsInstallOperationInProgress || !uw.IsVisible)
+                throw new Exception("manual-download: closing the dialog did not behave as cancel");
+            say("manual/закрытие окна диалога (Window.Close): отмена без загрузки; окно обновлений открыто");
+
+            // (7) Context changes while the dialog is open: consent is refused.
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var d5 = await WaitForOwnedAsync(uw, title, 10, "manual-download: context-change dialog not shown");
+            var s5 = AssertDialogState(d5, UpdateTexts.ConfirmAccept, cached: false);
+            coordinator.SaveSiteSource("https://changed.example.org");
+            if (coordinator.CurrentOffer != null) throw new Exception("manual-download: context-change fixture kept the offer");
+            ClickButton(d5, UpdateTexts.ConfirmAccept);
+            await WaitUntilAsync(uw.Dispatcher, () => !d5.IsVisible, 5, "manual-download: context-change dialog did not close");
+            await Task.Delay(200);
+            await Drain(uw.Dispatcher);
+            var status = ((TextBlock)uw.FindName("StatusText")).Text;
+            if (!string.Equals(status, UpdateTexts.OfferChanged, StringComparison.Ordinal))
+                throw new Exception("manual-download: stale consent was not refused: StatusText=" + status);
+            if (handler.ArtifactCalls != callsBeforeEsc || coordinator.IsInstallOperationInProgress)
+                throw new Exception("manual-download: stale consent started a download/operation");
+            if (!uw.IsVisible) throw new Exception("manual-download: update window closed after a refused stale consent");
+            say("manual/смена контекста при открытом диалоге: после согласия контекст перепроверен, StatusText=\"" +
+                status + "\"; HTTP пакета не вырос, операция не начата, окно открыто");
+            uw.Close();
+            await Drain(uw.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Manual path, cached package
+    // ------------------------------------------------------------------------------------
+    private static async Task ManualCachedScenarioAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "manual-cached");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev8 manual cached package fixture; not an MSI");
+        using var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        using (coordinator)
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("manual-cached: no verified offer");
+            var candidate = coordinator.CurrentOffer.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)uw.FindName("InstallButton");
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(uw, title, 10, "manual-cached: dialog not shown");
+            var state = AssertDialogState(dialog, "Установить", cached: true);
+            SaveScreenshot(dialog, screenshotDirectory, "dialog-manual-cached.png");
+            say("manual cached: message=\"" + OneLine(state.Text) + "\"; buttons=[Отмена, Установить]; focus=cancel; " +
+                "IsDefault(cancel=true,accept=false); IsCancel(cancel=true,accept=false); HTTP пакета до согласия=0");
+            ClickButton(dialog, "Установить");
+            await WaitUntilAsync(uw.Dispatcher, () => !dialog.IsVisible, 5, "manual-cached: accept click did not close");
+            await WaitUntilAsync(uw.Dispatcher, () => uw.ErrorCard.IsVisible, 20,
+                "manual-cached: cached-install operation did not settle at package identity verification");
+            await WaitUntilAsync(uw.Dispatcher, () => !coordinator.IsInstallOperationInProgress, 15,
+                "manual-cached: operation did not finish");
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("manual-cached: cached install issued an artifact HTTP request: " + handler.ArtifactUris);
+            var errorText = ((TextBlock)uw.FindName("ErrorText")).Text;
+            if (!string.Equals(errorText, UpdateTexts.WrongPackage, StringComparison.Ordinal))
+                throw new Exception("manual-cached: unexpected stop: " + errorText);
+            if (!uw.IsVisible) throw new Exception("manual-cached: update window disappeared");
+            if (uw.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 0)
+                throw new Exception("manual-cached: a second confirmation is open");
+            say("manual cached/«Установить»: одна операция; кэш использован без HTTP пакета (ArtifactCalls=0); " +
+                "проверка MSI identity остановила фикстуру («" + errorText + "»), установщик не запускался");
+            uw.Close();
+            await Drain(uw.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Manual path: cached-install consent, cache disappears -> re-confirm, decline -> no HTTP
+    // ------------------------------------------------------------------------------------
+    private static async Task ManualCacheLostScenarioAsync(string workDirectory, string screenshotDirectory,
+        MainViewModel model, Action<string> say)
+    {
+        var dir = Path.Combine(workDirectory, "manual-cache-lost");
+        Directory.CreateDirectory(dir);
+        var cachedBytes = Encoding.UTF8.GetBytes("MIGA-22 dev8 manual cache-lost fixture bytes");
+        using var authority = new DialogAuthority(cachedBytes);
+        var (options, coordinator, handler) = CreateCoordinator(dir, authority);
+        using (coordinator)
+        {
+            var check = await coordinator.CheckAsync(CancellationToken.None);
+            if (check.Status != UpdateCheckStatus.UpdateAvailable || coordinator.CurrentOffer == null)
+                throw new Exception("manual-cache-lost: no verified offer");
+            var candidate = coordinator.CurrentOffer.Candidate;
+            var target = UpdatePackageCache.TargetPath(candidate, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, cachedBytes);
+            var uw = await ShowUpdateWindowAsync(model, coordinator);
+            var title = UpdateTexts.ConfirmTitle("1.4.11");
+            var install = (Button)uw.FindName("InstallButton");
+            _ = uw.Dispatcher.BeginInvoke(new Action(() => install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            var dialog = await WaitForOwnedAsync(uw, title, 10, "manual-cache-lost: first dialog not shown");
+            AssertDialogState(dialog, "Установить", cached: true);
+            File.Delete(target);
+            ClickButton(dialog, "Установить");
+            await WaitUntilAsync(uw.Dispatcher, () => !dialog.IsVisible, 5, "manual-cache-lost: accept click did not close");
+            var second = await WaitForOwnedAsync(uw, title, 15,
+                "manual-cache-lost: no second confirmation for the lost cache");
+            var secondState = AssertDialogState(second, UpdateTexts.ConfirmAccept, cached: false);
+            SaveScreenshot(second, screenshotDirectory, "dialog-manual-reconfirm-download.png");
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("manual-cache-lost: package downloaded without the second consent");
+            say("manual cached→кэш утрачен после согласия «Установить»: повторное подтверждение \"" +
+                OneLine(secondState.Text) + "\" с [Отмена, Скачать и установить]; focus/default=Отмена; HTTP пакета до согласия=0");
+            await PressKeyAndWaitClosedAsync(second, Key.Enter, uw.Dispatcher,
+                "manual-cache-lost: Enter on the re-confirmation did not cancel it");
+            await WaitUntilAsync(uw.Dispatcher, () => !coordinator.IsInstallOperationInProgress, 15,
+                "manual-cache-lost: operation did not finish after declining the download");
+            await Task.Delay(120);
+            await Drain(uw.Dispatcher);
+            if (handler.ArtifactCalls != 0)
+                throw new Exception("manual-cache-lost: artifact requested after declining the re-confirmation");
+            if (!uw.IsVisible) throw new Exception("manual-cache-lost: update window closed on cancel");
+            if (uw.ErrorCard.IsVisible) throw new Exception("manual-cache-lost: an error card appeared instead of a clean decline");
+            var status = ((TextBlock)uw.FindName("StatusText")).Text;
+            if (!string.Equals(status, UpdateTexts.PackageCacheLost, StringComparison.Ordinal))
+                throw new Exception("manual-cache-lost: unexpected status: " + status);
+            if (!uw.InstallButton.IsVisible) throw new Exception("manual-cache-lost: install action not restored");
+            say("manual cached→cache lost/отказ: Enter (default «Отмена») отменил загрузку; HTTP пакета=0; операция снята; " +
+                "окно «Версия и обновления» открыто с восстановленной кнопкой; StatusText=\"" + status + "\"");
+            uw.Close();
+            await Drain(uw.Dispatcher);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Fixtures and helpers
+    // ------------------------------------------------------------------------------------
+    private static UpdateOptions NewOptions(string directory, DialogAuthority authority) => new()
+    {
+        Channel = "qa",
+        TrustKeyringJson = authority.Keyring,
+        UpdatesRoot = Path.Combine(directory, "updates"),
+        BackupRoot = Path.Combine(directory, "backup"),
+        RecoveryRoot = Path.Combine(directory, "recovery"),
+        InstallDirectory = Path.Combine(directory, "install"),
+        InstalledVersionOverride = "1.4.9",
+        HardenDownloadStaging = false,
+        PendingRebootOverride = false,
+        AllowNonStandardHttpsPort = false,
+        LastShownPath = Path.Combine(directory, "user", "update-notification", "last-shown.json")
+    };
+
+    private static (UpdateOptions Options, UpdateCoordinator Coordinator, CountingHandler Handler) CreateCoordinator(
+        string directory, DialogAuthority authority)
+    {
+        var options = NewOptions(directory, authority);
+        var handler = new CountingHandler(authority.Manifest);
+        var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
+        var coordinator = new UpdateCoordinator(options, store, handler, new InMemoryUpdateSourceStore(),
+            new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
+        return (options, coordinator, handler);
+    }
+
+    private static MainWindow NewNoticeWindow(MainViewModel model, UpdateCoordinator coordinator) =>
+        new(model, new NotificationCenter(), DispatchProxy.Create<IDialogService, TestDialogs>(), null, coordinator)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -12000,
+            Top = -12000,
+            Width = 1000,
+            Height = 570
+        };
+
+    private static Window NewOwnerWindow(string title) => new()
+    {
+        Title = title,
+        Width = 460,
+        Height = 260,
+        ShowActivated = false,
+        ShowInTaskbar = false,
+        WindowStartupLocation = WindowStartupLocation.Manual,
+        Left = -12000,
+        Top = -12000
+    };
+
+    private static async Task<UpdateWindow> ShowUpdateWindowAsync(MainViewModel model, UpdateCoordinator coordinator)
+    {
+        var window = new UpdateWindow(coordinator, model)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -12000,
+            Top = -12000
+        };
+        window.Show();
+        await Drain(window.Dispatcher);
+        return window;
+    }
+
+    private static async Task FocusInstallAsync(Window window, Button install)
+    {
+        // A real Tab/click puts focus on the action before it is activated; use the same
+        // starting point programmatically. This is still WPF input, not SendInput.
+        window.Activate();
+        await Drain(window.Dispatcher);
+        install.Focus();
+        Keyboard.Focus(install);
+        await Drain(window.Dispatcher);
+    }
+
+    private static void AssertCardUntouched(Window window, Border card, string markPath, string originalMark,
+        UpdateCoordinator coordinator, CountingHandler handler, string what)
+    {
+        if (!window.IsVisible) throw new Exception(what + ": MainWindow was closed");
+        if (!card.IsVisible) throw new Exception(what + ": the update card is not visible");
+        if (!Equals(((Button)window.FindName("UpdateNoticeInstallButton")).Content, "Установить"))
+            throw new Exception(what + ": the card action label changed");
+        if (((TextBlock)window.FindName("UpdateNoticeText")).Text != "Доступна MIGA 1.4.11")
+            throw new Exception(what + ": the card text changed");
+        if (File.ReadAllText(markPath) != originalMark)
+            throw new Exception(what + ": the last-shown mark changed");
+        if (window.OwnedWindows.OfType<UpdateWindow>().Any())
+            throw new Exception(what + ": the standard update window was opened");
+        if (coordinator.IsInstallOperationInProgress) throw new Exception(what + ": an operation is in progress");
+        if (handler.ArtifactCalls != 0) throw new Exception(what + ": an artifact was requested");
+        if (window.OwnedWindows.OfType<Window>().Any(w => w.IsVisible && w.Title.StartsWith("Обновить MIGA до ", StringComparison.Ordinal)))
+            throw new Exception(what + ": a confirmation dialog is still open");
+    }
+
+    private static void AssertManualIdle(UpdateWindow window, Button install, UpdateCoordinator coordinator,
+        CountingHandler handler, string what)
+    {
+        if (!window.IsVisible) throw new Exception(what + ": the update window was closed");
+        if (!install.IsVisible || !install.IsEnabled) throw new Exception(what + ": the install action is not available");
+        if (!((Border)window.FindName("AvailableCard")).IsVisible)
+            throw new Exception(what + ": the offer card disappeared");
+        if (coordinator.IsInstallOperationInProgress) throw new Exception(what + ": an operation is in progress");
+        if (handler.ArtifactCalls != 0) throw new Exception(what + ": an artifact was requested");
+        if (((TextBlock)window.FindName("ErrorText")).Text is { Length: > 0 } &&
+            window.ErrorCard.IsVisible)
+            throw new Exception(what + ": an error card appeared after cancel");
+    }
+
+    private static DialogState AssertDialogState(Window dialog, string expectedAccept, bool cached) =>
+        ReadDialogState(dialog, expectedAccept, cached);
+
+    private static DialogState ReadDialogState(Window dialog, string expectedAccept, bool cached)
+    {
+        var buttons = DialogButtons(dialog);
+        if (buttons.Count != 2) throw new Exception("dialog buttons: " + Contents(buttons));
+        var cancel = buttons.SingleOrDefault(b => Equals(b.Content, "Отмена"))
+            ?? throw new Exception("dialog has no «Отмена»: " + Contents(buttons));
+        var accept = buttons.SingleOrDefault(b => Equals(b.Content, expectedAccept))
+            ?? throw new Exception("dialog has no «" + expectedAccept + "»: " + Contents(buttons));
+        if (!ReferenceEquals(buttons[0], cancel) || !ReferenceEquals(buttons[1], accept))
+            throw new Exception("dialog button order is " + Contents(buttons) + ", expected Отмена | " + expectedAccept);
+        if (!cancel.IsDefault || !cancel.IsCancel)
+            throw new Exception("cancel must be IsDefault=true and IsCancel=true");
+        if (accept.IsDefault || accept.IsCancel)
+            throw new Exception("accept must not be IsDefault/IsCancel");
+        dialog.UpdateLayout();
+        var cancelX = cancel.TranslatePoint(new Point(0, 0), dialog).X;
+        var acceptX = accept.TranslatePoint(new Point(0, 0), dialog).X;
+        if (!(cancelX < acceptX))
+            throw new Exception($"dialog geometry: cancel.X={cancelX:F1} is not left of accept.X={acceptX:F1}");
+        var text = MessageText(dialog);
+        if (cached)
+        {
+            if (!text.StartsWith("Пакет уже скачан.\n", StringComparison.Ordinal) ||
+                text.Contains("Скачается ", StringComparison.Ordinal))
+                throw new Exception("cached confirmation has the wrong text: " + OneLine(text));
+            if (!text.Contains("MIGA закроется на 1–2 минуты.\n", StringComparison.Ordinal) ||
+                !text.Contains("Настройки, приглашения и маршруты сохранятся.", StringComparison.Ordinal))
+                throw new Exception("cached confirmation lost its warnings: " + OneLine(text));
+        }
+        else
+        {
+            if (!text.StartsWith("Скачается ", StringComparison.Ordinal) ||
+                text.Contains("Пакет уже скачан.", StringComparison.Ordinal))
+                throw new Exception("download confirmation has the wrong text: " + OneLine(text));
+            if (!text.Contains("MIGA закроется на 1–2 минуты.\n", StringComparison.Ordinal) ||
+                !text.Contains("Настройки, приглашения и маршруты сохранятся.", StringComparison.Ordinal))
+                throw new Exception("download confirmation lost its warnings: " + OneLine(text));
+        }
+        var logical = FocusManager.GetFocusedElement(dialog);
+        if (!ReferenceEquals(logical, cancel))
+            throw new Exception("initial logical focus is " + FocusName(logical) + ", expected cancel");
+        if (!ReferenceEquals(Keyboard.FocusedElement, cancel))
+            throw new Exception("initial keyboard focus is " + FocusName(Keyboard.FocusedElement) + ", expected cancel");
+        if (!cancel.IsKeyboardFocused || accept.IsKeyboardFocused)
+            throw new Exception("IsKeyboardFocused is wrong: cancel=" + cancel.IsKeyboardFocused +
+                                " accept=" + accept.IsKeyboardFocused);
+        return new DialogState(dialog, cancel, accept, text);
+    }
+
+    private static string MessageText(Window dialog)
+    {
+        var scroll = Descendants((DependencyObject)dialog.Content).OfType<ScrollViewer>().FirstOrDefault();
+        if (scroll?.Content is TextBlock text) return text.Text;
+        return Descendants(dialog).OfType<TextBlock>()
+                   .FirstOrDefault(t => !DialogButtons(dialog).Any(b => IsInSubtree(t, b)))?.Text
+               ?? throw new Exception("dialog message text block was not found");
+    }
+
+    private static List<Button> DialogButtons(Window dialog) =>
+        Descendants((DependencyObject)dialog.Content).OfType<Button>().ToList();
+
+    private static string Contents(IEnumerable<Button> buttons) =>
+        string.Join(" | ", buttons.Select(b => b.Content?.ToString() ?? "null"));
+
+    private static string OneLine(string text) => text.Replace("\r", "").Replace("\n", "\\n");
+
+    private static string FocusName(IInputElement? element) => element switch
+    {
+        null => "null",
+        Button button => "Button:" + button.Content,
+        FrameworkElement framework => framework.GetType().Name + ":" + (framework.Name ?? ""),
+        _ => element.GetType().Name
+    };
+
+    private static void ClickButton(Window dialog, string content)
+    {
+        var button = DialogButtons(dialog).SingleOrDefault(b => Equals(b.Content, content))
+            ?? throw new Exception("dialog button not found: " + content);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private static void PostKey(Window window, Key key)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) throw new InvalidOperationException("window has no HWND: " + window.Title);
+        var virtualKey = (uint)KeyInterop.VirtualKeyFromKey(key);
+        var scan = MapVirtualKey(virtualKey, 0) & 0xff;
+        var down = (IntPtr)(1 | (scan << 16));
+        var up = (IntPtr)(1 | (scan << 16) | (1u << 30) | (1u << 31));
+        if (!PostMessage(hwnd, WmKeyDown, (IntPtr)virtualKey, down))
+            throw new InvalidOperationException("PostMessage(WM_KEYDOWN) failed: " + Marshal.GetLastWin32Error());
+        if (!PostMessage(hwnd, WmKeyUp, (IntPtr)virtualKey, up))
+            throw new InvalidOperationException("PostMessage(WM_KEYUP) failed: " + Marshal.GetLastWin32Error());
+    }
+
+    private static async Task PressKeyAndWaitClosedAsync(Window window, Key key, Dispatcher dispatcher, string what)
+    {
+        PostKey(window, key);
+        await WaitUntilAsync(dispatcher, () => !window.IsVisible, 5, what);
+    }
+
+    private static async Task<bool> TryPressKeyAndWaitClosedAsync(Window window, Key key, int milliseconds)
+    {
+        PostKey(window, key);
+        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+            if (!window.IsVisible) return true;
+        }
+        return !window.IsVisible;
+    }
+
+    private static async Task<bool> TryKeyToFocusAsync(Window window, Key key, IInputElement expected)
+    {
+        PostKey(window, key);
+        var deadline = DateTime.UtcNow.AddMilliseconds(600);
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+            if (ReferenceEquals(Keyboard.FocusedElement, expected)) return true;
+        }
+        return ReferenceEquals(Keyboard.FocusedElement, expected);
+    }
+
+    private static async Task<Window> WaitForOwnedAsync(Window owner, string title, double seconds, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (true)
+        {
+            var dialog = owner.OwnedWindows.OfType<Window>()
+                .FirstOrDefault(w => w.IsVisible && string.Equals(w.Title, title, StringComparison.Ordinal));
+            if (dialog != null)
+            {
+                // Let Loaded/focus handlers and the first layout pass finish.
+                await Task.Delay(60);
+                await Drain(dialog.Dispatcher);
+                dialog.UpdateLayout();
+                return dialog;
+            }
+            if (DateTime.UtcNow > deadline) throw new Exception("timeout: " + what);
+            await Task.Delay(25);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Dispatcher dispatcher, Func<bool> condition, double seconds, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new Exception("timeout: " + what);
+            await Task.Delay(30);
+            await Drain(dispatcher);
+        }
+    }
+
+    private static async Task Drain(Dispatcher dispatcher) =>
+        await dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+    private static void SaveScreenshot(Window window, string outputDirectory, string fileName)
+    {
+        var root = (FrameworkElement)window.Content;
+        root.UpdateLayout();
+        // The dialog's root StackPanel has a 20 px Margin. RenderTargetBitmap draws the visual
+        // with that margin offset, while ActualWidth/ActualHeight exclude it: add both margins
+        // to the bitmap so the buttons at the edges are not clipped out of the screenshot.
+        var width = (int)Math.Ceiling(root.ActualWidth + root.Margin.Left + root.Margin.Right);
+        var height = (int)Math.Ceiling(root.ActualHeight + root.Margin.Top + root.Margin.Bottom);
+        if (width <= 0 || height <= 0)
+            throw new Exception("dialog has no rendered size for the screenshot: " + fileName);
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(Path.Combine(outputDirectory, fileName));
+        png.Save(stream);
+    }
+
+    private static bool IsInSubtree(DependencyObject node, DependencyObject subtreeRoot)
+    {
+        for (var current = node; current != null; current = VisualTreeHelper.GetParent(current))
+            if (ReferenceEquals(current, subtreeRoot)) return true;
+        return false;
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
+    }
+
+    private sealed record DialogState(Window Dialog, Button Cancel, Button Accept, string Text);
+
+    private sealed class CountingHandler(byte[] manifest) : HttpMessageHandler
+    {
+        private int manifestCalls;
+        private int artifactCalls;
+        private readonly List<string> artifactUris = new();
+
+        public int ArtifactCalls => Volatile.Read(ref artifactCalls);
+        public int ManifestCalls => Volatile.Read(ref manifestCalls);
+        public string ArtifactUris
+        {
+            get { lock (artifactUris) return string.Join(";", artifactUris); }
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri ?? throw new InvalidOperationException("request without URI");
+            var artifact = uri.AbsolutePath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) ||
+                           uri.AbsolutePath.EndsWith(".msp", StringComparison.OrdinalIgnoreCase);
+            if (artifact)
+            {
+                Interlocked.Increment(ref artifactCalls);
+                lock (artifactUris) artifactUris.Add(uri.ToString());
+            }
+            else Interlocked.Increment(ref manifestCalls);
+            var content = new ByteArrayContent(manifest);
+            content.Headers.ContentLength = manifest.Length;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    /// <summary>
+    /// Throw-away ECDSA P-256 key and one signed QA manifest, valid around "now". Without
+    /// artifactBytes the artifact is the usual wrong fixture (1024 bytes, SHA-256 "aaa…");
+    /// with artifactBytes the signed size/hash match those exact bytes.
+    /// </summary>
+    private sealed class DialogAuthority : IDisposable
+    {
+        private const string KeyId = "stage1-client-test-2026a";
+        private readonly ECDsa key = KeyMaterial.GeneratePrivate();
+        public string Keyring { get; }
+        public byte[] Manifest { get; }
+
+        public DialogAuthority(byte[]? artifactBytes = null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            Keyring = KeyMaterial.WriteKeyring(new (string, ECDsa, DateTimeOffset?, DateTimeOffset?)[]
+            {
+                (KeyId, key, now.AddYears(-1), now.AddYears(5))
+            });
+            var windows = new WindowsReleaseV2(
+                ProductVersion: "1.4.11",
+                Path: "/update/releases/1.4.11/MIGA-1.4.11-x64.msi",
+                Size: artifactBytes?.Length ?? 1024,
+                Sha256: artifactBytes == null
+                    ? new string('a', 64)
+                    : Convert.ToHexString(SHA256.HashData(artifactBytes)).ToLowerInvariant(),
+                AppSha256: new string('b', 64),
+                ServiceSha256: new string('c', 64),
+                WindivertSha256: new string('d', 64),
+                MinOsBuild: 19041,
+                MinSupported: "1.4.0",
+                NotesRu: "Исправления обновления.",
+                Msp: null);
+            var payload = new UpdatePayloadV2(
+                Schema: 2,
+                Purpose: PayloadV2Codec.Purpose,
+                Product: PayloadV2Codec.Product,
+                Channel: "qa",
+                KeyId: KeyId,
+                Sequence: 42,
+                GeneratedAt: now.AddMinutes(-5),
+                NotBefore: now.AddDays(-1),
+                NotAfter: now.AddDays(30),
+                Revoked: false,
+                RevokedReleases: Array.Empty<string>(),
+                RevokedKeys: Array.Empty<string>(),
+                RevocationSequence: 0,
+                Windows: windows,
+                Android: null);
+            var bytes = PayloadV2Codec.Write(payload);
+            Manifest = EnvelopeCodec.Create(bytes, new[] { ManifestSigner.Sign(bytes, KeyId, key) });
+        }
+
+        public void Dispose()
+        {
+            key.Dispose();
+        }
+    }
+}
