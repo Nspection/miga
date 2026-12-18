@@ -70,6 +70,9 @@ android {
         buildConfigField("boolean", "FULL_PORTAL", fullPortal.toString())
 
         testInstrumentationRunner = when {
+            // Compose UI smoke tests use the standard AndroidJUnitRunner; the custom
+            // instrumentation runners stay the default for the native/device checks.
+            providers.gradleProperty("composeUiTest").orNull == "true" -> "androidx.test.runner.AndroidJUnitRunner"
             endToEnd -> "org.miga.android.EndToEndInstrumentation"
             providers.gradleProperty("routingScaleTest").orNull == "true" -> "org.miga.android.RoutingScaleInstrumentation"
             else -> "org.miga.android.NativeLoadInstrumentation"
@@ -133,6 +136,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.bouncycastle:bcpkix-jdk18on:1.80.2")
     androidTestImplementation("junit:junit:4.13.2")
+    // MIGA-32 Compose UI smoke (pending sheet, discard, liveRegion, Activity recreation).
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.02.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.json:json:20260814")
 }
 

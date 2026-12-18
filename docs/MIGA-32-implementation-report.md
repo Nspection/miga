@@ -260,3 +260,38 @@ $env:ANDROID_HOME='C:\Users\buglo\AppData\Local\Android\Sdk'
 **Остаётся после a4:**
 - Android: Compose UI/TalkBack instrumentation (нужны `ui-test-junit4`/`androidx.test` и тест-раннер; сейчас BLOCKED); реальный поворот Activity/process death не покрыт инструментально; package-импорт теперь durable только для `preview.secrets` (замена существующего рабочего профиля через legacy replace → тот же путь); DataStore CAS покрыт fake-store тестами, не Robolectric; `verifyProtocolV2Libraries` без `-x` FAIL (нет NDK/stamp).
 - Windows: полный ClientUi/`--admin-cards` FAIL среды; `network_digest` в receipt службы не реализован (есть applied-network cache); DraftJournal как отдельный класс отсутствует (проекция из D); координатор Windows (единый `ConfigurationCoordinator`) не введён — `_metadataGate` + CAS есть точечно; остальные CLI в a4 не перепрогонялись.
+
+### a5 (18.12.2026): Compose UI / TalkBack instrumentation smoke (PASS), Windows crypto probe, полная матрица прогонов
+
+**Android Compose UI smoke — добавлено и ПРОЙДЕНО на эмуляторе:**
+- `app/build.gradle.kts`: при `-PcomposeUiTest=true` `testInstrumentationRunner = androidx.test.runner.AndroidJUnitRunner` (иначе прежние кастомные NativeLoad/EndToEnd/RoutingScale — не тронуты); `androidTestImplementation`: `platform(androidx.compose:compose-bom:2026.02.01)`, `androidx.compose.ui:ui-test-junit4`, `androidx.test:core:1.6.1`, `androidx.test:runner:1.6.2`, `androidx.test.ext:junit:1.2.1`, `androidx.test:rules:1.6.1`; `debugImplementation androidx.compose.ui:ui-test-manifest`.
+- `app/src/androidTest/kotlin/org/miga/android/MigaAppComposeTest.kt` (`@RunWith(AndroidJUnit4::class)`, `createAndroidComposeRule<MainActivity>()`, модель — `ViewModelProvider(activity)[MigaViewModel::class.java]`):
+  1. `pendingCounterSemanticsSheetAndDiscard`: `setProtocolLimit(V30)` → counter `Что ожидает применения · 1`; `SemanticsProperties.LiveRegion == Polite` у counter и у Apply; `StateDescription` содержит «ожидающие применения»; клик по counter открывает `AlertDialog` «Что ожидает применения» с текстом «Протокол VPN…»; клик «Отменить изменения» вызывает VM `discardChanges` → `pendingChanges` пуст, `dirty=false`, `protocolLimit` снова Automatic, счётчик и диалог исчезли.
+  2. `pendingDraftAndCounterSurviveActivityRecreation`: после `activityRule.scenario.recreate()` тот же инстанс ViewModel (`assertSame`), draft/pending и counter на месте; затем discard.
+- Запуск: `:app:connectedDebugAndroidTest -PcomposeUiTest=true -Pandroid.testInstrumentationRunnerArguments.class=org.miga.android.MigaAppComposeTest -x :app:verifyProtocolV2Libraries` на AVD `Miga22_61c3` (Android 14, x86_64). **PASS**: BUILD SUCCESSFUL 3m33s; `adb logcat` TestRunner: `run started: 2 tests` → оба `finished` → `run finished: 2 tests, 0 failed, 0 ignored` (`a5-compose-instrumentation-logcat.txt`).
+- Сеть: `dl.google.com` в этот момент не отвечал (timeout); для скачивания зависимостей временно в `miga_android/settings.gradle.kts` был добавлен зеркальный google-репозиторий `https://maven.aliyun.com/repository/google` (и убран `google()`), после прогона изменение откачено — в коммит не входит (в `app/build.gradle.kts` остаются только тестовые зависимости/runner-условие). Зафиксировано как среда-зависимость воспроизведения.
+
+**Windows — crypto probe (тест-only, попытка обойти PFX ACL):**
+- В процессе ClientUiTests проверены варианты (временный `--crypto-probe2`, затем откачено): `new X509Certificate2(pfx)` (legacy default / UserKeySet|Exportable) → `CryptographicException: Отказано в доступе`; `X509CertificateLoader.LoadPkcs12(...)` → тот же отказ; `X509Store.Add(generated)` + `Certificates.Find` → `Отказано в доступе`; `CngKey.Create` с явным `CngProvider("Microsoft Software Key Storage Provider")` → `Отказано в доступе`. Работает только `EphemeralKeySet | Exportable`: импорт успешен (HasPrivateKey=True), `SslStreamCertificateContext.Create(eph, null, offline:true)` создаётся, но фактический handshake → `AuthenticationException: Authentication failed because the platform does not support ephemeral keys.`
+- Тот же код в standalone console net10 (тот же пользователь/TMP/каталог/WPF/ProjectReference) проходит — отказ специфичен процессу ClientUiTests/среде. Без персистентного ключа Schannel-сервер невозможен ⇒ полный ClientUi остаётся FAIL среды (PFX/CNG ACL); продукт не менялся, временный probe откачен.
+
+**Итоговая матрица a5 (логи `win-a5--*.log` / `android-*.log` в `D:\miga-dev\.miga32-dev\evidence\`):**
+
+| Набор | Лог | Результат |
+|---|---|---|
+| Windows `--miga32` | `win-a5--miga32.log` | **PASS** (exit 0) |
+| Windows `--pending-edits` | `win-a5--pending-edits.log` | **PASS** (exit 0) |
+| Windows `--profile-removal` | `win-a5--profile-removal.log` | **PASS** (exit 0) |
+| Windows `--configuration-policy` | `win-a5--configuration-policy.log` | **PASS** (exit 0) |
+| Windows `--unified-servers` | `win-a5--unified-servers.log` | **PASS** (exit 0) |
+| Windows `--miga-file-activation` | `win-a5--miga-file-activation.log` | **PASS** (exit 0) |
+| Windows `--routing-editor` | `win-a5--routing-editor.log` | **PASS** (exit 0) |
+| Windows `--quick-vps` | `win-a5--quick-vps.log` | **PASS** (exit 0) |
+| Windows `--user-package` | `win-a5--user-package.log` | **PASS** (exit 0) |
+| Windows полный ClientUi (без аргументов), попытка 1 | `win-a5--clientui-full.log` | **FAIL** среды: `IOException: The process cannot access the file 'CONFIG.JSON~RF273F6F5F.TMP.tmp'…` в `UserPackageTests.TemporaryConfig.Dispose` (флейк очистки temp) |
+| Windows полный ClientUi, попытка 2 | `win-a5--clientui-full2.log` | **FAIL/BLOCKED среды**: `CryptographicException: Отказано в доступе` в `AdministrationTransportTests.VerifyTransferAsync` (`X509CertificateLoader.ImportPfx`) |
+| Android full JVM (`-x :app:verifyProtocolV2Libraries`) | `android-unit-all-a5.log` | **PASS** (exit 0, BUILD SUCCESSFUL) |
+| Android `:app:assembleDebug -x …` | `android-assemble-a4.log` | PASS (a4; stamp не проверялся) |
+| Android instrumentation (`connectedDebugAndroidTest`, `MigaAppComposeTest`) | `android-compose-ui-a5d.log`, `a5-compose-instrumentation-logcat.txt` | **PASS** 2 tests, 0 failed |
+
+**Честный остаток после a5:** полный Windows ClientUi / `--admin-cards` — FAIL среды (PFX/CNG ACL); `network_digest` в receipt службы не реализован (есть applied-network cache); отдельного DraftJournal/координатора Windows нет (проекция из D + `_metadataGate`/CAS); Android: `verifyProtocolV2Libraries` без `-x` FAIL (нет NDK/stamp), APK/MSI/устройство не выпускались; Compose smoke покрывает только pending counter/шторку/discard/liveRegion/recreate, не полный TalkBack-аудит всех экранов.
