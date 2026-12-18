@@ -1,0 +1,13 @@
+admin-row-menu [ 879, 246, 48, 36 ]
+PASS Администрирование
+admin [ 878, 282, 325, 142 ]
+PASS Меню admin
+vpn [ 894, 272, 406, 281 ]
+PASS Меню vpn
+share [ 21, 274, 726, 160 ]
+PASS Поделиться
+PASS routes
+PASS preferences
+PASS exchange
+PASS Android
+PASS Нет ошибок и внешних запросов

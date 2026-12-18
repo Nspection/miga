@@ -1,0 +1,19 @@
+{
+  "generatedAt": "2026-12-18T20:37:44.331Z",
+  "passed": 3,
+  "total": 3,
+  "results": [
+    {
+      "n": "site_transfer через приглашение: кнопка видна у неподтверждённого VPN-only, подтверждение/отмена/уведомление",
+      "status": "PASS"
+    },
+    {
+      "n": "ShowRestart/start: server_restart от ActiveFeatures, не прямой проверки SSH; клики меняют running/restarts и notice",
+      "status": "PASS"
+    },
+    {
+      "n": "Только локальные ресурсы и нет JS-исключений",
+      "status": "PASS"
+    }
+  ]
+}

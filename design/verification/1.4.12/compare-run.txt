@@ -1,0 +1,218 @@
+{
+  "metrics": {
+    "mean_absolute_error_0_255": 3.584,
+    "within_8_per_channel_percent": 95.39,
+    "within_16_per_channel_percent": 95.59,
+    "mean_abs_diff_rgb": [
+      3.338,
+      3.355,
+      4.058
+    ],
+    "pixel_count": 553008
+  },
+  "delta": {
+    "nav_blue": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+    },
+    "brand_blue": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+    },
+    "vps_tint": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+    },
+    "separator_delta": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "samples": {
+      "sidebar_bg": {
+        "reference": [
+          28,
+          28,
+          28
+        ],
+        "candidate": [
+          28,
+          28,
+          28
+        ],
+        "max_channel_delta": 0
+      },
+      "main_bg": {
+        "reference": [
+          32,
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32,
+          32
+        ],
+        "max_channel_delta": 0
+      },
+      "nav_selected": {
+        "reference": [
+          9,
+          108,
+          187
+        ],
+        "candidate": [
+          9,
+          108,
+          187
+        ],
+        "max_channel_delta": 0
+      },
+      "primary_button": {
+        "reference": [
+          0,
+          140,
+          255
+        ],
+        "candidate": [
+          0,
+          140,
+          255
+        ],
+        "max_channel_delta": 0
+      },
+      "tab_tint": {
+        "reference": [
+          24,
+          56,
+          85
+        ],
+        "candidate": [
+          24,
+          56,
+          85
+        ],
+        "max_channel_delta": 0
+      },
+      "row_icon_tint": {
+        "reference": [
+          24,
+          56,
+          85
+        ],
+        "candidate": [
+          24,
+          56,
+          85
+        ],
+        "max_channel_delta": 0
+      },
+      "separator": {
+        "reference": [
+          70,
+          78,
+          91
+        ],
+        "candidate": [
+          70,
+          78,
+          91
+        ],
+        "max_channel_delta": 0
+      },
+      "footer_bg": {
+        "reference": [
+          32,
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32,
+          32
+        ],
+        "max_channel_delta": 0
+      }
+    }
+  },
+  "reviewPassed": true,
+  "reviewChecks": [
+    {
+      "name": "colour:refresh_invitations_bg",
+      "passed": true,
+      "observed": "max_channel_delta=0"
+    },
+    {
+      "name": "colour:disabled_apply_bg",
+      "passed": true,
+      "observed": "max_channel_delta=0"
+    },
+    {
+      "name": "colour:sidebar_edge",
+      "passed": true,
+      "observed": "max_channel_delta=0"
+    },
+    {
+      "name": "colour:configure_bg",
+      "passed": true,
+      "observed": "max_channel_delta=0"
+    },
+    {
+      "name": "scrollbar:x",
+      "passed": true,
+      "observed": "reference x=960, candidate x=960"
+    },
+    {
+      "name": "scrollbar:height",
+      "passed": true,
+      "observed": "reference 135px, candidate 135px"
+    },
+    {
+      "name": "scrollbar:top",
+      "passed": true,
+      "observed": "reference y=243, candidate y=243"
+    },
+    {
+      "name": "typography:session_counters:row1",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=1.05"
+    },
+    {
+      "name": "typography:session_counters:row2",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=1.22"
+    },
+    {
+      "name": "typography:session_counters:row3",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=1.05"
+    },
+    {
+      "name": "typography:session_counters:row4",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=0.71"
+    },
+    {
+      "name": "typography:new_invitation",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=3.38"
+    },
+    {
+      "name": "typography:refresh_invitations",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=0.92"
+    },
+    {
+      "name": "typography:configure",
+      "passed": true,
+      "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=4.62"
+    }
+  ]
+}

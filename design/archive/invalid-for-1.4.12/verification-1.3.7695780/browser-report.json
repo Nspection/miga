@@ -1,0 +1,617 @@
+{
+  "startedAt": "2026-12-18T11:46:11.718Z",
+  "finishedAt": "2026-12-18T11:46:36.151Z",
+  "browserExecutable": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "pageErrors": [],
+  "requestUrls": [
+    "file:///D:/miga-dev/design/index.html",
+    "file:///D:/miga-dev/design/styles/host.css",
+    "file:///D:/miga-dev/design/styles/android.css",
+    "file:///D:/miga-dev/design/styles/windows.css",
+    "file:///D:/miga-dev/design/src/core/engine.js",
+    "file:///D:/miga-dev/design/src/data/scenarios.js",
+    "file:///D:/miga-dev/design/src/ui/icons.js",
+    "file:///D:/miga-dev/design/src/ui/android-view.js",
+    "file:///D:/miga-dev/design/src/ui/windows-view.js",
+    "file:///D:/miga-dev/design/src/ui/harness.js",
+    "file:///D:/miga-dev/design/src/main.js",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/index.html",
+    "file:///D:/miga-dev/design/styles/host.css",
+    "file:///D:/miga-dev/design/styles/android.css",
+    "file:///D:/miga-dev/design/styles/windows.css",
+    "file:///D:/miga-dev/design/src/core/engine.js",
+    "file:///D:/miga-dev/design/src/data/scenarios.js",
+    "file:///D:/miga-dev/design/src/ui/icons.js",
+    "file:///D:/miga-dev/design/src/ui/android-view.js",
+    "file:///D:/miga-dev/design/src/ui/windows-view.js",
+    "file:///D:/miga-dev/design/src/ui/harness.js",
+    "file:///D:/miga-dev/design/src/main.js",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico"
+  ],
+  "passed": 32,
+  "total": 32,
+  "checks": [
+    {
+      "name": "Страница открывается локально по file://; все ресурсы локальные",
+      "status": "PASS",
+      "detail": {
+        "resources": 0
+      }
+    },
+    {
+      "name": "Android: стартовый экран 412×915, Compose-компоновка и 4 вкладки",
+      "status": "PASS",
+      "detail": {
+        "w": 412,
+        "h": 915,
+        "cw": 236,
+        "ch": 236,
+        "nav": 4,
+        "rows": 1,
+        "theme": "light",
+        "status": "Подключено · Трафик по правилам",
+        "label": "Выключить"
+      }
+    },
+    {
+      "name": "Android: переключатель темы в стенде меняет светлую на тёмную",
+      "status": "PASS",
+      "detail": {
+        "bg": "rgb(16, 21, 21)"
+      }
+    },
+    {
+      "name": "Android: черновик → ошибка применения сохраняет черновик и показывает inline-ошибку",
+      "status": "PASS",
+      "detail": {
+        "error": "Не удалось применить настройки VPN: служба не подтвердила изменения",
+        "button": true,
+        "disabled": false
+      }
+    },
+    {
+      "name": "Android: повторное успешное применение переносит снимок и скрывает кнопку",
+      "status": "PASS",
+      "detail": {
+        "button": false,
+        "error": false
+      }
+    },
+    {
+      "name": "Android: пустой набор — кнопка Apply disabled и показан точный текст отказа",
+      "status": "PASS",
+      "detail": {
+        "disabled": true,
+        "error": "Изменения сохранены, но пустой набор применить нельзя. Добавьте правило или выключите режим списков",
+        "label": "Применить изменения"
+      }
+    },
+    {
+      "name": "Android: тумблер при работе — ошибка отката, затем успешное применение только действующих правил",
+      "status": "PASS",
+      "detail": {
+        "checked": "false",
+        "apply": true,
+        "status": "Подключено · Север · тест",
+        "scope": true
+      }
+    },
+    {
+      "name": "Android: смена профиля — диалог, отмена, подтверждение; черновик не теряется",
+      "status": "PASS",
+      "detail": {
+        "dialogLength": 199
+      }
+    },
+    {
+      "name": "Android: выключенный VPN + черновик — Apply скрыт, подключение само применяет черновик",
+      "status": "PASS",
+      "detail": {
+        "appliedRules": 1
+      }
+    },
+    {
+      "name": "Android: ошибка запуска даёт UNAVAILABLE и snackbar",
+      "status": "PASS",
+      "detail": {
+        "snack": "Не удалось запустить туннель"
+      }
+    },
+    {
+      "name": "Android: 360×740, fontScale 2 — штатная прокрутка делает тумблер, Apply и ошибку видимыми и нажимаемыми",
+      "status": "PASS",
+      "detail": {
+        "info": {
+          "scrollTop": 395,
+          "maxScroll": 395,
+          "navTop": 868.78125,
+          "scrollBottom": 868.78125,
+          "row": {
+            "top": 412.59375,
+            "bottom": 492.34375,
+            "left": 496,
+            "right": 824,
+            "height": 79.75,
+            "width": 328
+          },
+          "sw": {
+            "top": 436.46875,
+            "bottom": 468.46875,
+            "left": 760,
+            "right": 812,
+            "height": 32,
+            "width": 52
+          },
+          "apply": {
+            "top": 774.53125,
+            "bottom": 856.59375,
+            "left": 495,
+            "right": 825,
+            "height": 82.0625,
+            "width": 330
+          },
+          "error": {
+            "top": 593.40625,
+            "bottom": 753.53125,
+            "left": 495,
+            "right": 825,
+            "height": 160.125,
+            "width": 330
+          },
+          "rowInside": true,
+          "switchInside": true,
+          "applyInside": true,
+          "errorInside": true,
+          "rowOverlapsNav": false,
+          "applyOverlapsNav": false,
+          "errorOverlapsNav": false,
+          "switchHit": true,
+          "applyHit": true,
+          "applyDisabled": false,
+          "switchDisabled": false,
+          "errorText": "Не удалось применить настройки VPN: служба не подтвердила изменения",
+          "labelText": "Раздельное туннелирование",
+          "bottomVisible": true
+        },
+        "top": {
+          "w": 360,
+          "h": 740,
+          "rows": [
+            2,
+            2
+          ],
+          "overflow": 0,
+          "splitLabelFont": "26px",
+          "scrollTop": 0,
+          "scrollHeight": 1012,
+          "clientHeight": 617
+        }
+      }
+    },
+    {
+      "name": "Android: режим списков показывает «2 из 3 действует» и pending-подпись",
+      "status": "PASS",
+      "detail": {
+        "row": "Списки 2 из 3 действует ›",
+        "link": false
+      }
+    },
+    {
+      "name": "Android: 2 полных цикла внешних правил; вернуть к действующим скрывает Apply",
+      "status": "PASS",
+      "detail": {
+        "disabled": true,
+        "error": "Изменения сохранены, но пустой набор применить нельзя. Добавьте правило или выключите режим списков"
+      }
+    },
+    {
+      "name": "Android: openedProfile — другое подключение, одноимённые профили по ID и возврат к основному",
+      "status": "PASS",
+      "detail": {
+        "primary": "Одинаковый · тест",
+        "opened": "Открыто подключение: Одинаковый · тест"
+      }
+    },
+    {
+      "name": "Android: openedProfile скрыт для основного и отсутствующего ID; черновик переживает смену opened и применение",
+      "status": "PASS",
+      "detail": {}
+    },
+    {
+      "name": "Android: migration_rules_kept — смешанный и полностью недоступный набор профилей",
+      "status": "PASS",
+      "detail": {
+        "note": "Правила приложений, IP и доменов сохранены. Для подключения к профилю без доступа добавьте действующее приглашение miga2.",
+        "noUsable": false,
+        "circle": true,
+        "primary": "Север · тест"
+      }
+    },
+    {
+      "name": "Android: legacyChoices по двум профилям, disabled при applying, клик ведёт к PARTIAL → LEGACY_REPLY",
+      "status": "PASS",
+      "detail": {
+        "initial": {
+          "messages": [
+            "Сервер «Север · тест» пока не подтвердил подключение.",
+            "Сервер «Юг · тест» пока не подтвердил подключение."
+          ],
+          "labels": [
+            "Подключиться к серверу прежней версии",
+            "Подключиться к серверу прежней версии"
+          ]
+        },
+        "final": {
+          "phase": "LEGACY_REPLY",
+          "status": "Есть ответ от старого сервера без подтверждения подлинности",
+          "label": "Выключить",
+          "buttons": 0
+        }
+      }
+    },
+    {
+      "name": "Windows: стартовый экран 1000×570 и зелёная кнопка подтверждённой сессии",
+      "status": "PASS",
+      "detail": {
+        "w": 1000,
+        "h": 570,
+        "cw": 208,
+        "bg": "rgb(18, 117, 95)",
+        "border": "rgb(205, 237, 221)",
+        "status": "Подключено · Трафик по правилам",
+        "text": "Отключиться",
+        "apply": false
+      }
+    },
+    {
+      "name": "Windows: минимальный размер 855×530 сохраняет компоновку без горизонтального overflow",
+      "status": "PASS",
+      "detail": {
+        "w": 855,
+        "h": 530,
+        "overflow": 0,
+        "heading": 88.15625
+      }
+    },
+    {
+      "name": "Windows: черновик → ошибка применения (inline + warning notification), затем успешное применение",
+      "status": "PASS",
+      "detail": {
+        "error": "Служба не подтвердила применение. Черновик сохранён.",
+        "notes": 1,
+        "kind": "win-notification kind-warning",
+        "apply": true
+      }
+    },
+    {
+      "name": "Windows: тумблер при работе — применяет режим к действующим правилам, черновик остаётся",
+      "status": "PASS",
+      "detail": {
+        "checked": "false",
+        "apply": true,
+        "status": "Подключено · Стокгольм · тест"
+      }
+    },
+    {
+      "name": "Windows: профиль в split меняется без перезапуска; popup закрывается; single — статичная карточка",
+      "status": "PASS",
+      "detail": {
+        "single": {
+          "tag": "DIV",
+          "arrowDisplay": "none",
+          "name": "Стокгольм · тест"
+        }
+      }
+    },
+    {
+      "name": "Windows: запуск из stopped с черновиком — применяет его; ошибка запуска сохраняет черновик",
+      "status": "PASS",
+      "detail": {
+        "notification": "Подключение"
+      }
+    },
+    {
+      "name": "Windows: busy, lists, compatibility и палитра без выдуманной тёмной темы",
+      "status": "PASS",
+      "detail": {
+        "lists": "Подключено · трафик по спискам Маршруты по спискам 2 списка · 2 действует Полный режим отправит весь трафик через один сервер, списки сохранятся и приостановятся. ›"
+      }
+    },
+    {
+      "name": "Windows: openedProfile — другое подключение, одноимённые ID, возврат к основному, main/missing скрыты",
+      "status": "PASS",
+      "detail": {
+        "opened": "Открыто подключение: Хельсинки · тест",
+        "primary": "Стокгольм · тест"
+      }
+    },
+    {
+      "name": "Windows: openedProfile + черновик; уход с вкладки сбрасывает opened, Android — сохраняет",
+      "status": "PASS",
+      "detail": {}
+    },
+    {
+      "name": "Windows: парный запуск/остановка через экран, статусы переходов и уведомления",
+      "status": "PASS",
+      "detail": {
+        "finalStatus": "Подключено · Трафик по правилам"
+      }
+    },
+    {
+      "name": "Android: все 16 значений Phase рендерятся без пустых статусов и подписей кнопки",
+      "status": "PASS",
+      "detail": [
+        "IDLE: VPN выключен",
+        "STOPPED: VPN выключен",
+        "PREPARING: Подготовка подключения",
+        "STARTING: Запуск подключения",
+        "RUNNING: Ожидаем ответа сервера",
+        "PARTIAL: Частичный отказ",
+        "NO_RESPONSE: Нет ответа на отправленный трафик",
+        "REPLIED: Подключено · Трафик по правилам",
+        "LEGACY_REPLY: Есть ответ от старого сервера без подтверждения подлинности",
+        "NETWORK_LOST: Нет сети · ожидание подключения",
+        "WAITING: Нет сети · ожидание подключения",
+        "RETRYING: Восстановление подключения",
+        "BUSY: Сервер занят: достигнут лимит сеансов",
+        "STOPPING: Останавливаем",
+        "UNAVAILABLE: Не удалось запустить туннель",
+        "REVOKED: Разрешение VPN отозвано"
+      ]
+    },
+    {
+      "name": "Windows: 1000×570 — ошибка Apply остаётся в пределах окна; минимум скроллится без обрезки кнопки",
+      "status": "PASS",
+      "detail": {
+        "inside": true,
+        "windowBottom": 821.59375,
+        "errorBottom": 819.8125
+      }
+    },
+    {
+      "name": "Клавиатура: Escape закрывает popup, Tab-фокус видим; доступные имена кнопок не пустые",
+      "status": "PASS",
+      "detail": {
+        "buttons": 11,
+        "withoutName": 0
+      }
+    },
+    {
+      "name": "Сохранение: тема, сценарий и черновик переживают перезагрузку страницы",
+      "status": "PASS",
+      "detail": {
+        "platform": "android",
+        "theme": "dark",
+        "apply": true,
+        "scenario": "android-draft"
+      }
+    },
+    {
+      "name": "Все проверенные размеры/состояния не дают ошибок JavaScript и сетевых запросов",
+      "status": "PASS",
+      "detail": {
+        "requests": 24,
+        "localFiles": 24
+      }
+    }
+  ],
+  "screenshots": [
+    {
+      "name": "01-android-light-connected.png",
+      "file": "screenshots/01-android-light-connected.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "02-android-dark-connected.png",
+      "file": "screenshots/02-android-dark-connected.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "03-android-dark-draft.png",
+      "file": "screenshots/03-android-dark-draft.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "04-android-apply-error.png",
+      "file": "screenshots/04-android-apply-error.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "05-android-empty-draft.png",
+      "file": "screenshots/05-android-empty-draft.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "06-android-full-draft.png",
+      "file": "screenshots/06-android-full-draft.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "07-android-profile-dialog.png",
+      "file": "screenshots/07-android-profile-dialog.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "08-android-start-error.png",
+      "file": "screenshots/08-android-start-error.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "09a-android-compact-200-top.png",
+      "file": "screenshots/09a-android-compact-200-top.png",
+      "width": 360,
+      "height": 740
+    },
+    {
+      "name": "09-android-compact-200.png",
+      "file": "screenshots/09-android-compact-200.png",
+      "width": 360,
+      "height": 740
+    },
+    {
+      "name": "10-android-lists-draft.png",
+      "file": "screenshots/10-android-lists-draft.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "22-android-opened-other.png",
+      "file": "screenshots/22-android-opened-other.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "23-android-opened-same-name.png",
+      "file": "screenshots/23-android-opened-same-name.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "24-android-opened-returned.png",
+      "file": "screenshots/24-android-opened-returned.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "25-android-opened-draft.png",
+      "file": "screenshots/25-android-opened-draft.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "26-android-mixed-invites.png",
+      "file": "screenshots/26-android-mixed-invites.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "27-android-all-invites.png",
+      "file": "screenshots/27-android-all-invites.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "28-android-legacy-choices.png",
+      "file": "screenshots/28-android-legacy-choices.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "29-android-legacy-applying.png",
+      "file": "screenshots/29-android-legacy-applying.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "30-android-legacy-partial.png",
+      "file": "screenshots/30-android-legacy-partial.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "31-android-legacy-reply.png",
+      "file": "screenshots/31-android-legacy-reply.png",
+      "width": 412,
+      "height": 915
+    },
+    {
+      "name": "11-windows-connected.png",
+      "file": "screenshots/11-windows-connected.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "12-windows-minimum.png",
+      "file": "screenshots/12-windows-minimum.png",
+      "width": 855,
+      "height": 530
+    },
+    {
+      "name": "13-windows-apply-error-notification.png",
+      "file": "screenshots/13-windows-apply-error-notification.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "14-windows-apply-error-inline.png",
+      "file": "screenshots/14-windows-apply-error-inline.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "15-windows-full-draft.png",
+      "file": "screenshots/15-windows-full-draft.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "16-windows-profile-menu.png",
+      "file": "screenshots/16-windows-profile-menu.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "17-windows-start-error.png",
+      "file": "screenshots/17-windows-start-error.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "18-windows-busy.png",
+      "file": "screenshots/18-windows-busy.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "19-windows-lists.png",
+      "file": "screenshots/19-windows-lists.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "20-windows-compat.png",
+      "file": "screenshots/20-windows-compat.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "32-windows-opened-other.png",
+      "file": "screenshots/32-windows-opened-other.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "33-windows-opened-same-name.png",
+      "file": "screenshots/33-windows-opened-same-name.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "34-windows-opened-draft.png",
+      "file": "screenshots/34-windows-opened-draft.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "35-windows-opened-after-leave.png",
+      "file": "screenshots/35-windows-opened-after-leave.png",
+      "width": 1000,
+      "height": 570
+    },
+    {
+      "name": "21-final-android-default.png",
+      "file": "screenshots/21-final-android-default.png",
+      "width": 412,
+      "height": 915
+    }
+  ]
+}

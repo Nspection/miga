@@ -1,0 +1,5 @@
+PASS  Legacy SSH-настройки: показ только при management=false (или legacyActions); открытие, ошибки DNS/лимита, отмена без изменений, сохранение logLevel/dns/maxSessions и notice
+PASS  Матрица pending/ошибок: maintenance.pending скрывает G-09 удаление и блокирует подтверждение; снятие pending возвращает; ошибки канала G-07/G-10 не очищают данные
+
+Итого G-10 legacy SSH-настройки 1.4.12: 2/2 PASS
+

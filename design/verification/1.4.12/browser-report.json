@@ -1,0 +1,162 @@
+{
+  "generatedAt": "2026-12-18T20:37:22.399Z",
+  "version": "1.4.12",
+  "commit": "a798eaf380bdcc0e55e0cd79db9e68289099a0fa",
+  "file": "browser-1412.mjs",
+  "passed": 29,
+  "total": 29,
+  "checks": [
+    {
+      "name": "Старт: сценарий 1.4.12-эталона открывается сразу, без 1.3-оболочки",
+      "status": "PASS"
+    },
+    {
+      "name": "Каркас: 984×562, title bar 30, сайдбар 170, пять пунктов и нижний блок",
+      "status": "PASS"
+    },
+    {
+      "name": "Заголовок экрана: «Управление сервером», контекст, 5 вкладок, назад",
+      "status": "PASS"
+    },
+    {
+      "name": "Геометрия эталона: header, кнопки, список, 4 видимые строки, лимит",
+      "status": "PASS"
+    },
+    {
+      "name": "Строки: синтетические имена/ID, доступная подпись, роль списка, прокрутка",
+      "status": "PASS"
+    },
+    {
+      "name": "Первый снимок 1:1 сохранён (984×562)",
+      "status": "PASS"
+    },
+    {
+      "name": "Срок приглашения: третья строка срочная, первая/вторая/четвёртая — бессрочные",
+      "status": "PASS"
+    },
+    {
+      "name": "Цвета ревью: secondary-кнопки #202020, неактивная Apply #262626, край сайдбара #1D1D1D",
+      "status": "PASS"
+    },
+    {
+      "name": "Кегль и насыщенность: счётчики 13px/400, подписи кнопок 14px/600",
+      "status": "PASS"
+    },
+    {
+      "name": "Оверлей-ползунок: #9A9A9A, x=960, y=243, ширина 2, высота 135; едет при прокрутке",
+      "status": "PASS"
+    },
+    {
+      "name": "Ползунок: зона захвата, drag вниз/вверх реальной мышью CDP, отпускание вне списка, колесо",
+      "status": "PASS"
+    },
+    {
+      "name": "Клик «Туннель» из эталона открывает переработанный Туннель 1.4.12",
+      "status": "PASS"
+    },
+    {
+      "name": "Полный маршрут: Туннель → Серверы → Администрирование → Управление сервером → Приглашения",
+      "status": "PASS"
+    },
+    {
+      "name": "Обратный маршрут из приглашений: Назад и Туннель работают через кнопки",
+      "status": "PASS"
+    },
+    {
+      "name": "Вкладки «Приглашения/Сеансы/…» переключаются, возврат на «Приглашения» работает",
+      "status": "PASS"
+    },
+    {
+      "name": "Настроить: реальный клик раскрывает поле, сохранение 128 обновляет «Общий лимит»",
+      "status": "PASS"
+    },
+    {
+      "name": "Настроить: клавиатурная активация Enter и закрытие по Escape границы среза",
+      "status": "PASS"
+    },
+    {
+      "name": "Новое приглашение: пустое имя отклоняется, затем синтетическая выдача добавляет строку",
+      "status": "PASS"
+    },
+    {
+      "name": "Редактор приглашения: «К приглашениям» возвращает список без изменений",
+      "status": "PASS"
+    },
+    {
+      "name": "Обновить приглашения: клик даёт синтетическую ревизию и подпись времени",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель 1.4.12: тёмная и светлая темы, тема заголовка/сайдбара меняется",
+      "status": "PASS"
+    },
+    {
+      "name": "Черновик Туннеля: заголовок «MIGA (изменено)», активная кнопка применения; после клика снова MIGA",
+      "status": "PASS"
+    },
+    {
+      "name": "Тема переключается через «Настройки» макета (реальный change select)",
+      "status": "PASS"
+    },
+    {
+      "name": "OpenInTunnel 1.4.12: сообщение видно только для не-основного профиля и сбрасывается при уходе",
+      "status": "PASS"
+    },
+    {
+      "name": "Переключатель сценария и Android-вкладка: локальный iframe android/index.html без обрезки",
+      "status": "PASS"
+    },
+    {
+      "name": "Скролл списка сохраняется при локальных действиях; снимок прокрученного списка",
+      "status": "PASS"
+    },
+    {
+      "name": "Светлая тема эталонного экрана сохраняет структуру и контраст токенов",
+      "status": "PASS"
+    },
+    {
+      "name": "1920×1080 кадр: окно ровно в (522,368), 984×562; фон — сплошной цвет, не снимок",
+      "status": "PASS"
+    },
+    {
+      "name": "Сеть не используется; JS-ошибок нет; ссылки только file:",
+      "status": "PASS"
+    }
+  ],
+  "networkRequestUrls": [
+    "file:///D:/miga-dev/design/index.html",
+    "file:///D:/miga-dev/design/styles/host.css",
+    "file:///D:/miga-dev/design/styles/win1412.css",
+    "file:///D:/miga-dev/design/styles/routing1412.css",
+    "file:///D:/miga-dev/design/styles/download-site.css",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/src/win1412/tunnel.js",
+    "file:///D:/miga-dev/design/src/win1412/invitation-qr.js",
+    "file:///D:/miga-dev/design/src/win1412/download-site.js",
+    "file:///D:/miga-dev/design/src/win1412/servers.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-access.js",
+    "file:///D:/miga-dev/design/src/win1412/model.js",
+    "file:///D:/miga-dev/design/src/win1412/view.js",
+    "file:///D:/miga-dev/design/src/win1412/servers-view.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-access-view.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-diagnostics.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-maintenance.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-owners.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-removal.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-conditions.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-direct.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-operations.js",
+    "file:///D:/miga-dev/design/src/win1412/routing.js",
+    "file:///D:/miga-dev/design/src/win1412/routing-view.js",
+    "file:///D:/miga-dev/design/src/win1412/settings.js",
+    "file:///D:/miga-dev/design/src/win1412/settings-view.js",
+    "file:///D:/miga-dev/design/src/win1412/exchange.js",
+    "file:///D:/miga-dev/design/src/win1412/exchange-view.js",
+    "file:///D:/miga-dev/design/src/win1412/harness.js",
+    "file:///D:/miga-dev/design/src/win1412/app.js",
+    "file:///D:/miga-dev/design/android/index.html",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico"
+  ],
+  "jsErrors": []
+}

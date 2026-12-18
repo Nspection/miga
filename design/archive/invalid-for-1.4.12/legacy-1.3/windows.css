@@ -1,0 +1,515 @@
+/*
+ * Windows / WPF geometry and brushes from MIGA Agent/MainWindow.xaml
+ * (Window 1000×570, Min 855×530, custom chrome, HomePanel stack width 420).
+ * Fluent-control styling is approximated: the real theme resource lives in
+ * PresentationFramework.Fluent and is only proven on a real Windows build.
+ */
+.windows-app {
+  position: relative;
+  flex: none;
+  color: #182442;
+  font-family: "Segoe UI", Tahoma, sans-serif;
+  font-size: 12px;
+  line-height: normal;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+.windows-app *, .windows-app *::before, .windows-app *::after { box-sizing: border-box; }
+:where(.windows-app) button { font-family: "Segoe UI", Tahoma, sans-serif; margin: 0; }
+.win-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #f2f5fc;
+  border: 1px solid #cbd4e5;
+  border-radius: 16px;
+  color: #182442;
+}
+.win-titlebar {
+  flex: none;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 16px;
+  background: #e7ecf8;
+  border-bottom: 1px solid #d6dff0;
+  border-radius: 15px 15px 0 0;
+}
+.win-brand { display: flex; align-items: center; min-width: 0; }
+.win-logo {
+  width: 29px; height: 29px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 9px;
+  background: #4338ba;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+}
+.win-brand-name {
+  margin-left: 9px;
+  color: #182442;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+.win-title-actions { margin-left: auto; display: flex; align-items: center; }
+.win-gear-button {
+  height: 36px;
+  width: 106px;
+  margin-right: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0;
+  border: 1px solid #d2d7ed;
+  border-radius: 9px;
+  background: #f7f7ff;
+  color: #362b86;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+.win-gear-button:hover { background: #e9e3fe; }
+.win-gear-button:focus-visible { outline: none; border-color: #7669fa; box-shadow: 0 0 0 1px #7669fa; }
+.win-gear-glyph { font-family: "Segoe MDL2 Assets"; font-size: 15px; line-height: 1; font-weight: 400; }
+.win-caption-button {
+  width: 22px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #384665;
+  font-family: "Segoe UI", sans-serif !important;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.win-caption-button:hover { background: #dce3f3; }
+.win-caption-button:focus-visible { outline: 1px solid #7669fa; }
+.win-body { flex: 1 1 auto; min-height: 0; display: flex; }
+.win-nav {
+  flex: none;
+  width: 170px;
+  padding: 15px 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #ebeff9;
+  border-right: 1px solid #d6dff0;
+}
+.win-nav-item {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #384665;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: normal;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.win-nav-item:hover { background: #e9e5fc; }
+.win-nav-item.is-selected { background: #e1dcff; color: #312587; }
+.win-nav-item:focus-visible { outline: none; box-shadow: inset 0 0 0 1px #7669fa; }
+.win-nav-glyph {
+  width: 24px;
+  flex: none;
+  margin-right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+}
+.win-nav-item:first-child .win-nav-glyph { font-size: 17px; }
+.win-content { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; background: #f2f5fc; }
+.win-home { position: absolute; inset: 0; overflow: hidden; }
+.win-heading {
+  position: absolute;
+  left: 24px;
+  top: 24px;
+  margin: 0;
+  color: #182442;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: normal;
+  white-space: nowrap;
+}
+.win-scroll {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 73px;
+  bottom: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 16px;
+}
+.win-scroll::-webkit-scrollbar { width: 14px; }
+.win-scroll::-webkit-scrollbar-track { background: #eef2fb; }
+.win-scroll::-webkit-scrollbar-thumb { background: #bcc7dc; border: 4px solid #eef2fb; border-radius: 7px; }
+.win-stack {
+  width: 420px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.win-stack.is-locked { opacity: .72; }
+.win-circle-row { display: flex; justify-content: center; padding-right: 3px; flex: none; }
+.win-circle {
+  position: relative;
+  width: 208px;
+  height: 208px;
+  flex: none;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 8px solid #e6e1fa;
+  border-radius: 104px;
+  background: #4338ba;
+  color: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(67,56,186,.12);
+}
+.win-circle.is-green { background: #12755f; border-color: #cdeddd; }
+.win-circle::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 104px;
+  background: transparent;
+  pointer-events: none;
+}
+.win-circle:not(:disabled):hover::after { background: rgba(255,255,255,.133); }
+.win-circle:not(:disabled):active::after { background: rgba(0,0,0,.14); }
+.win-circle:focus-visible { outline: 2px solid #281964; outline-offset: -10px; }
+.win-circle:disabled { opacity: .55; cursor: default; }
+.win-circle-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.win-circle-icon { display: flex; align-items: center; justify-content: center; height: 30px; margin-bottom: 16px; }
+.win-circle-icon svg { display: block; width: 30px; height: 30px; }
+.win-circle-text {
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: normal;
+  text-align: center;
+  white-space: nowrap;
+}
+.win-status-row {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 12px 0 16px;
+}
+.win-status-dot {
+  flex: none;
+  width: 7px; height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: #7886a3;
+}
+.win-status-text {
+  max-width: 380px;
+  color: #384665;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.win-opened-profile {
+  flex: none;
+  max-width: 380px;
+  align-self: center;
+  margin: -10px 0 12px;
+  color: #53617b;
+  font-size: 12px;
+  line-height: normal;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.win-action-btn {
+  min-height: 36px;
+  min-width: 0;
+  padding: 5px 12px;
+  border: 1px solid #d2d7ed;
+  border-radius: 6px;
+  background: #fbfbff;
+  color: #312587;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: center;
+}
+.win-action-btn:hover { background: #f1edff; border-color: #9b8ceb; }
+.win-action-btn:focus-visible { outline: none; border-color: #7669fa; box-shadow: 0 0 0 1px #7669fa; }
+.win-action-btn:disabled { opacity: .5; cursor: default; }
+.win-compat-btn { align-self: center; margin: 0 0 12px; }
+
+.win-profile-wrap { position: relative; align-self: center; width: 275px; height: 56px; flex: none; z-index: 5; }
+.win-profile-card {
+  width: 100%;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  padding: 5px 11px;
+  border: 1px solid #cfd8eb;
+  border-radius: 11px;
+  background: #ffffff;
+  color: #182442;
+  text-align: left;
+  cursor: pointer;
+}
+.win-profile-card:not(.is-static):hover { background: #f7f5ff; }
+.win-profile-card:not(.is-static):focus-visible { outline: none; border-color: #4338ba; }
+.win-profile-card:disabled { cursor: default; }
+.win-profile-card.is-static { cursor: default; }
+.win-profile-icon {
+  width: 31px;
+  height: 31px;
+  flex: none;
+  margin-right: 11px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #eeeafe;
+  color: #312587;
+  font-family: "Segoe UI Symbol", "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1;
+}
+.win-profile-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.win-profile-caption { color: #53617b; font-size: 11px; line-height: 1.25; white-space: nowrap; }
+.win-profile-value {
+  color: #182442;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.win-profile-arrow { flex: none; display: flex; margin-left: 8px; color: #182442; }
+.win-profile-arrow svg { display: block; width: 9px; height: 6px; }
+.win-profile-card.is-static .win-profile-arrow { display: none; }
+.win-profile-popup {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 100%;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid #cfd8eb;
+  border-radius: 8px;
+  box-shadow: 0 8px 22px rgba(26,45,80,.2), 0 2px 5px rgba(26,45,80,.12);
+  z-index: 50;
+}
+.win-profile-option {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #182442;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.win-profile-option:hover, .win-profile-option:focus-visible { background: #f1effb; outline: none; }
+.win-profile-option.is-selected { background: #e9e5fc; }
+
+.win-lists-row {
+  width: 380px;
+  align-self: center;
+  display: flex;
+  align-items: stretch;
+  margin-top: 6px;
+  padding: 8px 11px;
+  border: 1px solid #cfc7f4;
+  border-radius: 10px;
+  background: #f4f1ff;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  flex: none;
+}
+.win-lists-row:hover { background: #eee9ff; }
+.win-lists-row:focus-visible { outline: none; border-color: #6f61dd; }
+.win-lists-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.win-lists-status { display: none; color: #11603d; font-size: 11px; line-height: 1.25; }
+.win-lists-status.is-visible { display: block; }
+.win-lists-title { color: #2a246e; font-size: 12px; font-weight: 700; line-height: 1.35; }
+.win-lists-summary { color: #465675; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.win-lists-full { display: none; color: #7a4e00; font-size: 11px; line-height: 1.3; }
+.win-lists-chevron { flex: none; margin-left: 8px; color: #4338ba; font-size: 18px; line-height: 1.1; }
+.win-lists-pending {
+  margin-top: 7px;
+  color: #7a4e00;
+  font-size: 12px;
+  line-height: 1.33;
+  text-align: center;
+  flex: none;
+}
+.win-split-toggle {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-top: 7px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #182442;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+.win-split-toggle:hover { background: #eeeafe; }
+.win-split-toggle:focus-visible { outline: none; border-color: #4338ba; }
+.win-split-toggle:disabled { opacity: .65; cursor: default; }
+.win-split-track {
+  display: flex;
+  align-items: center;
+  width: 32px;
+  height: 18px;
+  flex: none;
+  margin-right: 8px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #66728b;
+}
+.win-split-thumb { display: block; width: 12px; height: 12px; border-radius: 50%; background: #ffffff; }
+.win-split-toggle.is-checked .win-split-track { background: #4338ba; }
+.win-split-toggle.is-checked .win-split-thumb { margin-left: auto; }
+.win-split-label { white-space: nowrap; }
+.win-apply-wrap { align-self: center; width: 275px; margin-top: 8px; display: flex; flex-direction: column; align-items: stretch; }
+.win-apply-divider { height: 1px; flex: none; margin-bottom: 7px; background: #d5ddf0; }
+.win-apply-btn { align-self: center; min-width: 190px; margin-bottom: 0; }
+.win-apply-error {
+  color: #a12a35;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.win-notification-list {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 60;
+  width: min(430px, calc(100% - 24px));
+  max-height: 76px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.win-notification {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  overflow: hidden;
+  background: #202630;
+  border: 1px solid #49515e;
+  border-radius: 10px;
+  box-shadow: 0 3px 16px rgba(0,0,0,.22);
+  color: #f7f9fc;
+}
+.win-notification-accent { flex: none; width: 4px; align-self: stretch; background: #75a7f5; }
+.win-notification.kind-warning .win-notification-accent { background: #f3b75e; }
+.win-notification.kind-error .win-notification-accent { background: #ef7d83; }
+.win-notification.kind-success .win-notification-accent { background: #70d2a0; }
+.win-notification-icon {
+  flex: none;
+  width: 28px;
+  padding-top: 10px;
+  color: #9ac1ff;
+  font-size: 17px;
+  line-height: 1.05;
+  font-weight: 700;
+  text-align: center;
+}
+.win-notification.kind-warning .win-notification-icon { color: #f3b75e; }
+.win-notification.kind-error .win-notification-icon { color: #ef7d83; }
+.win-notification.kind-success .win-notification-icon { color: #70d2a0; }
+.win-notification-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; padding: 10px 4px 11px 0; }
+.win-notification-title { color: #f7f9fc; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.win-notification-message { margin-top: 3px; color: #d1d8e1; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.win-notification-dismiss {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin: 8px 7px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #dfe5ef;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.win-notification-dismiss:hover { background: rgba(255,255,255,.12); }
+
+.win-boundary-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(18,28,46,.38);
+  border-radius: 16px;
+}
+.win-boundary-dialog {
+  width: min(400px, 100%);
+  padding: 24px;
+  border: 1px dashed #8b9bb4;
+  border-radius: 16px;
+  background: #fbfdff;
+  color: #1c2a43;
+  box-shadow: 0 16px 34px rgba(20,35,64,.25);
+}
+.win-boundary-dialog .boundary-kicker { margin-bottom: 8px; color: #6455c5; font-size: 10.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.win-boundary-dialog h2 { margin: 0 0 8px; font-size: 21px; line-height: 1.25; }
+.win-boundary-dialog p { margin: 0 0 16px; color: #52627c; font-size: 13px; line-height: 1.45; }
+.win-boundary-dialog .win-action-btn { min-height: 36px; padding: 6px 13px; }

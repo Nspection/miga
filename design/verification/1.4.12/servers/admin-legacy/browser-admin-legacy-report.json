@@ -1,0 +1,19 @@
+{
+  "generatedAt": "2026-12-18T20:38:11.843Z",
+  "passed": 3,
+  "total": 3,
+  "results": [
+    {
+      "n": "Legacy SSH settings через клики: кнопка только при management=false; пустой DNS/неверный лимит → ошибки; отмена без изменений; валидное сохранение logLevel/DNS/maxSessions и notice",
+      "status": "PASS"
+    },
+    {
+      "n": "Светлая тема и минимальное окно 839×522: legacy-форма настроек читаема, без горизонтального overflow",
+      "status": "PASS"
+    },
+    {
+      "n": "Только локальные ресурсы и нет JS-исключений",
+      "status": "PASS"
+    }
+  ]
+}

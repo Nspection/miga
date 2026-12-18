@@ -1,0 +1,2583 @@
+{
+  "generatedAt": "2026-12-18T20:55:26.508Z",
+  "scope": "design/README.md, COVERAGE.md, CHECK_REPORT.md, TUNNEL_SCENARIOS.md, SERVERS_SCENARIOS.md, SERVERS_GAPS.md, index.html relative links; docs only; no network",
+  "checked": 515,
+  "errors": [],
+  "links": [
+    {
+      "source": "README.md",
+      "target": "MIGA-1.4.12.html",
+      "resolved": "MIGA-1.4.12.html"
+    },
+    {
+      "source": "README.md",
+      "target": "ANDROID_COMPARISON.html",
+      "resolved": "ANDROID_COMPARISON.html"
+    },
+    {
+      "source": "README.md",
+      "target": "VISUAL_REVIEW.md",
+      "resolved": "VISUAL_REVIEW.md"
+    },
+    {
+      "source": "README.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "README.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "README.md",
+      "target": "index.html",
+      "resolved": "index.html"
+    },
+    {
+      "source": "README.md",
+      "target": "android/index.html",
+      "resolved": "android/index.html"
+    },
+    {
+      "source": "README.md",
+      "target": "VISUAL_REVIEW.md",
+      "resolved": "VISUAL_REVIEW.md"
+    },
+    {
+      "source": "README.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "android/docs/TEST_REPORT.md",
+      "resolved": "android/docs/TEST_REPORT.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "verification/1.4.12/01-reference-window.png",
+      "resolved": "verification/1.4.12/01-reference-window.png"
+    },
+    {
+      "source": "README.md",
+      "target": "index.html",
+      "resolved": "index.html"
+    },
+    {
+      "source": "README.md",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "EXCHANGE_SCENARIOS.md",
+      "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/tunnel.js",
+      "resolved": "src/win1412/tunnel.js"
+    },
+    {
+      "source": "README.md",
+      "target": "COVERAGE.md",
+      "resolved": "COVERAGE.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/routing.js",
+      "resolved": "src/win1412/routing.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/routing-view.js",
+      "resolved": "src/win1412/routing-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/settings.js",
+      "resolved": "src/win1412/settings.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/settings-view.js",
+      "resolved": "src/win1412/settings-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "UPDATE_FLOW_SCENARIOS.md",
+      "resolved": "UPDATE_FLOW_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/exchange.js",
+      "resolved": "src/win1412/exchange.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/exchange-view.js",
+      "resolved": "src/win1412/exchange-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "EXCHANGE_SCENARIOS.md",
+      "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-access.js",
+      "resolved": "src/win1412/admin-access.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-access-view.js",
+      "resolved": "src/win1412/admin-access-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "verification/1.4.12/servers/admin-access",
+      "resolved": "verification/1.4.12/servers/admin-access"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-diagnostics.js",
+      "resolved": "src/win1412/admin-diagnostics.js"
+    },
+    {
+      "source": "README.md",
+      "target": "verification/1.4.12/servers/admin-diagnostics",
+      "resolved": "verification/1.4.12/servers/admin-diagnostics"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_DIAGNOSTICS_SCENARIOS.md",
+      "resolved": "ADMIN_DIAGNOSTICS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-maintenance.js",
+      "resolved": "src/win1412/admin-maintenance.js"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_MAINTENANCE_SCENARIOS.md",
+      "resolved": "ADMIN_MAINTENANCE_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-owners.js",
+      "resolved": "src/win1412/admin-owners.js"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-removal.js",
+      "resolved": "src/win1412/admin-removal.js"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_REMOVAL_SCENARIOS.md",
+      "resolved": "ADMIN_REMOVAL_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-direct.js",
+      "resolved": "src/win1412/admin-direct.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-conditions.js",
+      "resolved": "src/win1412/admin-conditions.js"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_DIRECT_SCENARIOS.md",
+      "resolved": "ADMIN_DIRECT_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-conditions.js",
+      "resolved": "src/win1412/admin-conditions.js"
+    },
+    {
+      "source": "README.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "README.md",
+      "target": "COVERAGE.md",
+      "resolved": "COVERAGE.md"
+    },
+    {
+      "source": "README.md",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/model.js",
+      "resolved": "src/win1412/model.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/tunnel.js",
+      "resolved": "src/win1412/tunnel.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/servers.js",
+      "resolved": "src/win1412/servers.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/servers-view.js",
+      "resolved": "src/win1412/servers-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/routing.js",
+      "resolved": "src/win1412/routing.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/routing-view.js",
+      "resolved": "src/win1412/routing-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/settings.js",
+      "resolved": "src/win1412/settings.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/settings-view.js",
+      "resolved": "src/win1412/settings-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/exchange.js",
+      "resolved": "src/win1412/exchange.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/exchange-view.js",
+      "resolved": "src/win1412/exchange-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-access.js",
+      "resolved": "src/win1412/admin-access.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-access-view.js",
+      "resolved": "src/win1412/admin-access-view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/admin-diagnostics.js",
+      "resolved": "src/win1412/admin-diagnostics.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/view.js",
+      "resolved": "src/win1412/view.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/app.js",
+      "resolved": "src/win1412/app.js"
+    },
+    {
+      "source": "README.md",
+      "target": "src/win1412/harness.js",
+      "resolved": "src/win1412/harness.js"
+    },
+    {
+      "source": "README.md",
+      "target": "styles/win1412.css",
+      "resolved": "styles/win1412.css"
+    },
+    {
+      "source": "README.md",
+      "target": "styles/host.css",
+      "resolved": "styles/host.css"
+    },
+    {
+      "source": "README.md",
+      "target": "reference/1.4.12/source-manifest.json",
+      "resolved": "reference/1.4.12/source-manifest.json"
+    },
+    {
+      "source": "README.md",
+      "target": "tests/extract-reference-1.4.12.mjs",
+      "resolved": "tests/extract-reference-1.4.12.mjs"
+    },
+    {
+      "source": "README.md",
+      "target": "verification/1.4.12",
+      "resolved": "verification/1.4.12"
+    },
+    {
+      "source": "README.md",
+      "target": "verification/1.4.12/tunnel",
+      "resolved": "verification/1.4.12/tunnel"
+    },
+    {
+      "source": "README.md",
+      "target": "verification/1.4.12/servers",
+      "resolved": "verification/1.4.12/servers"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_DIAGNOSTICS_SCENARIOS.md",
+      "resolved": "ADMIN_DIAGNOSTICS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "UPDATE_FLOW_SCENARIOS.md",
+      "resolved": "UPDATE_FLOW_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_MAINTENANCE_SCENARIOS.md",
+      "resolved": "ADMIN_MAINTENANCE_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_REMOVAL_SCENARIOS.md",
+      "resolved": "ADMIN_REMOVAL_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "ADMIN_DIRECT_SCENARIOS.md",
+      "resolved": "ADMIN_DIRECT_SCENARIOS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "archive/invalid-for-1.4.12/README.md",
+      "resolved": "archive/invalid-for-1.4.12/README.md"
+    },
+    {
+      "source": "README.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "README.md",
+      "target": "android/docs/CODE_MAP.md",
+      "resolved": "android/docs/CODE_MAP.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/COMMIT.txt#L1-L3",
+      "resolved": "reference/1.4.12/COMMIT.txt"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "archive/invalid-for-1.4.12/README.md",
+      "resolved": "archive/invalid-for-1.4.12/README.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "VISUAL_REVIEW.md",
+      "resolved": "VISUAL_REVIEW.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "android/docs/TEST_REPORT.md",
+      "resolved": "android/docs/TEST_REPORT.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MIGA Agent.csproj#L9-L18",
+      "resolved": "reference/1.4.12/MIGA Agent/MIGA Agent.csproj"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MigaInstaller.Wix/MigaInstaller.Wix.wixproj#L8-L9",
+      "resolved": "reference/1.4.12/MigaInstaller.Wix/MigaInstaller.Wix.wixproj"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/miga_android/app/build.gradle.kts#L14",
+      "resolved": "reference/1.4.12/miga_android/app/build.gradle.kts"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/miga_android/app/build.gradle.kts#L59-L62",
+      "resolved": "reference/1.4.12/miga_android/app/build.gradle.kts"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/COMMIT.txt#L3",
+      "resolved": "reference/1.4.12/COMMIT.txt"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/source-manifest.json",
+      "resolved": "reference/1.4.12/source-manifest.json"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/SHA256SUMS.txt",
+      "resolved": "reference/1.4.12/SHA256SUMS.txt"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ADMIN_DIAGNOSTICS_SCENARIOS.md",
+      "resolved": "ADMIN_DIAGNOSTICS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ADMIN_MAINTENANCE_SCENARIOS.md",
+      "resolved": "ADMIN_MAINTENANCE_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ADMIN_REMOVAL_SCENARIOS.md",
+      "resolved": "ADMIN_REMOVAL_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ADMIN_DIRECT_SCENARIOS.md",
+      "resolved": "ADMIN_DIRECT_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "EXCHANGE_SCENARIOS.md",
+      "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L362-L364",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L119-L124",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L157-L162",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L375-L426",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "verification/1.4.12/settings/update-flow",
+      "resolved": "verification/1.4.12/settings/update-flow"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L8-L10",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "index.html",
+      "resolved": "index.html"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "verification/1.4.12/02-reference-stage-1920x1080.png",
+      "resolved": "verification/1.4.12/02-reference-stage-1920x1080.png"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L1-L10",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L194-L212",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L263-L267",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L14-L20",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L273-L310",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L312-L356",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L63-L68",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs#L64-L76",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L1264-L1268",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs#L64-L76",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L1269-L1280",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml#L212-L280",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs#L27-L36",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L147-L150",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L339-L379",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/App.xaml#L11-L25",
+      "resolved": "reference/1.4.12/MIGA Agent/App.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L357-L368",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L49-L53",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L121-L136",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L92-L93",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L94-L95",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml#L3",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L90-L91",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L88-L89",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L96-L97",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L98-L99",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml#L71",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L1261-L1267",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L1271-L1274",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L122-L150",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L71-L81",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L273-L310",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L63-L68",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs#L621-L626",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L12",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L298-L300",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L285-L307",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L73",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L347-L377",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs#L27-L36",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/AdminLayout.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "verification/1.4.12/reference-compare.json",
+      "resolved": "verification/1.4.12/reference-compare.json"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "verification/1.4.12/reference-compare.json",
+      "resolved": "verification/1.4.12/reference-compare.json"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs#L71-L81",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L133-L149",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L1-L10",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs#L194-L212",
+      "resolved": "reference/1.4.12/MIGA Agent/Services/ThemePreference.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "src/win1412/tunnel.js",
+      "resolved": "src/win1412/tunnel.js"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L123-L470",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L133-L490",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L308-L315",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L133-L149",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "verification/1.4.12/android-embedded-shell.png",
+      "resolved": "verification/1.4.12/android-embedded-shell.png"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "VISUAL_REVIEW.md",
+      "resolved": "VISUAL_REVIEW.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ANDROID_COMPARISON.html",
+      "resolved": "ANDROID_COMPARISON.html"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/docs/EMULATOR_REPORT.md",
+      "resolved": "android/docs/EMULATOR_REPORT.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/docs/TEST_REPORT.md",
+      "resolved": "android/docs/TEST_REPORT.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/docs/CODE_MAP.md",
+      "resolved": "android/docs/CODE_MAP.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/android-widths.json",
+      "resolved": "verification/1.4.12/android-widths.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "MIGA-1.4.12.html",
+      "resolved": "MIGA-1.4.12.html"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "review/standalone.mjs",
+      "resolved": "review/standalone.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/windows-regression.json",
+      "resolved": "verification/1.4.12/windows-regression.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "review/cross-platform.mjs",
+      "resolved": "review/cross-platform.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/model-report.json",
+      "resolved": "verification/1.4.12/model-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/browser-report.json",
+      "resolved": "verification/1.4.12/browser-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel-model-report.json",
+      "resolved": "verification/1.4.12/tunnel-model-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/browser-tunnel-report.json",
+      "resolved": "verification/1.4.12/tunnel/browser-tunnel-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers-model-report.json",
+      "resolved": "verification/1.4.12/servers-model-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/browser-servers-report.json",
+      "resolved": "verification/1.4.12/servers/browser-servers-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/routing-model-report.json",
+      "resolved": "verification/1.4.12/routing-model-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/routes/browser-routing-report.json",
+      "resolved": "verification/1.4.12/routes/browser-routing-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/settings-model-report.json",
+      "resolved": "verification/1.4.12/settings-model-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/settings/browser-settings-report.json",
+      "resolved": "verification/1.4.12/settings/browser-settings-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/settings/update-flow/browser-update-flow-report.json",
+      "resolved": "verification/1.4.12/settings/update-flow/browser-update-flow-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/cross-dirty-run.txt",
+      "resolved": "verification/1.4.12/cross-dirty-run.txt"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/browser-all-scenarios-run.txt",
+      "resolved": "verification/1.4.12/browser-all-scenarios-run.txt"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/exchange-model-run.txt",
+      "resolved": "verification/1.4.12/exchange-model-run.txt"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/exchange/browser-exchange-report.json",
+      "resolved": "verification/1.4.12/exchange/browser-exchange-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-access/browser-admin-access-report.json",
+      "resolved": "verification/1.4.12/servers/admin-access/browser-admin-access-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-access/fresh-start/browser-admin-fresh-report.json",
+      "resolved": "verification/1.4.12/servers/admin-access/fresh-start/browser-admin-fresh-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-maintenance/browser-admin-maintenance-report.json",
+      "resolved": "verification/1.4.12/servers/admin-maintenance/browser-admin-maintenance-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-owners/browser-admin-owners-report.json",
+      "resolved": "verification/1.4.12/servers/admin-owners/browser-admin-owners-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-diagnostics/browser-admin-diagnostics-report.json",
+      "resolved": "verification/1.4.12/servers/admin-diagnostics/browser-admin-diagnostics-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/reference-compare.json",
+      "resolved": "verification/1.4.12/reference-compare.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/reference-compare.json",
+      "resolved": "verification/1.4.12/reference-compare.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/link-report.json",
+      "resolved": "verification/1.4.12/link-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "archive/invalid-for-1.4.12/README.md",
+      "resolved": "archive/invalid-for-1.4.12/README.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-direct.js",
+      "resolved": "src/win1412/admin-direct.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-operations.js",
+      "resolved": "src/win1412/admin-operations.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-nextactions",
+      "resolved": "verification/1.4.12/servers/admin-nextactions"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-direct.js",
+      "resolved": "src/win1412/admin-direct.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-conditions.js",
+      "resolved": "src/win1412/admin-conditions.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_DIRECT_SCENARIOS.md",
+      "resolved": "ADMIN_DIRECT_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-removal.js",
+      "resolved": "src/win1412/admin-removal.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-removal",
+      "resolved": "verification/1.4.12/servers/admin-removal"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-conditions.js",
+      "resolved": "src/win1412/admin-conditions.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-conditions",
+      "resolved": "verification/1.4.12/servers/admin-conditions"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_REMOVAL_SCENARIOS.md",
+      "resolved": "ADMIN_REMOVAL_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-owners",
+      "resolved": "verification/1.4.12/servers/admin-owners"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-owners.js",
+      "resolved": "src/win1412/admin-owners.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-owners",
+      "resolved": "verification/1.4.12/servers/admin-owners"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_MAINTENANCE_SCENARIOS.md",
+      "resolved": "ADMIN_MAINTENANCE_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-maintenance",
+      "resolved": "verification/1.4.12/servers/admin-maintenance"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-access/fresh-start",
+      "resolved": "verification/1.4.12/servers/admin-access/fresh-start"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/exchange.js",
+      "resolved": "src/win1412/exchange.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/exchange-view.js",
+      "resolved": "src/win1412/exchange-view.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "EXCHANGE_SCENARIOS.md",
+      "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/exchange",
+      "resolved": "verification/1.4.12/exchange"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-access.js",
+      "resolved": "src/win1412/admin-access.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-access-view.js",
+      "resolved": "src/win1412/admin-access-view.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-access",
+      "resolved": "verification/1.4.12/servers/admin-access"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/admin-diagnostics.js",
+      "resolved": "src/win1412/admin-diagnostics.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers/admin-diagnostics",
+      "resolved": "verification/1.4.12/servers/admin-diagnostics"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ADMIN_DIAGNOSTICS_SCENARIOS.md",
+      "resolved": "ADMIN_DIAGNOSTICS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/settings.js",
+      "resolved": "src/win1412/settings.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "UPDATE_FLOW_SCENARIOS.md",
+      "resolved": "UPDATE_FLOW_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/settings/update-flow",
+      "resolved": "verification/1.4.12/settings/update-flow"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "tests/compare-reference-1412.py",
+      "resolved": "tests/compare-reference-1412.py"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/01-reference-window.png",
+      "resolved": "verification/1.4.12/01-reference-window.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/reference-compare.json",
+      "resolved": "verification/1.4.12/reference-compare.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "reference/1.4.12/MIGA%20Agent/Views/Dialogs/ServerClientsWindow.cs#L71-L81",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerClientsWindow.cs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "COVERAGE.md",
+      "resolved": "COVERAGE.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "index.html",
+      "resolved": "index.html"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/tunnel.js",
+      "resolved": "src/win1412/tunnel.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/view.js",
+      "resolved": "src/win1412/view.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/app.js",
+      "resolved": "src/win1412/app.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel",
+      "resolved": "verification/1.4.12/tunnel"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/servers.js",
+      "resolved": "src/win1412/servers.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/servers-view.js",
+      "resolved": "src/win1412/servers-view.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "src/win1412/servers.js",
+      "resolved": "src/win1412/servers.js"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/servers",
+      "resolved": "verification/1.4.12/servers"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/routes",
+      "resolved": "verification/1.4.12/routes"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "tests/routing-1412.test.mjs",
+      "resolved": "tests/routing-1412.test.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "tests/browser-routing-1412.mjs",
+      "resolved": "tests/browser-routing-1412.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "tests/settings-1412.test.mjs",
+      "resolved": "tests/settings-1412.test.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "tests/browser-settings-1412.mjs",
+      "resolved": "tests/browser-settings-1412.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/settings",
+      "resolved": "verification/1.4.12/settings"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/browser-run.txt",
+      "resolved": "verification/1.4.12/browser-run.txt"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/browser-report.json",
+      "resolved": "verification/1.4.12/browser-report.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/02-reference-stage-1920x1080.png",
+      "resolved": "verification/1.4.12/02-reference-stage-1920x1080.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/01-reference-window.png",
+      "resolved": "verification/1.4.12/01-reference-window.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/02-reference-stage-1920x1080.png",
+      "resolved": "verification/1.4.12/02-reference-stage-1920x1080.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/03-tunnel-dark.png",
+      "resolved": "verification/1.4.12/03-tunnel-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/04-tunnel-light.png",
+      "resolved": "verification/1.4.12/04-tunnel-light.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/05-servers-admin-card.png",
+      "resolved": "verification/1.4.12/05-servers-admin-card.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/06-servers-vpn-dark.png",
+      "resolved": "verification/1.4.12/06-servers-vpn-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/07-invitations-settings-open.png",
+      "resolved": "verification/1.4.12/07-invitations-settings-open.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/08-invitations-scrolled.png",
+      "resolved": "verification/1.4.12/08-invitations-scrolled.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/09-invitations-light.png",
+      "resolved": "verification/1.4.12/09-invitations-light.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/10-tunnel-draft.png",
+      "resolved": "verification/1.4.12/10-tunnel-draft.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/01-split-connected-dark.png",
+      "resolved": "verification/1.4.12/tunnel/01-split-connected-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/04-apply-error-alert.png",
+      "resolved": "verification/1.4.12/tunnel/04-apply-error-alert.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/06-longnames-menu.png",
+      "resolved": "verification/1.4.12/tunnel/06-longnames-menu.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/08-tunnel-light.png",
+      "resolved": "verification/1.4.12/tunnel/08-tunnel-light.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/09-tunnel-min-dark.png",
+      "resolved": "verification/1.4.12/tunnel/09-tunnel-min-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/scenario-tunnel-empty-dark.png",
+      "resolved": "verification/1.4.12/tunnel/scenario-tunnel-empty-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/scenario-tunnel-busy-server-dark.png",
+      "resolved": "verification/1.4.12/tunnel/scenario-tunnel-busy-server-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/scenario-tunnel-protocol-mismatch-dark.png",
+      "resolved": "verification/1.4.12/tunnel/scenario-tunnel-protocol-mismatch-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/scenario-tunnel-same-name-dark.png",
+      "resolved": "verification/1.4.12/tunnel/scenario-tunnel-same-name-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/tunnel/scenario-tunnel-lists-split-dark.png",
+      "resolved": "verification/1.4.12/tunnel/scenario-tunnel-lists-split-dark.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "archive/invalid-for-1.4.12/README.md",
+      "resolved": "archive/invalid-for-1.4.12/README.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "EXCHANGE_SCENARIOS.md",
+      "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/COMMIT.txt#L1-L3",
+      "resolved": "reference/1.4.12/COMMIT.txt"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "src/win1412/tunnel.js",
+      "resolved": "src/win1412/tunnel.js"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L123-L470",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L133-L490",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L34-L316",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs#L132-L736",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs#L123-L335",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs#L12-L96",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingLibrary.cs#L10-L65",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingLibrary.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "archive/invalid-for-1.4.12/README.md",
+      "resolved": "archive/invalid-for-1.4.12/README.md"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/ServerTabViewModel.cs#L270-L278",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/ServerTabViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L34-L39",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/ServerTabViewModel.cs#L335-L342",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/ServerTabViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L193-L196",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L432-L437",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L46-L48",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L255-L258",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L39-L42",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L458-L461",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L300-L316",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L476-L482",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L297-L308",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L44-L45",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L75-L88",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L49-L51",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L90-L111",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L462-L468",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs#L155-L160",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs#L139-L142",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs#L262-L323",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs#L453-L471",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L255-L295",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs#L692-L736",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L90-L111",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L180-L225",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L197-L199",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L337-L345",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L443-L448",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L30-L32",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L227-L253",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs#L611-L666",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs#L90-L96",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.Home.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs#L12-L14",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingLibrary.cs#L35-L65",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingLibrary.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L308-L315",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L133-L149",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L429-L431",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L362-L366",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L119-L124",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L157-L162",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L8-L10",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L375-L390",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "src/win1412/servers.js",
+      "resolved": "src/win1412/servers.js"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "verification/1.4.12/tunnel",
+      "resolved": "verification/1.4.12/tunnel"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "VISUAL_REVIEW.md",
+      "resolved": "VISUAL_REVIEW.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "ADMIN_DIRECT_SCENARIOS.md",
+      "resolved": "ADMIN_DIRECT_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/COMMIT.txt#L1-L3",
+      "resolved": "reference/1.4.12/COMMIT.txt"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "src/win1412/servers.js",
+      "resolved": "src/win1412/servers.js"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "src/win1412/servers-view.js",
+      "resolved": "src/win1412/servers-view.js"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L559-L631",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L222-L288",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs#L375-L417",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/MigaAddServerWindow.cs#L16-L136",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/MigaAddServerWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml#L472-L527",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml#L203-L449",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs#L432-L460",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs#L566-L643",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs#L342-L383",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L1104-L1301",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L396-L467",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L783-L900",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.LocalActions.cs#L34-L111",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.LocalActions.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/PackageExchangeWindow.cs#L236-L308",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/PackageExchangeWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/InvitationSourceWindow.cs#L12-L58",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/InvitationSourceWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/InvitationWindow.cs#L19-L100",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/InvitationWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerManagementWindow.cs#L37-L125",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerManagementWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerManagementWindow.cs#L243-L506",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/ServerManagementWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/OnlineControlPortsWindow.cs#L36-L252",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/OnlineControlPortsWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers",
+      "resolved": "verification/1.4.12/servers"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L595-L625",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/MigaAddServerWindow.cs#L16-L136",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/MigaAddServerWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/Dialogs/MigaQrScanWindow.cs#L10-L109",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/Dialogs/MigaQrScanWindow.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/MainWindow.xaml#L472-L630",
+      "resolved": "reference/1.4.12/MIGA Agent/MainWindow.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml#L145-L211",
+      "resolved": "reference/1.4.12/MIGA Agent/Views/TabPages.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/ServerTabViewModel.cs#L229-L246",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/ServerTabViewModel.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs#L47-L66",
+      "resolved": "reference/1.4.12/MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml#L472-L527",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs#L432-L460",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.xaml.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs#L1251-L1292",
+      "resolved": "reference/1.4.12/MIGA Agent/Administration/AdminPanel.Cards.cs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "tests/servers-1412.test.mjs",
+      "resolved": "tests/servers-1412.test.mjs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "tests/browser-servers-1412.mjs",
+      "resolved": "tests/browser-servers-1412.mjs"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers-model-report.json",
+      "resolved": "verification/1.4.12/servers-model-report.json"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/browser-servers-report.json",
+      "resolved": "verification/1.4.12/servers/browser-servers-report.json"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/02-vpn-row-menu-stockholm.png",
+      "resolved": "verification/1.4.12/servers/02-vpn-row-menu-stockholm.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/03-vpn-row-menu-helsinki.png",
+      "resolved": "verification/1.4.12/servers/03-vpn-row-menu-helsinki.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/04-same-name-menu-admin-only.png",
+      "resolved": "verification/1.4.12/servers/04-same-name-menu-admin-only.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/06-share-local-admin-disabled.png",
+      "resolved": "verification/1.4.12/servers/06-share-local-admin-disabled.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/18-admin-list-dark.png",
+      "resolved": "verification/1.4.12/servers/18-admin-list-dark.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/19-admin-list-row-menu.png",
+      "resolved": "verification/1.4.12/servers/19-admin-list-row-menu.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/21-admin-card-extras.png",
+      "resolved": "verification/1.4.12/servers/21-admin-card-extras.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/22-admin-same-name-menu.png",
+      "resolved": "verification/1.4.12/servers/22-admin-same-name-menu.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/23-admin-same-name-vpn-card.png",
+      "resolved": "verification/1.4.12/servers/23-admin-same-name-vpn-card.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/31-admin-clients.png",
+      "resolved": "verification/1.4.12/servers/31-admin-clients.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/32-admin-sessions.png",
+      "resolved": "verification/1.4.12/servers/32-admin-sessions.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/34-admin-settings.png",
+      "resolved": "verification/1.4.12/servers/34-admin-settings.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/38-admin-diagnostics.png",
+      "resolved": "verification/1.4.12/servers/38-admin-diagnostics.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/39-admin-ports.png",
+      "resolved": "verification/1.4.12/servers/39-admin-ports.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/42-vpn-rows-light.png",
+      "resolved": "verification/1.4.12/servers/42-vpn-rows-light.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/44-admin-list-light.png",
+      "resolved": "verification/1.4.12/servers/44-admin-list-light.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/49-vpn-layout-dark.png",
+      "resolved": "verification/1.4.12/servers/49-vpn-layout-dark.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/50-vpn-empty-dark.png",
+      "resolved": "verification/1.4.12/servers/50-vpn-empty-dark.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/51-vpn-empty-light.png",
+      "resolved": "verification/1.4.12/servers/51-vpn-empty-light.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/52-add-server-text-empty.png",
+      "resolved": "verification/1.4.12/servers/52-add-server-text-empty.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/53-add-server-text-error.png",
+      "resolved": "verification/1.4.12/servers/53-add-server-text-error.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/54-add-server-preview.png",
+      "resolved": "verification/1.4.12/servers/54-add-server-preview.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/56-qr-scan-dialog.png",
+      "resolved": "verification/1.4.12/servers/56-qr-scan-dialog.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/57-qr-image-preview.png",
+      "resolved": "verification/1.4.12/servers/57-qr-image-preview.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/59-tunnel-after-disable-primary.png",
+      "resolved": "verification/1.4.12/servers/59-tunnel-after-disable-primary.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/60-tunnel-no-active-servers.png",
+      "resolved": "verification/1.4.12/servers/60-tunnel-no-active-servers.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/61-active-conflict-alert.png",
+      "resolved": "verification/1.4.12/servers/61-active-conflict-alert.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/62-tunnel-add-server-dialog.png",
+      "resolved": "verification/1.4.12/servers/62-tunnel-add-server-dialog.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/63-tunnel-after-add-server.png",
+      "resolved": "verification/1.4.12/servers/63-tunnel-after-add-server.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/64-my-servers-after-tunnel-add.png",
+      "resolved": "verification/1.4.12/servers/64-my-servers-after-tunnel-add.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "verification/1.4.12/servers/65-tunnel-add-new-server-draft.png",
+      "resolved": "verification/1.4.12/servers/65-tunnel-add-new-server-draft.png"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "SERVERS_GAPS.md",
+      "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "SERVERS_SCENARIOS.md",
+      "target": "COVERAGE.md",
+      "resolved": "COVERAGE.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "EXCHANGE_SCENARIOS.md",
+      "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_DIAGNOSTICS_SCENARIOS.md",
+      "resolved": "ADMIN_DIAGNOSTICS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_MAINTENANCE_SCENARIOS.md",
+      "resolved": "ADMIN_MAINTENANCE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "VISUAL_REVIEW.md",
+      "resolved": "VISUAL_REVIEW.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "DOWNLOAD_SITE_SCENARIOS.md",
+      "resolved": "DOWNLOAD_SITE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "src/win1412/admin-maintenance.js",
+      "resolved": "src/win1412/admin-maintenance.js"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_MAINTENANCE_SCENARIOS.md",
+      "resolved": "ADMIN_MAINTENANCE_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "src/win1412/admin-owners.js",
+      "resolved": "src/win1412/admin-owners.js"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_OWNERS_SCENARIOS.md",
+      "resolved": "ADMIN_OWNERS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "src/win1412/admin-removal.js",
+      "resolved": "src/win1412/admin-removal.js"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_REMOVAL_SCENARIOS.md",
+      "resolved": "ADMIN_REMOVAL_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "src/win1412/admin-conditions.js",
+      "resolved": "src/win1412/admin-conditions.js"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "src/win1412/admin-direct.js",
+      "resolved": "src/win1412/admin-direct.js"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "src/win1412/admin-operations.js",
+      "resolved": "src/win1412/admin-operations.js"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_DIRECT_SCENARIOS.md",
+      "resolved": "ADMIN_DIRECT_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_DIAGNOSTICS_SCENARIOS.md",
+      "resolved": "ADMIN_DIAGNOSTICS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "SETTINGS_SCENARIOS.md",
+      "resolved": "SETTINGS_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ROUTING_SCENARIOS.md",
+      "resolved": "ROUTING_SCENARIOS.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
+      "target": "ADMIN_ACCESS_SCENARIOS.md",
+      "resolved": "ADMIN_ACCESS_SCENARIOS.md"
+    },
+    {
+      "source": "ROUTING_SCENARIOS.md",
+      "target": "verification/1.4.12/routes",
+      "resolved": "verification/1.4.12/routes"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "UPDATE_FLOW_SCENARIOS.md",
+      "resolved": "UPDATE_FLOW_SCENARIOS.md"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "verification/1.4.12/settings/10-source-checked.png",
+      "resolved": "verification/1.4.12/settings/10-source-checked.png"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "tests/settings-1412.test.mjs",
+      "resolved": "tests/settings-1412.test.mjs"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "tests/browser-settings-1412.mjs",
+      "resolved": "tests/browser-settings-1412.mjs"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "tests/browser-update-flow-1412.mjs",
+      "resolved": "tests/browser-update-flow-1412.mjs"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "verification/1.4.12/settings",
+      "resolved": "verification/1.4.12/settings"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "verification/1.4.12/settings/update-flow",
+      "resolved": "verification/1.4.12/settings/update-flow"
+    },
+    {
+      "source": "EXCHANGE_SCENARIOS.md",
+      "target": "verification/1.4.12/exchange/browser-exchange-report.json",
+      "resolved": "verification/1.4.12/exchange/browser-exchange-report.json"
+    },
+    {
+      "source": "EXCHANGE_SCENARIOS.md",
+      "target": "verification/1.4.12/exchange",
+      "resolved": "verification/1.4.12/exchange"
+    },
+    {
+      "source": "index.html",
+      "target": "assets/windows/miga.ico",
+      "resolved": "assets/windows/miga.ico"
+    },
+    {
+      "source": "index.html",
+      "target": "styles/host.css",
+      "resolved": "styles/host.css"
+    },
+    {
+      "source": "index.html",
+      "target": "styles/win1412.css",
+      "resolved": "styles/win1412.css"
+    },
+    {
+      "source": "index.html",
+      "target": "styles/routing1412.css",
+      "resolved": "styles/routing1412.css"
+    },
+    {
+      "source": "index.html",
+      "target": "styles/download-site.css",
+      "resolved": "styles/download-site.css"
+    },
+    {
+      "source": "index.html",
+      "target": "assets/windows/miga.ico",
+      "resolved": "assets/windows/miga.ico"
+    },
+    {
+      "source": "index.html",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "index.html",
+      "target": "COVERAGE.md",
+      "resolved": "COVERAGE.md"
+    },
+    {
+      "source": "index.html",
+      "target": "TUNNEL_SCENARIOS.md",
+      "resolved": "TUNNEL_SCENARIOS.md"
+    },
+    {
+      "source": "index.html",
+      "target": "SERVERS_SCENARIOS.md",
+      "resolved": "SERVERS_SCENARIOS.md"
+    },
+    {
+      "source": "index.html",
+      "target": "README.md",
+      "resolved": "README.md"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/tunnel.js",
+      "resolved": "src/win1412/tunnel.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/invitation-qr.js",
+      "resolved": "src/win1412/invitation-qr.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/download-site.js",
+      "resolved": "src/win1412/download-site.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/servers.js",
+      "resolved": "src/win1412/servers.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-access.js",
+      "resolved": "src/win1412/admin-access.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/model.js",
+      "resolved": "src/win1412/model.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/view.js",
+      "resolved": "src/win1412/view.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/servers-view.js",
+      "resolved": "src/win1412/servers-view.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-access-view.js",
+      "resolved": "src/win1412/admin-access-view.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-diagnostics.js",
+      "resolved": "src/win1412/admin-diagnostics.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-maintenance.js",
+      "resolved": "src/win1412/admin-maintenance.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-owners.js",
+      "resolved": "src/win1412/admin-owners.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-removal.js",
+      "resolved": "src/win1412/admin-removal.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-conditions.js",
+      "resolved": "src/win1412/admin-conditions.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-direct.js",
+      "resolved": "src/win1412/admin-direct.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/admin-operations.js",
+      "resolved": "src/win1412/admin-operations.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/routing.js",
+      "resolved": "src/win1412/routing.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/routing-view.js",
+      "resolved": "src/win1412/routing-view.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/settings.js",
+      "resolved": "src/win1412/settings.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/settings-view.js",
+      "resolved": "src/win1412/settings-view.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/exchange.js",
+      "resolved": "src/win1412/exchange.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/exchange-view.js",
+      "resolved": "src/win1412/exchange-view.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/harness.js",
+      "resolved": "src/win1412/harness.js"
+    },
+    {
+      "source": "index.html",
+      "target": "src/win1412/app.js",
+      "resolved": "src/win1412/app.js"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "generatedAt": "2026-12-18T20:38:47.961Z",
+  "passed": 5,
+  "total": 5,
+  "results": [
+    {
+      "name": "Обычный запуск file:// без loadScenario: Запад → отключение/подключение SSH-владельца → G-07-кнопки и SSH-диагностика пересчитываются; штатный admin-owner-select/поля на месте",
+      "status": "PASS"
+    },
+    {
+      "name": "Два одноимённых VPS: выбран отключённый operator, пока root подключён → SshActionServer=root/actions/подтверждение живы; отключаем root → оба отключены → G-07/диагностика выкл.; повторный OwnerSession → EditingOwner → пароль подключает operator; чужой fingerprint снимает привязку",
+      "status": "PASS"
+    },
+    {
+      "name": "VPN-only второй одноимённый VPS: OwnerAction → AddOwner/ошибка/дубликат/отмена → добавление; OwnerSession → EditingOwner-пароль; invitation→SSH-ветка G-07/диагностика; данные соседей целы",
+      "status": "PASS"
+    },
+    {
+      "name": "Светлая тема и минимальное окно 839×522: список владельцев и EditingOwner-форма читаемы, без горизонтального overflow",
+      "status": "PASS"
+    },
+    {
+      "name": "Только локальные file://-ресурсы и нет JS-исключений",
+      "status": "PASS"
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+/* Design-review host around the 1.4.12 Windows prototype. Not part of the MIGA window. */
+html, body { margin: 0; padding: 0; }
+html { background: #f4f1fa; }
+body {
+  min-width: 1060px;
+  background: #f4f1fa;
+  color: #1f1c2d;
+  font-family: "Segoe UI", Tahoma, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+button, select, input { font-family: inherit; }
+.host-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 24px;
+  padding: 22px 32px 18px;
+  border-bottom: 1px solid #dcd5e8;
+  background: #fffdfb;
+}
+.host-brand { display: flex; align-items: center; gap: 14px; }
+.host-brand-mark { width: 38px; height: 38px; display: block; }
+.host-kicker { color: #6c5b8f; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.host-brand h1 { margin: 1px 0 2px; font-size: 22px; line-height: 1.2; font-weight: 700; }
+.host-brand p { margin: 0; color: #696176; font-size: 12px; }
+.host-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 730px; padding-top: 4px; }
+.host-pill { display: inline-block; padding: 3px 9px; border: 1px solid #d8d0e7; border-radius: 999px; background: #f7f3ff; color: #44365e; font-size: 11px; white-space: nowrap; }
+.host-main { max-width: 1400px; margin: 0 auto; padding: 18px 32px 50px; }
+.host-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; }
+.host-toolbar-label { color: #655d74; font-size: 12px; font-weight: 600; }
+.platform-switch { display: inline-flex; border: 1px solid #ccc2dc; border-radius: 9px; padding: 3px; background: #fff; }
+.platform-switch button { border: 1px solid transparent; border-radius: 6px; padding: 6px 12px; background: transparent; color: #4e4661; font-size: 12px; font-weight: 600; cursor: pointer; }
+.platform-switch button.is-active { background: #28213d; color: #fff; }
+.platform-switch .is-warning { color: #8a4f1b; font-weight: 700; }
+.platform-switch button.is-warning.is-active { background: #8a4f1b; color: #fff; }
+.scenario-label { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: #655d74; }
+#scenarioSelect { max-width: 500px; height: 32px; border: 1px solid #c8bdd9; border-radius: 6px; background: #fff; color: #201b2c; font-size: 12px; padding: 0 6px; }
+#referenceStageButton { margin-left: auto; padding: 7px 12px; border: 1px solid #9784b2; border-radius: 6px; background: #fff; color: #3b2b57; font-size: 12px; font-weight: 600; cursor: pointer; }
+#referenceStageButton:hover { background: #efe7fb; }
+.host-stage {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 26px;
+  min-height: 700px;
+  padding: 28px;
+  border: 1px solid #d9d1e5;
+  border-radius: 16px;
+  background: #e9e4f1;
+}
+.host-harness { flex: 1 1 280px; min-width: 270px; max-width: 330px; }
+.host-canvas { flex: none; }
+#appMount { flex: none; }
+.harness-box { padding: 17px; border: 1px solid #cfc5de; border-radius: 12px; background: #fffdfb; box-shadow: 0 4px 14px rgba(49,36,81,.06); }
+.harness-heading { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.harness-kicker { color: #816ca3; font-size: 10px; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; }
+.harness-heading strong { font-size: 16px; line-height: 1.3; }
+.harness-controls { display: flex; flex-direction: column; gap: 10px; }
+.harness-controls label { display: flex; flex-direction: column; gap: 3px; color: #655d74; font-size: 11px; font-weight: 600; }
+.harness-controls select { width: 100%; height: 30px; border: 1px solid #c7bbd8; border-radius: 5px; background: #fff; color: #201b2c; font-size: 12px; }
+.harness-controls .harness-check { flex-direction: row; align-items: center; gap: 6px; font-size: 11px; }
+.harness-check input { accent-color: #5b3fb0; margin: 0; }
+.harness-reset { align-self: flex-start; padding: 5px 9px; border: 1px solid #b8a9cd; border-radius: 5px; background: #fff; color: #4e3c72; font-size: 11px; cursor: pointer; }
+.harness-reset:hover { background: #f2edfb; }
+.harness-route { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e4dcef; color: #81758f; font-size: 11px; }
+.harness-link { padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #4e3c85; font-size: 11px; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.harness-link.is-here { background: #e9e1fb; color: #302254; text-decoration: none; }
+.harness-link:hover { background: #f1eafa; }
+.harness-hint { flex-basis: 100%; color: #847a91; font-size: 10.5px; line-height: 1.4; }
+.harness-extra { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e4dcef; }
+.harness-meta { display: block; margin-bottom: 6px; color: #76668d; font-size: 10px; }
+.harness-log { margin: 0; padding-left: 17px; color: #6f6880; font-size: 10.5px; line-height: 1.45; max-height: 110px; overflow: auto; }
+.harness-log li { margin-bottom: 2px; }
+.harness-tunnel { margin-top: 12px; padding: 9px 10px; border: 1px solid #e0d7ee; border-radius: 8px; background: #fbf9ff; }
+.harness-tunnel summary { color: #4b3b6b; font-size: 11px; font-weight: 700; cursor: pointer; }
+.harness-stand-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 8px; margin-top: 9px; }
+.harness-stand-grid label { display: flex; flex-direction: column; gap: 2px; color: #685d7c; font-size: 9.5px; font-weight: 600; line-height: 1.25; }
+.harness-stand-grid select, .harness-stand-grid input[type="number"] { width: 100%; min-width: 0; height: 25px; padding: 1px 3px; border: 1px solid #c7bbd8; border-radius: 4px; background: #fff; color: #261d39; font-size: 10.5px; }
+.harness-stand-grid .harness-check { flex-direction: row; align-items: center; grid-column: 1 / -1; gap: 5px; font-size: 10px; }
+.harness-poll { align-self: end; min-height: 25px; padding: 3px 6px; border: 1px solid #9f87c3; border-radius: 4px; background: #fff; color: #422c6c; font-size: 10px; font-weight: 600; cursor: pointer; }
+.harness-poll:disabled { opacity: .45; cursor: default; }
+.harness-outcomes { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #dfd5ed; }
+.harness-tunnel .harness-hint { margin-top: 7px; color: #776787; font-size: 9.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.w1412-alert-dialog.is-error { border-color: #b45151; }
+.host-note { margin: 12px 2px 0; color: #756b83; font-size: 11px; line-height: 1.45; }
+.host-note strong { color: #42355d; }
+
+/* Android is deliberately a recheck card, not a fabricated 1.4.12 UI. */
+.android-recheck-panel { width: 984px; max-width: 100%; padding: 26px 28px; border: 1px solid #d0c2e3; border-radius: 12px; background: #fffdfb; box-shadow: 0 10px 28px rgba(45,30,78,.12); }
+.android-recheck-panel[hidden], #appMount[hidden], #harnessControls[hidden] { display: none !important; }
+.android-flag { display: inline-block; padding: 4px 9px; border-radius: 4px; background: #ffe9c7; color: #763908; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+.android-recheck-panel h2 { margin: 12px 0 6px; font-size: 25px; }
+.android-recheck-panel p { margin: 0 0 10px; max-width: 760px; font-size: 13px; line-height: 1.5; }
+.android-recheck-panel ul { margin: 8px 0 12px; padding-left: 20px; font-size: 13px; line-height: 1.55; max-width: 820px; }
+.android-recheck-panel code { padding: 1px 4px; border-radius: 3px; background: #f0ebf8; color: #392a5f; font-size: 12px; }
+.android-source-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.android-source-links a { color: #325787; font-size: 12px; }
+.android-next { margin-top: 16px; padding: 11px 13px; border-left: 3px solid #bf7650; background: #fff4e9; color: #63371b; font-size: 12px; line-height: 1.5; }
+
+/* 1920×1080 comparison frame. No reference pixels are used as a backdrop. */
+body.is-reference-stage { width: 1920px; height: 1080px; min-width: 0; overflow: hidden; background: #050505; }
+body.is-reference-stage .host-header,
+body.is-reference-stage .host-toolbar,
+body.is-reference-stage .host-note,
+body.is-reference-stage .host-harness,
+body.is-reference-stage .android-recheck-panel { display: none !important; }
+body.is-reference-stage .host-main { display: block; width: 1920px; max-width: none; margin: 0; padding: 0; }
+body.is-reference-stage .host-stage { display: block; width: 1920px; height: 1080px; min-height: 1080px; margin: 0; padding: 0; border: 0; border-radius: 0; background: #050505; }
+body.is-reference-stage .host-canvas { position: relative; width: 1920px; height: 1080px; background: #050505; }
+body.is-reference-stage #appMount { position: absolute; left: 522px; top: 368px; width: 984px; height: 562px; }
+body.is-reference-stage .w1412-window { border-radius: 8px; }
+
+/* The independently delivered Android 1.4.12 standalone is embedded as-is on its tab. */
+.android-embedded-panel { flex: none; width: 1100px; max-width: 100%; height: 900px; overflow: hidden; border: 1px solid #31475f; border-radius: 12px; background: #111a25; box-shadow: 0 10px 28px rgba(17,26,37,.25); }
+.android-embedded-panel[hidden] { display: none !important; }
+.android-embedded-panel iframe { display: block; width: 100%; height: 100%; border: 0; background: #111a25; }
+body.is-reference-stage .android-embedded-panel { display: none !important; }
+.host-stage[data-platform="android"] .host-harness { display: none; }

@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <MigaUpdateChannel Condition="'$(MigaUpdateChannel)' == '' and '$(Configuration)' == 'Release'">stable</MigaUpdateChannel>
+    <MigaUpdateChannel Condition="'$(MigaUpdateChannel)' == ''">qa</MigaUpdateChannel>
+    <DefineConstants Condition="'$(MigaUpdateChannel)' == 'stable'">$(DefineConstants);MIGA_STABLE_UPDATES</DefineConstants>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>MIGA</AssemblyName>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>MIGA_Agent</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyVersion>1.4.12.0</AssemblyVersion>
+    <Version>1.4.12</Version>
+    <FileVersion>1.4.12.0</FileVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="Icon.ico" />
+    <Compile Remove="tests\**\*.cs" />
+    <InternalsVisibleTo Include="ClientUiTests" />
+    <EmbeddedResource Include="Administration\control-ports.py" LogicalName="MIGA.Admin.ControlPorts" />
+    <EmbeddedResource Include="Administration\server-lifecycle.py" LogicalName="MIGA.Admin.ServerLifecycle" />
+    <EmbeddedResource Include="..\miga_android\app\src\main\assets\ssh-lifecycle.py" LogicalName="MIGA.Admin.SshLifecycle" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.11" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.11" />
+    <PackageReference Include="SSH.NET" Version="2026.0.0" />
+    <PackageReference Include="QRCoder" Version="1.8.0" />
+    <PackageReference Include="Ookii.Dialogs.Wpf" Version="5.0.1" />
+
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.11" />
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Icon.ico">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Resource>
+  </ItemGroup>
+  
+  <ItemGroup>
+    <ProjectReference Include="..\tools\update-manifest\src\Miga.UpdateManifest\Miga.UpdateManifest.csproj" />
+    <ProjectReference Include="..\miga_diagnostics\miga_diagnostics.csproj" ReferenceOutputAssembly="false" Private="false">
+      <GlobalPropertiesToRemove Condition="'$(SelfContained)' == 'false'">PublishSingleFile</GlobalPropertiesToRemove>
+    </ProjectReference>
+  </ItemGroup>
+
+  <Target Name="CopyDiagnosticsForLocalRun" AfterTargets="Build" Condition="'$(PublishSingleFile)' != 'true'">
+    <MSBuild Projects="..\miga_diagnostics\miga_diagnostics.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);RuntimeIdentifier=$(RuntimeIdentifier)">
+      <Output TaskParameter="TargetOutputs" ItemName="DiagnosticsAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <DiagnosticsFiles Include="@(DiagnosticsAssembly);@(DiagnosticsAssembly->'%(RootDir)%(Directory)%(Filename).exe');@(DiagnosticsAssembly->'%(RootDir)%(Directory)%(Filename).deps.json');@(DiagnosticsAssembly->'%(RootDir)%(Directory)%(Filename).runtimeconfig.json')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DiagnosticsFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="ValidateMigaChannel" BeforeTargets="CoreCompile">
+    <Error Condition="'$(MigaUpdateChannel)' != 'qa' and '$(MigaUpdateChannel)' != 'stable'" Text="MigaUpdateChannel must be qa or stable." />
+  </Target>
+</Project>

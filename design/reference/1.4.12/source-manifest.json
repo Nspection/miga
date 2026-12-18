@@ -1,0 +1,1402 @@
+{
+  "commit": "a798eaf380bdcc0e55e0cd79db9e68289099a0fa",
+  "subject": "2026-12-18 09:24:10 +0300\nMIGA-22: выпуск 1.4.12-qa (Android 43, Linux 1.4.4)",
+  "extractedAt": "2026-12-18T11:47:44.265Z",
+  "files": [
+    {
+      "path": "MIGA Agent/Administration/AdminConfigService.cs",
+      "bytes": 8901,
+      "sha256": "dd09b9c899eb5b83b602270dfd8e16c8c8fdfe021af863c0aba120a8dd6c6399"
+    },
+    {
+      "path": "MIGA Agent/Administration/AdminPanel.Cards.cs",
+      "bytes": 75331,
+      "sha256": "ab4e7aaf005721de68341f64cc5c7811adb018bcc269b3af64c8a32f4e130358"
+    },
+    {
+      "path": "MIGA Agent/Administration/AdminPanel.InvitationRoles.cs",
+      "bytes": 4512,
+      "sha256": "9265ab061c8b30d5c8cb1253034a8c9aea2a630b254917b50bae211a61582c74"
+    },
+    {
+      "path": "MIGA Agent/Administration/AdminPanel.LocalActions.cs",
+      "bytes": 15972,
+      "sha256": "1fcd0bdefb8af533c1a75305f066814212f7d49f3db1c1b5dfc09cf1dd86af53"
+    },
+    {
+      "path": "MIGA Agent/Administration/AdminPanel.xaml",
+      "bytes": 41092,
+      "sha256": "fe425e4fc0b22d1cfc18861d4d6c39882ddc84a34bfa238d7aed018721f97f1f"
+    },
+    {
+      "path": "MIGA Agent/Administration/AdminPanel.xaml.cs",
+      "bytes": 33315,
+      "sha256": "2629b0bf6b4a6f13d45122c112921e88fa11688caceecc1fe75103e53c82e534"
+    },
+    {
+      "path": "MIGA Agent/Administration/BoundVpsSsh.cs",
+      "bytes": 5938,
+      "sha256": "8fe024f47f68917004592586227799348ca2002e9af725c7fb93d9ac5dcb8c3e"
+    },
+    {
+      "path": "MIGA Agent/Administration/DownloadSiteWindow.Publication.cs",
+      "bytes": 17535,
+      "sha256": "0b8ce59bacae26b90eb5dfbb9232ad9368301e8c0b3d39e39fe0e5dd98e124c9"
+    },
+    {
+      "path": "MIGA Agent/Administration/DownloadSiteWindow.Simple.cs",
+      "bytes": 39920,
+      "sha256": "aeed016a39830eafc8bce4a992f3db135fcb9954281c0d3d6e69a660697a3ec2"
+    },
+    {
+      "path": "MIGA Agent/Administration/DownloadSiteWindow.SiteUpdate.cs",
+      "bytes": 17076,
+      "sha256": "a083e642dc5ba5241238f53366cca18c271397f41f636e08cd5506cf855de8b5"
+    },
+    {
+      "path": "MIGA Agent/Administration/DownloadSiteWindow.cs",
+      "bytes": 53265,
+      "sha256": "6c3b01d668a70e32b5edf98d64c0374d257885abfbb538825338380851034fa9"
+    },
+    {
+      "path": "MIGA Agent/Administration/ManagedServerViewModel.BoundManagement.cs",
+      "bytes": 3372,
+      "sha256": "1114860f70643a3b9063ba267b06f1894fdb386f870bb1064facb22c873df72a"
+    },
+    {
+      "path": "MIGA Agent/Administration/ManagedServerViewModel.CardActions.cs",
+      "bytes": 12045,
+      "sha256": "adaad489fd7d22e9c48717d9b2a93cd2401ee0bb0e977e4fcda5ba3f514e581f"
+    },
+    {
+      "path": "MIGA Agent/Administration/ManagedServerViewModel.Lifecycle.cs",
+      "bytes": 10991,
+      "sha256": "1aa6b4a99399d8448cf6a7e7d598aabb24b327647d825454c650f03760d30cae"
+    },
+    {
+      "path": "MIGA Agent/Administration/ManagedServerViewModel.QuickDevice.cs",
+      "bytes": 18097,
+      "sha256": "2bd2f322ab062fe41a09a02a5b37a5d49bef6006bcdd2ef51a81d4d41546bf80"
+    },
+    {
+      "path": "MIGA Agent/Administration/ManagedServerViewModel.SshPassword.cs",
+      "bytes": 4763,
+      "sha256": "ffcc66bbaea25f2ea1bfa6c2bcec61578b499476a9d0a0a26f338ec4a8066b3d"
+    },
+    {
+      "path": "MIGA Agent/Administration/ManagedServerViewModel.cs",
+      "bytes": 53953,
+      "sha256": "4b133b77e534b4854b821286e846da66c5e514e3afa47f134174bb3194766100"
+    },
+    {
+      "path": "MIGA Agent/Administration/RemoveMigaWindow.cs",
+      "bytes": 5026,
+      "sha256": "f61fc8d2c101ea3855d0c0e212e7a0753a6c795bf301a29b4a3f0236e7e2aae2"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerAdministrationCard.cs",
+      "bytes": 20130,
+      "sha256": "918d5956feaeba5743ec11f9d9c5f734c74a1093f2a7afa73dd2db88d86e1e23"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerControlPorts.cs",
+      "bytes": 10619,
+      "sha256": "e0da15fd09e1c9b7aac3355d21077902b92f25f7b14be23ea7136c00579f07a2"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerControlPortsWindow.cs",
+      "bytes": 16056,
+      "sha256": "011b4f2d4953956deb0b77611bc68a9a7ed282197ade7680b3d3beb244371217"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerDiagnosticsWindow.cs",
+      "bytes": 13992,
+      "sha256": "61f38bf321d05f98c215d01484dbad22dfeb379865053f32ef3b45833a1b4665"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerInterfaceWindow.cs",
+      "bytes": 2267,
+      "sha256": "30913dd173c3a24c2b0c7d9d0617abf5dbd76383f00f92159623cbf9b50410f9"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerLifecycle.cs",
+      "bytes": 11266,
+      "sha256": "03cf9a3930593b3b335814148ab34fbe23c078a4d1cfc59a64a2fdd72c5ef41e"
+    },
+    {
+      "path": "MIGA Agent/Administration/ServerUdpProbe.cs",
+      "bytes": 9289,
+      "sha256": "4b63ec3edc8e0df820cd5fcf01bcc2e4a42f288d777eca4110e240d730135aef"
+    },
+    {
+      "path": "MIGA Agent/Administration/SiteBanner.cs",
+      "bytes": 3955,
+      "sha256": "bc90383d7bbb3ff48054bd16779de559cde3141775a2c2d47cb31d8faad291b8"
+    },
+    {
+      "path": "MIGA Agent/Administration/SiteOwnerDialog.cs",
+      "bytes": 12823,
+      "sha256": "60e9bcf75c638616f4fb057911542c7d50af2cbc93d4d9081783f3dfef2d8d3d"
+    },
+    {
+      "path": "MIGA Agent/Administration/SiteOwnerRules.cs",
+      "bytes": 3853,
+      "sha256": "0dd683d57bf3059c13b8931bf6f675d534fbe9bc2d8fe7aabe8202cc7e580153"
+    },
+    {
+      "path": "MIGA Agent/Administration/SiteStyles.xaml",
+      "bytes": 6512,
+      "sha256": "894d7300f7667ba43b28a18ea292a8d558244572df95e6db6e6b3e901d926152"
+    },
+    {
+      "path": "MIGA Agent/Administration/SiteUpdateStatus.cs",
+      "bytes": 8433,
+      "sha256": "95146f0efe0b613f2d692a1805477a1ee8d6d95e8d5bd38c7c6257f499b2f065"
+    },
+    {
+      "path": "MIGA Agent/Administration/SshCommandErrors.cs",
+      "bytes": 15517,
+      "sha256": "a0cd30eff5019d84ad3e4b15d572132ed4d5219797871eeb21ae4de664bca55d"
+    },
+    {
+      "path": "MIGA Agent/Administration/SshPasswordStore.cs",
+      "bytes": 2599,
+      "sha256": "fe13e1230d80dc85932e241a79accbb79c1658ae5d7dfc55c3f126a92dd84cfd"
+    },
+    {
+      "path": "MIGA Agent/App.xaml",
+      "bytes": 1413,
+      "sha256": "6605b0d73979505de6a5d4e3e11f5dcfb28175dbd63b85ef83c8ccf361135673"
+    },
+    {
+      "path": "MIGA Agent/App.xaml.cs",
+      "bytes": 7426,
+      "sha256": "7eaa08aabc7354f2ca4ee9789a6eb6c579e520ceeea9e8ddeae861da0f5383e1"
+    },
+    {
+      "path": "MIGA Agent/Helpers/JsonOptions.cs",
+      "bytes": 439,
+      "sha256": "ffdce74b7bf1516fe050afb34a765404cebb9c26dcd4f20efc8859ed18a46ab5"
+    },
+    {
+      "path": "MIGA Agent/Helpers/PasswordBoxAssistant.cs",
+      "bytes": 3677,
+      "sha256": "298528ea7ed8557fbb8bfa696f2f0fde860158fe1c7734c08b8af98afce7d8bc"
+    },
+    {
+      "path": "MIGA Agent/Helpers/ServerConfigUpdate.cs",
+      "bytes": 2019,
+      "sha256": "a465d91fcd06ea2d81020488d6f05799b3f9df2138efbae17adec10a1ee1de92"
+    },
+    {
+      "path": "MIGA Agent/MIGA Agent.csproj",
+      "bytes": 3867,
+      "sha256": "cc9f34e11b61cc157e759d4bd5e5d952f00b2faf833fd83519f25be63a60ba81"
+    },
+    {
+      "path": "MIGA Agent/MainWindow.xaml",
+      "bytes": 67467,
+      "sha256": "ab279834c129b7530870cb3ff6fc05eb8ea3c24a00a371e3402bb0ae6fcc835d"
+    },
+    {
+      "path": "MIGA Agent/MainWindow.xaml.cs",
+      "bytes": 27147,
+      "sha256": "662fa53a464c39f137cd789b1762cf799ef62bd42d8fd5535cf057ca0fc26103"
+    },
+    {
+      "path": "MIGA Agent/Models/ClientConfig.cs",
+      "bytes": 2569,
+      "sha256": "8a88520512cc261d30c67e32ae04b37361c87efc06828622a75e9b78ddeaf7bf"
+    },
+    {
+      "path": "MIGA Agent/Models/PortRange.cs",
+      "bytes": 345,
+      "sha256": "75b185a9123b6c2979c18deeb399c1b911c01c3936a5b296bda4422be2efac23"
+    },
+    {
+      "path": "MIGA Agent/Models/ProtocolCatalog.cs",
+      "bytes": 5893,
+      "sha256": "d4d057aadf91e0fa7ccc16075fd3d92102986928a3942cef60d468bb8cd8acf8"
+    },
+    {
+      "path": "MIGA Agent/Models/ProtocolV2Invitation.cs",
+      "bytes": 3507,
+      "sha256": "8b43d0e93f61c5ddb14578665cc0a0bc89010cd448c3238c1c9ff164959e5595"
+    },
+    {
+      "path": "MIGA Agent/Models/RoutingListsDocument.cs",
+      "bytes": 2485,
+      "sha256": "561cb35bd95cf89b2d5b0cb1f61f114353f5b19ccd3730df2a2ccd8a98ef2440"
+    },
+    {
+      "path": "MIGA Agent/Models/RuleList.cs",
+      "bytes": 870,
+      "sha256": "259179c5f77fd7ef1334ed58413a0155e36755b2abb9114a169f89866847d555"
+    },
+    {
+      "path": "MIGA Agent/Models/ServerConfig.cs",
+      "bytes": 376,
+      "sha256": "c024aa22fe4daff510686f9d656ceff79e2cf12fd5d1e1c198659962144c513d"
+    },
+    {
+      "path": "MIGA Agent/Models/ServerEntry.cs",
+      "bytes": 2644,
+      "sha256": "2ec2b0875e31d4137721d88804164446f3aef2a7337fed57b6da71b5a326d1f6"
+    },
+    {
+      "path": "MIGA Agent/Services/AdminInvitationClaim.cs",
+      "bytes": 5496,
+      "sha256": "1c5b25be0d0257a61e03f0cab209877fae53783c5de066de706842ab7a6ec841"
+    },
+    {
+      "path": "MIGA Agent/Services/CatalogImports.cs",
+      "bytes": 4310,
+      "sha256": "9832f31a8053923643c6dc9814d631f2b952963e3f897fec8350c56c30bc592d"
+    },
+    {
+      "path": "MIGA Agent/Services/ClientConfigCodec.cs",
+      "bytes": 22613,
+      "sha256": "10d2d138979f69de60713b3ed3ac76f53fb741516969cd7971f3c9fbea3a4fbf"
+    },
+    {
+      "path": "MIGA Agent/Services/ClientConfigService.cs",
+      "bytes": 10766,
+      "sha256": "0b8624d7bb8230ea5c830a6faf5facdf3869382182ffdb9d280cf5a82e38daf3"
+    },
+    {
+      "path": "MIGA Agent/Services/ClientFileActivation.cs",
+      "bytes": 9408,
+      "sha256": "dd55f4a3698b70824c391ac9fde062cb1ee49bd7bc7203d71b7e3f74fb627c28"
+    },
+    {
+      "path": "MIGA Agent/Services/ClientProfileAccess.cs",
+      "bytes": 7375,
+      "sha256": "97d8a288f2d2030a45ca9fd3d6a761a566f9872dffbaddd2692bdf50fbad9201"
+    },
+    {
+      "path": "MIGA Agent/Services/ControlEntryRoute.cs",
+      "bytes": 3132,
+      "sha256": "d4fb8aadac9330c81af60df764071847023fabe3f777d6b6db150a118d08fa03"
+    },
+    {
+      "path": "MIGA Agent/Services/DiagnosticAuthorization.cs",
+      "bytes": 630,
+      "sha256": "4746bf40aa7da44bb863cb83a8d421f894937e5dd63b54a69100927c08e219a0"
+    },
+    {
+      "path": "MIGA Agent/Services/DialogService.cs",
+      "bytes": 6448,
+      "sha256": "49861bc43d2a0654dfc4b4c477e02e6936bf56a28d2038701cc6aa8802b1f012"
+    },
+    {
+      "path": "MIGA Agent/Services/DirectServerAdminSession.cs",
+      "bytes": 5414,
+      "sha256": "0b3aed217b18d090a32f75d17b7ac157c5659c7897248f6b6703c24577b16350"
+    },
+    {
+      "path": "MIGA Agent/Services/IClientConfigService.cs",
+      "bytes": 1261,
+      "sha256": "b4c86f0ef662197896a7a53acd3cc113adf7b265f6ac971e9fb3d037e53043e6"
+    },
+    {
+      "path": "MIGA Agent/Services/IDialogService.cs",
+      "bytes": 2851,
+      "sha256": "3ec6121fbef7d1aa9aed45d01d44026c0eb27f6496bf357046f6be9ee5be1335"
+    },
+    {
+      "path": "MIGA Agent/Services/ILocalServiceManager.cs",
+      "bytes": 635,
+      "sha256": "52300c6ea37f472433a44ab0a613969f91f05567a2584dc05612159df5131f84"
+    },
+    {
+      "path": "MIGA Agent/Services/ISshManager.cs",
+      "bytes": 1175,
+      "sha256": "d8ed5c76c1ac070dc9f2e4f109d45d16acca8f4d01472fe74e13e4a0d1ce43fb"
+    },
+    {
+      "path": "MIGA Agent/Services/InvitationQrReader.cs",
+      "bytes": 2195,
+      "sha256": "c6af703f25eae1bb7b4acffcd50259ea651a310bf739689b5176f049ae64869f"
+    },
+    {
+      "path": "MIGA Agent/Services/LocalServiceManager.cs",
+      "bytes": 10562,
+      "sha256": "44d4931130b68ac85a6eff197e1e3aad35789962a2e55cc94195837a028f4c6a"
+    },
+    {
+      "path": "MIGA Agent/Services/MigaIncomingData.cs",
+      "bytes": 964,
+      "sha256": "e0a8359cf7fcdd7eb859abd505bb6f3c5aae05c3ed264f70cd7cebdc0b111c88"
+    },
+    {
+      "path": "MIGA Agent/Services/NotificationCenter.cs",
+      "bytes": 4384,
+      "sha256": "e1f4246db0a62d3c097f25722a548602c27e279540196a4243c1104031dd94ef"
+    },
+    {
+      "path": "MIGA Agent/Services/ProfileService.PortUpdate.cs",
+      "bytes": 2405,
+      "sha256": "ccb10a65fa85143fb0da45d6b1d56c9f3cdbbab92e9fb3e8f8144d034ba6d125"
+    },
+    {
+      "path": "MIGA Agent/Services/ProfileService.cs",
+      "bytes": 13771,
+      "sha256": "0fbbf67c54a72412c5f9d0e6c4a50830606af1e9451319500c65b8507aa45da5"
+    },
+    {
+      "path": "MIGA Agent/Services/QrCamera.cs",
+      "bytes": 3245,
+      "sha256": "11877b071a8e2389e6c660ce057a2e1ed0d17ab6a7edb6d79049b465f9d2fde1"
+    },
+    {
+      "path": "MIGA Agent/Services/RemovalReceipt.cs",
+      "bytes": 6840,
+      "sha256": "bdeabe42c97b15e70383ef1f0f1dad3f16a85f51b52d1e8229b6618bdcd1a645"
+    },
+    {
+      "path": "MIGA Agent/Services/RoutingListsCompiler.cs",
+      "bytes": 32929,
+      "sha256": "adb136dca1d17f45d66174e4206465615e9032a08cb55b9ad4412156fdc4ba1c"
+    },
+    {
+      "path": "MIGA Agent/Services/RuleCatalog.cs",
+      "bytes": 6330,
+      "sha256": "9a996b4a98246948a6f4a89ee067bc98911fb8b2cd8361ad5bfde4eb9c5c5983"
+    },
+    {
+      "path": "MIGA Agent/Services/RulePlan.cs",
+      "bytes": 13162,
+      "sha256": "e28eed9957fce7ab3a446e9544be37802b811d0094a92f747e80f7d62bd45f12"
+    },
+    {
+      "path": "MIGA Agent/Services/ServerAdminOperations.cs",
+      "bytes": 18726,
+      "sha256": "19545d52964d74244760c916523ec74751cd82fc9c7b5353a786830c505900a0"
+    },
+    {
+      "path": "MIGA Agent/Services/ServerAdministration.cs",
+      "bytes": 18143,
+      "sha256": "e98f8f01f0cf43736cbfeaad188d2bc44daf6ac47e18676d1a734e56927f8245"
+    },
+    {
+      "path": "MIGA Agent/Services/ServerBundle.cs",
+      "bytes": 3887,
+      "sha256": "d94378fd7df0e72941d72718b4999f41b98f5df34917fa42fe073e834b4b8dc4"
+    },
+    {
+      "path": "MIGA Agent/Services/ServerUpdateJob.cs",
+      "bytes": 2655,
+      "sha256": "7a405fc93c1304d158af0d054355a639c86ddbefb15ea8faee408f1abd6fe9d1"
+    },
+    {
+      "path": "MIGA Agent/Services/SiteTransfer.cs",
+      "bytes": 3376,
+      "sha256": "117abae68ab55875dbf34cc5811e462f98e04c797a309dd5bebc2db514ec6181"
+    },
+    {
+      "path": "MIGA Agent/Services/SshManager.cs",
+      "bytes": 11623,
+      "sha256": "304cb029fe619df55375eeed5d06caeeca905907cc27b7a7449abc6946fcdf9e"
+    },
+    {
+      "path": "MIGA Agent/Services/ThemePreference.cs",
+      "bytes": 14126,
+      "sha256": "02464254cab42e83a1109344d0763828a3ad06f46c34739afd96caabb7d44c83"
+    },
+    {
+      "path": "MIGA Agent/Services/UnsavedChangesDecision.cs",
+      "bytes": 536,
+      "sha256": "c97225cd7d7c040be880681a3baf80e321804e628a413df8389f450b613b9ac1"
+    },
+    {
+      "path": "MIGA Agent/Services/UserPackageCodec.cs",
+      "bytes": 17513,
+      "sha256": "bea5f3454921251d900652cc5c7b32441a7e8cc0f2423df129d917adfd31cc10"
+    },
+    {
+      "path": "MIGA Agent/Services/UserPackageExchange.cs",
+      "bytes": 34553,
+      "sha256": "ba22230cb2856dde0e374c7bf88d3e8b3f331b3be1d5bd63b80536375de1c67f"
+    },
+    {
+      "path": "MIGA Agent/Services/WebViewCatalog.cs",
+      "bytes": 7880,
+      "sha256": "2310a20b5fabb4919a7a8628bc0bd166fc24b6993e8805973428af2f7d91cfbf"
+    },
+    {
+      "path": "MIGA Agent/Services/WindowsServiceControl.cs",
+      "bytes": 5601,
+      "sha256": "31b243977a6f96b7e4055b180e8a1639d6d5256672c8439092a37257858e0ecc"
+    },
+    {
+      "path": "MIGA Agent/Updater/ElevatedUpdate.cs",
+      "bytes": 10902,
+      "sha256": "da2e2a2b0df055cb1cfb3e56739b79bae6b3a311a0b651e31214031d06f6f2e4"
+    },
+    {
+      "path": "MIGA Agent/Updater/InstalledRelease.cs",
+      "bytes": 5842,
+      "sha256": "9b5a62e2b2c3a5311fe4b0ac547a8b3a4d822050ae3d2769cc53d0fc8f106935"
+    },
+    {
+      "path": "MIGA Agent/Updater/MsiIdentity.cs",
+      "bytes": 6939,
+      "sha256": "0d709a76258d3a92131a5235df67b83a19748d622e79e9f57f64e7c0c35d200f"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateAutoCheck.cs",
+      "bytes": 24557,
+      "sha256": "6506e0427638c4c122f2ce119ac05053d0b01edb372ad3cc7b5bb0cf5bd989c7"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateCoordinator.cs",
+      "bytes": 28742,
+      "sha256": "9f1e9eeeeb67c778993148580d2e98f6ca0e638749e997d5921dd4edf4845ebd"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateDownload.cs",
+      "bytes": 22373,
+      "sha256": "90af2c20e6ee2e3144cdbc59e57599d09c43e3c3db877521b438fdbaf2d06e40"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateInstaller.cs",
+      "bytes": 26358,
+      "sha256": "cbc2f8bac854cb34b73c36913e30edc9f85e43909b0581c924d01e66610d33bd"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateLastCheckStore.cs",
+      "bytes": 5748,
+      "sha256": "37109054c0a1762f3dd4b938dc43f629fd143254fd3c9d4eeac4cc0ce03f4527"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateLog.cs",
+      "bytes": 3074,
+      "sha256": "6484fd1ed922f6c2d57c8766efdb37061e223d3e90e1039c9fcb40affb923af3"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateMarker.cs",
+      "bytes": 12326,
+      "sha256": "394238de4139cc2c097945397a4bdb36daf1c06db6bd60bed2caf8e2570a3403"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateNoticeController.cs",
+      "bytes": 11558,
+      "sha256": "b9238433e808142c86d476c641e388e370947d5123ffc79d711b3d10076a4b08"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateNotification.cs",
+      "bytes": 10020,
+      "sha256": "affc0901b33cacd5a31980228065dfc714b5f0dadcb85027e49208a0b512ccc1"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateOptions.cs",
+      "bytes": 8506,
+      "sha256": "5a68db144dbd56343ae0948374e223d119d537eb9549e036073a1088cc37facf"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdatePreflight.cs",
+      "bytes": 8473,
+      "sha256": "984a28afa3c07e412382ebfe2a1ec340125f114b8bd59bd97bfad3df844acb32"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateRecovery.cs",
+      "bytes": 13720,
+      "sha256": "f47f6e71987c3c97aa3b692d6c216bbff8b7ccec146ae9a7650bbf5f1fd9347e"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateRecoveryHost.cs",
+      "bytes": 33655,
+      "sha256": "eb0f034597143ca9913116094eae57a838ca371ab1b6793c4f87fde19508a074"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateSourcePreflight.cs",
+      "bytes": 15007,
+      "sha256": "35fbf630b21654791c76060021ac6efd5980184ff7222d6c8be7739b395da4b8"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateSourceStore.cs",
+      "bytes": 17893,
+      "sha256": "ac39ec80487e8600c9839bd0cfd889062874ecdfa1abff231f92155f8d61f557"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateStateStore.cs",
+      "bytes": 30991,
+      "sha256": "11327423e6c9276ea6ecd98ffde27b790ffacc04049b756cbd7d87957851f2ac"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateTexts.cs",
+      "bytes": 31938,
+      "sha256": "7e6aa02371274a8adbc948710ea32ff1ba0403718c35a9572c36582772c54f8f"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateVerifier.cs",
+      "bytes": 20169,
+      "sha256": "b2118e98ad3df0f9f5862f8c43128d612df4bd7ae0bb3b0a263af8287e958c3d"
+    },
+    {
+      "path": "MIGA Agent/Updater/UpdateWindowLayout.cs",
+      "bytes": 875,
+      "sha256": "ae4a44093e1b3fab5303811da504789a291d04bad1f993bd8ce7622d2e758669"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.AdminCards.cs",
+      "bytes": 16201,
+      "sha256": "02321fc71e7bfc1d42460c8587db14d71a5ff113fd346729725bdbdbedc47b9f"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.Exchange.cs",
+      "bytes": 14003,
+      "sha256": "1853840d71eadbd14f4f95503cbddf2bbe235f67dcc651f2a31b7ee6ee4a852e"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.Home.cs",
+      "bytes": 17479,
+      "sha256": "98a2a7400fb1dac2adedfb02c8e78c78e88ce9cbb9f7daaa6c61a5473a3d7e5d"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.PendingChanges.cs",
+      "bytes": 20469,
+      "sha256": "b3715fff56a2fe3c7b9c27b2dc2b963159f527fbf8a655114df3e9b2a7864759"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.ProfileRemoval.cs",
+      "bytes": 8035,
+      "sha256": "85b5ee5c4ff26d1f2cd477e2fdf9f987392544218dde4ab376d1dab4083a6b51"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.RoutingAssignments.cs",
+      "bytes": 19572,
+      "sha256": "d744e8cb2d2f9429ec4cc088141b49dfc8144b4de420e387b047050a8ecdd22d"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.RoutingLibrary.cs",
+      "bytes": 2739,
+      "sha256": "747a6626f86c56b48ec813de5ad86ccbfb385fd68fd3f1d1c30ea1b6e18383c7"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.WindowsService.cs",
+      "bytes": 3865,
+      "sha256": "f2356e0d09bc23a724cf2d905887f5c942742ea54ac073070bcd878433c63299"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/MainViewModel.cs",
+      "bytes": 36628,
+      "sha256": "eff2fcf0212bbfc519828b3af22b3920ab9c0207b9ad2f14478eb73f69805050"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/RedirectItemViewModel.cs",
+      "bytes": 950,
+      "sha256": "e028dbf060270ffaa754240192828e728abb732608b19ab11ee2841c647eb4f2"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/RoutingRuleInput.cs",
+      "bytes": 4050,
+      "sha256": "5806de413d40e00cb268e10a9d9ca863e7d5a0890db2db1161fa4839b3deabfd"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/ServerTabViewModel.PortUpdate.cs",
+      "bytes": 4005,
+      "sha256": "70b269c0e1d6c4c3f456adae910b1b7074250b34661db86d25322ba40c791145"
+    },
+    {
+      "path": "MIGA Agent/ViewModels/ServerTabViewModel.cs",
+      "bytes": 20624,
+      "sha256": "428aca72cd7d69223091cb894d18600639160ae92b436dfede81697a9499b754"
+    },
+    {
+      "path": "MIGA Agent/Views/ConfigurationExchangePage.xaml",
+      "bytes": 8107,
+      "sha256": "cf16c4be14cbfa30028cb568f42724a08eeb09645d4923373603e36f45b9f73d"
+    },
+    {
+      "path": "MIGA Agent/Views/ConfigurationExchangePage.xaml.cs",
+      "bytes": 22422,
+      "sha256": "41cab9e4fa554e72a24e6be9934bc219c017373e676ada6862109c3fa8d561c9"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/AdminLayout.cs",
+      "bytes": 3304,
+      "sha256": "5d014eef3e9800ee00e6046f47795691171d933925ef3e8786c87b8493b6b6bf"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/InvitationSourceWindow.cs",
+      "bytes": 1937,
+      "sha256": "6de37ab4f45d4cb01424f50488451d0c8397c4b1dfe43e8e17b0807167d6d417"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/InvitationWindow.cs",
+      "bytes": 7845,
+      "sha256": "12a51fb635d51033389791ac0dd2439dfba840f07d40fa68a46a517cd054c938"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/IssuesDialog.xaml",
+      "bytes": 2044,
+      "sha256": "bc94f96fc0e976d21f3089bb9d8cebe4a681495c0d337659018b77954c3be8d4"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/IssuesDialog.xaml.cs",
+      "bytes": 853,
+      "sha256": "6f141d657f539d81be3ab00cca28cbe824db2b5b6a1ed136d0f9c28bc81c7adc"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/MessageDialog.xaml",
+      "bytes": 1250,
+      "sha256": "48a99d47824bec79561c1cd6e4d0dd07367fcf6747887df49d9e8164ed262887"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/MessageDialog.xaml.cs",
+      "bytes": 1415,
+      "sha256": "3ee821fa754c1d6ab1e4956afdc2640d462952864b1b5ce334ec799ce4cd4194"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/MigaAddServerWindow.cs",
+      "bytes": 6050,
+      "sha256": "9b7b1615f21c34e676093e55642fb31c1b2202bb114691813e7611d59d6881ec"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/MigaQrScanWindow.cs",
+      "bytes": 4800,
+      "sha256": "c911db5ce23be637a64d5c8ab79b845227c040399d14f068f290801276267644"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/OnlineControlPortsWindow.cs",
+      "bytes": 11806,
+      "sha256": "749f78cbece9020f93735fbe85142d23609f1374248a0048a32664522a57c914"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/ServerClientsWindow.cs",
+      "bytes": 37333,
+      "sha256": "f6f29a1a27b032546acb0965657b04841f1b06656611a3e9d04759c3c9cd0e02"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/ServerManagementWindow.cs",
+      "bytes": 31539,
+      "sha256": "8f7519e4597e0ddde8f3c24e7724cc2a9134c20170405e38ea7dcc1f97d6d7b3"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/UnsavedChangesDialog.xaml",
+      "bytes": 1362,
+      "sha256": "0513c4fa7ea61ad35481c91bf37ec4656299181aca0e2709bff11f4e38b8d55d"
+    },
+    {
+      "path": "MIGA Agent/Views/Dialogs/UnsavedChangesDialog.xaml.cs",
+      "bytes": 1079,
+      "sha256": "154d030b868dd30ad2169dbd92c4ad3fbe386cd618234997733e28c750c0d595"
+    },
+    {
+      "path": "MIGA Agent/Views/ExeAvatar.cs",
+      "bytes": 9552,
+      "sha256": "d0ba2895800882e5a36e62fb500881e49e05754ab262038ef2db311de5cc4bce"
+    },
+    {
+      "path": "MIGA Agent/Views/NotificationHost.xaml",
+      "bytes": 6083,
+      "sha256": "73c678f26af6d2b889d0c41bffef1316bd11571c220187e0ac9edb1fe71c2710"
+    },
+    {
+      "path": "MIGA Agent/Views/NotificationHost.xaml.cs",
+      "bytes": 970,
+      "sha256": "e6e92b9e6bd6c1a4b51a7193886af18ec69112e171333dcfb72ab0027b86aa90"
+    },
+    {
+      "path": "MIGA Agent/Views/PackageExchangeWindow.cs",
+      "bytes": 20657,
+      "sha256": "c09032cf294979932f76fd34d0591975d78c918a346df0cc9ea032d765bd6034"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingAssignmentsWindow.xaml",
+      "bytes": 3788,
+      "sha256": "1706b3b827108ccab65f73297439726a1173067541e49e1712cbfe32bb060f17"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingAssignmentsWindow.xaml.cs",
+      "bytes": 6585,
+      "sha256": "1f5574a451a054682f92e2f089d2288e9cee20e9e1353293d22696ed1a5d99c8"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingEditor.Catalog.cs",
+      "bytes": 14367,
+      "sha256": "c6004bbf3e147b99504d8d1e66ec4145d36f336a39ba38e873568352160af66b"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingEditor.Conflicts.cs",
+      "bytes": 10570,
+      "sha256": "822dbf972cda10edb7856d2425c31aa0614f285f15345bc4b95da073723d5653"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingEditor.Lists.cs",
+      "bytes": 18864,
+      "sha256": "f85d7ce01f657d3927a1d6bdaeeaf621ab4965e50f1916faa6a762957e601383"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingEditor.Picker.cs",
+      "bytes": 4690,
+      "sha256": "8118b28e3b30d14e2f4e842f58b779f019fc7eacb46a03e84b50848770270186"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingEditor.xaml",
+      "bytes": 18874,
+      "sha256": "12258691134dc330850796f9111c44aba23842fdd881e3807b8295322501e5df"
+    },
+    {
+      "path": "MIGA Agent/Views/RoutingEditor.xaml.cs",
+      "bytes": 16689,
+      "sha256": "fb8378b8db686c83aba429b4588ac4f1c7aa7a9fa166795bc93440b9b6bc6f49"
+    },
+    {
+      "path": "MIGA Agent/Views/RuleCompositionWindow.xaml",
+      "bytes": 24474,
+      "sha256": "eadb5ca20a523f257c03869f481923dd7974797aa03c780796af806edac87f43"
+    },
+    {
+      "path": "MIGA Agent/Views/RuleCompositionWindow.xaml.cs",
+      "bytes": 19698,
+      "sha256": "3c0f2c4d37e23929b8334ed5bd5b1cb2388ebc22adc7230c0cb5af6cbeb94eff"
+    },
+    {
+      "path": "MIGA Agent/Views/TabPages.xaml",
+      "bytes": 18759,
+      "sha256": "19fd0bed33b85b0240b70dc56c0687d2643c6ac00767ae42faeb268ce380e59f"
+    },
+    {
+      "path": "MIGA Agent/Views/UpdateDialog.cs",
+      "bytes": 6782,
+      "sha256": "4a1f48dfa12fbd56c6de978a4ef1b57c4416c1a7fb30c9ea8f149642ca5cfba7"
+    },
+    {
+      "path": "MIGA Agent/Views/UpdateSourceWindow.xaml",
+      "bytes": 5167,
+      "sha256": "7ed76a0118b841b33dba948bf06da388c134772bba20d997089d3f9791f6eed5"
+    },
+    {
+      "path": "MIGA Agent/Views/UpdateSourceWindow.xaml.cs",
+      "bytes": 9807,
+      "sha256": "baf17a1b38cf77c896ad7d239e5cafb2ec32a4c986560aba9751b3c3523d4d2b"
+    },
+    {
+      "path": "MIGA Agent/Views/UpdateWindow.xaml",
+      "bytes": 9647,
+      "sha256": "f489e3bf181aef9afabd3f13b9423f9318db448638a803ed97ef1060a4da652a"
+    },
+    {
+      "path": "MIGA Agent/Views/UpdateWindow.xaml.cs",
+      "bytes": 53716,
+      "sha256": "71e7c58ab46801e71b660916916adcc9a7f9eb75034f32a5e62df579587bd470"
+    },
+    {
+      "path": "MigaInstaller.Wix/MigaInstaller.Wix.wixproj",
+      "bytes": 3484,
+      "sha256": "70833b2043f238079b2cf6a755a9d979963b4091cbb1a152bc699bb26c715111"
+    },
+    {
+      "path": "MigaInstaller.Wix/Package.wxs",
+      "bytes": 15228,
+      "sha256": "b3c1eed17b8ee251f3343878bf1908220a2498a10a4e93e7ea64d570d5b0aabf"
+    },
+    {
+      "path": "RELEASE_COMPATIBILITY.md",
+      "bytes": 5859,
+      "sha256": "a628f5b91e9cee4eb7d24275593b49adc35693bf257c0ede11eb1bd46d2bd520"
+    },
+    {
+      "path": "UI_ACCEPTANCE.md",
+      "bytes": 17214,
+      "sha256": "60a8e80996053f7b3b7ee0b01b5423bc1fddee36b8079664243e74dd98854436"
+    },
+    {
+      "path": "miga_android/app/build.gradle.kts",
+      "bytes": 13985,
+      "sha256": "dfca914ff4764c0be6770b84bcadfa3000c587ac0eaa312d44453b7473ce90cd"
+    },
+    {
+      "path": "miga_android/app/src/main/AndroidManifest.xml",
+      "bytes": 3843,
+      "sha256": "b8f47f80d753e65448c22360bf88fdb4658df7d086bafc41b42c22087f10819a"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/hev/htproxy/TProxyService.kt",
+      "bytes": 393,
+      "sha256": "2954ff3edb047c796c6eb4cff913427d8763767c9cc4e19c7ab6948ae93cfa06"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ActivationConflict.kt",
+      "bytes": 8627,
+      "sha256": "5fe8c05e83ba0e71e7fa27f9d751050cc736440f2fcde4e48eef3ab6e3acac8b"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AdminClaim.kt",
+      "bytes": 5048,
+      "sha256": "3c24c605e977eed708dfb131b2f690ff78ae4501bcf0de2fa1cd0bb42de44607"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AdminSiteStatus.kt",
+      "bytes": 4617,
+      "sha256": "faabb4d8ba7ed5c67a326afb0ebb0ed00bf52b590379d1806af3035345441e96"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AdminSiteSync.kt",
+      "bytes": 5566,
+      "sha256": "29d00a6244e857ff5920cd770c8b3c4a43e6acc88bde5a63ebc275eb6c228b9e"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AdministrationError.kt",
+      "bytes": 184,
+      "sha256": "83a5ae9c90be7196f1661608b1c8f92077ca7ba9d1d819dbe0f2b51119a29b71"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AdministrationRouting.kt",
+      "bytes": 20222,
+      "sha256": "c0a2248da51d1070d2f9b675150a13ee306bc25b973d22aece4703e06237beff"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AdministrationUdp.kt",
+      "bytes": 7605,
+      "sha256": "47ad8d491ba034b8c8766c04fa01e01960ed9ad6cc2ba03eba626698a056dcca"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AndroidPacketAdapters.kt",
+      "bytes": 6858,
+      "sha256": "faf966e74b79732d5eb6753ebd15467a2a1e5e075c3c4ca1eb8f0ef752e56090"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AndroidStores.kt",
+      "bytes": 9279,
+      "sha256": "3860c94a656395ef4efe46f146b9922817d2db1623abf06213e79c18c5ed587a"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/AuxiliaryDnsTcpClient.kt",
+      "bytes": 2865,
+      "sha256": "b051ed3d54b98353488a48e7f61e68bac73919d02dc84766a2ebc2063bc8ac77"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/CatalogBrowser.kt",
+      "bytes": 6949,
+      "sha256": "e928bbffc007c55725dc3c9c47243fd00798511d94eadcf6ddaabfa72b94ccc2"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/CatalogImports.kt",
+      "bytes": 1576,
+      "sha256": "f155d663b66fb652546b58fa559383ba9ca57d3f856da8db0ccc98caa8159e95"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/CatalogTls.kt",
+      "bytes": 6795,
+      "sha256": "c209d547f9ad51cc1e278e99cd1690211c98fbfef1b413742690bce51f21667b"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/CatalogWebClient.kt",
+      "bytes": 1569,
+      "sha256": "9bceb842498aad6c8e7d00a08e90c6ce1ba737fa12fe5eb084db830af4e4ac70"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/CertificateIssuers.kt",
+      "bytes": 7493,
+      "sha256": "6a8ceedb3a60f48bc5ae33c4828c13a65fe57f13b0241d10b1020f206028dcc6"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ConnectionProgress.kt",
+      "bytes": 2247,
+      "sha256": "b605b51be9a197d78a71a28ef481557f7372a3a475efd888ff6e4ba5485e0659"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/DataPathHealth.kt",
+      "bytes": 1698,
+      "sha256": "8e7ffad3ce04b2dde78b8101dc545391876680852c552a823a77bebdd7d767c5"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/DirectEchoSocket.kt",
+      "bytes": 1951,
+      "sha256": "351475d494c1c64149e2487bfc944a4336b97b591c52a021236b8eabd3c94d1e"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/DirectSupport.kt",
+      "bytes": 912,
+      "sha256": "15f1e0a37f94cda606410f232e26bf588e5bc83909ba1c4d0ecbae60714ad791"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/DispatchingSecretStore.kt",
+      "bytes": 888,
+      "sha256": "47533e4896cf3735c03477884089edf960fa27305e74c8f9d5fed3f14c0f2b7b"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/EditScreen.kt",
+      "bytes": 10132,
+      "sha256": "5270ac87e66376a2721a537dd3a7f6645e9636da0913f7a1b047dbc28e970476"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/HevDirectPacketStack.kt",
+      "bytes": 6214,
+      "sha256": "350233cdd64757011446a483f0edde0735b84927a97fa80d1956f76f03edc522"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/HomeRouting.kt",
+      "bytes": 4487,
+      "sha256": "46ee4deb660b2f2fd4b8dd92912a2bdb7919b1607a092581d325219f8ba0497c"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/MainActivity.kt",
+      "bytes": 10795,
+      "sha256": "cc17e6625602beab653783c3f78ccc5a9de9f67d83e0ca1b7ed95a4c7a56d48e"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/MigaApp.kt",
+      "bytes": 76969,
+      "sha256": "69c812b318c1ca1abb6799375d011f040a0526047810630c8f74a423edd6f729"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/MigaViewModel.kt",
+      "bytes": 38462,
+      "sha256": "81bcbc8cfbf0c090a3082dd64f045f46845b6f4397dfe14cea9d2529c0d50b11"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/MigaVpnService.kt",
+      "bytes": 33007,
+      "sha256": "eef671329107be72837a4f79ceeb24e1e559cdae6818bdfa87c09875d0d94ff8"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/MirrorPanel.kt",
+      "bytes": 82473,
+      "sha256": "64dcaaf28e8d5a5dcbf408aa0ff9f03790488987982876961e37803baf402667"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/MirrorWindow.kt",
+      "bytes": 25755,
+      "sha256": "a6dda2c97041e32c51dc95a545fcac43653d5d16b83d5487e815e3d73f29b3d0"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/OpenMigaDocument.kt",
+      "bytes": 550,
+      "sha256": "95e7967f16182851baa81a070eb806367817ed43009530717da5137f8e9b37f4"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PackageActions.kt",
+      "bytes": 33144,
+      "sha256": "1ced24b7d1d8aecfa3633c8dec16c496cb10ec7174e05f3b66555d9b0d48c703"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PackageImport.kt",
+      "bytes": 13602,
+      "sha256": "0c9deb96157e638d26b0b477b051201edd6c806c3fa37d258c43efda0064b69c"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PackageSelection.kt",
+      "bytes": 2964,
+      "sha256": "187d8f49510e49b1061c3b3d54ece39e17e7dbd7fe496a80979f7c63220dd599"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PendingTcp.kt",
+      "bytes": 1590,
+      "sha256": "47253e56096941badeee46b62635b8e4e97a1820dd10eb066f46b25ba3a059b9"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PhysicalPath.kt",
+      "bytes": 3862,
+      "sha256": "800547375ddf3d03da6113b1a6e2c01d4711545a21a9ba35967513c96868b53b"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PhysicalPathProbe.kt",
+      "bytes": 3955,
+      "sha256": "9c38bd1b0f22e9ca4509ec9fa6a62b78fc555114d00b1087f11acf1ce54680ac"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PortUpdate.kt",
+      "bytes": 3221,
+      "sha256": "8ecf20ce18e53c3efd56cda7798b7ed7d0ffcf5ecb7f55cf60d004f45a215ff5"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/PortUpdateImport.kt",
+      "bytes": 4860,
+      "sha256": "fadaa4238804a096a9a0eea37633385f86990dfaf6e23a7544752a063c0890c4"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ProtocolCatalog.kt",
+      "bytes": 2560,
+      "sha256": "0a99bb0efc3a46de7510ee1465fe235b69733a2efb3e67dd071ec574da9ee7d2"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ProtocolV2Native.kt",
+      "bytes": 2170,
+      "sha256": "8ec6c15167b0f8c83e087bc2017a32d5ec07c6bb8ae602953bc2a8d2cd0be59c"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ProtocolV2Transport.kt",
+      "bytes": 32595,
+      "sha256": "c88bcfebef35ce486ec5e0068d4dee7e857832a1a6b0a27976699ac1e1933575"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ProtocolV3Native.kt",
+      "bytes": 4319,
+      "sha256": "b325525975dd956880708601cb1d50164811fbc4dcd2c91829ef60330a81145f"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/QrImage.kt",
+      "bytes": 2664,
+      "sha256": "e5e4a8f8d88d43b87c02011a1011cf6395a814869087d50e362bacc4e7ac58cc"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RemovalReceipt.kt",
+      "bytes": 6924,
+      "sha256": "e4009c8656aaa0ebce7933451ca06b506fe005d5d3c4154c979ab488142b7a8e"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RouteAppIcon.kt",
+      "bytes": 2530,
+      "sha256": "f6227639a5d71b3025ee8d48706b65f1a93cfdbe8aed9bcc920ea03b2b3b64a0"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RouteOwners.kt",
+      "bytes": 1656,
+      "sha256": "7579470c5f79b7b2c640e15711f9351c3388cd2064230499aa096426860de5c7"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RoutingCard.kt",
+      "bytes": 8423,
+      "sha256": "b828f864fde80b8fc4677bf3f2a4b98bfa211931cf7f821a3993532b7e997778"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RoutingLists.kt",
+      "bytes": 28593,
+      "sha256": "acf525af6bc6a75ef47e6383af15b87edd5df17a6ceb6c033d780c3d932dc0dc"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RoutingOverview.kt",
+      "bytes": 6045,
+      "sha256": "1f79fbcb704cd6f30a16dd7750993b5051546d5ef70d665e138f2f4ec41aafa6"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RuleCatalog.kt",
+      "bytes": 3630,
+      "sha256": "4176e01016acb8c681e91c3c248064f30a2805ea19fba663240bf3b9cd18fa6d"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RuleCatalogDialog.kt",
+      "bytes": 12658,
+      "sha256": "0c16d7bb3f5ce2b331e1da69a6860aa64f257637762b044f78873d7b1680b867"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RuleComposition.kt",
+      "bytes": 3627,
+      "sha256": "0177447afb5170cfc404361e2dfff8af7847658a880b29c6caa3208238ecb4c6"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RuleEditor.kt",
+      "bytes": 37287,
+      "sha256": "f6f510e05ebfeba43215f2af32e57ce1530e00e7e6218f2ae67874125789b089"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RuleLists.kt",
+      "bytes": 14741,
+      "sha256": "d7939a7b653bb7e66d6e157726ee7eaaa40feb57e63c7b93bc2fff2437e54845"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/RuleListsScreen.kt",
+      "bytes": 24175,
+      "sha256": "4c84fc6a3924fce61ff8b36ed869aa1c35568b9eb4608ed3134f603c6c36ec4c"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ServerAdministration.kt",
+      "bytes": 68354,
+      "sha256": "c45b6dd51068282975c2209631157fec69841e101c6d81e10e6c8e21961b7626"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ServerEventDispatcher.kt",
+      "bytes": 3650,
+      "sha256": "4cdcfff2e2db1ceb7ca865e66d7419e3f5370e4053bfbc1be1952177812b7b56"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ServerPicker.kt",
+      "bytes": 4426,
+      "sha256": "7af9f87d623a0c8da71a13977c45c4f399193b7926eb6461cb86c346b0577b19"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/ServerQr.kt",
+      "bytes": 3907,
+      "sha256": "969d4d53a1b18ea85b03616feadbf64b79228dd66961b1049260a57ec2ccae03"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SessionSettings.kt",
+      "bytes": 5769,
+      "sha256": "df8bf2f383995fcf2f36ba17b7cb7f97d724dc3d5e08e14caa579f018df78297"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SessionSite.kt",
+      "bytes": 12836,
+      "sha256": "3dfe07a2c3ec006fb597eb0db08e13f0fba94981d43e7a6e99f71246f30cd294"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SettingsEditor.kt",
+      "bytes": 5991,
+      "sha256": "2b325ef25353b0c8107fe08a145df7c700512f3d1561c35379e6f803aa103c79"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SettingsMigration.kt",
+      "bytes": 3851,
+      "sha256": "c2a21964c68a0e0e4dc7917abaae9b22a35350604f0e7289f7fb54185e69badc"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SettingsRepository.kt",
+      "bytes": 53453,
+      "sha256": "525dad5863ca22f7ea237b390b756b273bd91586d86211cef2c70b9dca0fa531"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SimpleRoutes.kt",
+      "bytes": 21658,
+      "sha256": "9259bd8bb45f4172389ecaced28a2298bc7007355a361cd13fca1850199d9a57"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SiteRelease.kt",
+      "bytes": 15509,
+      "sha256": "9e0e691b2b27cd50cf90917915965a1c09aebfab8621fc8a068a9dcfd3d208df"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SiteUpdate.kt",
+      "bytes": 19804,
+      "sha256": "be7ccab27cb18c68a0da345b7683ff64915c7833e669334dc16e8e5534216037"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/SshSessionService.kt",
+      "bytes": 7043,
+      "sha256": "bf0f56a8b87d65600e42c79b2b03e8fbaa991d73e6b8b796c43140d4e69d1c55"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/StartCoordinator.kt",
+      "bytes": 1076,
+      "sha256": "d30d5c1755cd6f8a3059154c69146f8910129ab783be1c8769021e5eacb8f637"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/UserPackage.kt",
+      "bytes": 10839,
+      "sha256": "e88fb49fb6e4daae5c04771b6c6e7e7a5c745017a964417e7f0b28c8f99a46bd"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/V3Recovery.kt",
+      "bytes": 1574,
+      "sha256": "7e6a54838a8c056337dcb3260444e5cde4f97e4c0bee86b905587354dd008c2d"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VariantB.kt",
+      "bytes": 6169,
+      "sha256": "7e6db5c50a82be16a50abfa2d19c33d7704ce2805a26ea1d91ed01d9a50a4609"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VpnJournal.kt",
+      "bytes": 10251,
+      "sha256": "3f2d8ad0e9375919151a2849d4cc29673df851e7e0f97bd8ff830906e8fed536"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VpnState.kt",
+      "bytes": 5321,
+      "sha256": "14d9ac34eeb7eef805f60793e75e8305ffc0ce5343e29f5d41c7beea1d118605"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VpsAccess.kt",
+      "bytes": 44519,
+      "sha256": "415a545f49ce71c467437350f644dfcab95c435fd94a3a776dc295d2afc6a9e8"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VpsAppearance.kt",
+      "bytes": 15406,
+      "sha256": "ff210c57fbd043c353719f5c76585482190c7e7a25d00ef5b92c0d950bdf05f1"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VpsDirectory.kt",
+      "bytes": 90890,
+      "sha256": "939dea80b010128484e9283a830251a820e3c6a58b422ba04f65251cb2c013da"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/VpsLifecycleJournal.kt",
+      "bytes": 4396,
+      "sha256": "5c6b675608c016d0c98a85facafdd8b365b931d94e93f4e90237e9ec53b272f4"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/ApkIdentity.kt",
+      "bytes": 4337,
+      "sha256": "c9d9f037bd927cef01164fcbfe8acc877595a5b9344e3ed2a22cb6620c42d7dc"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateAutoCheckSchedule.kt",
+      "bytes": 18713,
+      "sha256": "b1cd28266fc8c24ce6f86dd56a3af40310b177eb10dcac3b28d8ae780f5bcfc6"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateCodes.kt",
+      "bytes": 2612,
+      "sha256": "0979ffacfd03c7649e088e604ccc026392dc3c48b469f66583104c036c14e4d2"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateCoordinator.kt",
+      "bytes": 76769,
+      "sha256": "ddd7e31828a9c1cc7986c52183eee22795436ce975361869a67e9379a4c01b5f"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateInstaller.kt",
+      "bytes": 14540,
+      "sha256": "9ecd5a1c831b089c6dbc367721679a39dbea54042dc8ee684a1498685123f429"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateJson.kt",
+      "bytes": 10922,
+      "sha256": "4887ef410f909921d94918ca00610d04508978895799cd76cf88ae11ad56223c"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateManifest.kt",
+      "bytes": 15995,
+      "sha256": "03a30146f0944f9002ba2dc7ab868e834ea7a207e981c9b9eb8ad2c4c7f52d24"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateNetwork.kt",
+      "bytes": 8868,
+      "sha256": "7d8e1b756869a099ecfae3a5bbf051362aaeb73c83b24383dece1efbffa9f3aa"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateNoticeCard.kt",
+      "bytes": 18762,
+      "sha256": "27ec8543630991410da8474df842ac0513a14d4f620bfa2c7b6eb72da2ad7051"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateNoticeController.kt",
+      "bytes": 10181,
+      "sha256": "22a88610f4af9a5c2f6726b4cfd39d8006ceda70dcd041660092103d6691266a"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateNoticeOwner.kt",
+      "bytes": 2472,
+      "sha256": "96d597dffc7258f52622abd45921fae606b68b652e5eb92f7faae74b3273f4a2"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateNotification.kt",
+      "bytes": 16393,
+      "sha256": "ca3a5e12a597e6f6e5e9c83cc89d35182f33c27848f9c26165e1100e8545eaff"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateSection.kt",
+      "bytes": 27144,
+      "sha256": "5e7561c3f9c3d7db635d74fcaf224814f7215e90c22b220c192e39be3f8be3d3"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateSourceSection.kt",
+      "bytes": 26901,
+      "sha256": "79f8a58ca6907c606b1bd7d8d8e78cf87290719cda2311ad3899fe92af40cfad"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateSourceStore.kt",
+      "bytes": 26355,
+      "sha256": "9d030cb39249d91a4e44d3a5191f6c52f2153e0606de62463393c7b934ac8ef2"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateStateRules.kt",
+      "bytes": 10151,
+      "sha256": "03633e7f478c0fff88023c580368f2726f4163fdf147d9cda4a2e43e33c69e05"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateStateStore.kt",
+      "bytes": 17398,
+      "sha256": "24f52a340f7064e1b8d35cbe6b915499a83965cfa84e1900f6c61c703d4b6397"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateTrust.kt",
+      "bytes": 2782,
+      "sha256": "31afb3bd7c3bc31d353a6559df9dfbfe4bc50bc23d6a8305f2cb70d33a48cbf8"
+    },
+    {
+      "path": "miga_android/app/src/main/kotlin/org/miga/android/update/UpdateVerifier.kt",
+      "bytes": 16626,
+      "sha256": "e02e48d4625a4b590a3dd3456747c6f98db82406b637d7a878120592ae7e847d"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_arrow_back.xml",
+      "bytes": 436,
+      "sha256": "5580f202eb1b3642c9711859ff19c53de1c67f87983c13d49cbb5afbca19bc7e"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_chevron_down.xml",
+      "bytes": 378,
+      "sha256": "865e0436249103185445a323b0021805edbd9a2d952857970fc2b2e990182fe0"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_edit.xml",
+      "bytes": 416,
+      "sha256": "f251ad0e8e7b3a81608293b7a812d78ab1b61c216b6fe43343d6c1d6db5cc40e"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_filter.xml",
+      "bytes": 389,
+      "sha256": "ada534aa16ad1a3d24246ff14a14b7539c0cf361f0c0ee29abcdcabbcabd3745"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_more_vert.xml",
+      "bytes": 380,
+      "sha256": "51a47017ada95428ea3f924d22d1723eb3f6a7ee0b048a37107871a65e2638d9"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_nav_routes.xml",
+      "bytes": 448,
+      "sha256": "90d88d2b3602b4a8702ea41f2f661b27bf5afe36dc915752254a386beed99d67"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_nav_servers.xml",
+      "bytes": 812,
+      "sha256": "2950a05b891ff60901ccf8b98975d3e2c947eb343e4dd019da083cfe8dd7d7b1"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_nav_share.xml",
+      "bytes": 391,
+      "sha256": "71a0103cabd4840a3d1c600e45aff75f1db8c099ec97b06393ce6690c176d6c2"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_nav_transfer.xml",
+      "bytes": 431,
+      "sha256": "319e9784d77d2fdceb8b867a3ec19134c6d1a8dc336f73b471b31b99c2ba468c"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_nav_tunnel.xml",
+      "bytes": 639,
+      "sha256": "311dfb030cad8b159089bb50973fe857cf2b6cba3d8fe493f350bdb6b0a39e26"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_notification.xml",
+      "bytes": 319,
+      "sha256": "56f6f5a3fcc8a8f97fa0345a2eda07faf18419c1a8a372c8d84e209e6b1722dd"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_refresh.xml",
+      "bytes": 437,
+      "sha256": "4b921cb6f3c8896cf346ef93e5bf0d99fbbf07b85819ac4da31a29e620d690d3"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_settings.xml",
+      "bytes": 547,
+      "sha256": "3e979156d7b31bda72f520fa5aa1938716a8bc6dddbdefad3b0beb833694411c"
+    },
+    {
+      "path": "miga_android/app/src/main/res/drawable/ic_trash.xml",
+      "bytes": 442,
+      "sha256": "29a1d29b65cbeab5e079db399e0181408b1d2589c7954b02dce32fe1b2c0fe1a"
+    },
+    {
+      "path": "miga_android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+      "bytes": 286,
+      "sha256": "d0f4d6617d41acaea72e60928893bbfd24da63b5e249b47ff7a29225629ff363"
+    },
+    {
+      "path": "miga_android/app/src/main/res/values/strings.xml",
+      "bytes": 12145,
+      "sha256": "c527e90dd6596c471866f1015698d4c0c695c1c79b08613bd9751e65c8bb1d43"
+    },
+    {
+      "path": "miga_android/app/src/main/res/xml/backup_rules.xml",
+      "bytes": 84,
+      "sha256": "25ff9caef57bb5fb69170350c8f7502a962e88132b154a4d0971fea9bb804b5a"
+    },
+    {
+      "path": "miga_android/app/src/main/res/xml/data_extraction_rules.xml",
+      "bytes": 219,
+      "sha256": "da53230718ff07c8ca8e9ce86a19ff6c7d0dd97ed831d7779cae9019ff4debde"
+    },
+    {
+      "path": "miga_android/core/src/main/kotlin/org/miga/core/ConnectionController.kt",
+      "bytes": 5387,
+      "sha256": "feeb14ccc6f32d0d736bed392620bbad87168287c165c8e94048c8c037050b91"
+    }
+  ]
+}

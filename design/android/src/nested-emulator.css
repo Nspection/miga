@@ -1,0 +1,62 @@
+.vpn-diagnostics > div,
+.page-pad:has([data-act="exportButton"]) > .fs14,
+.update-details .fs16 {
+  font-size:calc(16px * var(--font-scale));
+  line-height:1.5;
+  letter-spacing:.5px;
+  font-weight:400;
+}
+.vpn-diagnostics > div:not(:first-child),
+.page-pad:has([data-act="exportButton"]) > .fs14 {color:var(--on-surface-variant)}
+.vpn-diagnostics > div:nth-child(2) {color:var(--on-surface)}
+.update-details .fs12 {line-height:1.33333;letter-spacing:.4px}
+.update-details .fs14 {line-height:1.42857;letter-spacing:.25px}
+.update-details .vr-label {line-height:1.5;letter-spacing:.5px}
+.update-details .vr-detail {line-height:1.42857;letter-spacing:.25px}
+.update-details .variant-row {background:transparent}
+.page-pad [data-act="exportButton"] {width:auto;align-self:flex-start;padding-inline:24px}
+.page-pad .variant-panel:has([data-act="exportToggleSettings"]) {background:transparent;border:0}
+.page-pad .variant-panel:has([data-act="exportToggleSettings"]) > .pad10 {padding:0}
+.page-pad .variant-panel:has([data-act="exportToggleSettings"]) .option-row {min-height:48px;gap:14px;padding-inline:14px;font-size:calc(16px * var(--font-scale));letter-spacing:.5px}
+#phone-frame .modal-layer:has(#paste-input) {padding:16px 20px;background:#0009}
+#phone-frame .dialog:has(#paste-input) {padding:24px;width:min(100%, 560px);gap:24px;box-shadow:none;border:none;border-radius:16px;background:var(--surface)}
+.dialog:has(#paste-input) .dialog-body {gap:0}
+.dialog:has(#paste-input) .dialog-title {font-size:calc(18px * var(--font-scale));line-height:1.167;font-weight:700;letter-spacing:.15px}
+.dialog:has(#paste-input) .field-label {position:absolute;clip-path:inset(50%);width:1px;height:1px}
+.dialog:has(#paste-input) .tf-wrap {padding:16px;min-height:92px}
+.dialog:has(#paste-input) textarea {min-height:58px;height:calc(58px * var(--font-scale));line-height:1.5;letter-spacing:.5px;resize:none}
+.dialog:has(#paste-input) textarea::placeholder {color:var(--on-surface-variant);opacity:1}
+.dialog:has(#paste-input) .textbtn {min-height:48px;padding-inline:12px;letter-spacing:.1px}
+.dialog:has(#paste-input) [data-act="pasteFromBuffer"] {align-self:flex-start}
+.dialog:has(#paste-input) .dialog-actions {gap:8px;padding:0}
+
+
+/* The Compose border is drawn inside the panel. Preserve the content width. */
+.page-pad > .variant-panel:has(.vpn-diagnostics),
+.page-pad > .settings-source-panel,
+.page-pad > .settings-source-panel ~ .variant-panel,
+.update-details > .variant-panel {
+  border-width:0;
+  box-shadow:inset 0 0 0 1px var(--outline-variant);
+}
+.vpn-diagnostics > div {letter-spacing:.42px}
+.vpn-diagnostics > div:first-child,.vpn-diagnostics > div:nth-child(2) {font-weight:500;letter-spacing:.15px}
+.settings-theme-panel .vr-label {line-height:1.5}
+.settings-source-panel ~ .variant-panel .vr-label {font-weight:400}
+.settings-source-panel ~ .variant-panel .variant-row {padding-block:8px}
+.settings-source-panel .route-source-field {padding-top:18px}
+.settings-theme-panel .variant-row {padding-block:8.5px}
+.settings-source-panel ~ .variant-panel .split-row {min-height:60px}
+.settings-source-panel ~ .variant-panel .stack:has([data-act="toggleLimitMenu"]) > .fs14 {font-size:calc(16px * var(--font-scale));line-height:1.5;letter-spacing:.5px}
+.update-details > .variant-panel:first-of-type {padding-bottom:3px}
+.update-details [data-act="openUpdateSourceChange"] {margin:0 12px 3px;width:calc(100% - 24px)}
+.page-pad:has(> .settings-source-panel) > .header, .update-details > .header, .page-pad:has(.vpn-diagnostics) > .header {padding-bottom:.33333px}
+.dialog:has(#paste-input) .dialog-body {flex-shrink:1}
+.dialog:has(#paste-input) .tf-wrap {padding-block:16px}
+.page-pad [data-act="exportButton"] {font-weight:500;letter-spacing:.1px}
+
+/* Allow long tab names to wrap at the largest accessibility size. */
+.font-scale-150 .vps-tabs {flex-shrink:0;height:auto;align-items:stretch}
+.font-scale-150 .vps-tab {min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.25}
+.font-scale-150 .vps-tab:first-child {flex:1 1 31%}
+.font-scale-150 .vps-tab:last-child {flex:1 1 69%}

@@ -1,0 +1,60 @@
+PASS fresh file:// launch has no network requests and renders the tunnel
+PASS every harness scenario renders without uncaught errors
+PASS real bottom-navigation clicks visit all four primary tabs
+PASS tunnel: system VPN permission, confirmation, stop and back handling
+PASS add server via real text input, preview, apply and reload persistence
+PASS server row: rename, toggle and delete a connection
+PASS theme, strict mode, width 360/480 and fontScale are live and persisted
+PASS routes: list view, manual rule add, list editor, catalog preview/save, conflicts
+PASS server administration: invitation dialog, sessions, diagnostics, settings and ports
+PASS site: full settings tabs, preflight, publication and owner credential flow
+PASS updates: check, confirm, download, verification and install consent
+PASS update source: inline validation, preflight steps and save
+PASS transfer: export, import preview, port update signature dialog and simulated QR
+PASS clean install offers Add server, adding via QR requires permission, no fake success
+PASS back with dirty draft opens exit prompt; refuse restores applied draft and closes the app
+PASS localStorage persists committed settings; reset clears it
+PASS update failure, cancellation, permission and signer branches
+PASS diagnostics journal/warmup dialogs, about link and settings source/protocol editors
+PASS VPS owner actions: restore, service/VPN controls, local remove, SSH onboarding
+PASS VPS: admin invitation import, replace and direct MIGA administration
+PASS site publication, upgrade, source toggle and typed confirmation removal
+PASS routing modes, advanced rule editor, reassignment and conflict trim resolution
+PASS rule editor picker/add and conflict-free discard; catalog search and pagination
+PASS package import applies settings, servers, routing and rules from a local file
+PASS export with one access copy requires confirmation and saves the package
+PASS theme-only package stays in the draft until apply, and exit discard restores the saved theme
+PASS server details live rename, sharing QR actions and more-actions deletion dialog
+PASS simple routes: app picker, domain and IP manual rules, server switch and all-servers view
+PASS list update from catalog keeps assignments and bumps version; advanced conflict reset is consistent
+PASS administration: edit/disconnect/revoke invitation, log level, UDP/time and control-port change
+PASS settings updates row and local manifest path (stand flag visible only in QA panel)
+PASS OwnerFirstDialog from zero at 360 px / fontScale 1.3: cancel, validation, failure, retry, save, reload
+PASS mirror sync: unknown result, recover error, busy retry, acknowledge and legacy pending
+PASS multiple SSH endpoints: switch active endpoint, add a third one and persist it
+PASS lifecycle unknown/busy outcomes: retry is blocked until result recovery; recovery error keeps service intact
+PASS legacy service 1.4.2 at 360 px dark: availability, cancel, candidate failure, unknown recover and modern upgrade
+PASS server errors at 360 px dark: exact adminMessage, no config mutation, cancel and retry
+PASS manifest/update errors at 360 px dark: exact UpdateTexts.error, cancel, retry and preserved configuration
+PASS VpsHeader back and transparent controls: computed admin tokens, contrast and real back click at 360 px in both themes
+PASS update errors on download, verification and installation at 360 px dark: exact text, cancel, retry and preserved settings
+PASS routing modes from seeded combined work state at 360 px light/dark + fontScale 1.3: create/assign list, direct switch, apply, reload, cancel and ORDINARY
+PASS routing from scenario clean with 0 profiles: add server via invitation UI, create/assign list, both modes, apply and reload
+PASS routing list-mode edges at 360 px dark + fontScale 1.3: empty library message, conflict summary blocks switch, cancel and discard draft
+PASS routing.unavailable both themes and several profiles: RuleListsScreen first, manualOpen warning/rules, header back and Escape
+PASS routing.unavailable with 0 and 1 route profile in both themes: RuleListsScreen, saved-rules-only for one profile, back
+PASS routing.unavailable blocked writes: delete, replacement and import refuse, document/draft/data intact after reload
+PASS routing.unavailable RuleListsScreen create opens editor but save fails with LISTS_UNAVAILABLE and reloads intact
+PASS checkWrite valid library: used and unused server deletion; replacement allowed without losing routes
+PASS ordinary routes save separately: ORDINARY -> LISTS compiles and persists; LISTS -> ORDINARY restores and persists
+PASS checkWrite after LISTS: inactive ordinary app/domain block FIN deletion; genuinely free NL deletes and reloads
+PASS checkWrite after LISTS: an IP rule added through SimpleRoutes survives as inactive ordinary reference and blocks deletion
+PASS routing == null legacy flat state: deleting a server referenced by active rules is allowed, no false checkWrite ban
+PASS IP/domain conflicts: Kotlin RoutePlan messages, conflict dialog, LISTS summary and conflict-resolution cancel
+PASS standalone copy works inside an iframe at 480x800 without network
+
+SUMMARY {
+  "total": 54,
+  "passed": 54,
+  "failed": 0
+}
