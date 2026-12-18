@@ -43,6 +43,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
     internal val vpnDirectoryProfiles = mutableVpnDirectoryProfiles.asStateFlow()
     private val mutableDirty = MutableStateFlow(false)
+    private val _applying = MutableStateFlow(false)
+    internal val applying = _applying.asStateFlow()
+    private val _applyError = MutableStateFlow("")
+    internal val applyError = _applyError.asStateFlow()
     internal val update = org.miga.android.update.UpdateCoordinator(application, viewModelScope,
         hasDraft = { mutableSettings.value == null || mutableDirty.value })
     internal val dirty = mutableDirty.asStateFlow()
@@ -597,6 +601,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun change(onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = {}, offerSplit: Boolean = true,
                        action: suspend () -> SavedSettings) {
+        if (_applying.value) {
+            onFailure("Дождитесь завершения применения.")
+            return
+        }
         if (mutableSettings.value == null) {
             onFailure("Настройки ещё не загружены. Повторите сохранение.")
             return
@@ -727,6 +735,22 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 }.onFailure { error -> if (error is Exception) report(error) }
             }
         }
+    }
+
+    /** Apply state lives in the ViewModel and survives Activity rotation. */
+    internal suspend fun performApply(updateVpn: suspend (SavedSettings) -> (suspend () -> Unit)?): Boolean {
+        if (_applying.value) return false
+        _applying.value = true
+        _applyError.value = ""
+        return try {
+            applyEdits(updateVpn)
+            true
+        } catch (ex: CancellationException) { throw ex }
+        catch (ex: Exception) {
+            _applyError.value = safeMessage(ex)
+            report(ex)
+            false
+        } finally { _applying.value = false }
     }
 
     internal fun committedSettings(): SavedSettings = routingDefaults(editor.original)

@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
@@ -70,10 +71,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val systemBars = WindowCompat.getInsetsController(window, window.decorView)
         setContent {
+            val applyingState = model.applying.collectAsState().value
+            val applyErrorState = model.applyError.collectAsState().value
             MigaApp(model, appsState.value, DirectSupport.available(this),
                 onStart = { prepareStart() }, onStop = ::stopRequested,
                 onDeleteConnection = { id, _ -> model.deleteConnection(id) }, onApply = ::applySettings,
-                onExit = ::finish, applying = applying.value, applyError = applyError.value,
+                onExit = ::finish, applying = applyingState, applyError = applyErrorState,
                 onRoutesVisible = ::routesVisible,
                 onThemeApplied = { dark ->
                     systemBars.isAppearanceLightStatusBars = !dark
@@ -128,21 +131,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applySettings(exit: Boolean) {
-        if (applying.value) return
-        applyError.value = ""
-        applying.value = true
+        if (model.applying.value) return
         lifecycleScope.launch {
             try {
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    model.applyEdits { next -> updateVpn(next) }
+                    if (model.performApply { next -> updateVpn(next) } && exit) finish()
                 }
-                if (exit) finish()
             } catch (ex: CancellationException) { throw ex }
-            catch (ex: Exception) {
-                applyError.value = ex.message ?: "Не удалось применить настройки VPN"
-                model.report(ex)
-            }
-            finally { applying.value = false }
+            catch (_: Exception) { /* performApply already published applyError */ }
         }
     }
 

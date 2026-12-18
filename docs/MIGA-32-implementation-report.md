@@ -18,6 +18,8 @@
 
 **Neutral removal fail-closed (частично):** Windows `IsNeutralRemoval` теперь блокирует Neutral при известном `_appliedNetwork`, отличающемся от Persisted; при `_pendingPackageRouting`, `_pendingInvitations`, `RoutingState.Enabled`, непустых `RuleLists`, применённых redirect/list-binding, Hidden/Invitation/full/draft-ссылках и отличающемся draft-профиле. `--miga32` PASS (`win-miga32-neutral-tight.log`). НЕ сделаны: единый публичный `AnalyzeRemoveProfile/RemovalPlan`, различение CAS/IO ошибки от Affected с «Повторить», тесты hidden/list/unknown applied/CAS/IO; Android RemovalPlan/rotation/UDP/pending UI не изменялись в этом ходе.
 
+**Android apply state в VM (частично):** `MigaViewModel` получил `applying`/`applyError` как `StateFlow`, `performApply` держит их вокруг `applyEdits` и публикует ошибку; `change()` отклоняет новые правки во время Applying; `MainActivity.applySettings` делегирует в `performApply`, Compose читает VM-потоки (состояние переживает поворот Activity, но не process death). `compileDebugKotlin` PASS (`android-apply-state-vm.log`, с `-x verifyProtocolV2Libraries`). НЕ сделаны: полный VM guard для rename/delete/immediate-путей, Rotation/Compose тесты, Android RemovalPlan/dialog dependencies, UDP warmup, pending-шторка/discard/TalkBack.
+
 Архитектура: `EC139B96E492B9735A33CA4298BB51F4BA13C0CC403D034ADA3A06B96BE966E6`.
 Макет v4: `index.html` SHA-256 `6145075274E1439D41854A31B7DB13D438C8BAB75BAFD40C16B38815A195EEA1` (прочитан; использовались тексты и принципы «одна Apply», человеческие подписи, отсутствие постоянного «Применять нечего»).
 
