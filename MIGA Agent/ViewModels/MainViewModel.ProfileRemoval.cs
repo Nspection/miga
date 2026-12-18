@@ -127,23 +127,33 @@ public partial class MainViewModel
 
     private bool IsNeutralRemoval(ServerTabViewModel tab, ClientConfig persisted, ClientConfig current)
     {
+        // Fail closed when AppliedNetwork is unknown or differs from Persisted: we cannot
+        // prove that the live tunnel/next-start plan does not use this profile.
+        if (_appliedNetwork is not null && !NetworkEditorPlan.NetworkEquals(_appliedNetwork, persisted)) return false;
+        if (_pendingPackageRouting is not null || _pendingInvitations.Count > 0) return false;
         if (tab.ProfileId is not { Length: 32 } id || persisted.Servers.FirstOrDefault(row => row.ProfileId == id) is not { } target)
             return false;
         if (target.Enabled || target.HiddenFromRoutes || target.RequiresInvitation ||
             target.RedirectProcesses.Count != 0 || target.RedirectIps.Count != 0 || target.RedirectDomains.Count != 0 ||
-            target.Binding.Lists.Values.Any(value => value) || tab.RedirectProcesses.Count != 0 || tab.RedirectIps.Count != 0 ||
+            target.Binding.Lists.Values.Any(value => value) ||
+            persisted.RoutingState?.Enabled == true || persisted.RuleLists.Count != 0 ||
+            tab.RedirectProcesses.Count != 0 || tab.RedirectIps.Count != 0 ||
             tab.RedirectDomains.Count != 0 || _pendingInvitations.ContainsKey(id) || _pendingPortUpdates.ContainsKey(id))
             return false;
         if (persisted.RoutingMode == "full" && persisted.FullRoutingProfileId == id ||
             persisted.PrimaryProfileId == id || current.PrimaryProfileId == id ||
-            persisted.RoutingMode == "full" && current.RoutingMode == "full" && current.FullRoutingProfileId == id)
+            persisted.RoutingMode == "full" && current.RoutingMode == "full" && current.FullRoutingProfileId == id ||
+            current.FullRoutingProfileId == id)
             return false;
         if (persisted.PrimaryProfileId.Length == 0 && persisted.Servers.FirstOrDefault(HasVpnAccess)?.ProfileId == id)
             return false;
         var draftEntry = current.Servers.FirstOrDefault(row => row.ProfileId == id);
         if (draftEntry is null || draftEntry.Enabled != target.Enabled || draftEntry.ServerIp != target.ServerIp ||
             draftEntry.ControlPorts.Start != target.ControlPorts.Start || draftEntry.ControlPorts.End != target.ControlPorts.End ||
-            draftEntry.Protocol != target.Protocol || !RulesEqual(draftEntry.RedirectProcesses, target.RedirectProcesses) ||
+            draftEntry.Protocol != target.Protocol || draftEntry.HiddenFromRoutes != target.HiddenFromRoutes ||
+            draftEntry.RequiresInvitation != target.RequiresInvitation || draftEntry.CredentialId != target.CredentialId ||
+            draftEntry.Binding.Lists.Values.Any(value => value) ||
+            !RulesEqual(draftEntry.RedirectProcesses, target.RedirectProcesses) ||
             !RulesEqual(draftEntry.RedirectIps, target.RedirectIps) || !RulesEqual(draftEntry.RedirectDomains, target.RedirectDomains))
             return false;
         return true;
