@@ -48,9 +48,11 @@ public static class NetworkInvariants
         foreach (var server in config.Servers)
         {
             var ruleRefs = server.RedirectProcesses.Concat(server.RedirectDomains).Concat(server.RedirectIps).ToArray();
-            if (ruleRefs.Length != 0 && (!server.Enabled || server.HiddenFromRoutes || server.RequiresInvitation))
+            // A hidden admin-only row keeps its dormant routes for a later restore: it is
+            // deliberately outside the VPN projection, not a rule on an "active" server.
+            if (ruleRefs.Length != 0 && !server.HiddenFromRoutes && (!server.Enabled || server.RequiresInvitation))
                 problems.Add($"Правила профиля «{Label(server)}» ссылаются на неактивный сервер: {string.Join(", ", ruleRefs)}.");
-            foreach (var binding in server.Binding.Lists.Where(item => item.Value && !server.Enabled))
+            foreach (var binding in server.Binding.Lists.Where(item => item.Value && !server.Enabled && !server.HiddenFromRoutes))
                 problems.Add($"Список «{binding.Key}» ссылается на неактивный сервер «{Label(server)}».");
         }
         if (config.RoutingMode == "full" && config.FullRoutingProfileId.Length == 0)

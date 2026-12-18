@@ -51,13 +51,9 @@ public partial class MainViewModel
                 context.HasPendingEdits && !SameConfig(context.Current, CaptureClientConfig()))
                 throw new IOException("Настройки были изменены. Откройте файл и подтвердите новый предпросмотр.");
             foreach (var access in preview.Access)
-            {
-                var invitation = ProtocolInvitation.Parse(access.Invitation);
-                invitation.EnsureTransferable();
-                if (invitation.RequiresClaim)
-                    throw new InvalidDataException("Добавьте одноразовое приглашение через раздел администрирования.");
-            }
-            bool configChanged = preview.Access.Count != 0 || !SameConfig(context.Current, preview.Config);
+                RequireTransferableInvitation(ProtocolInvitation.Parse(access.Invitation));
+            bool hasAccess = preview.Access.Count != 0;
+            bool configChanged = hasAccess || !SameConfig(context.Current, preview.Config);
             bool themeChanged = preview.Theme is { } theme && theme != _savedThemePreference;
             if (themeChanged) SaveThemeImmediately(preview.Theme!);
             if (!configChanged)
@@ -66,11 +62,25 @@ public partial class MainViewModel
                 return themeChanged;
             }
 
+            ClientConfig shown = preview.Config;
+            ClientConfig persistedBaseline = context.Disk.Config;
+            var replacedCredentials = new List<string>();
+            if (hasAccess)
+            {
+                // Confirmation already happened: the access becomes durable now (credential
+                // stored, profile link persisted). Only the real network delta stays in the
+                // network draft and is applied separately.
+                var draft = CloneConfig(preview.Config);
+                var accessIds = await CommitExchangeAccessAsync(context.Disk.Config, preview.Access, draft, replacedCredentials);
+                shown = draft;
+                persistedBaseline = (await _configService.ReadSnapshotAsync()).Config;
+                RebaseMetadataFromPersisted(draft, persistedBaseline);
+                NormalizeNeutralAccessDraft(draft, persistedBaseline, accessIds.Values);
+            }
+
             var unconfiguredTabs = Servers.Where(tab => tab.IsDirty && !tab.CanShareProfile).ToArray();
             var selectedUnconfiguredTab = unconfiguredTabs.FirstOrDefault(tab => tab == SelectedServer);
-            foreach (var access in preview.Access)
-                _pendingInvitations[access.Target.ProfileId!] = access.Invitation;
-            ShowClientConfig(preview.Config, context.Disk.Config, offerSplit: !preview.IncludesRoutingMode);
+            ShowClientConfig(shown, persistedBaseline, offerSplit: !preview.IncludesRoutingMode);
             if (unconfiguredTabs.Length > 0 && Servers.Count == 1 && !Servers[0].CanShareProfile)
             {
                 UnhookTabHandlers(Servers[0]);
@@ -84,6 +94,8 @@ public partial class MainViewModel
             SelectedServer = selectedUnconfiguredTab ?? SelectedServer ?? Servers.FirstOrDefault();
             DropUnusedPendingInvitations();
             UpdatePendingEdits();
+            if (replacedCredentials.Count > 0)
+                await RemoveUnusedAccessAsync((await _configService.ReadSnapshotAsync()).Config, replacedCredentials.ToArray());
             return true;
         }
         finally
@@ -101,8 +113,20 @@ public partial class MainViewModel
             _pendingPortUpdates.Remove(id);
     }
 
-    private void StagePortUpdate(string id, JsonElement update)
+    /// <summary>
+    /// Offline port package: the signed update is an access fact and is written to the
+    /// stored credential immediately. The connection port range in config stays a draft.
+    /// </summary>
+    private async Task ApplyControlPortUpdateAccessAsync(ServerTabViewModel tab, JsonElement update)
     {
+        string credential = tab.StoredCredentialId ?? "";
+        if (credential.Length != 32) throw new InvalidDataException("Откройте пакет в настройках сервера с действующим VPN-доступом.");
+        if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || _serviceTransitionInProgress)
+            throw new InvalidOperationException("Дождитесь завершения текущей операции и повторите импорт.");
+        await _metadataGate.WaitAsync();
+        try { await _profileAccess.UpdateControlPortsAsync(credential, update); }
+        finally { _metadataGate.Release(); }
+        string id = tab.ProfileId ?? "";
         if (!_pendingPortUpdates.TryGetValue(id, out var updates)) _pendingPortUpdates.Add(id, updates = []);
         updates.Add(update);
     }

@@ -1,6 +1,9 @@
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.ServiceProcess;
+using System.Text;
+using System.Text.Json;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 using MIGA_Agent.ViewModels;
@@ -16,7 +19,175 @@ internal static class MIGA32Tests
         CheckActivationInvariants();
         await CheckDisableBlockedAsync(directory);
         await CheckAppliedNetworkCacheAsync(directory);
-        Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, neutral removal, draft isolation and reopen passed");
+        await CheckDurableInvitationAsync(directory);
+        await CheckDurablePortUpdateAsync(directory);
+        Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, durable access, neutral removal, draft isolation and reopen passed");
+    }
+
+    private static async Task CheckDurableInvitationAsync(string directory)
+    {
+        var store = await CreateStoreAsync(directory, "access-d1");
+        var runtime = new Runtime(store, ServiceControllerStatus.Running);
+        var access = new FakeAccess();
+        var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), access);
+        await model.Initialization;
+        int starts = runtime.Starts, stops = runtime.Stops, applied = runtime.Applied;
+
+        var invitation = Invitation("new.example", client: 7);
+        await model.AddInvitationAsync(invitation);
+        var saved = await store.ReadSnapshotAsync();
+        var added = saved.Config.Servers.SingleOrDefault(server => server.ServerIp == "new.example");
+        Check(access.ImportCount == 1 && added is not null && added.ProfileId == FakeAccess.IdFor(invitation) &&
+            !added.RequiresInvitation && !added.Enabled,
+            "confirmed invitation was not persisted immediately in its neutral form");
+        Check(!model.HasUnsavedNetworkDraft && !model.HasPendingVpnChanges && !model.NeedsCloseConfirmation &&
+            model.WindowTitle == "MIGA" && model.PendingChanges.Count == 0 && !model.ApplyConfigurationCommand.CanExecute(null),
+            "a neutral durable import still created Apply/title/close prompt");
+        Check(runtime.Starts == starts && runtime.Stops == stops && runtime.Applied == applied,
+            "a durable access import touched the tunnel");
+        var journalPath = Path.Combine(Path.GetDirectoryName(store.ConfigFilePath)!, "access-journal.json");
+        Check(File.Exists(journalPath) && File.ReadAllText(journalPath).Contains("Completed", StringComparison.Ordinal) &&
+            !File.ReadAllText(journalPath).Contains("client_secret", StringComparison.Ordinal) &&
+            !File.ReadAllText(journalPath).Contains("miga2:", StringComparison.Ordinal),
+            $"the access journal is missing a completed operation or leaked the invitation secret; path={journalPath} exists={File.Exists(journalPath)} files={string.Join("|", Directory.GetFiles(Path.GetDirectoryName(journalPath)!))}");
+
+        // Reopen: the access survives without re-import, and no repeat issue/claim happens.
+        var reopened = new MainViewModel(new Runtime(store, ServiceControllerStatus.Stopped), store,
+            DispatchProxy.Create<IDialogService, Decisions>(), access);
+        await reopened.Initialization;
+        Check(reopened.Servers.Any(tab => tab.ServerIp == "new.example" && !tab.RequiresInvitation && !tab.Enabled) &&
+            !reopened.HasPendingVpnChanges && !reopened.NeedsCloseConfirmation && access.ImportCount == 1,
+            "durable access was lost on reopen or repeated the import");
+        await reopened.AddInvitationAsync(invitation);
+        Check(access.ImportCount == 1 && (await store.LoadAsync()).Servers.Count == 2,
+            "repeated import of the same invitation issued a second credential");
+
+        // A pending network draft: only that draft stays after the access is saved.
+        reopened.TunnelMaxMss = "1300";
+        await reopened.AddInvitationAsync(Invitation("second.example", client: 8));
+        Check((await store.LoadAsync()).Servers.Count == 3 && (await store.LoadAsync()).TunnelMaxMss == 1400 &&
+            reopened.PendingChanges.Count == 1 && reopened.PendingChanges[0].Text.StartsWith("TCP MSS") &&
+            reopened.HasUnsavedNetworkDraft && reopened.NeedsCloseConfirmation,
+            "import with an existing network draft did not keep only the network pending");
+        reopened.DiscardNetworkDraft();
+        Check(reopened.PendingChanges.Count == 0 && !reopened.HasPendingVpnChanges &&
+            reopened.Servers.Count == 3 && (await store.LoadAsync()).Servers.Count == 3,
+            "discarding the network draft rolled back the durable access");
+
+        // A failed import leaves nothing behind and can be repeated.
+        access.FailedImports = 1;
+        var third = Invitation("third.example", client: 9);
+        bool failed = false;
+        try { await reopened.AddInvitationAsync(third); }
+        catch (IOException) { failed = true; }
+        Check(failed && (await store.LoadAsync()).Servers.All(server => server.ServerIp != "third.example") &&
+            !reopened.HasPendingVpnChanges && reopened.Servers.Count == 3,
+            "a failed access import left a profile, a draft or a pending state behind");
+        await reopened.AddInvitationAsync(third);
+        Check((await store.LoadAsync()).Servers.Any(server => server.ServerIp == "third.example" && !server.Enabled),
+            "retry after an import failure did not persist the access");
+    }
+
+    private static async Task CheckDurablePortUpdateAsync(string directory)
+    {
+        var store = await CreateStoreAsync(directory, "access-d6");
+        var main = new string('a', 32);
+        var runtime = new Runtime(store, ServiceControllerStatus.Stopped);
+        var access = new FakeAccess();
+        access.AccessById[main] = Invitation("test.example", client: 1, key: 2, first: 12000, last: 12005);
+        var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), access);
+        await model.Initialization;
+        var tab = model.Servers.Single();
+        int applied = runtime.Applied;
+        await tab.StageControlPortUpdateAsync(
+            """{"version":2,"host":"test.example","server_key":"k","old_ports":[12000,12005],"new_ports":[13000,13005],"proof":"p"}""");
+        Check(access.UpdatedPorts.SequenceEqual([main]), "the signed port update was not stored durably in the credential");
+        var staged = await store.ReadSnapshotAsync();
+        Check(staged.Config.Servers.Single().ControlPorts.Start == 12000 &&
+            tab.ControlPortsStart == 13000 && model.HasUnsavedNetworkDraft &&
+            model.PendingChanges.Any(item => item.Text.Contains("Порты VPN: 12000–12005 → 13000–13005", StringComparison.Ordinal)) &&
+            runtime.Applied == applied,
+            "the durable port access update did not leave only the connection ports in the network draft: " +
+            $"updated={string.Join(',', access.UpdatedPorts)} persistedStart={staged.Config.Servers.Single().ControlPorts.Start} " +
+            $"tabStart={tab.ControlPortsStart} draft={model.HasUnsavedNetworkDraft} " +
+            $"pending={string.Join(" | ", model.PendingChanges.Select(item => item.Key + "=" + item.Text))} applied={runtime.Applied == applied}");
+        Check(await model.SaveAndApplyConfigurationAsync() && !model.HasPendingVpnChanges &&
+            (await store.LoadAsync()).Servers.Single().ControlPorts.Start == 13000 &&
+            access.UpdatedPorts.Count == 1,
+            "Apply did not commit the port draft or repeated the credential update");
+
+        var reopened = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), access);
+        await reopened.Initialization;
+        Check(reopened.Servers.Single().ControlPortsStart == 13000 &&
+            reopened.PendingChanges.Count == 0 && !reopened.HasPendingVpnChanges,
+            "the applied port range did not survive reopen");
+        await reopened.Servers.Single().StageControlPortUpdateAsync(
+            """{"version":2,"host":"test.example","server_key":"k","old_ports":[13000,13005],"new_ports":[14000,14005],"proof":"p"}""");
+        reopened.DiscardNetworkDraft();
+        Check(reopened.Servers.Single().ControlPortsStart == 13000 && reopened.PendingChanges.Count == 0 &&
+            (await store.LoadAsync()).Servers.Single().ControlPorts.Start == 13000 &&
+            access.UpdatedPorts.Count == 2,
+            "discarding the port draft changed the persisted range or lost the durable credential update");
+    }
+
+    private static string Invitation(string host = "8.8.8.8", byte client = 0, byte key = 0, int first = 12000, int last = 12005)
+    {
+        const string secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        string clientId = Convert.ToBase64String(Enumerable.Repeat(client, 16).ToArray()).TrimEnd('=');
+        string serverKey = Convert.ToBase64String(Enumerable.Repeat(key, 32).ToArray()).TrimEnd('=');
+        var json = $$"""{"v":2,"host":"{{host}}","ports":[{{first}},{{last}}],"server_key":"{{serverKey}}","server_secret":"{{secret}}","client_id":"{{clientId}}","client_secret":"{{secret}}"}""";
+        return "miga2:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(json)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    private sealed class FakeAccess : IClientProfileAccess
+    {
+        public readonly Dictionary<string, string> AccessById = new(StringComparer.Ordinal);
+        public int ImportCount { get; private set; }
+        public int FailedImports { get; set; }
+        public List<string> UpdatedPorts { get; } = [];
+        public List<string> Removed { get; } = [];
+        public List<string> ExistingSeen { get; } = [];
+        public static string IdFor(string invitation) =>
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(invitation.Trim()))).ToLowerInvariant()[..32];
+        public Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles)
+        {
+            ImportCount++;
+            if (FailedImports > 0) { FailedImports--; throw new IOException("Имитация сбоя локальной службы."); }
+            ExistingSeen.AddRange(existingProfiles);
+            string id = IdFor(invitation);
+            AccessById[id] = invitation.Trim();
+            return Task.FromResult(id);
+        }
+        public Task<string> ExportAccessAsync(string profileId) => AccessById.TryGetValue(profileId, out var value)
+            ? Task.FromResult(value) : throw new IOException("Сохранённого доступа нет.");
+        public Task<string> GetStatusAsync(string profileId) => Task.FromResult("unavailable");
+        public Task RemoveUnreferencedAccessAsync(string profileId) { Removed.Add(profileId); return Task.CompletedTask; }
+        public Task UpdateControlPortsAsync(string profileId, JsonElement update)
+        {
+            UpdatedPorts.Add(profileId);
+            // The service rewrites the stored credential's port range.
+            if (AccessById.TryGetValue(profileId, out var invitation))
+            {
+                var ports = update.GetProperty("new_ports");
+                AccessById[profileId] = WithPorts(invitation, ports[0].GetInt32(), ports[1].GetInt32());
+            }
+            return Task.CompletedTask;
+        }
+        private static string WithPorts(string invitation, int first, int last)
+        {
+            const string prefix = "miga2:";
+            if (!invitation.StartsWith(prefix, StringComparison.Ordinal)) return invitation;
+            var payload = invitation[prefix.Length..].Replace('-', '+').Replace('_', '/');
+            payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+            var node = System.Text.Json.Nodes.JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload)))!;
+            var ports = node["ports"]!.AsArray();
+            ports[0] = first;
+            ports[1] = last;
+            return prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(node.ToJsonString())).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+        public Task UpdateOnlineControlPortsAsync(string profileId, string credentialId, string host, JsonElement update)
+        { UpdatedPorts.Add(profileId); return Task.CompletedTask; }
+        public Task CheckOnlineControlPortsTargetAsync(string profileId, string credentialId, string host) => Task.CompletedTask;
     }
 
     private static void CheckProjection()

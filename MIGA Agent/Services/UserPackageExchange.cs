@@ -11,7 +11,11 @@ internal sealed record ExchangePreview(ClientConfig Config, IReadOnlyList<string
     internal IReadOnlyList<string> Unchanged { get; init; } = [];
     internal IReadOnlyList<string> Skipped { get; init; } = [];
 }
-internal sealed record ExchangeAccess(ServerEntry Target, string Invitation);
+internal sealed record ExchangeAccess(ServerEntry Target, string Invitation)
+{
+    /// <summary>The profile id the target row had before the preview assigned a fresh placeholder.</summary>
+    internal string? PreviousProfileId { get; init; }
+}
 internal sealed record ExchangeMatch(int? Target, string Reason);
 internal sealed record ExchangeMatching(IReadOnlyList<ExchangeMatch> Rows, IReadOnlyList<ProtocolInvitation?> LocalAccess);
 internal sealed record ExportRoute(ServerEntry Server, RedirectKind Kind, string Value);
@@ -169,12 +173,13 @@ internal static class UserPackageExchange
             var identity = ProtocolInvitation.Parse(value);
             if (!stagedAccess.Add((ProtocolCatalog.Current.Family(identity.Protocol), identity.ServerKeyFingerprint, identity.ClientId)))
                 throw new InvalidDataException("Один VPN-доступ назначен нескольким новым серверам. Выберите одну цель для этих строк.");
+            string? previousProfileId = server.ProfileId;
             if (identity.Protocol != ServerProtocol.Auto || !ProtocolCatalog.Current.SameFamily(server.Protocol, identity.Protocol))
                 server.Protocol = identity.Protocol;
             server.Enabled = true;
             server.RequiresInvitation = false;
             server.ProfileId = Guid.NewGuid().ToString("N");
-            access.Add(new(server, value));
+            access.Add(new(server, value) { PreviousProfileId = previousProfileId });
             changes.Add($"Добавить VPN-доступ «{DisplayName(server)}»");
         }
 

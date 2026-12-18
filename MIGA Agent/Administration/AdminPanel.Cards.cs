@@ -551,7 +551,9 @@ public partial class AdminPanel
                 if (card.Profiles.Contains(target) && target.Profile.ProfileId == target.Id)
                 {
                     await target.Profile.ApplyInvitationAsync(source.Invitation!);
-                    dialogs.ShowInfo("Нажмите «Применить изменения», чтобы сохранить новый доступ.");
+                    dialogs.ShowInfo(AdminModel is { HasUnsavedNetworkDraft: true }
+                        ? "Новый доступ сохранён. Изменения работы VPN ожидают применения."
+                        : "Новый доступ сохранён.");
                 }
                 return;
             }

@@ -291,12 +291,9 @@ public partial class MainViewModel
         ClientConfigCodec.Validate(desired);
         bool applyToService = !saveOnly || previous.Config.Servers.Any(old => old.ProfileId != null &&
             desired.Servers.Any(entry => entry.ProfileId == old.ProfileId && entry.HiddenFromRoutes != old.HiddenFromRoutes));
-        var imported = new Dictionary<string, string>(StringComparer.Ordinal);
         bool committed = false;
         try
         {
-            await PrepareEditedAccessAsync(desired, previous.Config, imported);
-
             bool changed = previous.RequiresMigration || !SameConfig(previous.Config, desired);
             if (!changed && previous.Revision == null && !_exchangeNeedsReload)
             {
@@ -347,13 +344,6 @@ public partial class MainViewModel
             {
                 foreach (var tab in Servers)
                 {
-                    if (tab.ProfileId is { } id && imported.TryGetValue(id, out var actual))
-                    {
-                        var saved = desired.Servers.FirstOrDefault(entry => entry.ProfileId == id);
-                        tab.CredentialId = saved?.CredentialId;
-                        tab.ProfileId = saved?.ProfileId ?? actual;
-                        tab.ConnectionStatus = "Подключение не проверено";
-                    }
                     tab.MarkClean();
                 }
                 RestoreRoutingLibrary(desired);
@@ -365,11 +355,10 @@ public partial class MainViewModel
                 }
             }
             finally { _restoringEdits = false; }
-            foreach (var id in imported.Keys)
-            {
-                _pendingInvitations.Remove(id);
-                _pendingPortUpdates.Remove(id);
-            }
+            // Access (invitations, credentials, port packages) was written durably at
+            // confirmation time; the draft now only carries the network delta.
+            _pendingInvitations.Clear();
+            _pendingPortUpdates.Clear();
             DropUnusedPendingInvitations();
             _exchangeNeedsReload = false;
             _pendingOptions = null;
@@ -383,7 +372,8 @@ public partial class MainViewModel
         finally
         {
             if (!committed)
-                await RemoveUnusedAccessAsync(previous.Config, imported.Values.ToArray());
+                await RemoveUnusedAccessAsync(previous.Config,
+                    previous.Config.Servers.Select(entry => entry.StoredCredentialId).ToArray());
         }
     }
 
@@ -393,38 +383,4 @@ public partial class MainViewModel
         return await StartLocalServiceAsync(revision);
     }
 
-    private async Task PrepareEditedAccessAsync(ClientConfig desired, ClientConfig previous, Dictionary<string, string> imported)
-    {
-        var existingIds = previous.Servers.Select(entry => entry.ProfileId).ToHashSet(StringComparer.Ordinal);
-        bool stopped = _pendingPortUpdates.Count != 0 &&
-            await Task.Run(_localService.GetStatus) == ServiceControllerStatus.Stopped;
-        try
-        {
-            if (stopped) await Task.Run(_localService.Start);
-            foreach (var entry in desired.Servers)
-            {
-                if (entry.ProfileId is not { } id ||
-                    !_pendingInvitations.ContainsKey(id) && !_pendingPortUpdates.ContainsKey(id)) continue;
-                if (!imported.TryGetValue(id, out var actual))
-                {
-                    var invitation = await ReadExchangeAccessAsync(id);
-                    actual = await _profileAccess.ImportNewAsync(invitation, []);
-                    imported.Add(id, actual);
-                    if (_pendingPortUpdates.TryGetValue(id, out var updates))
-                        foreach (var update in updates) await _profileAccess.UpdateControlPortsAsync(actual, update);
-                }
-                if (existingIds.Contains(id))
-                    entry.CredentialId = actual;
-                else
-                {
-                    UserPackageExchange.RemapProfileId(desired, id, actual);
-                    entry.ProfileId = actual;
-                }
-            }
-        }
-        finally
-        {
-            if (stopped) await Task.Run(_localService.Stop);
-        }
-    }
 }

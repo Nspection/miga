@@ -26,7 +26,7 @@ namespace MIGA_Agent.ViewModels
 
         private readonly Func<ServerTabViewModel, string, Task> _stageInvitation;
         private readonly Func<ServerTabViewModel, Task> _refreshControlPorts;
-        private readonly Action<string, JsonElement> _stagePortUpdate;
+        private readonly Func<ServerTabViewModel, JsonElement, Task> _stagePortUpdate;
 
         [RelayCommand]
         private void OpenDiagnostics()
@@ -84,7 +84,7 @@ namespace MIGA_Agent.ViewModels
             LocalAdminOnly = invitation.DeviceBound;
             _protocol = invitation.Protocol;
             RequiresInvitation = false;
-            ConnectionStatus = "Приглашение будет добавлено после применения изменений.";
+            ConnectionStatus = "Приглашение сохранено. Изменения подключения ожидают применения.";
             ServerIp = invitation.Host;
             ControlPortsStart = invitation.FirstPort;
             ControlPortsEnd = invitation.LastPort;
@@ -219,7 +219,7 @@ namespace MIGA_Agent.ViewModels
             ILocalServiceManager localService,
             IDialogService dialogService,
             Func<ServerTabViewModel, string, Task> stageInvitation, Func<ServerTabViewModel, Task> refreshControlPorts,
-            Action<string, JsonElement> stagePortUpdate)
+            Func<ServerTabViewModel, JsonElement, Task> stagePortUpdate)
         {
             _localService = localService;
             _dialogService = dialogService;

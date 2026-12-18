@@ -215,7 +215,7 @@ internal sealed class PackageExchangeWindow : Window
                 string primaryName = primary != null ? $"«{UserPackageExchange.DisplayName(primary)}»" : "не выбран";
                 messages.Insert(0, $"После применения: основной сервер {primaryName}, режим {(result.RoutingMode == "split" ? "раздельный" : "полный")}.");
                 dialog._details.ItemsSource = messages;
-                dialog.notifications.Show("Импорт .miga", "После импорта нажмите «Применить изменения» в главном окне, чтобы записать конфигурацию.", NotificationKind.Information);
+                dialog.notifications.Show("Импорт .miga", "После подтверждения доступы и тема сохранятся сразу; изменения работы VPN ожидают применения.", NotificationKind.Information);
             }
             catch (Exception error)
             {

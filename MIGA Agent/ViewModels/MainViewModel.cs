@@ -182,6 +182,7 @@ namespace MIGA_Agent.ViewModels
             {
                 await LoadClientConfigAsync();
                 _appliedNetwork = NetworkAppliedState.Load(_configService.ConfigFilePath);
+                await RecoverAccessJournalAsync();
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("не установлена"))
             {
@@ -256,7 +257,7 @@ namespace MIGA_Agent.ViewModels
             var tab = new ServerTabViewModel(
                 _localService,
                 _dialogService,
-                StageInvitationForTabAsync, RefreshControlPortsForImportAsync, StagePortUpdate);
+                StageInvitationForTabAsync, RefreshControlPortsForImportAsync, ApplyControlPortUpdateAccessAsync);
 
             HookTabHandlers(tab);
             return tab;
@@ -366,17 +367,12 @@ namespace MIGA_Agent.ViewModels
                 value = await AdminInvitationClaim.BindAsync(value, _configService.ConfigFilePath);
                 invitation = ProtocolInvitation.Parse(value);
             }
-            string id = tab.ProfileId is { } currentId && Servers.Count(server => server.ProfileId == currentId) == 1
-                ? currentId : Guid.NewGuid().ToString("N");
-            _editingRoutingBatch = true;
-            try
-            {
-                _pendingInvitations[id] = value.Trim();
-                _pendingPortUpdates.Remove(id);
-                tab.SetInvitationForEditing(id, invitation);
-            }
-            finally { _editingRoutingBatch = false; }
-            DropUnusedPendingInvitations();
+            if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || _serviceTransitionInProgress)
+                throw new InvalidOperationException("Дождитесь завершения текущей операции и повторите импорт.");
+            // Confirmation completes the access: the credential and its profile link are
+            // written durably now; the network delta (address/ports/activity) stays in draft.
+            await StageInvitationForTabDurablyAsync(tab, invitation, value);
+            _pendingPortUpdates.Remove(tab.ProfileId ?? "");
             RefreshEditedRouting(offerSplit: false);
             UpdatePendingEdits();
         }

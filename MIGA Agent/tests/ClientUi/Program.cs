@@ -204,6 +204,15 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--user-package"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-user-package-test-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    await UserPackageTests.RunAsync();
+                    Console.WriteLine("User package tests passed");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--configuration-policy"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-config-policy-");
@@ -424,11 +433,12 @@ internal static class Program
         var dialogs = DispatchProxy.Create<IDialogService, TestDialogs>();
         var local = new DelayedService();
         string? staged = null;
-        void StageUpdate(string profile, JsonElement file)
+        Task StageUpdate(ServerTabViewModel tab, JsonElement file)
         {
-            staged = profile;
+            staged = tab.ProfileId;
             if (file.GetProperty("new_ports")[0].GetInt32() != 16000)
                 throw new Exception("the new port range was not staged");
+            return Task.CompletedTask;
         }
 
         const string targetId = "0123456789abcdef0123456789abcdef";

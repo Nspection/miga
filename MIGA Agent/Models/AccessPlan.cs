@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.IO;
 
 namespace MIGA_Agent.Models;
@@ -28,6 +29,7 @@ public sealed record PendingNetworkDelta(NetworkDelta Delta, string ProfileName,
 
 public sealed record AccessPlan(string OperationId, IReadOnlyList<AccessGrant> Access, NetworkDelta Network);
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum AccessJournalState { Prepared, SecretStored, AccessStored, Completed, Failed }
 
 public sealed record AccessJournalEntry(string OperationId, string Fingerprint, string ClientId, string TargetProfileId,
@@ -52,13 +54,32 @@ public sealed class AccessJournal
             catch (JsonException) { return null; }
         }
     }
+    public IReadOnlyList<AccessJournalEntry> ReadAll()
+    {
+        lock (_gate)
+        {
+            try
+            {
+                if (!File.Exists(_path)) return [];
+                return JsonSerializer.Deserialize<List<AccessJournalEntry>>(File.ReadAllText(_path)) ?? [];
+            }
+            catch (IOException) { return []; }
+            catch (JsonException) { return []; }
+            catch (UnauthorizedAccessException) { return []; }
+        }
+    }
     public void Save(AccessJournalEntry entry)
     {
         lock (_gate)
         {
-            var entries = File.Exists(_path)
-                ? JsonSerializer.Deserialize<List<AccessJournalEntry>>(File.ReadAllText(_path)) ?? []
-                : [];
+            List<AccessJournalEntry> entries;
+            try
+            {
+                entries = File.Exists(_path)
+                    ? JsonSerializer.Deserialize<List<AccessJournalEntry>>(File.ReadAllText(_path)) ?? []
+                    : [];
+            }
+            catch (JsonException) { entries = []; }
             entries.RemoveAll(e => e.OperationId == entry.OperationId);
             entries.Add(entry);
             var temp = _path + ".tmp";

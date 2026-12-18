@@ -22,7 +22,9 @@ public partial class ServerTabViewModel
             "Локальная служба проверит пакет при применении изменений. Ключи и правила перенаправления сохранятся.",
             "Обновление портов MIGA")) return;
 
-        _stagePortUpdate(profile, update.Clone());
+        // The signed update is an access fact: apply it to the stored credential at once.
+        // Only the connection port range in config stays in the network draft.
+        await _stagePortUpdate(this, update.Clone());
         SharedId ??= UserPackageExchange.ExchangeId(ToServerEntry());
         ControlPortsStart = newPorts.Start;
         ControlPortsEnd = newPorts.End;
