@@ -56,6 +56,44 @@ internal object UpdateCachedArtifact {
         if (!file.isFile || file.length() != size) return false
         return runCatching { hash(file) == sha256 }.getOrDefault(false)
     }
+
+    fun find(artifact: File?, cached: File, size: Long, sha256: String, hash: (File) -> String): File? =
+        listOfNotNull(artifact, cached).distinct().firstOrNull { matches(it, size, sha256, hash) }
+
+    suspend fun resolve(
+        artifact: File?, cached: File, size: Long, sha256: String, hash: (File) -> String,
+        consent: UpdateConsent, expectedOfferKey: String?, currentOfferKey: () -> String?,
+        download: suspend () -> File,
+    ): File? {
+        if (expectedOfferKey.isNullOrBlank() || currentOfferKey() != expectedOfferKey) return null
+        val existing = withContext(Dispatchers.IO) { find(artifact, cached, size, sha256, hash) }
+        if (existing != null) return existing.takeIf { currentOfferKey() == expectedOfferKey }
+        if (!consent.allowsDownload(expectedOfferKey, currentOfferKey())) return null
+        return download()
+    }
+}
+
+internal enum class UpdateConsent {
+    INSTALL_ONLY, DOWNLOAD_AND_INSTALL;
+
+    fun allowsDownload(expectedOfferKey: String?, currentOfferKey: String?): Boolean =
+        this == DOWNLOAD_AND_INSTALL && !expectedOfferKey.isNullOrBlank() && expectedOfferKey == currentOfferKey
+
+}
+
+/** A failed offline check can retain a verified fallback APK but withdraw the remote offer. */
+internal class UpdateRecovery(verified: Boolean, local: Boolean, currentOfferKey: String?) {
+    private val key = if (local) null else currentOfferKey
+    val dismissStage = if (verified && (local || key != null)) UpdateStage.AVAILABLE else UpdateStage.IDLE
+
+    enum class Retry { CHECK, INSTALL_ONLY, IGNORE }
+
+    fun retry(expectedOfferKey: String?, hasArtifact: Boolean): Retry = when {
+        key != null && expectedOfferKey != null && key != expectedOfferKey -> Retry.IGNORE
+        dismissStage == UpdateStage.IDLE || !hasArtifact -> Retry.CHECK
+        key != expectedOfferKey -> Retry.IGNORE
+        else -> Retry.INSTALL_ONLY
+    }
 }
 
 internal enum class UpdateStage {
@@ -391,11 +429,10 @@ internal class UpdateCoordinator(
         val gate = verified ?: return false
         if (gate.manifestSha256 != current.manifestSha256) return false
         val existing = artifact
-        if (existing != null && existing.isFile) return true
         val release = gate.release
         val cached = cacheFile(release)
         return withContext(Dispatchers.IO) {
-            UpdateCachedArtifact.matches(cached, release.size, release.sha256) { UpdateNetwork.hashFile(it) }
+            UpdateCachedArtifact.find(existing, cached, release.size, release.sha256, UpdateNetwork::hashFile) != null
         }
     }
 
@@ -756,61 +793,71 @@ internal class UpdateCoordinator(
      * is the context the user actually confirmed from the card; a changed context or a
      * changed offer at any point of the operation aborts it without installing the old file.
      */
-    fun confirmDownload(expectedOfferKey: String? = null) {
-        val release = verified?.release ?: return
-        val currentOffer = mutableOffer.value
-        if (expectedOfferKey != null && currentOffer?.context?.key != expectedOfferKey) return
+    fun confirmDownload(expectedOfferKey: String?, consent: UpdateConsent) {
+        val proposal = verified ?: return
+        val release = proposal.release
+        val local = localManifest != null
+        fun currentKey(): String? = mutableOffer.value?.takeIf {
+            localManifest == null && verified === proposal && it.manifestSha256 == proposal.manifestSha256
+        }?.context?.key
+        if (local) {
+            if (expectedOfferKey != null || consent != UpdateConsent.INSTALL_ONLY) return
+        } else if (expectedOfferKey == null || expectedOfferKey != currentKey()) return
         if (activeSessionId != null || job?.isActive == true) return
         if (mutable.value.busy || mutable.value.stage in setOf(
                 UpdateStage.DOWNLOADING, UpdateStage.VERIFYING, UpdateStage.INSTALLING,
                 UpdateStage.WAITING_USER, UpdateStage.NEEDS_PERMISSION, UpdateStage.SUCCEEDED,
             )) return
-        if (localManifest == null && currentOffer == null) return
-        val expectedKey = currentOffer?.context?.key
-        acceptedOfferKey = if (localManifest == null) expectedKey else null
+        acceptedOfferKey = expectedOfferKey
         job = scope.launch {
             var downloading = false
             try {
-                var existing = artifact?.takeIf { it.isFile }
-                if (existing == null && localManifest == null) {
-                    // A verified package from a previous process is reusable only after its
-                    // size and SHA-256 match the freshly verified signed manifest.
-                    val cached = cacheFile(release)
-                    val matches = withContext(Dispatchers.IO) {
-                        UpdateCachedArtifact.matches(cached, release.size, release.sha256) { UpdateNetwork.hashFile(it) }
-                    }
-                    if (matches) existing = cached else if (cached.isFile) {
-                        Log.w(TAG, "ignoring non-matching cached artifact; a new download needs this consent")
-                    }
-                }
-                var file = existing
-                if (file == null || !file.isFile) {
-                    if (localManifest != null) {
+                var reason = RevalidationReason.RETRY_CACHED
+                val file = if (local) {
+                    artifact?.takeIf { it.isFile } ?: run {
                         fail(UpdateCodes.LOCAL_SOURCE, "сначала выберите APK из файла")
                         return@launch
                     }
-                    val space = withContext(Dispatchers.IO) { UpdateNetwork.availableBytes(context.cacheDir) }
-                    if (space < release.size * 2.2) {
-                        fail(UpdateCodes.STORAGE, "needs ${release.size} bytes, available $space")
+                } else {
+                    val cached = cacheFile(release)
+                    UpdateCachedArtifact.resolve(
+                        artifact, cached, release.size, release.sha256, UpdateNetwork::hashFile,
+                        consent, expectedOfferKey, ::currentKey,
+                    ) {
+                        val space = withContext(Dispatchers.IO) { UpdateNetwork.availableBytes(context.cacheDir) }
+                        if (!consent.allowsDownload(expectedOfferKey, currentKey())) {
+                            updateFailure(UpdateCodes.VERIFICATION_STALE, "offer changed before download")
+                        }
+                        if (space < release.size * 2.2) {
+                            updateFailure(UpdateCodes.STORAGE, "needs ${release.size} bytes, available $space")
+                        }
+                        publish { it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size, errorCode = null) }
+                        downloading = true
+                        val downloadedFile = withContext(Dispatchers.IO) {
+                            UpdateNetwork.download(release, cached) { downloaded, total ->
+                                publish { it.copy(downloaded = downloaded, total = total) }
+                            }
+                        }
+                        downloading = false
+                        reason = RevalidationReason.FRESH_DOWNLOAD
+                        publish { it.copy(stage = UpdateStage.VERIFYING, downloaded = release.size) }
+                        downloadedFile
+                    } ?: run {
+                        if (currentKey() != expectedOfferKey) return@launch
+                        // Installation-only consent cannot authorize replacing a lost or corrupt APK.
+                        artifact = null
+                        acceptedOfferKey = null
+                        handoff.reset()
+                        clearPendingInstall()
+                        publish {
+                            it.copy(stage = UpdateStage.AVAILABLE, busy = false, artifactReady = false,
+                                downloaded = 0, errorCode = UpdateCodes.MISSING_APK, details = null, failurePhase = null)
+                        }
                         return@launch
                     }
-                    publish { it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size, errorCode = null) }
-                    downloading = true
-                    file = withContext(Dispatchers.IO) {
-                        UpdateNetwork.download(release, cacheFile(release)) { downloaded, total ->
-                            publish { it.copy(downloaded = downloaded, total = total) }
-                        }
-                    }
-                    downloading = false
-                    publish { it.copy(stage = UpdateStage.VERIFYING, downloaded = release.size) }
-                }
-                val reason = if (existing == null || !existing.isFile) {
-                    RevalidationReason.FRESH_DOWNLOAD
-                } else {
-                    RevalidationReason.RETRY_CACHED
                 }
                 val gate = revalidateBeforeInstall(file, reason)
-                if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
+                if (expectedOfferKey != null && mutableOffer.value?.context?.key != expectedOfferKey) {
                     resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
                     return@launch
                 }
@@ -941,19 +988,24 @@ internal class UpdateCoordinator(
         }
     }
 
-    fun retry() {
+    private fun recovery() = UpdateRecovery(verified != null, localManifest != null, mutableOffer.value?.context?.key)
+
+    fun retry(expectedOfferKey: String?) {
         if (job?.isActive == true || mutable.value.busy) return
-        if (verified != null && artifact != null) {
-            clearFailedMarker()
-            confirmDownload()
-        } else check()
+        when (recovery().retry(expectedOfferKey, artifact != null)) {
+            UpdateRecovery.Retry.CHECK -> check()
+            UpdateRecovery.Retry.IGNORE -> return
+            UpdateRecovery.Retry.INSTALL_ONLY -> {
+                clearFailedMarker()
+                confirmDownload(expectedOfferKey, UpdateConsent.INSTALL_ONLY)
+            }
+        }
     }
 
     fun dismiss() {
         clearFailedMarker()
         clearPendingInstall()
-        if (verified != null) publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, errorCode = null, details = null) }
-        else publish { it.copy(stage = UpdateStage.IDLE, busy = false, errorCode = null, details = null) }
+        publish { it.copy(stage = recovery().dismissStage, busy = false, errorCode = null, details = null) }
     }
 
     fun consumeSuccess() {
@@ -1271,7 +1323,7 @@ internal class UpdateCoordinator(
                 stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
                 failurePhase = UpdateFailurePhase.BEFORE_INSTALL,
                 artifactReady = false, downloaded = 0, total = 0, release = null, releaseDate = 0,
-                localManifestName = null, localApkName = null,
+                localSource = false, localManifestName = null, localApkName = null,
             )
         }
     }

@@ -423,8 +423,13 @@ class UpdateNoticePresentationTest {
         confirmUpdateFromCard(
             controller = c,
             offerKey = key("a"),
+            consent = UpdateConsent.INSTALL_ONLY,
             onOpenUpdates = { order += "open-updates:visible=" + c.visibleKey },
-            confirmDownload = { order += "confirm-download"; forwarded = it },
+            confirmDownload = { offer, consent ->
+                order += "confirm-download"
+                forwarded = offer
+                assertEquals(UpdateConsent.INSTALL_ONLY, consent)
+            },
         )
         assertEquals(listOf("open-updates:visible=null", "confirm-download"), order)
         assertEquals(key("a"), forwarded)

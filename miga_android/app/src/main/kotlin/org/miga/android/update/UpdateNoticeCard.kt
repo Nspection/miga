@@ -75,12 +75,13 @@ internal object UpdateNoticeDimensions {
 internal fun confirmUpdateFromCard(
     controller: UpdateNoticeController,
     offerKey: String,
+    consent: UpdateConsent,
     onOpenUpdates: () -> Unit,
-    confirmDownload: (String?) -> Unit,
+    confirmDownload: (String?, UpdateConsent) -> Unit,
 ) {
     controller.dismiss()
     onOpenUpdates()
-    confirmDownload(offerKey)
+    confirmDownload(offerKey, consent)
 }
 
 /** Accepted v2 mockup palette for the update card (light and dark). */
@@ -163,26 +164,40 @@ internal object UpdateConfirmTexts {
 
 /**
  * The single install confirmation dialog used by the update card and by the standard
- * Updates screen. [cached] means the verified APK is already present locally.
+ * Updates screen. Only offer an action once the cache probe for this dialog completes.
  */
 @Composable
 internal fun UpdateInstallConfirmationDialog(
     versionName: String,
     sizeBytes: Long,
     tunnelActive: Boolean,
-    cached: Boolean,
-    onConfirm: () -> Unit,
+    coordinator: UpdateCoordinator,
+    offerKey: String?,
+    localArtifactReady: Boolean = false,
+    onConfirm: (UpdateConsent) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var result by remember(coordinator, offerKey) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(coordinator, offerKey) {
+        // A local manifest has no network path. For a remote offer probe once per dialog.
+        result = if (offerKey == null) localArtifactReady else coordinator.hasUsableCachedArtifact(offerKey)
+    }
+    val cached = result
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(UpdateConfirmTexts.title(versionName)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                UpdateConfirmTexts.lines(sizeBytes, tunnelActive, cached).forEach { Text(it) }
+                if (cached == null) Text("Проверяем файл обновления…")
+                else UpdateConfirmTexts.lines(sizeBytes, tunnelActive, cached).forEach { Text(it) }
             }
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(UpdateConfirmTexts.confirmLabel(cached)) } },
+        confirmButton = {
+            if (cached != null) {
+                val consent = if (cached || offerKey == null) UpdateConsent.INSTALL_ONLY else UpdateConsent.DOWNLOAD_AND_INSTALL
+                TextButton(onClick = { onConfirm(consent) }) { Text(UpdateConfirmTexts.confirmLabel(cached)) }
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(UpdateConfirmTexts.CANCEL) } },
     )
 }
@@ -271,10 +286,6 @@ internal fun UpdateOfferBanner(
     if (visibleOffer != null) {
         val key = visibleOffer.context.key
         var confirm by remember(key) { mutableStateOf(false) }
-        var cached by remember(key) { mutableStateOf(false) }
-        LaunchedEffect(key, confirm) {
-            if (confirm) cached = coordinator.hasUsableCachedArtifact(key)
-        }
         val dismiss = { controller.dismiss() }
         val palette = UpdateNoticePalette.colors(dark)
         val actions = UpdateNoticePalette.actions(dark)
@@ -369,14 +380,15 @@ internal fun UpdateOfferBanner(
                 versionName = visibleOffer.versionName,
                 sizeBytes = visibleOffer.artifactSize,
                 tunnelActive = tunnelActive,
-                cached = cached,
-                onConfirm = {
+                coordinator = coordinator,
+                offerKey = key,
+                onConfirm = { consent ->
                     confirm = false
                     // Consent belongs to this exact offer context; the coordinator refuses it
                     // if the source/version/manifest/artifact context changed in between.
                     // The card is only the entry point: the standard Updates screen opens
                     // before the download state is published (MIGA-22 v2:231–236).
-                    confirmUpdateFromCard(controller, key, onOpenUpdates) { coordinator.confirmDownload(it) }
+                    confirmUpdateFromCard(controller, key, consent, onOpenUpdates, coordinator::confirmDownload)
                 },
                 onDismiss = { confirm = false },
             )

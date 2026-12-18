@@ -131,7 +131,9 @@ internal fun UpdateSection(
 ) {
     val state by coordinator.state.collectAsStateWithLifecycle()
 
-    var showConfirm by remember { mutableStateOf(false) }
+    val offer by coordinator.offer.collectAsStateWithLifecycle()
+    val offerKey = if (state.localSource) null else offer?.context?.key
+    var showConfirm by remember(coordinator, offerKey, state.stage, state.checkId, state.release) { mutableStateOf(false) }
     var showPermission by remember { mutableStateOf(false) }
     var showSigner by remember { mutableStateOf(false) }
 
@@ -149,6 +151,7 @@ internal fun UpdateSection(
         (state.stage == UpdateStage.IDLE && savedSourceBusy)
     LaunchedEffect(state.errorCode, state.stage, state.failurePhase) {
         val code = state.errorCode ?: return@LaunchedEffect
+        if (state.stage == UpdateStage.AVAILABLE && code == UpdateCodes.MISSING_APK) return@LaunchedEffect
         if (signatureCheckFailed || sourceBusy || state.failurePhase == UpdateFailurePhase.INSTALL) return@LaunchedEffect
         when (code) {
             UpdateCodes.APK_SIGNER -> showSigner = true
@@ -237,6 +240,10 @@ internal fun UpdateSection(
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(UpdateTexts.available(release), style = MaterialTheme.typography.bodyLarge)
                         Text(UpdateTexts.availableDetail(release, state.releaseDate), style = MaterialTheme.typography.bodyMedium)
+                        if (state.errorCode == UpdateCodes.MISSING_APK) {
+                            Text("Файл обновления отсутствует или повреждён. Чтобы скачать его снова, нажмите «${UpdateTexts.updateButton(release)}».",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
                         if (release.notesRu.isNotBlank()) {
                             Text(release.notesRu, style = MaterialTheme.typography.bodySmall)
                         }
@@ -315,7 +322,7 @@ internal fun UpdateSection(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(installFailureReason, style = MaterialTheme.typography.bodyMedium)
-                            VariantPrimaryButton("Повторить обновление", onClick = { coordinator.retry() })
+                            VariantPrimaryButton("Повторить обновление", onClick = { coordinator.retry(offerKey) })
                         }
                         else -> {
                             if (state.errorCode == UpdateCodes.PLATFORM) {
@@ -331,7 +338,7 @@ internal fun UpdateSection(
                                 Text("Не удалось проверить обновления", style = MaterialTheme.typography.titleMedium)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { coordinator.retry() }) { Text("Повторить") }
+                                TextButton(onClick = { coordinator.retry(offerKey) }) { Text("Повторить") }
                                 TextButton(onClick = { coordinator.dismiss() }) { Text("Позже") }
                             }
                         }
@@ -359,7 +366,7 @@ internal fun UpdateSection(
         }
     }
 
-    if (showConfirm) {
+    if (showConfirm && state.stage == UpdateStage.AVAILABLE && (state.localSource || offerKey != null)) {
         val release = state.release
         if (release != null) {
             // The same dialog body as the in-app card (MIGA-22 review 5): active-tunnel warning,
@@ -368,8 +375,13 @@ internal fun UpdateSection(
                 versionName = release.versionName,
                 sizeBytes = release.size,
                 tunnelActive = tunnelActive,
-                cached = state.artifactReady,
-                onConfirm = { showConfirm = false; coordinator.confirmDownload() },
+                coordinator = coordinator,
+                offerKey = offerKey,
+                localArtifactReady = state.artifactReady,
+                onConfirm = { consent ->
+                    showConfirm = false
+                    coordinator.confirmDownload(offerKey, consent)
+                },
                 onDismiss = { showConfirm = false },
             )
         }

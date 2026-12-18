@@ -327,8 +327,13 @@ class UpdateNoticeEffectTest {
             confirmUpdateFromCard(
                 controller = controller,
                 offerKey = key("a"),
+                consent = UpdateConsent.DOWNLOAD_AND_INSTALL,
                 onOpenUpdates = { order += "open-updates:visible=${controller.visibleKey}" },
-                confirmDownload = { order += "confirm-download"; forwarded = it },
+                confirmDownload = { offer, consent ->
+                    order += "confirm-download"
+                    forwarded = offer
+                    assertEquals(UpdateConsent.DOWNLOAD_AND_INSTALL, consent)
+                },
             )
             assertEquals(listOf("open-updates:visible=null", "confirm-download"), order)
             assertEquals("consent is forwarded for this exact offer context", key("a"), forwarded)
