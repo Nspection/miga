@@ -186,6 +186,8 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(HasUnsavedNetworkDraft));
         OnPropertyChanged(nameof(HasPendingVpnChanges));
         OnPropertyChanged(nameof(PendingChanges));
+        OnPropertyChanged(nameof(PendingPreviewFirstLine));
+        OnPropertyChanged(nameof(PendingPreviewSecondLine));
         OnPropertyChanged(nameof(PendingChangeCount));
         OnPropertyChanged(nameof(ApplyActionLabel));
     }

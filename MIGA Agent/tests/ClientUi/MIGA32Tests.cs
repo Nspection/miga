@@ -251,31 +251,34 @@ internal static class MIGA32Tests
         window.UpdateLayout();
         Capture(window, Path.Combine(directory, "apply-summary.png"));
 
-        var full = new System.Windows.Window
+        var detailsButton = (System.Windows.Controls.Button)window.FindName("PendingInfoButton");
+        var captureDetails = window.Dispatcher.InvokeAsync(() =>
         {
-            Title = "Что ожидает применения", Width = 640, Height = 430, Owner = window,
-            WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner,
-            Content = new System.Windows.Controls.ScrollViewer
+            var full = window.OwnedWindows.Cast<System.Windows.Window>().Single();
+            try
             {
-                Padding = new System.Windows.Thickness(18),
-                Content = new System.Windows.Controls.TextBlock
-                {
-                    Text = model.PendingSummaryText, TextWrapping = System.Windows.TextWrapping.Wrap, FontSize = 13
-                }
+                Check(full.IsVisible && full.Title == "Что ожидает применения",
+                    "the pending details button did not open its window");
+                var text = (System.Windows.Controls.TextBlock)full.FindName("MessageTextBlock");
+                Check(text.Text.Contains(model.PendingSummaryText) && text.Text.Contains(model.PendingReconnectText),
+                    "the pending details window omitted pending changes or the reconnect hint");
+                full.UpdateLayout();
+                Capture(full, Path.Combine(directory, "apply-summary-full.png"));
             }
-        };
-        full.Show();
-        await full.Dispatcher.InvokeAsync(full.UpdateLayout, System.Windows.Threading.DispatcherPriority.Loaded);
-        await Task.Delay(200);
-        Capture(full, Path.Combine(directory, "apply-summary-full.png"));
-        full.Close();
+            finally
+            {
+                full.Close();
+            }
+        }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        detailsButton.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        await captureDetails.Task;
         window.Close();
     }
 
     private static void Capture(System.Windows.Window window, string path)
     {
         var frame = window.FindName("ShellFrame") as System.Windows.FrameworkElement ??
-            (System.Windows.FrameworkElement)window.Content;
+            (System.Windows.FrameworkElement)System.Windows.Media.VisualTreeHelper.GetChild(window, 0);
         var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(frame);
         var width = (int)Math.Ceiling(Math.Max(1, frame.ActualWidth * dpi.DpiScaleX));
         var height = (int)Math.Ceiling(Math.Max(1, frame.ActualHeight * dpi.DpiScaleY));
@@ -286,7 +289,11 @@ internal static class MIGA32Tests
         using (var render = drawing.RenderOpen())
         {
             render.DrawRectangle(System.Windows.Media.Brushes.White, null, bounds);
-            render.DrawRectangle(new System.Windows.Media.VisualBrush(frame), null, bounds);
+            render.DrawRectangle(new System.Windows.Media.VisualBrush(frame)
+            {
+                ViewboxUnits = System.Windows.Media.BrushMappingMode.Absolute,
+                Viewbox = bounds
+            }, null, bounds);
         }
         bitmap.Render(drawing);
         var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();

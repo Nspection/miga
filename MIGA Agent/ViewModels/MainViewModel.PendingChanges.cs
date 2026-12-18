@@ -167,6 +167,18 @@ public partial class MainViewModel
     }
 
     public int PendingChangeCount => PendingChanges.Count;
+    public string PendingPreviewFirstLine => PendingChanges.FirstOrDefault()?.Text ?? "";
+
+    public string PendingPreviewSecondLine
+    {
+        get
+        {
+            var changes = PendingChanges;
+            if (changes.Count < 2) return "";
+            return changes[1].Text + (changes.Count > 2 ? "…" : "");
+        }
+    }
+
     public string PendingSummaryText => string.Join(Environment.NewLine, PendingChanges.Select(item =>
         (item.Source == PendingChangeSource.PersistedNotApplied ? "Сохранено, ждёт применения: " : "Ожидает применения: ") + item.Text));
 
@@ -192,6 +204,8 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(HasAppliedLag));
         OnPropertyChanged(nameof(HasPendingVpnChanges));
         OnPropertyChanged(nameof(PendingChanges));
+        OnPropertyChanged(nameof(PendingPreviewFirstLine));
+        OnPropertyChanged(nameof(PendingPreviewSecondLine));
         OnPropertyChanged(nameof(PendingChangeCount));
         OnPropertyChanged(nameof(PendingSummaryText));
         OnPropertyChanged(nameof(PendingReconnectText));

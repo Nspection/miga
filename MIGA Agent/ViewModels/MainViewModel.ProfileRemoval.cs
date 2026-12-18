@@ -225,6 +225,8 @@ public partial class MainViewModel
         // the profile disappeared and no Apply marker was created.
         OnPropertyChanged(nameof(HasPendingVpnChanges));
         OnPropertyChanged(nameof(PendingChanges));
+        OnPropertyChanged(nameof(PendingPreviewFirstLine));
+        OnPropertyChanged(nameof(PendingPreviewSecondLine));
         OnPropertyChanged(nameof(PendingChangeCount));
         OnPropertyChanged(nameof(WindowTitle));
     }

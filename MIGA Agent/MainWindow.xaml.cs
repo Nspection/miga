@@ -219,53 +219,11 @@ namespace MIGA_Agent.Views
             }
         }
 
-        private void PendingDetailsPopup_Opened(object? sender, EventArgs e)
+        private void OpenPendingDetails_Click(object sender, RoutedEventArgs e)
         {
-            // Put keyboard focus into the popup so Escape and focus-loss closing work for keyboard users.
-            if (PendingDetailsPopup.Child is Border border)
-                border.Dispatcher.BeginInvoke(new Action(() => border.Focus()), System.Windows.Threading.DispatcherPriority.Input);
-        }
-
-        private void PendingDetailsPopup_Closed(object? sender, EventArgs e)
-        {
-            PendingInfoButton.IsChecked = false;
-        }
-
-        private void PendingDetailsPopup_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-        {
-            if (e.Key == System.Windows.Input.Key.Escape) ClosePendingDetails(e);
-        }
-
-        private void PendingDetailsPopup_LostKeyboardFocus(object sender, System.Windows.Input.KeyboardFocusChangedEventArgs e)
-        {
-            if (sender is System.Windows.DependencyObject root && IsWithin(root, e.NewFocus as System.Windows.DependencyObject)) return;
-            PendingInfoButton.IsChecked = false;
-            PendingDetailsPopup.IsOpen = false;
-        }
-
-        private void MainWindow_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-        {
-            if (e.Key == System.Windows.Input.Key.Escape && PendingDetailsPopup.IsOpen) ClosePendingDetails(e);
-        }
-
-        private void ClosePendingDetails(System.Windows.Input.KeyEventArgs e)
-        {
-            PendingInfoButton.IsChecked = false;
-            PendingDetailsPopup.IsOpen = false;
-            PendingInfoButton.Focus();
-            e.Handled = true;
-        }
-
-        private static bool IsWithin(System.Windows.DependencyObject root, System.Windows.DependencyObject? node)
-        {
-            while (node != null)
-            {
-                if (ReferenceEquals(node, root)) return true;
-                node = node is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
-                    ? System.Windows.Media.VisualTreeHelper.GetParent(node)
-                    : System.Windows.LogicalTreeHelper.GetParent(node);
-            }
-            return false;
+            if (DataContext is not MainViewModel model) return;
+            var details = model.PendingSummaryText + Environment.NewLine + Environment.NewLine + model.PendingReconnectText;
+            MessageDialog.ShowMessage(this, details, "Что ожидает применения");
         }
 
         private async void RenameVpn_Click(object sender, RoutedEventArgs e)

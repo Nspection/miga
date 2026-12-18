@@ -7,8 +7,7 @@
         Title="{Binding WindowTitle}"
          Height="570" Width="1000" MinHeight="530" MinWidth="855" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" UseLayoutRounding="True"
         Icon="/MIGA;component/Icon.ico"
-        WindowStartupLocation="CenterScreen"
-        PreviewKeyDown="MainWindow_PreviewKeyDown">
+        WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <Geometry x:Key="TunnelPowerGeometry">M 12,0 V 12 M 5,4 A 10,10 0 1 0 19,4</Geometry>
         <BooleanToVisibilityConverter x:Key="BooleanVisibility"/>
@@ -318,7 +317,8 @@
                         </TextBlock>
                         <StackPanel Margin="0,8,0,0" Visibility="{Binding HasPendingVpnChanges, Converter={StaticResource BooleanVisibility}}">
                             <Button x:Name="ApplyChangesButton" Width="144" MinHeight="30" Padding="4,2"
-                                    Margin="0" HorizontalAlignment="Center" Command="{Binding ApplyConfigurationCommand}">
+                                    Margin="0" HorizontalAlignment="Center" Command="{Binding ApplyConfigurationCommand}"
+                                    ToolTip="{Binding PendingReconnectText}" AutomationProperties.HelpText="{Binding PendingReconnectText}">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource ShellActionStyle}">
                                         <Style.Triggers>
@@ -335,47 +335,37 @@
                                 </Button.Style>
                                 <TextBlock Foreground="{Binding Foreground, ElementName=ApplyChangesButton}" Text="{Binding ApplyActionLabel}" TextWrapping="Wrap" TextAlignment="Center"/>
                             </Button>
-                            <!-- MIGA-32 §3.6: the list of pending changes is one focusable info toggle
-                                 with a Popup (not a modal dialog): opening on click/focus, Escape and
-                                 focus-loss close it; the full text with its Draft/Saved source and the
-                                 reconnect hint stay available on hover/focus via tooltip+HelpText. -->
-                            <ToggleButton x:Name="PendingInfoButton" Content="Что ожидает применения" MinHeight="26" Margin="0,4,0,0"
-                                    Padding="4,2" HorizontalAlignment="Center"
-                                    ToolTip="{Binding PendingSummaryText}"
-                                    AutomationProperties.Name="Что ожидает применения"
-                                    AutomationProperties.HelpText="{Binding PendingSummaryText}"/>
-                            <Popup x:Name="PendingDetailsPopup" Style="{StaticResource SettingsHelpPopupStyle}"
-                                   PlacementTarget="{Binding ElementName=PendingInfoButton}"
-                                   IsOpen="{Binding IsChecked, ElementName=PendingInfoButton, Mode=TwoWay}"
-                                   StaysOpen="False"
-                                   Opened="PendingDetailsPopup_Opened" Closed="PendingDetailsPopup_Closed">
-                                <Border Style="{StaticResource SettingsHelpBubbleStyle}" Focusable="True" MaxWidth="380"
-                                        PreviewKeyDown="PendingDetailsPopup_PreviewKeyDown"
-                                        LostKeyboardFocus="PendingDetailsPopup_LostKeyboardFocus">
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding PendingSummaryText}" TextWrapping="Wrap"
-                                                   Focusable="True"/>
-                                        <TextBlock Text="{Binding PendingReconnectText}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                                    </StackPanel>
-                                </Border>
-                            </Popup>
-                            <!-- Owner UI requirement: normal panel shows at most 2-3 compact lines;
-                                 full pending text is available on hover/focus via ToolTip. -->
-                            <ItemsControl ItemsSource="{Binding PendingChanges}" Margin="4,6,4,0" MaxHeight="48"
-                                          ClipToBounds="True" Focusable="True" ToolTip="{Binding PendingSummaryText}"
-                                          AutomationProperties.Name="Что ожидает применения"
-                                          AutomationProperties.HelpText="{Binding PendingSummaryText}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding Text}" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="{Binding PendingReconnectText}" Margin="4,2,4,0" FontSize="11" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                       AutomationProperties.Name="Указатель переподключения"/>
+                            <Grid Margin="4,4,4,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" ToolTip="{Binding PendingSummaryText}">
+                                    <StackPanel.Resources>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="FontSize" Value="11"/>
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <Style.Triggers>
+                                                <Trigger Property="Text" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Resources>
+                                    <TextBlock Text="{Binding PendingPreviewFirstLine}"/>
+                                    <TextBlock Text="{Binding PendingPreviewSecondLine}"/>
+                                </StackPanel>
+                                <Button x:Name="PendingInfoButton" Grid.Column="1" Width="28" Height="28"
+                                        Padding="4" Margin="4,0,0,0" VerticalAlignment="Center"
+                                        Click="OpenPendingDetails_Click" ToolTip="Что ожидает применения"
+                                        AutomationProperties.Name="Что ожидает применения"
+                                        AutomationProperties.HelpText="{Binding PendingSummaryText}">
+                                    <Path Data="M 10,6 A 4,4 0 1 0 2,6 A 4,4 0 1 0 10,6 M 9,9 L 14,14"
+                                          Width="15" Height="15" Stretch="Uniform" StrokeThickness="1.5" StrokeEndLineCap="Round"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </Button>
+                            </Grid>
                             <Button x:Name="DiscardChangesButton" Content="Отменить изменения" Width="144" MinHeight="28"
                                     Margin="0,4,0,0" HorizontalAlignment="Center" Command="{Binding DiscardChangesCommand}"
                                     Visibility="{Binding HasUnsavedNetworkDraft, Converter={StaticResource BooleanVisibility}}"/>
