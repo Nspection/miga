@@ -135,8 +135,8 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
     fun submit(updated: RuleLibrary, changed: List<RuleList>, success: () -> Unit, failure: (String) -> Unit,
                draft: RuleListDraft? = null) {
         fun commit(next: SavedSettings) {
-            if (draft == null) model.commitRoutes(saved, next, success, failure)
-            else editor.commit(draft, success) { done, failed -> model.commitRoutes(saved, next, done, failed) }
+            if (draft == null) model.submitRuleList(saved, next, success, failure)
+            else editor.commit(draft, success) { done, failed -> model.submitRuleList(saved, next, done, failed) }
         }
         val proposed = saved.copy(library = updated)
         val changedIds = changed.mapTo(hashSetOf()) { it.id }

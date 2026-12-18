@@ -305,12 +305,28 @@ public partial class MainViewModel
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress || ApplyConfigurationCommand.IsRunning ||
             Servers.Any(server => server.IsBusy) || profile is null || !Servers.Contains(profile) ||
             profile.HiddenFromRoutes || profile.RequiresInvitation || string.IsNullOrWhiteSpace(profile.ProfileId)) return false;
+        // Manual-off veto: choosing a manually disabled server as primary is rejected until
+        // the user explicitly enables it (PRIMARY must never silently override manual off).
+        if (ManualOverrideOf(profile.ProfileId!) == false)
+        {
+            _dialogService.ShowWarning(
+                $"Сервер «{profile.DisplayName}» отключён вручную. Включите его явно, чтобы выбрать его основным.",
+                "Сервер отключён вручную");
+            return false;
+        }
         SetRoutingSelection(profile, full);
         return true;
     }
 
     private void SetRoutingSelection(ServerTabViewModel? profile, bool full)
     {
+        if (profile?.ProfileId is { Length: > 0 } vetoId && ManualOverrideOf(vetoId) == false)
+        {
+            _dialogService.ShowWarning(
+                $"Сервер «{profile.DisplayName}» отключён вручную. Включите его явно, чтобы выбрать его основным.",
+                "Сервер отключён вручную");
+            return;
+        }
         FullRoutingServer = full ? profile : null;
         SplitPrimaryServer = profile;
         RoutingMode = full ? "full" : "split";

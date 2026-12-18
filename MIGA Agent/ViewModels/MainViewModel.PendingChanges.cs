@@ -143,15 +143,25 @@ public partial class MainViewModel
         get
         {
             if (_effectiveConfig is not { } active) return [];
-            var changes = NetworkEditorPlan.Describe(active, CaptureClientConfig());
+            var changes = NetworkEditorPlan.Describe(active, CaptureClientConfig()).ToList();
             if (changes.Count == 0 && (_pendingInvitations.Count != 0 || _pendingPortUpdates.Count != 0))
                 changes = [new PendingChange("access", "Изменения доступа ожидают применения", PendingChangeSource.Draft)];
             if (changes.Count == 0 && HasUnconfiguredNetworkDraft)
                 changes = [new PendingChange("unconfigured-profile", "Новое подключение ожидает сохранения", PendingChangeSource.Draft)];
-            if (changes.Count == 0 && HasAppliedLag)
-                changes = _appliedNetwork is not null && _effectiveConfig is not null
-                    ? NetworkEditorPlan.AsAppliedLag(NetworkEditorPlan.Describe(_appliedNetwork, _effectiveConfig))
-                    : [new PendingChange("saved-network", "Сохранённые сетевые настройки ожидают применения к текущему подключению", PendingChangeSource.PersistedNotApplied)];
+            // F9: saved-not-applied rows are shown TOGETHER with the draft rows (each tagged
+            // with its own Source), not only when there is no draft.
+            if (HasAppliedLag)
+            {
+                var saved = _appliedNetwork is not null && _effectiveConfig is not null
+                    ? NetworkEditorPlan.AsAppliedLag(NetworkEditorPlan.Describe(_appliedNetwork, _effectiveConfig)).ToList()
+                    : [];
+                if (saved.Count == 0)
+                    saved.Add(new PendingChange("saved-network", "Сохранённые сетевые настройки ожидают применения к текущему подключению", PendingChangeSource.PersistedNotApplied));
+                foreach (var item in saved)
+                    if (!changes.Any(existing => existing.Source == PendingChangeSource.PersistedNotApplied &&
+                            existing.Key == item.Key && existing.Text == item.Text))
+                        changes.Add(item);
+            }
             return changes;
         }
     }
@@ -198,9 +208,17 @@ public partial class MainViewModel
 
     private async Task<bool> CommitSettingsAsync(bool saveOnly = false)
     {
-        var mustCommit = saveOnly ? HasUnsavedNetworkDraft : HasPendingVpnChanges;
-        if (mustCommit && !await CommitPreparedConfigurationAsync(saveOnly)) return false;
-        return true;
+        // F11: the same gate that serializes immediate metadata (rename/log/list/access)
+        // now spans the whole save+reload/rollback, so metadata cannot slip between the
+        // snapshot read, the CAS write and the service hand-off of a long Apply.
+        await _metadataGate.WaitAsync();
+        try
+        {
+            var mustCommit = saveOnly ? HasUnsavedNetworkDraft : HasPendingVpnChanges;
+            if (mustCommit && !await CommitPreparedConfigurationAsync(saveOnly)) return false;
+            return true;
+        }
+        finally { _metadataGate.Release(); }
     }
 
     private void AcceptActiveConfig(ClientConfig config)
@@ -303,8 +321,9 @@ public partial class MainViewModel
             return false;
         }
         ClientConfigCodec.Validate(desired);
-        bool applyToService = !saveOnly || previous.Config.Servers.Any(old => old.ProfileId != null &&
-            desired.Servers.Any(entry => entry.ProfileId == old.ProfileId && entry.HiddenFromRoutes != old.HiddenFromRoutes));
+        // F7/W41: save-on-close must never take the service path. Visibility/metadata changes
+        // are persisted for the next start; the running tunnel is reloaded only by an explicit Apply.
+        bool applyToService = !saveOnly;
         bool committed = false;
         try
         {
@@ -364,7 +383,9 @@ public partial class MainViewModel
                 AcceptActiveConfig(desired);
                 if (applyToService || !saveOnly)
                 {
-                    _appliedNetwork = NetworkEditorPlan.NetworkView(desired);
+                    // Keep the applied snapshot WITH human names (comparisons strip names via
+                    // NetworkEditorPlan.NetworkEquals); the cache is also user-writable (F1/F2).
+                    _appliedNetwork = CloneConfig(desired);
                     NetworkAppliedState.Save(_configService.ConfigFilePath, desired);
                 }
             }

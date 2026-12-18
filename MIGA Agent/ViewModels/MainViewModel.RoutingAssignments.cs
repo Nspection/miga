@@ -262,6 +262,13 @@ public partial class MainViewModel
         if (retained > 0) report += $" Прежние назначения сохранены: {retained}.";
         if (values.Count == 0 && invalid == 0) report = "Выберите или введите хотя бы одно правило.";
         if (insertions.Count == 0 && removals.Count == 0) return false;
+        // Manual-off veto (§3.11.1/AC-F3): a rule on a manually disabled server is rejected
+        // before the draft changes; the user must enable the server explicitly first.
+        if (insertions.Count > 0 && target.ProfileId is { Length: > 0 } vetoId && ManualOverrideOf(vetoId) == false)
+        {
+            report = $"Сервер «{target.DisplayName}» отключён вручную. Включите его явно, чтобы использовать в правиле.";
+            return false;
+        }
 
         int targetCount = ItemsOf(target, kind).Count + insertions.Count - removals.Count(owner => owner.Server == target);
         if (targetCount > Services.ClientConfigCodec.MaxRuleCount)

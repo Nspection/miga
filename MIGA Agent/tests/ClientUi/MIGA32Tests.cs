@@ -24,7 +24,8 @@ internal static class MIGA32Tests
         await CheckDurablePortUpdateAsync(directory);
         await CheckActivationFlowAsync(directory);
         await CheckValidatorAndDiscardAsync(directory);
-        Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, durable access, neutral removal, draft isolation, activation reasons, validator AC-F5 and discard/retry/reopen AC-F6 passed");
+        await CheckRound2FixesAsync(directory);
+        Console.WriteLine("MIGA-32: network projection, immediate profile/log metadata, durable access, neutral removal, draft isolation, activation reasons, validator AC-F5, discard/retry/reopen AC-F6 and round2 F1/F2/F7/F9/F10 regressions passed");
     }
 
     /// <summary>AC-F5: the validator rejects an inconsistent draft fail-closed before any write or service call.</summary>
@@ -186,11 +187,21 @@ internal static class MIGA32Tests
         three.B.Enabled = false;
         Check(!three.B.Enabled && three.Model.ManualOverrideOf(three.B.ProfileId!) == false,
             "manual disable of an unused reserve was refused");
-        Check(three.Model.AssignRoutingRules(RedirectKind.Domain, three.B, [], "work.example", (_, _) => true, out _) &&
-            !three.B.Enabled, "manual-off veto was overridden by automation");
-        Check(three.Model.DeleteServerRoutingRules(RedirectKind.Domain, three.B, three.B.RedirectDomains.ToArray()) == 1 &&
-            three.Model.PendingChanges.Count == 0 && !three.Model.HasPendingVpnChanges,
-            "veto revert did not clear the pending state");
+        // Manual-off veto is fail-closed: adding a RULE or choosing PRIMARY is rejected with
+        // a message to enable the server explicitly, and the draft does not change.
+        var vetoRejected = three.Model.AssignRoutingRules(RedirectKind.Domain, three.B, [], "work.example", (_, _) => true, out var vetoReport);
+        Check(!vetoRejected && vetoReport.Contains("вручную") && vetoReport.Contains("явно") && !three.B.Enabled &&
+            three.B.RedirectDomains.Count == 0,
+            "manual-off veto did not reject adding a rule: " + vetoReport);
+        var vetoHome = await three.Model.ChooseHomeProfileAsync(three.B);
+        Check(!vetoHome && three.Model.HomePrimary?.ProfileId != three.B.ProfileId && !three.B.Enabled,
+            "manual-off veto did not reject choosing the server as primary");
+        // Explicit enable clears the veto; a rule is allowed again and survives its removal.
+        three.B.Enabled = true;
+        Check(three.B.Enabled && three.Model.AssignRoutingRules(RedirectKind.Domain, three.B, [], "work.example", (_, _) => true, out _),
+            "rule on the explicitly enabled reserve was rejected");
+        Check(three.Model.DeleteServerRoutingRules(RedirectKind.Domain, three.B, three.B.RedirectDomains.ToArray()) == 1 && three.B.Enabled,
+            "explicit enable did not survive removing the last rule");
 
         // AC-F4: several rules keep the server active until the last one is removed.
         var four = await OpenAsync("activation-f4");
@@ -305,7 +316,11 @@ internal static class MIGA32Tests
             "a neutral durable import still created Apply/title/close prompt");
         Check(runtime.Starts == starts && runtime.Stops == stops && runtime.Applied == applied,
             "a durable access import touched the tunnel");
-        var journalPath = Path.Combine(Path.GetDirectoryName(store.ConfigFilePath)!, "access-journal.json");
+        // F1: the journal is a user-writable sidecar (LocalApplicationData), not a file next
+        // to the Program Files config; tests redirect UserStateDirectory.BaseOverride.
+        var journalPath = UserStateDirectory.AccessJournalPath(store.ConfigFilePath);
+        Check(!journalPath.StartsWith(Path.GetDirectoryName(store.ConfigFilePath)!, StringComparison.OrdinalIgnoreCase),
+            "the access journal must not live next to the (possibly read-only) config: " + journalPath);
         Check(File.Exists(journalPath) && File.ReadAllText(journalPath).Contains("Completed", StringComparison.Ordinal) &&
             !File.ReadAllText(journalPath).Contains("client_secret", StringComparison.Ordinal) &&
             !File.ReadAllText(journalPath).Contains("miga2:", StringComparison.Ordinal),
@@ -637,6 +652,13 @@ internal static class MIGA32Tests
         Check(!NetworkInvariants.Reasons(baseline, draft, b).DesiredEnabled, "stale autoactivation survived after reasons disappeared");
         Check(NetworkInvariants.Reasons(baseline, draft, b, manualOverride: true).DesiredEnabled,
             "manual activation was lost after auto reasons disappeared");
+        // F12: Reasons are target-scoped: another server's enabled list binding is not a
+        // reason of profile b (same facts as production HasRuleReasons / Android ruleUsers).
+        var bound = System.Text.Json.JsonSerializer.Deserialize<ClientConfig>(System.Text.Json.JsonSerializer.Serialize(baseline))!;
+        bound.Servers[0].Binding = new RuleBinding(false, new() { ["list-a"] = true });
+        Check(NetworkInvariants.Reasons(baseline, bound, a).RuleRefs.Any(refs => refs.Contains("list-a")) &&
+            NetworkInvariants.Reasons(baseline, bound, b).RuleRefs.Count == 0,
+            "F12: Reasons is not target-scoped for list bindings");
         var invalid = System.Text.Json.JsonSerializer.Deserialize<ClientConfig>(System.Text.Json.JsonSerializer.Serialize(baseline))!;
         invalid.Servers[1].RedirectDomains = ["work.example"];
         Check(NetworkInvariants.Validate(invalid).Any(line => line.Contains("ссыл")), "rule on inactive server passed validator");
@@ -670,6 +692,119 @@ internal static class MIGA32Tests
         reserve.RedirectDomains.Clear();
         reserve.Enabled = false;
         Check(!reserve.Enabled, "unused reserve could not be disabled after removing its rules");
+    }
+
+    /// <summary>Round-2 review blockers: F1/F2 applied sidecars/neutral removal, F7 save-on-close, F9/F10 pending.</summary>
+    private static async Task CheckRound2FixesAsync(string directory)
+    {
+        var a = new string('a', 32);
+        var b = new string('b', 32);
+        async Task<(ClientConfigService Store, Runtime Runtime, MainViewModel Model)> OpenAsync(string name)
+        {
+            var store = new ClientConfigService(Path.Combine(directory, name + ".json"));
+            await store.SaveAsync(new ClientConfig
+            {
+                RoutingMode = "split", PrimaryProfileId = a,
+                Servers =
+                [
+                    new ServerEntry { ProfileId = a, CredentialId = a, ConnectionName = "Рабочий", ServerIp = "work.example", Enabled = true },
+                    new ServerEntry { ProfileId = b, CredentialId = b, ConnectionName = "Лаборатория", ServerIp = "lab.example", Enabled = false }
+                ]
+            });
+            var runtime = new Runtime(store, ServiceControllerStatus.Stopped);
+            var model = new MainViewModel(runtime, store, DispatchProxy.Create<IDialogService, Decisions>(), new FakeAccess());
+            await model.Initialization;
+            return (store, runtime, model);
+        }
+
+        // F1/F2: the applied-network cache lives in the user-writable state directory, keeps
+        // human names, and a neutral removal after Apply leaves no phantom applied-lag.
+        var first = await OpenAsync("round2-applied");
+        first.Model.TunnelMaxMss = "1300";
+        Check(await first.Model.SaveAndApplyConfigurationAsync() && !first.Model.HasAppliedLag, "round2 F1/F2: initial apply failed");
+        var appliedPath = NetworkAppliedState.PathFor(first.Store.ConfigFilePath);
+        Check(File.Exists(appliedPath) &&
+            !appliedPath.StartsWith(Path.GetDirectoryName(first.Store.ConfigFilePath)!, StringComparison.OrdinalIgnoreCase) &&
+            JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(appliedPath))?.Servers.Any(server => server.ConnectionName == "Рабочий") == true,
+            "round2 F1/F2: applied-network cache missing, not in the user state dir or lost human names: " + appliedPath);
+        var reserve = first.Model.Servers.Single(tab => tab.ProfileId == b);
+        Check(await first.Model.RemoveLocalProfileAsync(reserve, hasManagement: false), "round2 F2: neutral removal after Apply failed");
+        Check(!first.Model.HasPendingVpnChanges && !first.Model.HasAppliedLag && first.Model.PendingChanges.Count == 0,
+            "round2 F2: neutral removal after Apply left a phantom applied-lag/pending: " +
+            string.Join(" | ", first.Model.PendingChanges.Select(item => item.Source + ":" + item.Text)));
+
+        // F2: a successful Start confirms the persisted config as applied and clears the lag;
+        // the saved-not-applied lag itself keeps human profile names (from the full cache).
+        var start = await OpenAsync("round2-start");
+        start.Model.TunnelMaxMss = "1300";
+        Check(await start.Model.SaveAndApplyConfigurationAsync() && !start.Model.HasAppliedLag, "round2 F2 start: initial apply failed");
+        var closeDecisions = DispatchProxy.Create<IDialogService, Decisions>();
+        ((Decisions)(object)closeDecisions).CloseDecision = UnsavedChangesDecision.Save;
+        var closing = new MainViewModel(start.Runtime, start.Store, closeDecisions, new FakeAccess());
+        await closing.Initialization;
+        closing.Servers.Single(tab => tab.ProfileId == b).Enabled = true;
+        closing.TunnelMaxMss = "1320";
+        Check(await closing.ConfirmClosingAsync(), "round2 F2 start: save-on-close failed");
+        var lagged = new MainViewModel(start.Runtime, start.Store, DispatchProxy.Create<IDialogService, Decisions>(), new FakeAccess());
+        await lagged.Initialization;
+        Check(lagged.HasAppliedLag && !lagged.HasUnsavedNetworkDraft, "round2 F2 start: expected applied lag after save-on-close");
+        Check(lagged.PendingChanges.Any(item => item.Source == PendingChangeSource.PersistedNotApplied && item.Text.Contains("Лаборатория")),
+            "round2 F2: applied-lag lost the human profile name: " + string.Join(" | ", lagged.PendingChanges.Select(item => item.Text)));
+        await lagged.StartLocalServiceCommand.ExecuteAsync(null);
+        Check(!lagged.HasAppliedLag && !lagged.HasPendingVpnChanges && lagged.PendingChanges.Count == 0,
+            "round2 F2: a successful Start did not clear the applied lag: " +
+            string.Join(" | ", lagged.PendingChanges.Select(item => item.Source + ":" + item.Text)));
+
+        // F9: draft rows and saved-not-applied rows are shown together, each with its Source.
+        var both = await OpenAsync("round2-both");
+        both.Model.TunnelMaxMss = "1300";
+        Check(await both.Model.SaveAndApplyConfigurationAsync(), "round2 F9: initial apply failed");
+        var bothClose = DispatchProxy.Create<IDialogService, Decisions>();
+        ((Decisions)(object)bothClose).CloseDecision = UnsavedChangesDecision.Save;
+        var bothClosing = new MainViewModel(both.Runtime, both.Store, bothClose, new FakeAccess());
+        await bothClosing.Initialization;
+        bothClosing.TunnelMaxMss = "1320";
+        Check(await bothClosing.ConfirmClosingAsync(), "round2 F9: save-on-close failed");
+        var bothReopen = new MainViewModel(both.Runtime, both.Store, DispatchProxy.Create<IDialogService, Decisions>(), new FakeAccess());
+        await bothReopen.Initialization;
+        bothReopen.TunnelMaxMss = "1340";
+        var bothPending = bothReopen.PendingChanges;
+        Check(bothPending.Any(item => item.Source == PendingChangeSource.Draft && item.Text.Contains("1320 → 1340")) &&
+            bothPending.Any(item => item.Source == PendingChangeSource.PersistedNotApplied && item.Text.Contains("1300 → 1320")),
+            "round2 F9: draft and saved-not-applied rows are not shown together: " +
+            string.Join(" | ", bothPending.Select(item => item.Source + ":" + item.Text)));
+        // F10: after Initialization (applied cache loaded) the lag is immediately visible.
+        Check(bothReopen.HasAppliedLag && bothReopen.PendingChangeCount > 0, "round2 F10: applied lag not visible after load");
+
+        // F7/W41: save-on-close with a HiddenFromRoutes change stays a metadata save; the
+        // running service must not be reloaded/restarted by the closing path.
+        var hidden = new string('c', 32);
+        var saveOnlyStore = new ClientConfigService(Path.Combine(directory, "round2-saveonly.json"));
+        await saveOnlyStore.SaveAsync(new ClientConfig
+        {
+            RoutingMode = "split", PrimaryProfileId = a,
+            Servers =
+            [
+                new ServerEntry { ProfileId = a, CredentialId = a, ConnectionName = "Рабочий", ServerIp = "work.example", Enabled = true },
+                new ServerEntry { ProfileId = hidden, CredentialId = hidden, ConnectionName = "Скрытый", ServerIp = "hidden.example",
+                    Enabled = false, HiddenFromRoutes = true, LocalAdminOnly = true }
+            ]
+        });
+        var saveOnlyRuntime = new Runtime(saveOnlyStore, ServiceControllerStatus.Running);
+        var saveOnlyDecisions = DispatchProxy.Create<IDialogService, Decisions>();
+        ((Decisions)(object)saveOnlyDecisions).CloseDecision = UnsavedChangesDecision.Save;
+        var saveOnlyModel = new MainViewModel(saveOnlyRuntime, saveOnlyStore, saveOnlyDecisions, new FakeAccess());
+        await saveOnlyModel.Initialization;
+        int appliedBefore = saveOnlyRuntime.Applied, startsBefore = saveOnlyRuntime.Starts, stopsBefore = saveOnlyRuntime.Stops;
+        var hiddenTab = saveOnlyModel.Servers.Single(tab => tab.ProfileId == hidden);
+        hiddenTab.HiddenFromRoutes = false;
+        hiddenTab.Enabled = true;
+        Check(saveOnlyModel.HasUnsavedNetworkDraft, "round2 F7: the visibility change did not create a draft");
+        Check(await saveOnlyModel.ConfirmClosingAsync(), "round2 F7: save-on-close failed");
+        Check(saveOnlyRuntime.Applied == appliedBefore && saveOnlyRuntime.Starts == startsBefore && saveOnlyRuntime.Stops == stopsBefore,
+            $"round2 F7: save-on-close reloaded the service (applied {appliedBefore}->{saveOnlyRuntime.Applied}, starts {startsBefore}->{saveOnlyRuntime.Starts})");
+        Check(!(await saveOnlyStore.LoadAsync()).Servers.Single(tab => tab.ProfileId == hidden).HiddenFromRoutes,
+            "round2 F7: save-on-close did not persist the visibility change for the next start");
     }
 
     private static void Check(bool condition, string message)

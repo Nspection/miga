@@ -218,6 +218,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun renameProfile(id: String, name: String, address: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) {
+        if (applySession.isApplying) {
+            onFailure("Дождитесь завершения применения.")
+            return
+        }
         if (mutableSettings.value == null) {
             onFailure("Настройки ещё не загружены. Повторите сохранение.")
             return
@@ -250,6 +254,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun portTargets(update: PortUpdate) = repository.portTargets(update)
 
     internal suspend fun applyPorts(profileId: String, update: PortUpdate) {
+        check(!applySession.isApplying) { "Дождитесь завершения применения." }
         editLock.withLock {
             // Ports belong to the credential: the signed update is durable immediately and
             // the editor baseline adopts it; a running tunnel keeps the old applied snapshot.
@@ -259,6 +264,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal suspend fun applyOnlinePorts(profileId: String, text: String) {
+        check(!applySession.isApplying) { "Дождитесь завершения применения." }
         val update = withContext(Dispatchers.IO) { PortUpdate.parse(text) }
         editLock.withLock {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
@@ -556,6 +562,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal fun deleteConnection(id: String) {
         viewModelScope.launch {
             try {
+                if (applySession.isApplying) {
+                    mutableMessage.value = "Дождитесь завершения применения."
+                    return@launch
+                }
                 editLock.withLock {
                     val draft = editor.read().decode()
                     val committed = editor.original
@@ -686,6 +696,26 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal fun commitRoutes(expected: SavedSettings, result: SavedSettings,
         success: () -> Unit = {}, failure: (String) -> Unit = {}) =
         change(onSuccess = success, onFailure = failure) { repository.commitRoutes(expected, result) }
+    /**
+     * MIGA-32 F6: list names are metadata and are persisted immediately (even when the same
+     * edit also changes the composition); the composition/assignments stay a network draft.
+     */
+    internal fun submitRuleList(expected: SavedSettings, result: SavedSettings,
+                                success: () -> Unit = {}, failure: (String) -> Unit = {}) =
+        change(success, failure) {
+            val current = editor.read().decode()
+            require(current == expected || routingDefaults(current) == expected) { "Настройки изменились. Повторите просмотр." }
+            val oldNames = current.library.lists.associate { it.id to it.name }
+            for (list in result.library.lists) {
+                val oldName = oldNames[list.id] ?: continue
+                if (oldName != list.name) {
+                    val committed = persistent.renameRuleList(list.id, list.name)
+                    editor.renameSavedRuleList(list.id, committed.library.lists.first { it.id == list.id }.name)
+                }
+            }
+            repository.commitRoutes(routingDefaults(editor.read().decode()), result)
+        }
+
     internal fun changeLists(list: RuleList? = null, importKey: String? = null, update: (RuleLibrary) -> RuleLibrary) = change {
         val updated = repository.changeLists(update)
         if (list != null && importKey != null) catalogImports.stage(list, importKey)
@@ -724,6 +754,17 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         _pendingChanges.value = pendingSummary(editor.original, editor.read().decode(), hasUdpWarmupDraft())
     }
 
+    /**
+     * MIGA-32 F5: the UDP warmup draft lives outside SavedSettings. After the journal dialog
+     * stages it, recompute the UI-visible dirty/pending so Apply appears and prepareStart
+     * sees the dirty gate immediately.
+     */
+    internal fun refreshPendingFromDraft() {
+        if (mutableSettings.value == null) return
+        mutableDirty.value = editor.networkChanged || hasUdpWarmupDraft()
+        _pendingChanges.value = pendingSummary(editor.original, editor.draftSettings, hasUdpWarmupDraft())
+    }
+
     internal fun answerSplit(enable: Boolean) {
         mutableSplitPrompt.value = false
         if (enable) settings.value?.let { configureRouting(it.full.copy(enabled = false)) }
@@ -750,6 +791,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 repository.resetActivationOverrides()
                 discardUdpWarmupDraft()
                 catalogImports.discard()
+                applySession.clearError()
                 mutableSplitPrompt.value = false
                 publish(routingDefaults(editor.original))
             }

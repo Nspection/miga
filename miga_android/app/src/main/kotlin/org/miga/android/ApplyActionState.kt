@@ -26,6 +26,8 @@ internal class ApplySessionState {
     }
 
     fun fail(message: String) { _error.value = message }
+    /** A Discard (or a successful Apply) ends the error state: no stale «Повторить». */
+    fun clearError() { _error.value = "" }
     fun finish() { _applying.value = false }
 }
 

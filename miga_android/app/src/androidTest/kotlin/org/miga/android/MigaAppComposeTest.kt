@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -72,6 +73,36 @@ class MigaAppComposeTest {
         compose.onNodeWithText("Что ожидает применения").assertDoesNotExist()
         compose.onNodeWithContentDescription("Что ожидает применения · 1").assertDoesNotExist()
         assertEquals(ProtocolLimit.Automatic, model.settings.value?.protocolLimit)
+    }
+
+    /**
+     * F5: the UDP warmup draft lives outside SavedSettings. After the journal dialog stages
+     * it (the dialog calls refreshPendingFromDraft), the VM must immediately see dirty /
+     * pending, show the Apply block, and Discard must drop only the warmup draft.
+     */
+    @Test
+    fun stagedUdpWarmupBecomesDirtyPendingAndIsDiscarded() {
+        val model = model()
+        waitLoaded(model)
+        val context = compose.activity.applicationContext
+        val saved = udpWarmupConfig(context)
+        val next = saved.copy(size = if (saved.size == 1000) 1200 else 1000)
+        stageUdpWarmupConfig(context, next)
+        model.refreshPendingFromDraft()
+        compose.waitForIdle()
+        assertTrue("staged warmup must make the VM dirty", model.dirty.value)
+        assertTrue(model.pendingChanges.value.any { it.contains("UDP-пути") })
+        compose.waitUntil(10_000) { model.pendingChanges.value.any { it.contains("UDP-пути") } }
+        compose.onNodeWithContentDescription("Что ожидает применения · 1").assertExists()
+        // Before Apply the persisted prefs are untouched.
+        assertEquals(saved, udpWarmupConfig(context))
+
+        model.discardChanges()
+        compose.waitUntil(10_000) { !model.dirty.value && model.pendingChanges.value.isEmpty() }
+        compose.waitForIdle()
+        assertFalse("discard must drop the warmup draft", hasUdpWarmupDraft())
+        assertEquals("discard must not write vpn_diagnostics prefs", saved, udpWarmupConfig(context))
+        compose.onNodeWithContentDescription("Что ожидает применения · 1").assertDoesNotExist()
     }
 
     @Test

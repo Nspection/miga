@@ -28,6 +28,8 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
 
     val originalRouting get() = saved.routing
     val routingChanged get() = edited.routing != saved.routing
+    /** Synchronous read of the current draft for UI state recomputation (e.g. UDP warmup staged). */
+    val draftSettings: SavedSettings get() = edited.decode()
 
     fun switchRouting(): SavedSettings {
         val previous = edited.library ?: throw ListsUnavailableException()
@@ -82,6 +84,25 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         val committed = saved.decode().renamed()
         saved = saved.copy(document = SettingsCodec.encode(committed))
         edited = edited.copy(document = SettingsCodec.encode(edited.decode().renamed()))
+    }
+
+    /** F6: sync both editor baselines after an immediate durable rule-list rename. */
+    fun renameSavedRuleList(id: String, name: String) {
+        fun StoredSettings.renamed(): StoredSettings {
+            val settings = decode()
+            val library = settings.library.copy(lists = settings.library.lists.map {
+                if (it.id == id) it.copy(name = name) else it
+            })
+            val routing = routing?.let { raw ->
+                val decoded = RoutingListsCodec.decode(raw)
+                RoutingListsCodec.encode(decoded.copy(lists = decoded.lists.map {
+                    if (it.id == id) it.copy(name = name) else it
+                }))
+            }
+            return copy(document = SettingsCodec.encode(settings.copy(library = library)), routing = routing)
+        }
+        saved = saved.renamed()
+        edited = edited.renamed()
     }
 
     /** Synchronize one immediately persisted profile projection (e.g. admin-only hide). */

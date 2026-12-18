@@ -17,20 +17,22 @@ public static class NetworkInvariants
         var primaryIds = new HashSet<string>(StringComparer.Ordinal) { draft.PrimaryProfileId, draft.FullRoutingProfileId };
         if (draft.RoutingMode == "split" && draft.PrimaryProfileId.Length == 0)
             primaryIds.Add(draft.Servers.FirstOrDefault(server => server.Enabled && !server.RequiresInvitation)?.ProfileId ?? "");
+        // F12: refs belong to the TARGET profile only (same facts as production
+        // HasRuleReasons / Android ruleUsers): its own redirect rules and its enabled list
+        // bindings. Other servers' bindings and global RuleLists flags are not its reasons.
         var refs = new List<string>();
-        foreach (var server in draft.Servers)
+        var server = draft.Servers.FirstOrDefault(row => row.ProfileId == profileId);
+        if (server != null)
         {
-            if (server.ProfileId == profileId)
-            {
-                if (server.RedirectProcesses.Count != 0) refs.Add("Процессы: " + string.Join(", ", server.RedirectProcesses));
-                if (server.RedirectDomains.Count != 0) refs.Add("Домены: " + string.Join(", ", server.RedirectDomains));
-                if (server.RedirectIps.Count != 0) refs.Add("IP: " + string.Join(", ", server.RedirectIps));
-            }
+            if (server.RedirectProcesses.Count != 0) refs.Add("Процессы: " + string.Join(", ", server.RedirectProcesses));
+            if (server.RedirectDomains.Count != 0) refs.Add("Домены: " + string.Join(", ", server.RedirectDomains));
+            if (server.RedirectIps.Count != 0) refs.Add("IP: " + string.Join(", ", server.RedirectIps));
+            var label = string.IsNullOrWhiteSpace(server.ConnectionName)
+                ? (string.IsNullOrWhiteSpace(server.ServerIp) ? server.ProfileId : server.ServerIp)
+                : server.ConnectionName;
             foreach (var binding in server.Binding.Lists.Where(item => item.Value))
-                refs.Add("Список " + binding.Key + " профиля " + (string.IsNullOrWhiteSpace(server.ConnectionName) ? server.ProfileId : server.ConnectionName));
+                refs.Add("Список " + binding.Key + " профиля " + label);
         }
-        foreach (var list in draft.RuleLists.Where(list => list.UnassignedEnabled == true))
-            refs.Add("Список «" + list.Name + "»");
         return new(baseEnabled, primaryIds.Contains(profileId), refs, manualOverride == true, manualOverride == false);
     }
 

@@ -70,7 +70,7 @@ private object VpnJournal {
     }
 }
 
-@Composable internal fun JournalControls() {
+@Composable internal fun JournalControls(onWarmupStaged: () -> Unit = {}) {
     val context = LocalContext.current.applicationContext
     var level by remember { mutableStateOf(VpnJournal.level(context)) }
     var warmup by remember { mutableStateOf(udpWarmupDraftConfig(context)) }
@@ -172,6 +172,9 @@ private object VpnJournal {
                     stageUdpWarmupConfig(context, next)
                     warmup = next
                     editingWarmup = null
+                    // The draft lives outside SavedSettings: tell the VM so dirty/pending/Apply
+                    // and the close/start gate see the staged warmup immediately.
+                    onWarmupStaged()
                 }) { Text("Сохранить") }
             },
             dismissButton = { TextButton(onClick = { editingWarmup = null }) { Text("Отмена") } })

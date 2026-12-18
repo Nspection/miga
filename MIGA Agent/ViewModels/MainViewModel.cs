@@ -182,6 +182,9 @@ namespace MIGA_Agent.ViewModels
             {
                 await LoadClientConfigAsync();
                 _appliedNetwork = NetworkAppliedState.Load(_configService.ConfigFilePath);
+                // F10: the applied cache is loaded AFTER the initial UpdatePendingEdits; notify
+                // so an applied-lag is visible immediately at startup, not after the next edit.
+                RaisePendingStateChanged();
                 await RecoverAccessJournalAsync();
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("не установлена"))
@@ -733,6 +736,23 @@ namespace MIGA_Agent.ViewModels
             }
             if (error == null && _localState != expectedState)
                 error = "Туннель не остался в ожидаемом состоянии.";
+            if (error == null && expectedState == ServiceControllerStatus.Running)
+            {
+                // F2: a successful Start/apply confirms the persisted config as the new applied
+                // network (with names) and clears the applied-lag for the confirmed projection.
+                try
+                {
+                    var loaded = await _configService.ReadSnapshotAsync();
+                    _appliedNetwork = CloneConfig(loaded.Config);
+                    NetworkAppliedState.Save(_configService.ConfigFilePath, loaded.Config);
+                    RaisePendingStateChanged();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    _dialogService.ShowWarning("Туннель запущен, но не удалось сохранить сведения о применённой конфигурации: " + ex.Message,
+                        "Применённая конфигурация");
+                }
+            }
             if (error == null) _dialogService.ShowInfo(success);
             else _dialogService.ShowError(error, failure);
             return error == null;

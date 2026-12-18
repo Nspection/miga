@@ -718,7 +718,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             Text("В раздельном режиме адреса 198.18.0.0/15 могут быть виртуальными. Отсутствие ответа на ping не означает сбой DNS. Проверьте разрешение имени и доступ к сайту по HTTPS отдельно.")
                         }
                     }
-                    JournalControls()
+                    JournalControls(onWarmupStaged = model::refreshPendingFromDraft)
                 }
             }
             }

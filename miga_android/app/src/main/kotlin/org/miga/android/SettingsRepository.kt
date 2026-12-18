@@ -103,6 +103,11 @@ internal fun SavedSettings.activationReconciled(baseline: SavedSettings,
         val base = baseline.profiles.firstOrNull { it.id == profile.id } ?: return@map profile
         val primary = full.profileId == profile.id || activeProfileId == profile.id
         val usesRules = profile.id in users
+        // Fail-closed manual veto (§3.11.1): after an explicit manual off, a rule or a
+        // PRIMARY selection must not be added to this server; the whole mutation is rejected.
+        if (manual[profile.id] == false && (primary || usesRules))
+            throw IllegalArgumentException("Сервер «${profile.name}» отключён вручную. " +
+                "Включите его явно, чтобы использовать в правиле или выбрать основным.")
         val desired = manual[profile.id] ?: (base.enabled || primary || usesRules)
         when {
             desired == profile.enabled -> profile
@@ -887,6 +892,40 @@ class SettingsRepository(
     internal suspend fun changeLists(update: (RuleLibrary) -> RuleLibrary) = mutate(allowDuringSession = true) {
         val next = it.copy(library = update(it.library))
         if (it.newRouteConflicts(next.library).isNotEmpty()) next.requireConflictFree() else next
+    }
+
+    /**
+     * MIGA-32 F6: a rule-list name is metadata and is saved immediately and durably; the
+     * list composition and assignments stay in the network draft. Works while the tunnel
+     * runs and does not touch the applied snapshot.
+     */
+    internal suspend fun renameRuleList(id: String, name: String): SavedSettings = mutex.withLock {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 100) { "Укажите название списка" }
+        val stored = settingsStore.read()
+        val old = stored.decode()
+        val existing = old.library.lists.firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("Список уже удалён")
+        require(old.library.lists.none { it.id != id && it.name.equals(trimmed, ignoreCase = true) }) {
+            "Список с таким именем уже есть."
+        }
+        if (existing.name == trimmed) return@withLock old
+        val updated = old.copy(library = old.library.copy(lists = old.library.lists.map {
+            if (it.id == id) it.copy(name = trimmed) else it
+        }))
+        val encoded = SettingsCodec.encode(updated)
+        val newRouting = stored.routing?.let { raw ->
+            val decoded = RoutingListsCodec.decode(raw)
+            RoutingListsCodec.encode(decoded.copy(lists = decoded.lists.map {
+                if (it.id == id) it.copy(name = trimmed) else it
+            }))
+        }
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            if (newRouting != null) settingsStore.writeRoutingExpected(stored, encoded, updated.full, null, newRouting)
+            else settingsStore.writeExpected(stored, encoded, updated.full)
+            updated
+        }
     }
 
     suspend fun setFullMode(enabled: Boolean) = mutate {

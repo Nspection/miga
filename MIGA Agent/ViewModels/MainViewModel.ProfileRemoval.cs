@@ -188,6 +188,11 @@ public partial class MainViewModel
                 ClientConfigCodec.Validate(snapshot.Config);
                 if (await _configService.TrySaveWithRevisionAsync(snapshot.Config, snapshot) is null) continue;
                 RemovePersistedTab(tab, hasManagement);
+                // F2: neutral removal does not touch the tunnel; the applied projection follows
+                // the persisted removal so no phantom applied-lag / Apply remains afterwards.
+                _appliedNetwork = CloneConfig(snapshot.Config);
+                NetworkAppliedState.Save(_configService.ConfigFilePath, snapshot.Config);
+                RaisePendingStateChanged();
                 _notificationCenterShowNeutral(tab.DisplayName);
                 return true;
             }

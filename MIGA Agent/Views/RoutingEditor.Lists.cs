@@ -357,16 +357,23 @@ public partial class RoutingEditor
             throw new InvalidDataException("Этот список уже добавлен.");
         if (all.Any(l => l.Id != list.Id && l.Name.Equals(list.Name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Список с таким именем уже есть.");
-        if (index >= 0 && all[index].Name != list.Name && (all[index] with { Name = list.Name }) == list)
+        if (index >= 0 && all[index].Name != list.Name)
         {
-            try { Task.Run(() => _model.RenameRuleListImmediatelyAsync(list.Id, all[index].Name, list.Name)).GetAwaiter().GetResult(); }
+            // F6: the name is metadata and is persisted immediately even when the same edit
+            // also changes the composition (which continues as a draft below); comparing the
+            // other fields must not be a precondition for saving the name.
+            var previous = all[index];
+            try { Task.Run(() => _model.RenameRuleListImmediatelyAsync(list.Id, previous.Name, list.Name)).GetAwaiter().GetResult(); }
             catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
                 throw new InvalidDataException(error.Message, error);
             }
-            all[index] = all[index] with { Name = list.Name };
-            Changed();
-            return true;
+            all[index] = previous with { Name = list.Name };
+            if ((previous with { Name = list.Name }) == list)
+            {
+                Changed();
+                return true;
+            }
         }
         if (index >= 0) list = list with { InactiveIpv6 = all[index].InactiveIpv6, UnassignedEnabled = all[index].UnassignedEnabled };
         var candidate = _model.RoutingSnapshot();

@@ -17,7 +17,7 @@ public partial class MainViewModel
     private AccessJournal? _accessJournal;
 
     private AccessJournal AccessLog => _accessJournal ??= new AccessJournal(
-        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_configService.ConfigFilePath))!, "access-journal.json"));
+        UserStateDirectory.AccessJournalPath(_configService.ConfigFilePath));
 
     private static ClientConfig CloneConfig(ClientConfig config) =>
         JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config))!;
@@ -31,11 +31,9 @@ public partial class MainViewModel
 
     private void TryWriteJournal(AccessJournalEntry entry)
     {
-        try { AccessLog.Save(entry); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        {
-            // The journal is a recovery aid; the persisted config CAS is the durable record.
-        }
+        // The journal now lives in the user-writable sidecar directory. A failed write is not
+        // swallowed: silently continuing would report access that cannot be recovered.
+        AccessLog.Save(entry);
     }
 
     private static void RequireTransferableInvitation(ProtocolInvitation invitation)

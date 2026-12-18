@@ -147,7 +147,10 @@ class MIGA32Test {
         val b = ServerProfile(UUID.randomUUID().toString(), "B", "9.9.9.9", 12000, 12000, UUID.randomUUID().toString(), enabled = false)
         val base = SavedSettings(profiles = listOf(a, b), activeProfileId = a.id, full = FullPreferences(true, a.id))
         assertTrue(analyzeRemoveProfile(b.id, base, base, liveUsesProfile = false, administers = false).isNeutral)
-        assertFalse(analyzeRemoveProfile(b.id, base, null, liveUsesProfile = false, administers = false).isNeutral)
+        // VPN off: VpnState.applied is null when the tunnel is stopped. That is a valid fact
+        // (no live session), so an unused reserved profile is still neutral and deleted at once.
+        assertTrue(analyzeRemoveProfile(b.id, base, null, liveUsesProfile = false, administers = false).isNeutral)
+        assertFalse("a live service using the profile is never neutral", analyzeRemoveProfile(b.id, base, null, liveUsesProfile = true, administers = false).isNeutral)
         assertFalse(analyzeRemoveProfile(b.id, base, base, liveUsesProfile = true, administers = false).isNeutral)
         val withRule = base.copy(domainRules = listOf(SavedDomainRule(UUID.randomUUID().toString(), b.id, "work.example")))
         assertFalse(analyzeRemoveProfile(b.id, withRule, base, false, false).isNeutral)
@@ -214,11 +217,26 @@ class MIGA32Test {
             three.repo.load().profiles.single { it.id == three.b.id }.enabled)
         three.repo.setServerEnabled(three.b.id, false)
         assertFalse(three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        val vetoState = three.repo.load()
+        // Manual-off veto is fail-closed: adding a rule or choosing the server primary is
+        // rejected (with a message to enable it explicitly) and the draft does not change.
+        val vetoRule = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("veto.example"), true) }
+        }
+        assertTrue(vetoRule.message.orEmpty().contains("вручную"))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { three.repo.configureRouting(three.b.id, true) }
+        }
+        assertEquals(vetoState, three.repo.load())
+        assertFalse(three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        // Explicit enable clears the veto, after which a rule is allowed again.
+        three.repo.setServerEnabled(three.b.id, true)
         three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("veto.example"), true)
-        assertFalse("manual-off veto was overridden by automation",
-            three.repo.load().profiles.single { it.id == three.b.id }.enabled)
+        assertTrue(three.repo.load().profiles.single { it.id == three.b.id }.enabled)
         three.repo.editRules(three.b.id, RouteTab.DOMAINS, setOf("veto.example"), false)
-        assertFalse("veto revert did not clear the network draft", three.editor.networkChanged)
+        assertTrue(three.repo.load().domainRules.none { it.pattern == "veto.example" })
+        assertTrue("manual enable after the veto is a real draft change",
+            three.repo.load().profiles.single { it.id == three.b.id }.enabled)
 
         // AC-F4: several rules keep the server active until the last one disappears.
         val four = activationDraft()
