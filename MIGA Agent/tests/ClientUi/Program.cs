@@ -204,6 +204,15 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--miga32-screenshot", var shotDirectory])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga32-shot-test-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    await MIGA32Tests.ScreenshotAsync(shotDirectory);
+                    Console.WriteLine("MIGA-32 screenshots written to " + shotDirectory);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--user-package"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-user-package-test-");
@@ -377,19 +386,23 @@ internal static class Program
             await reopened.ConfirmClosingAsync() || !reopened.HasUnsavedChanges || messages.ConflictConfirmations != 0 ||
             !messages.Warnings.Any(message => message.Contains("demo.exe")) || (await config.LoadAsync()).Servers.Count != 1)
             throw new Exception("same-name active tabs must report overlaps and keep the draft without saving");
+        // R2: a server used by rules cannot be disabled. Free the draft tab before the
+        // disabled-tab/close scenario (this tab is the "free server" for that check).
+        second.RedirectProcesses.Clear();
         second.Enabled = false;
         if (!reopened.HasUnsavedChanges || second.CanUseForFullRouting ||
             !second.TabTitle.EndsWith(" · отключён") ||
-            first.RedirectProcesses.Single().IsConflicting || second.RedirectProcesses.Single().IsConflicting ||
+            first.RedirectProcesses.Any(rule => rule.IsConflicting) || second.RedirectProcesses.Any(rule => rule.IsConflicting) ||
             !await reopened.ConfirmClosingAsync() || messages.ConflictConfirmations != 0)
             throw new Exception("disabled tab did not update validation, title or dirty state");
         var restored = new MainViewModel(local, config, dialogs);
         await restored.Initialization;
         second = restored.Servers[1];
         var diskAfterClosing = await config.LoadAsync();
-        if (second.Enabled || second.RedirectProcesses.Single().Value != "demo.exe" || restored.HasUnsavedChanges ||
-            restored.NeedsCloseConfirmation || diskAfterClosing.Servers[1].Enabled || !diskAfterClosing.Servers[1].RedirectProcesses.SequenceEqual(["demo.exe"]))
-            throw new Exception("save on close did not commit disabled profile metadata and rules together");
+        if (second.Enabled || second.RedirectProcesses.Count != 0 || restored.HasUnsavedChanges ||
+            restored.NeedsCloseConfirmation || diskAfterClosing.Servers[1].Enabled ||
+            diskAfterClosing.Servers[1].RedirectProcesses.Count != 0)
+            throw new Exception("save on close did not commit disabled profile metadata together with the released draft rule");
         restored.RoutingMode = "full";
         restored.FullRoutingServer = second;
         if (await restored.ConfirmClosingAsync())
@@ -398,11 +411,20 @@ internal static class Program
         if (!await restored.ConfirmClosingAsync())
             throw new Exception("active full routing profile did not save with a disabled tab");
         restored.RoutingMode = "split";
-        restored.Servers[0].Enabled = false;
-        if (!await restored.ConfirmClosingAsync() || (await config.LoadAsync()).Servers.Any(tab => tab.Enabled))
-            throw new Exception("split routing did not save with all tabs disabled");
+        var splitPrimaryTab = restored.HomePrimary;
+        foreach (var tab in restored.Servers.Where(tab => tab != splitPrimaryTab && tab.Enabled))
+        {
+            tab.RedirectProcesses.Clear();
+            tab.Enabled = false;
+        }
+        if (!await restored.ConfirmClosingAsync() ||
+            (await config.LoadAsync()).Servers.Any(tab => tab.Enabled && tab.ProfileId != splitPrimaryTab?.ProfileId))
+            throw new Exception("split routing did not save with only the primary active (R2: primary cannot be disabled)");
         second.Enabled = true;
         restored.Servers[0].Enabled = true;
+        // The draft rule was released to make the disabled-tab scenario valid; bring the
+        // conflicting rule back now that the tab is active again.
+        second.RedirectProcesses.Add(new("demo.exe"));
         if (!second.RedirectProcesses.Single().IsConflicting)
             throw new Exception("reenabling tabs did not restore conflict warnings");
 
@@ -697,11 +719,24 @@ internal static class Program
             var active = ((Grid)rowMenuButton.Parent).Children.OfType<CheckBox>().Single();
             if (!active.IsVisible || Grid.GetColumn(active) != 1 || active.IsChecked != true)
                 throw new Exception("the active checkbox must follow the server name");
+            // R2: a server used by rules cannot be disabled. Free it first (the checkbox
+            // scenario needs a server without active reasons) and restore the rules after.
+            var savedRules = new Dictionary<RedirectKind, string[]>();
+            foreach (var kind in new[] { RedirectKind.Process, RedirectKind.Domain, RedirectKind.Ip })
+            {
+                var owned = model.GetServerRoutingRules(kind, editableServer);
+                savedRules[kind] = owned.Select(rule => rule.Value).ToArray();
+                if (savedRules[kind].Length > 0 && model.DeleteServerRoutingRules(kind, editableServer, owned) != savedRules[kind].Length)
+                    throw new Exception($"could not free the editable server from its {kind} rules before the active checkbox scenario");
+            }
             active.SetCurrentValue(CheckBox.IsCheckedProperty, false);
             if (editableServer.Enabled || !model.HasUnsavedChanges)
                 throw new Exception("changing the active checkbox did not stage the configuration");
             ((Grid)FindServerRowMenu().Parent).Children.OfType<CheckBox>().Single()
                 .SetCurrentValue(CheckBox.IsCheckedProperty, true);
+            foreach (var (kind, values) in savedRules)
+                if (values.Length > 0 && !model.AssignRoutingRules(kind, editableServer, [], string.Join("\n", values), (_, _) => true, out _))
+                    throw new Exception($"restoring the {kind} rules after the active checkbox scenario failed");
             rowMenuButton = FindServerRowMenu();
             rowMenuButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var actions = (rowMenuButton.ContextMenu ?? throw new Exception("the server row menu did not open"))
@@ -715,9 +750,16 @@ internal static class Program
             messages.OnInput = args => Equals(args[2], originalName) && Equals(args[3], "Переименовать")
                 ? "  Новое имя  " : throw new Exception("the rename dialog must select the current name");
             actions[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            if (editableServer.ConnectionName != "Новое имя" || !model.HasUnsavedChanges)
-                throw new Exception("renaming did not stage the server name");
-            editableServer.ConnectionName = originalName;
+            var renamedConfig = new ClientConfigService(Path.Combine(Path.GetDirectoryName(model.ClientLogPath)!, "routing.json"));
+            var renameDeadline = DateTime.UtcNow.AddSeconds(3);
+            while ((editableServer.ConnectionName != "Новое имя" ||
+                    (await renamedConfig.LoadAsync()).Servers.All(server => server.ConnectionName != "Новое имя")) &&
+                   DateTime.UtcNow < renameDeadline)
+                await Task.Delay(20);
+            if (editableServer.ConnectionName != "Новое имя" ||
+                (await renamedConfig.LoadAsync()).Servers.All(server => server.ConnectionName != "Новое имя"))
+                throw new Exception("renaming did not persist the server name immediately");
+            await model.RenameProfileImmediatelyAsync(editableServer, originalName);
             messages.OnInput = null;
             bool checkedSources = false;
             var pickerProbe = main.Dispatcher.BeginInvoke(new Action(() =>
@@ -918,7 +960,7 @@ internal static class Program
             .GetMethod("ReadFileAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
         var value = await (Task<string>)read.Invoke(null, [file])!;
         await model.AddInvitationAsync(value);
-        if ((await config.LoadAsync()).Servers.Count != 0 || !await model.SaveAndApplyConfigurationAsync())
+        if ((await config.LoadAsync()).Servers.Count != 1 || !model.HasUnsavedNetworkDraft || !await model.SaveAndApplyConfigurationAsync())
             throw new Exception("first invitation was not applied explicitly");
         var firstImport = await config.LoadAsync();
         if (firstImport.RoutingMode != "full" || firstImport.FullRoutingProfileId != firstImport.Servers.Single().ProfileId ||
@@ -926,6 +968,11 @@ internal static class Program
             throw new Exception("direct first invitation did not select the first profile in full mode");
         await model.AddInvitationAsync(value);
         await model.AddInvitationAsync(BuildInvitation("two.example"));
+        // Durable neutral import leaves the new access inactive; enable the reserve
+        // explicitly for this multiple-profile scenario (R2 manual override).
+        model.Servers.Single(server => server.ServerIp == "two.example").Enabled = true;
+        if (!await model.SaveAndApplyConfigurationAsync())
+            throw new Exception("the second imported reserve could not be enabled and applied");
         await model.AddInvitationAsync(BuildInvitation("two.example"));
         if (model.Servers.Count(server => server.CanUseForFullRouting) != 2 || model.HomeNeedsProfile ||
             !model.HomeToggleCommand.CanExecute(null) || local.StartEntered.Task.IsCompleted)

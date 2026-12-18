@@ -5,6 +5,7 @@ using System.ServiceProcess;
 using System.Text;
 using System.Text.Json;
 using MIGA_Agent.Models;
+using MIGA_Agent.Views;
 using MIGA_Agent.Services;
 using MIGA_Agent.ViewModels;
 
@@ -101,6 +102,85 @@ internal static class MIGA32Tests
         Check(four.Model.DeleteServerRoutingRules(RedirectKind.Domain, four.B, four.B.RedirectDomains.ToArray()) == 1 &&
             !four.B.Enabled && !four.Model.HasPendingVpnChanges,
             "removing the last rule did not collapse the automatic activation back to the baseline");
+    }
+
+    /// <summary>Real WPF screenshots of the pending Apply block (compact list) and of the full pending list.</summary>
+    internal static async Task ScreenshotAsync(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var store = new ClientConfigService(Path.Combine(directory, "shot-config.json"));
+        var a = new string('a', 32);
+        var b = new string('b', 32);
+        await store.SaveAsync(new ClientConfig
+        {
+            RoutingMode = "split", PrimaryProfileId = a,
+            Servers =
+            [
+                new ServerEntry { ProfileId = a, CredentialId = a, ConnectionName = "Рабочий сервер · Лондон", ServerIp = "work.example", Enabled = true },
+                new ServerEntry { ProfileId = b, CredentialId = b, ConnectionName = "Резерв · Лаборатория", ServerIp = "lab.example", Enabled = false }
+            ]
+        });
+        var runtime = new Runtime(store, ServiceControllerStatus.Stopped);
+        var dialogs = DispatchProxy.Create<IDialogService, Decisions>();
+        var model = new MainViewModel(runtime, store, dialogs, new FakeAccess());
+        await model.Initialization;
+        model.TunnelMaxMss = "1300";
+        model.DnsResolverEnabled = false;
+        model.MaxProtocolVersion = "2.1";
+        model.AssignRoutingRules(RedirectKind.Domain, model.Servers[0], [], "very-long-work-domain-name.example.org", (_, _) => true, out _);
+        model.AssignRoutingRules(RedirectKind.Ip, model.Servers[0], [], "203.0.113.50", (_, _) => true, out _);
+        await model.ChooseHomeProfileAsync(model.Servers[1]);
+        Check(model.HasPendingVpnChanges && model.PendingChanges.Count >= 4, "screenshot fixture has no pending changes");
+
+        var window = new MainWindow(model, new NotificationCenter(), dialogs) { Width = 1120, Height = 640 };
+        window.Show();
+        await window.Dispatcher.InvokeAsync(window.UpdateLayout, System.Windows.Threading.DispatcherPriority.Loaded);
+        await Task.Delay(250);
+        window.UpdateLayout();
+        Capture(window, Path.Combine(directory, "apply-summary.png"));
+
+        var full = new System.Windows.Window
+        {
+            Title = "Что ожидает применения", Width = 640, Height = 430, Owner = window,
+            WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner,
+            Content = new System.Windows.Controls.ScrollViewer
+            {
+                Padding = new System.Windows.Thickness(18),
+                Content = new System.Windows.Controls.TextBlock
+                {
+                    Text = model.PendingSummaryText, TextWrapping = System.Windows.TextWrapping.Wrap, FontSize = 13
+                }
+            }
+        };
+        full.Show();
+        await full.Dispatcher.InvokeAsync(full.UpdateLayout, System.Windows.Threading.DispatcherPriority.Loaded);
+        await Task.Delay(200);
+        Capture(full, Path.Combine(directory, "apply-summary-full.png"));
+        full.Close();
+        window.Close();
+    }
+
+    private static void Capture(System.Windows.Window window, string path)
+    {
+        var frame = window.FindName("ShellFrame") as System.Windows.FrameworkElement ??
+            (System.Windows.FrameworkElement)window.Content;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(frame);
+        var width = (int)Math.Ceiling(Math.Max(1, frame.ActualWidth * dpi.DpiScaleX));
+        var height = (int)Math.Ceiling(Math.Max(1, frame.ActualHeight * dpi.DpiScaleY));
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height,
+            dpi.PixelsPerInchX, dpi.PixelsPerInchY, System.Windows.Media.PixelFormats.Pbgra32);
+        var drawing = new System.Windows.Media.DrawingVisual();
+        var bounds = new System.Windows.Rect(frame.RenderSize);
+        using (var render = drawing.RenderOpen())
+        {
+            render.DrawRectangle(System.Windows.Media.Brushes.White, null, bounds);
+            render.DrawRectangle(new System.Windows.Media.VisualBrush(frame), null, bounds);
+        }
+        bitmap.Render(drawing);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var stream = File.Create(path);
+        encoder.Save(stream);
     }
 
     private static async Task CheckDurableInvitationAsync(string directory)
