@@ -25,6 +25,46 @@ class NativeLoadInstrumentation : Instrumentation() {
         start()
     }
 
+    // Generate only in-memory packets. Do not open a socket or start a VPN.
+    private fun verifyMirrorLink() {
+        val api = ProtocolV2Native
+        val target = 0x08080808
+        check(api.mirrorCreate(0x7f000001, 12345) == 0L)
+        val id = api.mirrorCreate(target, 12345)
+        check(id != 0L)
+        try {
+            check(!api.mirrorReady(id))
+            val body = byteArrayOf(7, 8, 9)
+            check(!api.mirrorSend(id, 12345, body))
+            val probe = checkNotNull(api.mirrorPoll(id, 0))
+            check(probe.size == 56 && probe[33].toInt() == 1)
+            check(api.mirrorProbe(id))
+            check(probe.contentEquals(api.mirrorPoll(id, 0)))
+            val ack = probe.copyOf()
+            probe.copyInto(ack, 16, 12, 16)
+            probe.copyInto(ack, 12, 16, 20)
+            probe.copyInto(ack, 22, 20, 22)
+            probe.copyInto(ack, 20, 22, 24)
+            ack[33] = 3
+            val invalid = ack.copyOf()
+            invalid[40] = invalid[40].inc()
+            check(!api.mirrorAccept(id, invalid))
+            check(api.mirrorAccept(id, ack) && api.mirrorReady(id))
+            check(api.mirrorSend(id, 12345, body))
+            val wire = checkNotNull(api.mirrorPoll(id, 0))
+            check(wire.copyOfRange(40, wire.size).contentEquals(body))
+            val response = java.nio.ByteBuffer.allocate(28 + body.size)
+            response.put(ack, 0, 28).put(body)
+            response.putShort(2, response.capacity().toShort()).putInt(12, target)
+            response.putShort(20, 12345).putShort(22, 30002).putShort(24, (8 + body.size).toShort())
+            check(api.mirrorAccept(id, response.array()))
+            check(byteArrayOf(0x30, 0x39, 7, 8, 9).contentEquals(api.mirrorReceive(id, 0)))
+        } finally {
+            api.mirrorClose(id)
+        }
+        check(!api.mirrorReady(id) && api.mirrorPoll(id, 0) == null)
+    }
+
     override fun onStart() {
         super.onStart()
         val result = Bundle()
@@ -97,6 +137,8 @@ class NativeLoadInstrumentation : Instrumentation() {
             }
             TProxyService.TProxyIsRunning()
             check(ProtocolV2Native.port(0L) == 0)
+            verifyMirrorLink()
+            result.putString("mirrorLink", "ok")
             result.putString("nativeLoad", "ok")
             finish(Activity.RESULT_OK, result)
         } catch (failure: Throwable) {
