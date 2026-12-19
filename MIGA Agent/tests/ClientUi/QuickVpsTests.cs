@@ -112,6 +112,8 @@ internal static class QuickVpsTests
         await CheckHiddenAdministrationProfileAsync(root);
         await CheckDeviceDestinationAsync(root, false);
         await CheckDeviceDestinationAsync(root, true);
+        await CheckDeviceDestinationAsync(root, false, true);
+        await CheckDeviceDestinationAsync(root, true, true);
         await CheckDeviceRemovalAsync(root);
         await CheckAdministrativeInvitationImportAsync(root);
         await CheckSupersededInstallationAsync(root);
@@ -244,9 +246,10 @@ internal static class QuickVpsTests
         Console.WriteLine("MIGA-30: VPN removal, restart, preserved administrative grant and explicit reuse passed");
     }
 
-    private static async Task CheckDeviceDestinationAsync(string root, bool admin)
+    private static async Task CheckDeviceDestinationAsync(string root, bool admin, bool mirrored = false)
     {
-        var config = new ClientConfigService(Path.Combine(root, $"device-target-{admin}.json"));
+        var config = new ClientConfigService(Path.Combine(root, $"device-target-{admin}-{mirrored}.json"));
+        string? mirror = mirrored ? new string('c', 32) : null;
         var id = new string('f', 32);
         string shared = Guid.NewGuid().ToString();
         var initial = new ClientConfig
@@ -256,6 +259,11 @@ internal static class QuickVpsTests
         };
         var invitation = MakeInvitation(Host, 4, 5);
         var access = new Profiles { ImportedId = id };
+        if (mirror != null)
+        {
+            initial.Servers.Add(new ServerEntry { ServerIp = "mirror.example", ProfileId = mirror });
+            access.Values[mirror] = MakeInvitation("mirror.example", 6, 7);
+        }
         if (admin)
         {
             initial.Servers.Add(new ServerEntry { ConnectionName = "Grant", ServerIp = Host, ProfileId = id,
@@ -267,7 +275,7 @@ internal static class QuickVpsTests
         var model = new MainViewModel(runtime, config,
             DispatchProxy.Create<IDialogService, UnifiedServersTests.TestDialogs>(), access);
         await model.Initialization;
-        var grant = (await model.ReadAdminCardProfilesAsync()).SingleOrDefault();
+        var grant = (await model.ReadAdminCardProfilesAsync()).SingleOrDefault(p => p.Id == id);
         var snapshot = await model.ReadDeviceSnapshotAsync();
         var fingerprint = ProtocolInvitation.Parse(invitation).ServerKeyFingerprint!;
         if (grant != null)
@@ -289,11 +297,12 @@ internal static class QuickVpsTests
             Console.WriteLine("MIGA-30: SSH refused revoked, demoted, expired and pending administrator IDs without writing");
         }
         Check(await model.CanAddDeviceAsync(snapshot, fingerprint, grant) &&
-            await model.SaveDeviceAccessAsync(snapshot, snapshot.Config.Servers[0], grant, "ignored", invitation, grant == null ? null : LiveGrant(grant)),
+            await model.SaveDeviceAccessAsync(snapshot, snapshot.Config.Servers[0], grant, "ignored", invitation, grant == null ? null : LiveGrant(grant), (mirrored, mirror)),
             "MIGA-30 did not save the selected destination");
         var saved = await model.ReadDeviceSnapshotAsync();
-        var row = saved.Config.Servers.Single();
-        Check(!await model.CanAddDeviceAsync(saved, fingerprint, grant) && row.ProfileId == id &&
+        var row = saved.Config.Servers.Single(s => s.ProfileId == id);
+        Check(row.MirrorProfileId == mirror && saved.Config.Servers.Count == (mirrored ? 2 : 1) &&
+            !await model.CanAddDeviceAsync(saved, fingerprint, grant) && row.ProfileId == id &&
             row.SharedId == shared && row.ConnectionName == "Vacant" && !row.Enabled && !row.HiddenFromRoutes &&
             row.RedirectDomains.SequenceEqual(["keep.example"]) && access.Imports == (admin ? 0 : 1) && runtime.Changes == 0,
             "MIGA-30 lost destination rules, activated VPN or reimported the credential");

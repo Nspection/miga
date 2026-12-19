@@ -28,11 +28,19 @@ internal partial class MessageDialog : Window
     internal static bool Confirm(Window? owner, string message, string title, bool defaultYes = true) =>
         new MessageDialog(owner, message, title, confirmation: true, defaultYes).ShowDialog() == true;
 
-    internal static bool ConfirmAction(Window owner, string message, string title, string accept, string decline)
+    private Controls.MirrorPicker? deviceMirror;
+
+    internal static bool ConfirmAction(Window owner, string message, string title, string accept, string decline,
+        Controls.MirrorPicker? mirror = null)
     {
         var dialog = new MessageDialog(owner, message, title, confirmation: true, defaultYes: false);
         dialog.AcceptButton.Content = accept;
         dialog.DeclineButton.Content = decline;
+        if (mirror != null)
+        {
+            dialog.deviceMirror = mirror;
+            ((System.Windows.Controls.StackPanel)dialog.MessageTextBlock.Parent).Children.Add(mirror);
+        }
         return dialog.ShowDialog() == true;
     }
 
@@ -85,6 +93,6 @@ internal partial class MessageDialog : Window
 
     private void AcceptButton_Click(object sender, RoutedEventArgs e)
     {
-        if (AcceptButton.IsEnabled) DialogResult = true;
+        if (AcceptButton.IsEnabled && (deviceMirror?.ValidateChoice() ?? true)) DialogResult = true;
     }
 }

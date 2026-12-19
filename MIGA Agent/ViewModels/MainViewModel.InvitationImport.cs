@@ -154,13 +154,19 @@ public partial class MainViewModel
     }
 
     internal async Task<bool> SaveDeviceAccessAsync(ClientConfigSnapshot snapshot, ServerEntry? target,
-        AdminCardProfile? grant, string name, string value, ServerAdminRequest? readGrant = null)
+        AdminCardProfile? grant, string name, string value, ServerAdminRequest? readGrant = null,
+        (bool Explicit, string? Id) mirror = default)
     {
         var invitation = ProtocolInvitation.Parse(value);
         if (invitation.RequiresClaim || grant == null && invitation.DeviceBound ||
             target != null && (!snapshot.Config.Servers.Contains(target) || !target.RequiresInvitation ||
                 !ManagedServerEntry.SameHost(target.ServerIp, invitation.Host))) throw new InvalidDataException();
         var rows = snapshot.Config.Servers;
+        if (mirror.Id != null && (!mirror.Explicit || !rows.Any(candidate =>
+            candidate.ProfileId == mirror.Id && candidate.Enabled && !candidate.HiddenFromRoutes &&
+            !candidate.RequiresInvitation && candidate.MirrorProfileId == null &&
+            !ManagedServerEntry.SameHost(candidate.ServerIp, invitation.Host))))
+            throw new InvalidDataException("Проверьте доступность выбранного зеркала.");
         if (grant != null)
         {
             var source = rows.Single(row => row.ProfileId == grant.Id && row.HiddenFromRoutes &&
@@ -175,14 +181,14 @@ public partial class MainViewModel
         var plan = new InvitationImportPlan(snapshot, invitation, name, true, false,
             target == null ? null : rows.IndexOf(target), false, grant != null, []);
         var pending = new PendingInvitation(InvitationImportJournal.Id(invitation), value, name,
-            InvitationImportSource.LocalIssue, null, null, plan.Effects);
+            InvitationImportSource.LocalIssue, null, null, plan.Effects, SetMirror: mirror.Explicit, MirrorId: mirror.Id);
         if (grant != null)
             return await CommitInvitationAsync(plan, pending, value, grant) == grant.Id;
 
         if (InvitationImports.Read(pending.Id) is { Completed: false } previous)
         {
             if (previous.Effects != pending.Effects || previous.Value != value) throw new InvalidDataException();
-            pending = previous;
+            pending = mirror.Explicit ? previous with { SetMirror = true, MirrorId = mirror.Id } : previous;
         }
         InvitationImports.Save(pending);
         var id = await CommitInvitationAsync(plan, pending, value);

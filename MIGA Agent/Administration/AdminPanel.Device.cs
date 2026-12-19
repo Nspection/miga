@@ -100,13 +100,27 @@ public partial class AdminPanel
             return null;
         }
         var name = card.DisplayName;
+        var mirrors = model.Servers.Where(s => s.CanUseForFullRouting && s.MirrorProfileId == null &&
+            !ManagedServerEntry.SameHost(s.ServerIp, host) && s.ProfileId != grant?.Id)
+            .Select(s => new Controls.MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)).ToArray();
+        string? suggested = grant?.Profile.MirrorProfileId;
+        if (card.Ssh?.AdminMirrorId is Guid mirrorId &&
+            savedEntries.Values.SingleOrDefault(x => x.ServerId == mirrorId && x.AdminMirrorId == null) is { } entry)
+        {
+            var linked = await model.FindVpsProfilesAsync(entry, SshManager.MatchesPinnedIdentity);
+            var matches = mirrors.Where(m => linked?.Any(p => p.Profile.ProfileId == m.Id) == true).ToArray();
+            if (matches.Length == 1) suggested = matches[0].Id;
+        }
+        var picker = new Controls.MirrorPicker();
+        picker.Configure(mirrors, suggested);
         var notice = (target == null ? "" : $"Сохраним имя «{UserPackageExchange.DisplayName(target)}» и правила. ") +
             (grant != null ? "Используем сохранённое приглашение. Права, срок и лимит останутся прежними." :
              key != null ? "Продолжим добавление без повторной выдачи приглашения." :
              "Создадим обычное приглашение на 5 одновременных подключений без прав администратора.") +
             " VPN не запустится автоматически.";
         if (!CurrentCard() || !MessageDialog.ConfirmAction(Window.GetWindow(this), notice, $"Добавить «{name}» в «Мои серверы»?",
-            "Добавить", "Отмена")) return null;
+            "Добавить", "Отмена", picker)) return null;
+        var choice = (Explicit: true, Id: picker.SelectedId);
         async Task<bool> Current()
         {
             if (await model.CanAddDeviceAsync(snapshot, fingerprint, grant) &&
@@ -117,7 +131,7 @@ public partial class AdminPanel
         return new(target == null ? "new" : UserPackageExchange.ExchangeId(target), Current, async value =>
         {
             if (!await Current()) return false;
-            if (grant == null) return await model.SaveDeviceAccessAsync(snapshot, target, null, name, value);
+            if (grant == null) return await model.SaveDeviceAccessAsync(snapshot, target, null, name, value, mirror: choice);
 
             // A working owner session does not prove the selected invitation is still valid.
             var channel = await FindChannelAsync(card, candidate => candidate.Ssh != null || candidate.Supports("management"));
@@ -129,7 +143,7 @@ public partial class AdminPanel
                     throw new ServerAdminAccessException("Привязка сервера изменилась.");
                 return response;
             }
-            if (await model.SaveDeviceAccessAsync(snapshot, target, grant, name, value, ReadGrant)) return true;
+            if (await model.SaveDeviceAccessAsync(snapshot, target, grant, name, value, ReadGrant, choice)) return true;
             dialogs.ShowWarning("Сервер не подтвердил действующее приглашение администратора. Проверьте его права и срок действия. VPN-доступ не добавлен.");
             return false;
         });
