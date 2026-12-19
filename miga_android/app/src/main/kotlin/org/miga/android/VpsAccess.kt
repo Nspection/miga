@@ -593,22 +593,14 @@ internal object VpsAccess {
 
     internal fun openSession(host: String, port: Int, user: String, pin: String, password: String,
                              mirror: SshMirror? = null): Session {
-        val proxy = mirror?.let {
-            val server = it.server
-            try {
-                require(server.pin.isNotBlank())
-                SshMirrorProxy(authenticate(server.host, server.port, server.user, server.pin, it.password, null))
-            } catch (failure: Exception) {
-                throw SshMirrorFailure("Проверьте доступ и ключ SSH зеркала ${server.name}.", failure)
-            }
-        }
+        val proxy = mirror?.let { SshMirrorProxy(it) }
         try {
             return authenticate(host, port, user, pin, password, proxy)
         } catch (failure: Throwable) {
             proxy?.close()
             if (proxy != null && failure is Exception && failure !is UnknownHostKey &&
                 failure !is HostKeyChanged && failure !is AuthenticationRejected)
-                throw SshMirrorFailure("Не удалось открыть SSH к $host через ${mirror.server.name}. Проверьте переадресацию и доступность цели.", failure)
+                throw SshMirrorFailure("Не удалось открыть SSH к $host через ${mirror.name}. Проверьте приглашение, свободный сеанс на зеркале и доступность цели.", failure)
             throw failure
         }
     }
@@ -649,7 +641,7 @@ internal object VpsAccess {
             try {
                 deadline?.schedule(object : java.util.TimerTask() {
                     override fun run() { proxy?.close() }
-                }, 16_000)
+                }, 35_000)
                 session.connect(8000)
             } finally { deadline?.cancel() }
             session.serverAliveInterval = 15_000

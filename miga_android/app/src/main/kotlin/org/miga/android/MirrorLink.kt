@@ -8,24 +8,23 @@ import java.net.SocketTimeoutException
 import kotlin.concurrent.thread
 
 /** The outer session owns physical sockets. The inner session sees only native UDP queues. */
-internal class MirrorLink(private val endpoint: ServerSession, val outer: ProtocolTransport, target: ServerSession) {
-    val id = ProtocolV2Native.mirrorCreate(target.serverIp, target.firstPort).also { check(it != 0L) }
+internal class MirrorChannel(private val endpoint: ServerSession, val outer: ProtocolTransport) {
     @Volatile private var stopped = false
     @Volatile var failed = false
         private set
 
-    fun start() {
+    fun start(accept: (ByteArray) -> Unit, poll: () -> ByteArray?) {
         pump("receive") {
             while (!stopped) {
                 val datagram = outer.receive() ?: break
                 if (datagram.sourceIp != endpoint.serverIp || datagram.sourcePort != outer.port) continue
                 val packet = outer.decode(datagram.bytes, datagram.sourcePort) ?: continue
-                ProtocolV2Native.mirrorAccept(id, packet)
+                accept(packet)
             }
         }
         pump("send") {
             val deadline = SystemClock.elapsedRealtime() + 18_000
-            var nextProbe = 0L
+            var connected = false
             var nextHealth = 0L
             while (!stopped) {
                 val now = SystemClock.elapsedRealtime()
@@ -33,18 +32,13 @@ internal class MirrorLink(private val endpoint: ServerSession, val outer: Protoc
                     check(!outer.checkDataPath(now) && outer.refusal() == null && outer.negotiatedRevision() >= 0)
                     nextHealth = now + 1000
                 }
-                val ready = ProtocolV2Native.mirrorReady(id)
-                check(ready || now < deadline)
                 if (!outer.sessionReady()) {
+                    check(connected || now < deadline)
                     Thread.sleep(40)
                     continue
                 }
-                if (!ready && now >= nextProbe) {
-                    // mirrorCreate already queued the first probe.
-                    if (nextProbe != 0L) check(ProtocolV2Native.mirrorProbe(id) || ProtocolV2Native.mirrorReady(id))
-                    nextProbe = now + 1000
-                }
-                val packet = ProtocolV2Native.mirrorPoll(id, 80) ?: continue
+                connected = true
+                val packet = poll() ?: continue
                 val port = outer.port
                 if (port == 0) continue
                 val bytes = outer.encode(packet, port) ?: continue
@@ -64,31 +58,43 @@ internal class MirrorLink(private val endpoint: ServerSession, val outer: Protoc
         }
     }
 
-    fun awaitProbe(): Boolean {
-        checkAlive()
-        if (ProtocolV2Native.mirrorReady(id)) return true
-        Thread.sleep(30)
-        return false
-    }
-
-    fun send(port: Int, bytes: ByteArray) {
-        checkAlive()
-        if (!ProtocolV2Native.mirrorSend(id, port, bytes)) throw SocketException("Mirror send failed")
-    }
-
-    fun receive(packet: DatagramPacket, server: InetAddress) {
-        checkAlive()
-        val frame = ProtocolV2Native.mirrorReceive(id, 80) ?: throw SocketTimeoutException()
-        unpackMirrorDatagram(frame, packet, server)
-    }
-
-    private fun checkAlive() {
+    fun checkAlive() {
         if (stopped) throw SocketException("Mirror disconnected")
     }
 
     fun close() {
         stopped = true
-        try { outer.close() } finally { ProtocolV2Native.mirrorClose(id) }
+        outer.close()
+    }
+}
+
+internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport, target: ServerSession) {
+    private val channel = MirrorChannel(endpoint, outer)
+    val id = ProtocolV2Native.mirrorCreate(target.serverIp, target.firstPort).also { check(it != 0L) }
+    val failed get() = channel.failed
+
+    fun start() = channel.start({ ProtocolV2Native.mirrorAccept(id, it) }, { ProtocolV2Native.mirrorPoll(id, 80) })
+
+    fun awaitOuter(): Boolean {
+        channel.checkAlive()
+        if (outer.sessionReady() && ProtocolV2Native.mirrorReady(id)) return true
+        Thread.sleep(30)
+        return false
+    }
+
+    fun send(port: Int, bytes: ByteArray) {
+        channel.checkAlive()
+        if (!ProtocolV2Native.mirrorSend(id, port, bytes)) throw SocketException("Mirror send failed")
+    }
+
+    fun receive(packet: DatagramPacket, server: InetAddress) {
+        channel.checkAlive()
+        val frame = ProtocolV2Native.mirrorReceive(id, 80) ?: throw SocketTimeoutException()
+        unpackMirrorDatagram(frame, packet, server)
+    }
+
+    fun close() {
+        try { channel.close() } finally { ProtocolV2Native.mirrorClose(id) }
     }
 }
 

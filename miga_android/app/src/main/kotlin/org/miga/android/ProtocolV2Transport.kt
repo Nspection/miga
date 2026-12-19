@@ -573,7 +573,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         while (!closed && !retired()) {
             val link = mirror
             if (link != null && synchronized(lock) { handle == 0L && active3 == null }) {
-                if (!link.awaitProbe()) continue
+                if (!link.awaitOuter()) continue
                 synchronized(lock) {
                     if (closed || retired()) return null
                     if (handle == 0L && active3 == null) openInner(link)

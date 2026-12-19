@@ -23,9 +23,6 @@ internal data class MirrorOption(val id: String, val name: String, val host: Str
     val label get() = if (name.isBlank()) host else "$name · $host"
 }
 
-internal fun List<Vps>.sshMirrorOptions(target: Vps) =
-    filter { it.canMirror(target) }.map { MirrorOption(it.id, it.name, it.host) }
-
 // null is direct. An empty draft means the user enabled the toggle but has not chosen a server.
 @Composable
 internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, administration: Boolean = false,

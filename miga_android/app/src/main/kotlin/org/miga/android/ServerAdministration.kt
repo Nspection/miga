@@ -157,6 +157,8 @@ internal class ProfileAdministration(private val pending: AdminOperationIds, pri
 
     suspend fun verifyUdp(context: Context, ports: IntRange?, server: Boolean): String {
         val route = activeRoute()
+        if (route is AdministrationRoute.Ssh && route.endpoint.adminMirrorId != null)
+            throw AdministrationPreflightError("mirror_udp_probe_unavailable")
         val sshProbe = server && route is AdministrationRoute.Ssh
         val measurement = if (server) UdpMeasurement(serverPorts = checkNotNull(ports)) else UdpMeasurement(localPorts = ports)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]

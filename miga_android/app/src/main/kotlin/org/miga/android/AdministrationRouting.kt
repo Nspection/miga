@@ -173,11 +173,14 @@ internal sealed interface AdministrationRoute {
                    val identity: VpnIdentity) : AdministrationRoute {
         override val initiator = "ssh:${endpoint.credentialContext(endpoint.pin)}"
         override val label = "SSH"
-        override suspend fun request(id: UUID, command: JSONObject, isCurrent: () -> Boolean) =
-            connection.admin(identity, id, command, isCurrent)
+        override suspend fun request(id: UUID, command: JSONObject, isCurrent: () -> Boolean): JSONObject {
+            if (endpoint.adminMirrorId != null) requireMirroredAdminCommand(command)
+            return connection.admin(identity, id, command, isCurrent)
+        }
         override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?,
                                       isCurrent: () -> Boolean): Boolean {
             requireAdministrationRoute(isCurrent)
+            if (endpoint.adminMirrorId != null) throw AdministrationError("mirror_udp_probe_unavailable")
             if (connection.verifiedIdentity() != identity) throw AdministrationError("identity_changed")
             val manager = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
             fun physical(caps: NetworkCapabilities?) = caps != null &&
@@ -304,7 +307,8 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         AdministrationRoute.Ssh(endpoint, checkNotNull(connection), identity) else null
     if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status)
     val service = MigaVpnService.current
-    val vpn = if (identity == null || service == null) emptyList() else card.grants.mapNotNull {
+    // A failed mirrored SSH connection must not trigger an implicit capabilities request over another route.
+    val vpn = if (identity == null || service == null || endpoint?.adminMirrorId != null) emptyList() else card.grants.mapNotNull {
         service.adminTarget(it, identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
     }
     var rejected: AdministrationAccess? = null
