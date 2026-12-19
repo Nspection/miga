@@ -38,6 +38,7 @@ echo "PASS bundle SFTP"
 remote 'set -e; cd /root/install; tar xzf bundle.dat; bash install.sh --protocol-v2 192.0.2.10 eth0; /usr/local/miga_server --version; systemctl is-active miga_server; systemctl stop miga_server; test "$(systemctl is-active miga_server)" = inactive'
 echo "PASS installed and stopped"
 remote 'set -e; systemctl start miga_server; systemctl is-active miga_server; systemctl is-enabled miga_server'
+check_admin() {
 remote "python3 - <<'PY'
 import json,socket,time,subprocess
 deadline=time.monotonic()+90
@@ -58,4 +59,32 @@ with s:
     assert type(json.loads(s.recv(65536))['max_sessions']) is int
 PY"
 remote 'systemctl is-active miga_server; systemctl show miga_server -p NRestarts'
+}
+
+check_admin
 echo "PASS recovered via fresh SSH with working admin socket"
+
+# Only the ephemeral guest receives this optional non-release build.
+if test -f /candidate; then
+    scp -q "${opts[@]}" -P 2223 /candidate root@127.0.0.1:/root/install/candidate
+    test "$(sha256sum /candidate | cut -d" " -f1)" = "$(remote 'sha256sum /root/install/candidate' | cut -d" " -f1)"
+    remote 'set -eu
+        cd /root/install
+        systemctl stop miga_server
+        cp -p /usr/local/miga_server baseline
+        sha256sum /etc/miga/config.json /var/lib/miga/identity > before.sha
+        install -m755 candidate /usr/local/miga_server
+        systemctl start miga_server'
+    check_admin
+    remote 'cd /root/install && sha256sum -c before.sha'
+    echo "PASS candidate binary and unchanged identity/config"
+    remote 'set -eu
+        cd /root/install
+        systemctl stop miga_server
+        install -m755 baseline /usr/local/miga_server
+        cmp baseline /usr/local/miga_server
+        systemctl start miga_server'
+    check_admin
+    remote 'cd /root/install && sha256sum -c before.sha'
+    echo "PASS rollback to original binary and working admin socket"
+fi
