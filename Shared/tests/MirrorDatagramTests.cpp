@@ -1,6 +1,7 @@
 #include "../MirrorPath.h"
 #include <cassert>
 #include <iostream>
+#include <future>
 using namespace miga::mirror;
 
 int main() {
@@ -34,5 +35,37 @@ int main() {
     assert(!path.Accept(sent.data(),sent.size()));
     path.Close();
     assert(!path.Ready() && !path.Transmit(true,22,{1}) && !path.Accept(sent.data(),sent.size()));
+    // A lost outer link must fail the send and close must unblock both
+    // receive queues. A fresh session must never see packets from the old one.
+    int attempts=0;
+    Path lost(source,target,30001,30002,[&](const auto&){ ++attempts; return false; });
+    assert(!lost.Transmit(true,12345,{1}) && attempts==1);
+    auto waitForClose=[&](bool data) {
+        uint8_t buf[16]{};
+        uint16_t port=0;
+        return lost.Receive(data,buf,sizeof(buf),port,10000);
+    };
+    auto controlWait=std::async(std::launch::async,waitForClose,false);
+    auto dataWait=std::async(std::launch::async,waitForClose,true);
+    lost.Close();
+    for(auto *pending : {&controlWait,&dataWait}) {
+        assert(pending->wait_for(std::chrono::seconds(2))==std::future_status::ready);
+        assert(pending->get()==0);
+    }
+    Path fresh(source,target,30003,30004,[&](const auto& p){sent=p; return true;});
+    assert(!fresh.Accept(sent.data(),sent.size()));
+    for(size_t size : {1,1200,1280,1400,1472,65471}) {
+        Path::Packet payload(size,0x41), received(size);
+        assert(fresh.Transmit(true,12345,payload));
+        assert(sent.size()==size+28 && Read16(sent.data()+2)==sent.size());
+        Datagram(sent.data(),sent.size(),target,12345,source,30004);
+        assert(!lost.Accept(sent.data(),sent.size()));
+        assert(fresh.Accept(sent.data(),sent.size()));
+        uint16_t port=0;
+        assert(fresh.Receive(true,received.data(),size,port,0)==int(size));
+        assert(received==payload && port==12345);
+    }
+    assert(!fresh.Transmit(true,12345,Path::Packet(65472)));
+    std::cout << "PASS failed send, close, fresh queues and payload boundaries\n";
     std::cout << "PASS ordinary UDP, source binding, malformed packets, bounds and close\n";
 }
