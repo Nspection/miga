@@ -98,7 +98,8 @@ int main() {
         ++portTargetRequests;
         return profile == std::string(32, 'a') && credential == std::string(32, 'b') && host == "vps.example";
     }, [&](const std::string& profile, const miga::v2::Id& operation, const miga::v2::Bytes& command,
-           const miga::v2::Key& fingerprint, const miga::v2::Id& initiator) {
+           const miga::v2::Key& fingerprint, const miga::v2::Id& initiator, const std::string& mirrorId) {
+        assert(mirrorId.empty());
         ++boundAdminRequests;
         assert(profile == std::string(32, 'a') && operation == miga::v2::Id{1});
         assert(nlohmann::json::parse(command).at("operation") == "capabilities");

@@ -188,7 +188,8 @@ public partial class AdminPanel
             dialogs.ShowWarning("Для первого подключения введите пароль SSH.");
             return false;
         }
-        var previous = existing == null ? new ManagedServerEntry(card.DisplayName, card.ServerIp, user) : savedEntries[existing];
+        var previous = existing == null ? new ManagedServerEntry(card.DisplayName, card.ServerIp, user)
+            { AdminMirrorId = card.MirrorGrant?.Profile.AdminMirrorProfileId } : savedEntries[existing];
         if (savedEntries.Any(pair => pair.Key != existing && pair.Value.User == user && ManagedServerEntry.SameHost(pair.Value.Host, previous.Host)))
         {
             dialogs.ShowWarning("Сервер с таким адресом и пользователем SSH уже есть в списке.");
@@ -205,8 +206,9 @@ public partial class AdminPanel
                 if (!dialogs.ShowYesNo($"Для добавления реквизитов нужен успешный вход. Подключиться по SSH к {previous.Host}?", "Реквизиты SSH"))
                     return false;
                 using var check = CreateSshManager();
-                if (existing != null && check is SshManager transport)
-                    transport.ResolveMirror = () => ResolveMirror(existing);
+                if (check is SshManager transport)
+                    transport.ResolveMirror = () => existing != null ? ResolveMirror(existing) :
+                        ResolveMirror(previous.Host, previous.AdminMirrorId);
                 if (check is SshManager manager)
                     manager.ConfirmHostKey = (address, old, fingerprint) => old == null && Dispatcher.Invoke(() =>
                         dialogs.ShowYesNo($"Сверьте SHA-256 для {address} с данными консоли VPS.\n{fingerprint}\nОтпечаток совпадает?", "Проверка ключа SSH"));

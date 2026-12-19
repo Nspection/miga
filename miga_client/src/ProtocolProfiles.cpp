@@ -512,13 +512,14 @@ void ProtocolProfiles::Serve(bool storage) {
                             sodium_hex2bin(client.data(), client.size(), clientText.data(), clientText.size(),
                                            nullptr, nullptr, nullptr) == 0;
                     }
-                    if (targetValid && ValidId(profile) && ValidId(operationId) && command.is_object() &&
+                    const auto expectedMirror = request.value("expected_mirror_profile_id", "");
+                    if (targetValid && (expectedMirror.empty() || ValidId(expectedMirror)) && ValidId(profile) && ValidId(operationId) && command.is_object() &&
                         (bound ? bool(boundAdmin_) : bool(admin_)) &&
                         sodium_hex2bin(id.data(), id.size(), operationId.data(), operationId.size(),
                                        nullptr, nullptr, nullptr) == 0 && id != miga::runtime::OperationId{}) {
                         const auto payload = command.dump();
                         const miga::runtime::Buffer bytes(payload.begin(), payload.end());
-                        auto result = bound ? boundAdmin_(profile, id, bytes, fingerprint, client) : admin_(profile, id, bytes);
+                        auto result = bound ? boundAdmin_(profile, id, bytes, fingerprint, client, expectedMirror) : admin_(profile, id, bytes);
                         response = {{"profile_id", profile}, {"result", nlohmann::json::parse(result)}};
                         SecureZeroMemory(result.data(), result.size());
                     } else {
@@ -552,6 +553,7 @@ void ProtocolProfiles::Serve(bool storage) {
                         if (!detail.protocol.empty()) {
                             response["protocol"] = detail.protocol;
                             response["session_admin_ready"] = detail.adminReady;
+                            response["mirror_profile_id"] = detail.mirrorId;
                             response["generation"] = detail.generation;
                             response["ipv6"] = detail.ipv6;
                             if (!detail.stage.empty()) response["stage"] = detail.stage;

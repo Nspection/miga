@@ -1594,10 +1594,11 @@ void NetworkRuntime::Impl::PublishConfiguration(std::shared_ptr<const Configurat
     published.store(std::move(next));
 }
 
-std::shared_ptr<Transport> NetworkRuntime::Impl::FindAdminTransport(const std::string& profile) const {
+std::shared_ptr<Transport> NetworkRuntime::Impl::FindAdminTransport(const std::string& profile, const std::string* expectedMirror) const {
     if (const auto active = published.load()) {
         for (const auto& server : active->servers)
-            if (server.rules.profileId == profile && server.transport->session)
+            if (server.rules.profileId == profile && server.transport->session &&
+                (!expectedMirror || server.rules.mirrorId == *expectedMirror))
                 return server.transport;
     }
     return {};
@@ -1619,16 +1620,16 @@ bool NetworkRuntime::Impl::MatchesOnlinePortsTarget(const std::string& profile, 
 
 std::string NetworkRuntime::Impl::RequestProfileAdmin(const std::string& profile, const OperationId& operation,
                                                       const Buffer& command, const Fingerprint* fingerprint,
-                                                      const OperationId* initiator) {
+                                                      const OperationId* initiator, const std::string* expectedMirror) {
     if (!running.load()) return R"({"error":"session_changed"})";
-    const auto transport = FindAdminTransport(profile);
+    const auto transport = FindAdminTransport(profile, expectedMirror);
     if (!transport) return R"({"error":"profile_not_configured"})";
     if (fingerprint && (!initiator || !transport->session->MatchesAdminIdentity(*fingerprint, *initiator)))
         return R"({"error":"admin_identity_changed"})";
     const auto result = transport->session->RequestSessionAdmin(operation, command);
     // A path change cannot turn a possibly applied mutation into a safe failure.
     if (result == R"({"error":"operation_outcome_unknown"})") return result;
-    if (!running.load() || FindAdminTransport(profile) != transport) return R"({"error":"session_changed"})";
+    if (!running.load() || FindAdminTransport(profile, expectedMirror) != transport) return R"({"error":"session_changed"})";
     return result;
 }
 
@@ -1866,7 +1867,9 @@ bool NetworkRuntime::Impl::Start() {
             if (server.rules.profileId == profile && server.transport->session)
             {
                 const auto& session = server.transport->session;
-                return session->Details();
+                auto status = session->Details();
+                status.mirrorId = server.rules.mirrorId;
+                return status;
             }
         return ProtocolProfiles::ProfileStatus{};
     }, [this](const std::string& profile) {
@@ -1909,8 +1912,8 @@ bool NetworkRuntime::Impl::Start() {
     }, [this](const std::string& profile, const std::string& credential, const std::string& host) {
         return MatchesOnlinePortsTarget(profile, credential, host);
     }, [this](const std::string& profile, const OperationId& operation, const Buffer& command,
-              const Fingerprint& fingerprint, const OperationId& initiator) {
-        return RequestProfileAdmin(profile, operation, command, &fingerprint, &initiator);
+              const Fingerprint& fingerprint, const OperationId& initiator, const std::string& expectedMirror) {
+        return RequestProfileAdmin(profile, operation, command, &fingerprint, &initiator, &expectedMirror);
     });
     diagnostics.Start([this](DWORD pid, const DiagnosticSession::Json& request) {
         using Json = DiagnosticSession::Json;

@@ -20,7 +20,7 @@ public:
     using LoginConfirmation = miga::v2::LoginConfirmation;
     using Admin = std::function<std::string(const std::string&, const miga::runtime::OperationId&, const miga::runtime::Buffer&)>;
     using BoundAdmin = std::function<std::string(const std::string&, const miga::runtime::OperationId&, const miga::runtime::Buffer&,
-                                                 const miga::runtime::Fingerprint&, const miga::runtime::OperationId&)>;
+                                                 const miga::runtime::Fingerprint&, const miga::runtime::OperationId&, const std::string&)>;
     using PortsUpdated = std::function<void(const std::string&, uint16_t, uint16_t)>;
     using ControlEntryTarget = std::function<std::vector<std::string>(uint32_t, const std::string&, const std::string&)>;
     using OnlinePortsTarget = std::function<bool(const std::string&, const std::string&, const std::string&)>;

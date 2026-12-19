@@ -201,11 +201,11 @@ struct NetworkRuntime::Impl {
     bool Issue(Receive& receive);
     void ApplyPrepared();
     void PublishConfiguration(std::shared_ptr<const Configuration> next);
-    std::shared_ptr<Transport> FindAdminTransport(const std::string& profile) const;
+    std::shared_ptr<Transport> FindAdminTransport(const std::string& profile, const std::string* expectedMirror = nullptr) const;
     bool MatchesOnlinePortsTarget(const std::string& profile, const std::string& credential, const std::string& host) const;
     std::string RequestProfileAdmin(const std::string& profile, const OperationId& operation,
                                     const Buffer& command, const Fingerprint* fingerprint = nullptr,
-                                    const OperationId* initiator = nullptr);
+                                    const OperationId* initiator = nullptr, const std::string* expectedMirror = nullptr);
     void NetworkLoop();
     bool Start();
     void Stop();

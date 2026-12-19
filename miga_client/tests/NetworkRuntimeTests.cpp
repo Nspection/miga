@@ -431,6 +431,10 @@ struct NetworkRuntimeTests {
         constexpr Key emptyKeyFingerprint{0x66, 0x68, 0x7a, 0xad, 0xf8, 0x62, 0xbd, 0x77,
             0x6c, 0x8f, 0xc1, 0x8b, 0x8e, 0x9f, 0x8e, 0x20, 0x08, 0x97, 0x14, 0x85, 0x6e, 0xe2, 0x33, 0xb3,
             0x90, 0x2a, 0x59, 0x1d, 0x0d, 0x5f, 0x29, 0x25};
+        const std::string expectedMirror(32, 'b');
+        assert(runtime->RequestProfileAdmin(profile, Id{1}, commandBytes, &emptyKeyFingerprint, &initiator, &expectedMirror) ==
+               R"({"error":"profile_not_configured"})");
+        assert(!receive(40));
         assert(runtime->RequestProfileAdmin(profile, Id{1}, commandBytes, &emptyKeyFingerprint, &wrongInitiator) ==
                R"({"error":"admin_identity_changed"})");
         assert(!receive(40));

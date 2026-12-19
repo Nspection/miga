@@ -91,7 +91,7 @@ inline int Run(const char* encoded,const char* host,int port,DWORD parent,const 
     if (bind(listener.value,reinterpret_cast<sockaddr*>(&bindTo),sizeof(bindTo)) ||
         getsockname(listener.value,reinterpret_cast<sockaddr*>(&bindTo),&addrSize) ||
         listen(listener.value,4) || ioctlsocket(listener.value,FIONBIO,&enabled)) return 1;
-    auto entry=std::make_shared<V2Transport>(via,ip.s_addr,data.value);
+    auto entry=std::make_shared<V2Transport>(via,ip.s_addr,data.value,V2Transport::MirrorLogin(via,mode));
     std::shared_ptr<runtime::ClientSession> session=entry;
     if (mode=="3.0" || mode=="auto")
         session=std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0");

@@ -23,6 +23,7 @@ struct SessionStatus {
     uint64_t generation = 0;
     bool ipv6 = false;
     std::string stage{};
+    std::string mirrorId{};
 };
 
 struct DiagnosticAccess {

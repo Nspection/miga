@@ -11,6 +11,10 @@ class V2Transport final : public runtime::ClientSession {
 public:
     const std::shared_ptr<mirror::Path> relay;
     ProtocolV2Session native;
+    static ProtocolV2Session::LoginMode MirrorLogin(const Invitation& via, std::string_view mode) {
+        using Login = ProtocolV2Session::LoginMode;
+        return mode == "2.0" || via.controlVersion == ControlVersion::V20 ? Login::LegacyUtc : Login::Challenge;
+    }
     bool HasAddress6(const Address6& local) const override {
         const auto it = std::find(local6_.begin(), local6_.end(), local);
         return it != local6_.end() && HasAddress(Local6Base + uint32_t(it - local6_.begin()));

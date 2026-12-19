@@ -26,9 +26,13 @@ public partial class AdminPanel
     private SshManager.Mirror? ResolveMirror(ManagedServerViewModel server)
     {
         if (server.MirrorChoiceRequired) throw new SshMirrorException("Выберите зеркало.");
-        if (server.AdminMirrorId is not { } id) return null;
-        var target = Entry(server);
-        var profile = EligibleMirrors(target.Host).SingleOrDefault(s => s.ProfileId == id);
+        return ResolveMirror(Entry(server).Host, server.AdminMirrorId);
+    }
+
+    private SshManager.Mirror? ResolveMirror(string host, string? mirrorId)
+    {
+        if (mirrorId is not { } id) return null;
+        var profile = EligibleMirrors(host).SingleOrDefault(s => s.ProfileId == id);
         if (profile?.StoredCredentialId is not { } credential || AdminModel is not { } model)
             throw new SshMirrorException("Зеркало удалено или недоступно. Выберите подключение VPN.");
         return new SshManager.Mirror(profile.DisplayName, credential, model.InvitationConfigPath, model.MaxProtocolVersion);

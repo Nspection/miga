@@ -56,7 +56,7 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
         setsockopt(data.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0) return 1;
     if (mirrorText) {
         if (ip.s_addr==target.s_addr) return 1;
-        auto entry = std::make_shared<V2Transport>(via,ip.s_addr,data.value);
+        auto entry = std::make_shared<V2Transport>(via,ip.s_addr,data.value,V2Transport::MirrorLogin(via,mode));
         if (mode != "auto" && mode != "3.0" && mode != "2.1") return 1;
         std::shared_ptr<runtime::ClientSession> outer = entry;
         if (mode != "2.1")
