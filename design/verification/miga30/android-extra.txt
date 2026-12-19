@@ -1,0 +1,7 @@
+node android/tests/browser-1412.mjs --match="VPS owner actions|multiple SSH endpoints|lifecycle unknown|legacy service|VPS: admin"
+PASS VPS owner actions: restore, service/VPN controls, local remove, SSH onboarding
+PASS VPS: admin invitation import, replace and direct MIGA administration
+PASS multiple SSH endpoints: switch active endpoint, add a third one and persist it
+PASS lifecycle unknown/busy outcomes: retry is blocked until result recovery; recovery error keeps service intact
+PASS legacy service 1.4.2 at 360 px dark: availability, cancel, candidate failure, unknown recover and modern upgrade
+SUMMARY {"total":5,"passed":5,"failed":0}

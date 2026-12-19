@@ -27,6 +27,14 @@ internal class LegacyAdministrationProfiles(private val directory: VpsDirectoryS
 
     fun removed(): Set<String>? = directory.read()?.removedAdministrationIds()
 
+    fun saveExclusions(expected: Set<String>, next: Set<String>, grant: String? = null) {
+        check(directory.update {
+            check(it.removedAdministrationIds() == expected)
+            if (grant != null) it[grant] = true
+            it[removedAdminProfilesKey] = next
+        }) { "Не удалось сохранить исключения администрирования. Проверьте список и повторите действие." }
+    }
+
     fun hasGrant(key: String): Boolean = directory.read()?.get(key) == true
 
     fun rememberGrant(key: String, profileId: String): Boolean = directory.update {

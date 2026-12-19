@@ -261,6 +261,7 @@ tasks.matching {
 
 val prepareDirectDeviceTests = tasks.register<Sync>("prepareDirectDeviceTests") {
     from("../core/src/test/kotlin") { include("**/LocalDirectSocks*Test.kt") }
+    from("src/test/kotlin") { include("**/InvitationFixture.kt") }
     into(layout.buildDirectory.dir("generated/directTests"))
 }
 tasks.matching { it.name == "preDebugAndroidTestBuild" }.configureEach { dependsOn(prepareDirectDeviceTests) }

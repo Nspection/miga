@@ -1,0 +1,2 @@
+PASS standard status twice, no banner, fixed position, VPN page, pause, back, manual issue, role, validation, return
+PASS miga30 status twice, no banner, fixed position, VPN page, pause, back, manual issue, role, validation, return

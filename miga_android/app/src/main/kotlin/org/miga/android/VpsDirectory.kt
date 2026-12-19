@@ -2,6 +2,8 @@
 
 package org.miga.android
 
+import androidx.compose.foundation.clickable
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -265,7 +267,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
         }
     }
-    var preview by remember { mutableStateOf<Pair<Vps, ServerQr>?>(null) }
     var working by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
@@ -433,9 +434,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             SshSessionService.disconnect(id)
             outcomes.remove(id)
         }
-        val hiddenProfiles = card.profiles.filter { it.hiddenFromRoutes && it.id !in removedProfileIds }
-        val visibleProfiles = card.profiles.filterNot { it.hiddenFromRoutes }
-        val canRestore = card.identity != null && hiddenProfiles.isNotEmpty()
         var directConnecting by remember(card.id) { mutableStateOf(false) }
         var chooseDirect by remember(card.id) { mutableStateOf(false) }
         fun connectDirect(profile: ServerProfile) {
@@ -478,29 +476,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             card.grants.forEach { profile ->
                 QuickAction(profile.name + " · " + profile.id.take(8)) { connectDirect(profile) }
             }
-        }
-        var chooseRestore by remember(card.id) { mutableStateOf(false) }
-        fun restoreProfile(profile: ServerProfile) {
-            val identity = card.identity ?: return
-            chooseRestore = false
-            scope.launch {
-                try { model.restoreRouteProfile(profile.id, identity) }
-                catch (ex: CancellationException) { throw ex }
-                catch (ex: Exception) { model.report(ex) }
-            }
-        }
-        fun restoreConnection() {
-            if (hiddenProfiles.size == 1) restoreProfile(hiddenProfiles.single())
-            else if (hiddenProfiles.isNotEmpty()) chooseRestore = true
-        }
-        if (chooseRestore) {
-                QuickDialog("Какое подключение восстановить?", card.name, { chooseRestore = false }) {
-                    hiddenProfiles.forEach { profile ->
-                        QuickAction(profile.name + " · " + profile.address + " · " + profile.id.take(8)) {
-                            restoreProfile(profile)
-                        }
-                    }
-                }
         }
         val pendingAction = model.lifecycleJournal.pending(card.id, card.ssh)
         val stopped = access.route == null && (access.stopped || connection?.serviceActive == false)
@@ -682,11 +657,100 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 }
             }
         }
-        val localActions: @Composable (String?, Boolean, () -> Unit) -> Unit = { action, enabled, connect ->
+        val identity = card.identity
+        val device = identity?.let { id ->
+            directoryProfiles.deviceAccess(id, card.ssh.any { it.confirmedIdentity == id })
+        }
+        val pending = remember(identity, revision) { identity?.let(model::pendingDevice) }
+        LaunchedEffect(device, pending, working) {
+            if (!working && device?.connected == true && pending != null) {
+                try { model.finishDevice(identity); revision++ }
+                catch (ex: CancellationException) { throw ex }
+                catch (ex: Exception) { model.report(ex) }
+            }
+        }
+        val route = access.route
+        val ready = route != null && vpn.value != null && !vpn.busy && !stopped && !mismatch && pendingAction == null &&
+            (route !is AdministrationRoute.Ssh || route.connection.ready)
+        var expanded by rememberSaveable(card.id) { mutableStateOf(false) }
+        var addingDevice by remember(card.id, device, route) { mutableStateOf(false) }
+        var removingGrant by remember(card.id, device) { mutableStateOf(false) }
+        val enabled = !working && !directConnecting && opening == null && verifying == null && !removingBusy
+        if (addingDevice && device != null && route != null && device.canAdd(ready)) {
+            var grant by remember { mutableStateOf(device.grants.singleOrNull()) }
+            var destination by remember { mutableStateOf(device.destinations.singleOrNull().takeUnless { device.conflict }) }
+            QuickDialog("Подключить это устройство?", card.name, { addingDevice = false }) {
+                Text("Добавить сервер в «Мои серверы»? VPN не включится автоматически.")
+                if (device.grants.size > 1) {
+                    Text("Выберите приглашение")
+                    device.grants.forEach { item ->
+                        QuickAction((if (grant == item) "✓ " else "") + item.name + " · " + item.id.take(8)) { grant = item }
+                    }
+                }
+                if (device.conflict && device.destinations.isNotEmpty()) {
+                    Text("В какую запись добавить доступ?")
+                    device.destinations.forEach { item ->
+                        QuickAction((if (destination == item) "✓ " else "") + item.name + " · " + item.id.take(8)) { destination = item }
+                    }
+                } else if (device.conflict) Text("Существующее подключение отличается. Будет создана отдельная запись.")
+                else destination?.let { Text("Добавим доступ в «${it.name}». Имя и правила сохранятся.") }
+                QuickAction(if (device.conflict && device.destinations.isEmpty()) "Добавить отдельно" else "Добавить",
+                    enabled && (grant != null || device.grants.isEmpty()) &&
+                        (destination != null || device.destinations.isEmpty())) {
+                    if (!working && addingDevice) {
+                        addingDevice = false
+                        working = true
+                        scope.launch {
+                            try {
+                                model.addDevice(card, device, grant, destination, route) { isCurrent(route) }
+                                message = "Доступ добавлен в «Мои серверы»."
+                            } catch (ex: CancellationException) { throw ex }
+                            catch (ex: Exception) { message = ex.message ?: "Не удалось подтвердить доступ. Повторите проверку." }
+                            finally { working = false; revision++ }
+                        }
+                    }
+                }
+                QuickAction("Отмена") { addingDevice = false }
+            }
+        }
+        if (removingGrant && device?.canRemove == true) {
+            QuickDialog("Удалить приглашение?", card.name, { removingGrant = false }) {
+                Text("Приглашение исчезнет только из администрирования на этом устройстве. SSH, доступ в «Моих серверах» и приглашение на VPS сохранятся.")
+                device.grants.forEach { item ->
+                    QuickAction(if (device.grants.size == 1) "Удалить" else "Удалить · ${item.name} · ${item.id.take(8)}",
+                        enabled, destructive = true) {
+                        if (!working && removingGrant) {
+                            removingGrant = false
+                            working = true
+                            scope.launch {
+                                try {
+                                    model.removeAdministrationInvitations(listOf(item)) {
+                                        rows.any { it in card.ssh && it.confirmedIdentity == identity }
+                                    }
+                                    message = "Приглашение удалено из администрирования."
+                                } catch (ex: CancellationException) { throw ex }
+                                catch (ex: Exception) { model.report(ex) }
+                                finally { working = false }
+                            }
+                        }
+                    }
+                }
+                QuickAction("Отмена") { removingGrant = false }
+            }
+        }
+        val localActions: @Composable () -> Unit = {
             VpsPanel {
-                    VpsTitle("На этом устройстве")
+                VpsTitle((if (expanded) "▾ " else "▸ ") + "Дополнительные действия",
+                    Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 12.dp))
+                if (expanded) {
+                    if (device?.unknown == true) VpsWarning("Не удалось проверить сохранённый доступ. Повторите проверку.")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (action != null) VpsButton(connect, enabled = enabled) { Text(action) }
+                        if (device?.canAdd(ready) == true) VpsButton({ addingDevice = true }, enabled = enabled) {
+                            Text(if (pending == null || device.grants.isNotEmpty()) "Подключить это устройство" else "Продолжить добавление")
+                        }
+                        if (device?.canRemove == true) VpsButton({ removingGrant = true }, enabled = enabled) {
+                            Text("Удалить приглашение", color = MaterialTheme.colorScheme.error)
+                        }
                         PortUpdateImport(model, local = true, card = card)
                         VpsButton({ renaming = card.id }) { Text("Переименовать") }
                         card.grants.forEach { profile ->
@@ -697,6 +761,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         }
                     }
                     if (card.grants.isNotEmpty()) VpsHint("При замене приглашения администратора VPN и маршруты сохранятся.")
+                }
             }
             ServerActions(card, access, model, controller, vpn, VpsSection.REMOVE, ::isCurrent)
         }
@@ -712,48 +777,17 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     }
                     VpsHint("Для управления по приглашению вводить пароль SSH не нужно.")
                 }
-                localActions(if (canRestore) "Подключить это устройство" else null, canEditProfiles, ::restoreConnection)
+                localActions()
             }
         } else {
         var install by rememberSaveable { mutableStateOf(false) }
         var removalPlan by remember { mutableStateOf<JSONObject?>(null) }
-        val matches = visibleProfiles
-        val identity = card.identity
         val lifecycleJournal = model.lifecycleJournal
         val pendingLifecycle = lifecycleJournal.pending(card.id, card.ssh)
         val clean = connection?.connected == true && connection.status.contains("Есть права на установку")
         val active = connection?.serviceActive
         val lifecycleIdentity = row.confirmedIdentity?.takeIf {
             connection?.connected == true && connection.identity == it && changedHost == null
-        }
-        val pending = remember(identity, revision) { identity?.let(model::pendingDevice) }
-        val configChanged by model.dirty.collectAsState()
-        LaunchedEffect(matches.map { it.id }, pending, working, configChanged) {
-            if (!working && matches.isNotEmpty() && pending != null && identity != null) {
-                try { model.finishDevice(identity); revision++ }
-                catch (ex: CancellationException) { throw ex }
-                catch (ex: Exception) { model.report(ex) }
-            }
-        }
-        val canIssue = identity != null && hiddenProfiles.isEmpty() && matches.isEmpty() &&
-            (connection?.let { it.connected && it.ready && it.identity == identity } == true || pending != null)
-        val offer = canRestore || canIssue
-        val canConnect = !working && (!canRestore || canEditProfiles)
-        val action = if (canRestore || pending == null) "Подключить это устройство" else "Продолжить добавление"
-        fun connectDevice() {
-            if (!offer || !canConnect) return
-            if (canRestore) {
-                restoreConnection()
-                return
-            }
-            val confirmedIdentity = identity ?: return
-            working = true
-            scope.launch {
-                try { preview = row to model.deviceInvitation(confirmedIdentity, connection) }
-                catch (ex: CancellationException) { throw ex }
-                catch (ex: Exception) { message = ex.message ?: "Не удалось получить приглашение" }
-                finally { working = false; revision++ }
-            }
         }
         suspend fun finishLifecycle(target: Vps, session: VpsAccess.Connection, attempt: VpsLifecycleAttempt,
                                     result: VpsLifecycleResult) {
@@ -896,7 +930,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VpsHint(if (sshConnected) "Доступны установка и аварийное восстановление."
                         else "Для управления по приглашению вводить пароль SSH не нужно.")
             }
-            localActions(action.takeIf { offer }, canConnect, ::connectDevice)
+            localActions()
             if (lifecycleIdentity != null && pendingLifecycle == null) VariantPanel {
                 VariantRow("Удаление с VPS", "Требуется подтверждение плана удаления")
                 VariantRow("Полностью удалить MIGA с VPS", destructive = true,
@@ -1062,27 +1096,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
             outcomes[row.id] = session.status
             onSelect(row.id)
-        }
-    }
-    preview?.let { (row, qr) ->
-        QuickDialog("Сохранить VPN-профиль?", row.name + " · " + row.host + ":" + row.port + " · " + row.user,
-            { if (!working) preview = null }) {
-            Text("Доступ для этого устройства готов. Сохраните подключение в список VPN-профилей.")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OutlinedButton(enabled = !working, onClick = { preview = null }) { Text("Отмена") }
-                Spacer(Modifier.width(8.dp))
-                Button(enabled = !working, onClick = {
-                    if (!working) {
-                        working = true
-                        scope.launch {
-                            try { model.importDevice(row.name, qr); preview = null }
-                            catch (ex: CancellationException) { throw ex }
-                            catch (ex: Exception) { message = ex.message ?: "Не удалось сохранить профиль" }
-                            finally { working = false; revision++ }
-                        }
-                    }
-                }) { Text("Сохранить профиль") }
-            }
         }
     }
     verifying?.let { row ->

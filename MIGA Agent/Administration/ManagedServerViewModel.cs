@@ -69,7 +69,6 @@ namespace MIGA_Agent.ViewModels
         private Task ManageClients() => RunCardActionAsync("clients", async () =>
         {
             new ServerClientsWindow(_sshManager, ImportClientInvitationAsync, server: DisplayName,
-                connectThisDevice: ShowConnectThisDevice ? () => ConnectThisDeviceCommand.ExecuteAsync(null) : null,
                 syncLocalInvitations: SyncLocalInvitations)
                 { Owner = Application.Current.MainWindow }.ShowDialog();
             await RefreshQuickProfilesAsync();

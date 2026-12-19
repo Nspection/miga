@@ -224,7 +224,7 @@ test('Администрирование: список, строка меню, �
   assert.deepEqual(s.serversAdmin.records.map((r) => r.id), ['vps-same-ssh', 'vps-same-vpn']);
   assert.equal(s.serversAdmin.records[0].displayName, s.serversAdmin.records[1].displayName);
   assert.equal(s.serversAdmin.records[0].hasSsh, true); assert.equal(s.serversAdmin.records[1].hasSsh, false);
-  assert.equal(S.recordRow(s, s.serversAdmin.records[0]).channelLabel, 'SSH · Ключ проверен · 1.4.12');
+  assert.equal(S.recordRow(s, s.serversAdmin.records[0]).channelLabel, 'По приглашению · Администратор');
   assert.equal(S.recordRow(s, s.serversAdmin.records[1]).channelLabel, 'По приглашению · Администратор');
   act(s, '1412-sv-admin-menu', { id: 'vps-same-ssh' });
   assert.deepEqual(s.serversAdmin.rowMenu, { kind: 'admin', id: 'vps-same-ssh' });
@@ -304,9 +304,10 @@ test('Импорт административного приглашения: н
 test('Карточка: check-status, VPN manager, SSH toggle, Реквизиты SSH (валидация/сохранение), заметка', () => {
   const s = state('admin-card-dark'); const r = s.serversAdmin.records[0];
   act(s, '1412-sv-admin-action', { id: r.id, act: 'check-status' });
-  assert.equal(s.serversAdmin.notice.text, S.serviceLine(r)); assert.match(s.serversAdmin.notice.text, /Служба запущена\. Версия 1\.4\.12\. Сеансов 3 из 64\./);
-  act(s, '1412-sv-admin-action', { id: r.id, act: 'open-vpn' }); assert.equal(modal(s).type, 'vpn-manager');
-  act(s, '1412-sv-vpn-pause'); assert.equal(modal(s), null); assert.equal(r.service.paused, true); assert.equal(s.serversAdmin.notice.text, 'VPN остановлен.');
+  assert.ok(!s.serversAdmin.notice); assert.equal(S.recordRow(s,r).situation,'VPN работает · версия 1.4.4 · сеансов 3');
+  act(s, '1412-sv-admin-action', { id: r.id, act: 'open-vpn' }); assert.equal(s.serversAdmin.vpnPage,r.id);
+  act(s, '1412-sv-vpn-pause'); assert.equal(modal(s).purpose,'vpn-operation'); act(s,'1412-sv-modal-submit');
+  assert.equal(r.service.paused,true); assert.equal(s.serversAdmin.notice.text,'VPN остановлен.'); S.adminBack(s);
   act(s, '1412-sv-admin-action', { id: r.id, act: 'ssh-toggle' }); assert.equal(r.sshConnected, true); assert.equal(S.recordRow(s, r).ownerAction, 'Отключить SSH');
   act(s, '1412-sv-admin-action', { id: r.id, act: 'ssh-toggle' }); assert.equal(r.sshConnected, false);
   act(s, '1412-sv-admin-action', { id: r.id, act: 'ssh-credentials' });

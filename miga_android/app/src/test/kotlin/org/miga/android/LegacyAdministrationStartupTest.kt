@@ -28,6 +28,32 @@ class LegacyAdministrationStartupTest {
         profile.id to VpnAdminTarget(profile.id, VpnIdentity(profile.address, "test-server-key"), "test-client-id")
     }
 
+    @Test fun removingGrantSurvivesRestartAndLeavesVpnAndOwnerIntact() = runBlocking {
+        val preferences = DirectoryPreferences()
+        val data = newDataStore()
+        val roles = LegacyAdministrationProfiles(preferences)
+        val owner = "owner-endpoint"
+        preferences.values["servers"] = owner
+        val target = targets.getValue(old.id)
+        val grant = target.profileGrantKey(old)
+        roles.rememberGrant(grant, old.id)
+        val initial = startup(DataStoreSettings(data, roles), roles)
+        val previous = checkNotNull(roles.removed())
+        assertTrue(old.id in roles.grants(initial.settings.profiles, targets, initial.cohort, previous))
+        preferences.failWrites = true
+        assertTrue(runCatching { roles.saveExclusions(previous, previous + old.id) }.isFailure)
+        assertEquals(previous, roles.removed())
+        preferences.failWrites = false
+        roles.saveExclusions(previous, previous + old.id)
+        assertTrue(runCatching { roles.saveExclusions(previous, previous, grant) }.isFailure)
+        val reopened = LegacyAdministrationProfiles(preferences)
+        val restored = startup(DataStoreSettings(data, reopened), reopened)
+        assertEquals(initial.settings, restored.settings)
+        assertEquals(owner, preferences.values["servers"])
+        assertFalse(old.id in reopened.grants(restored.settings.profiles, targets, restored.cohort, reopened.removed()))
+        assertTrue(runCatching { reopened.rememberGrant(grant, old.id) }.isFailure)
+    }
+
     @Test fun startAfterFailedCohortCommitAndRestartWithANewVpn() = runBlocking {
         val preferences = DirectoryPreferences().apply { failWrites = true }
         val data = newDataStore()

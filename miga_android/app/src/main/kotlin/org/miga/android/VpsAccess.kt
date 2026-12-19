@@ -556,7 +556,7 @@ internal object VpsAccess {
             }
         }
 
-        suspend fun issue(context: Context, request: String, admin: Boolean = false): ServerQr = withContext(Dispatchers.IO) {
+        suspend fun issue(context: Context, request: String, admin: Boolean = false, limit: Int = 5): ServerQr = withContext(Dispatchers.IO) {
             require(request.matches(Regex("[0-9a-f]{32}")) && ready)
             val identity = requireNotNull(identity)
             val runner = lifecycleSource(context)
@@ -564,7 +564,7 @@ internal object VpsAccess {
             val script = """
                 import base64, json
                 exec(compile(base64.b64decode("$runner"), "ssh-lifecycle.py", "exec"))
-                result = issue_bound_invitation(*json.loads(base64.b64decode("$arguments")), ${if (admin) "True" else "False"})
+                result = issue_bound_invitation(*json.loads(base64.b64decode("$arguments")), ${if (admin) "True" else "False"}, $limit)
                 print(json.dumps(result))
             """.trimIndent()
             val result = execute(session, script)

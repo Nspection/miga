@@ -80,7 +80,7 @@
     const updateStageErrors = [['', 'Нет'], ['DOWNLOAD:UPD_FETCH', 'DOWNLOAD:UPD_FETCH'], ['DOWNLOAD:UPD_STORAGE', 'DOWNLOAD:UPD_STORAGE'], ['DOWNLOAD:UPD_TLS', 'DOWNLOAD:UPD_TLS'], ['VERIFY:UPD_SIG_INVALID', 'VERIFY:UPD_SIG_INVALID'], ['VERIFY:UPD_SEQUENCE_CONFLICT', 'VERIFY:UPD_SEQUENCE_CONFLICT'], ['VERIFY:UPD_HASH', 'VERIFY:UPD_HASH'], ['VERIFY:UPD_MISSING_APK', 'VERIFY:UPD_MISSING_APK'], ['VERIFY:UPD_EXPIRED', 'VERIFY:UPD_EXPIRED'], ['INSTALL:UPD_INSTALL_INVALID', 'INSTALL:UPD_INSTALL_INVALID'], ['INSTALL:UPD_INSTALL_INCOMPATIBLE', 'INSTALL:UPD_INSTALL_INCOMPATIBLE'], ['INSTALL:UPD_STORAGE', 'INSTALL:UPD_STORAGE'], ['INSTALL:UPD_INSTALL_BUSY', 'INSTALL:UPD_INSTALL_BUSY'], ['INSTALL:UPD_INSTALL_CONFLICT', 'INSTALL:UPD_INSTALL_CONFLICT'], ['INSTALL:UPD_INSTALL', 'INSTALL:UPD_INSTALL'], ['INSTALL:UPD_CANCELLED', 'INSTALL:UPD_CANCELLED']];
     return '<aside id="harness" class="' + (A.cfg.harnessOpen ? 'open' : '') + '" aria-label="Тестовая панель"><div class="h-kicker">Дизайн-срез · только design/android/</div><h1>MIGA Android 1.4.12 (43)</h1><div><span class="h-badge">a798eaf… SHA</span><span class="h-badge">12 Page</span><span class="h-badge">file:// · offline</span></div><p class="h-note"><strong>Внешняя тестовая панель.</strong> Всё внутри рамки — приложение MIGA. Данные вымышленные, системные операции, файлы, камера, буфер, SSH и обновления имитируются в памяти; сеть и устройства не используются.</p>' +
       '<div class="h-field"><span>Сценарий</span><select id="h-scenario" data-testid="harness-scenario">' + opts(scenarios, A.state.meta.scenario) + '</select></div>' +
-      '<div class="h-grid"><div class="h-field"><span>Страница</span><select id="h-page">' + opts(pageOptions, A.ui.page) + '</select></div><div class="h-field"><span>Ширина окна</span><select id="h-width">' + opts([['320', '320 dp'], ['360', '360 dp'], ['412', '412 dp'], ['480', '480 dp']], A.cfg.width) + '</select></div></div>' +
+      '<div class="h-grid"><div class="h-field"><span>Страница</span><select id="h-page">' + opts(pageOptions, A.ui.page) + '</select></div><div class="h-field"><span>Ширина окна</span><select id="h-width">' + opts([['320', '320 dp'], ['360', '360 dp'], ['375','375 dp'], ['412', '412 dp'], ['480', '480 dp']], A.cfg.width) + '</select></div></div>' +
       '<div class="h-grid"><div class="h-field"><span>fontScale</span><select id="h-scale">' + opts([['1', '1.0'], ['1.15', '1.15'], ['1.3', '1.30'], ['1.5', '1.50']], A.cfg.fontScale) + '</select></div><div class="h-field"><span>Тема приложения</span><select id="h-theme">' + opts([['SYSTEM', 'Системная'], ['LIGHT', 'Светлая'], ['DARK', 'Тёмная']], A.state.theme.choice) + '</select></div></div>' +
       '<div class="h-grid"><div class="h-field"><span>Системная тема</span><select id="h-system-dark">' + opts([['0', 'Светлая'], ['1', 'Тёмная']], A.state.theme.systemDark ? '1' : '0') + '</select></div><div class="h-field"><span>Палитра Android</span><select id="h-palette">' + opts([['brand', 'MIGA brand'], ['mint', 'Material You · mint'], ['lavender', 'Material You · lavender']], A.state.theme.palette) + '</select></div></div>' +
       '<div class="h-field"><span>Быстрый вход во вложенный экран</span><div class="h-actions"><button class="h-btn" data-harness="nested" data-value="admin">Управление VPS</button><button class="h-btn" data-harness="nested" data-value="serverAdmin">Сервер: приглашения</button><button class="h-btn" data-harness="nested" data-value="site">Сайт загрузок</button><button class="h-btn" data-harness="nested" data-value="ruleEditor">Редактор списка</button><button class="h-btn" data-harness="nested" data-value="catalog">Каталог</button><button class="h-btn" data-harness="nested" data-value="importText">Ввод приглашения</button></div></div>' +
@@ -128,6 +128,8 @@
     return ds;
   }
   function dispatchAction(act, ds, el, ev) {
+    if (['navPage','openProfileRoutes','shareProfile','editInvitation','openAdminProfile','openDeleteProfileFromDetails'].includes(act)
+        && A.confirmNameBeforeLeaving(act,ds)) return;
     const fn = ACT[act]; if (!fn) { if (global.console && console.warn) console.warn('MIGA: no action', act); return; }
     if (A.state.routingFault && M.routeMessages && /^(switchRoutingMode|switchRulesMode|switchMode|openCatalog$|updateListFromCatalog|deleteList|openRoutingPicker|routingAddAnother|toggleRoutingRow|listConfirmRun|advanced|openAdvancedProfilePicker|openEditRule|deleteAdvancedRule|editIpSave|editDomainSave|resolve|setAssignedOnly)/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
     if (A.state.routingFault && M.routeMessages && /^(setProtocol|toggleStrictFull|toggleSplit|splitEnable|requestApply|applyChanges|toggleServerEnabled|toggleProfileEnabled|renameProfileSave|saveServerDetailsName|choosePrimary)$/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
@@ -208,6 +210,7 @@
     if (ui.manualOpen && ui.page === 'routes') { ui.manualOpen = false; ui.advanced = false; M.render(); return; }
     if (ui.serverMenu) { ui.serverMenu = null; M.render(); return; }
     if (ui.profileMore) { ui.profileMore = false; M.render(); return; }
+    if (ui.page === 'serverDetails' && A.confirmNameBeforeLeaving('back')) return;
     if (ui.page === 'serverDetails') { ui.page = 'servers'; ui.serverDetailsId = null; M.render(); return; }
     if (ui.page === 'primaryServer') { ui.page = 'tunnel'; M.render(); return; }
     if (ui.page === 'vps') { if (ui.sshVpsId) { ui.sshVpsId = null; ui.adminScreen = false; ui.siteOpen = false; } else ui.page = 'servers'; M.render(); return; }
@@ -254,7 +257,7 @@
       else if (which === 'importText') { A.ui.page = 'transfer'; A.ui.editor = 'NONE'; A.openModal({ kind: 'importText', text: A.clipboard || '', error: '' }); }
       else return false; M.render(); return true;
     },
-    setWidth(width) { const n = Number(width); A.cfg.width = [320, 360, 412, 480].includes(n) ? n : 412; M.render(); return A.cfg.width; },
+    setWidth(width) { const n = Number(width); A.cfg.width = [320, 360, 375, 412, 480].includes(n) ? n : 412; M.render(); return A.cfg.width; },
     setFontScale(scale) { const n = Number(scale); A.cfg.fontScale = [1, 1.15, 1.3, 1.15, 1.5, 1.3].includes(n) ? n : (n === 1.5 ? 1.5 : 1); M.render(); return A.cfg.fontScale; },
     setTheme(choice) { A.state.theme.choice = ['SYSTEM', 'LIGHT', 'DARK'].includes(String(choice).toUpperCase()) ? String(choice).toUpperCase() : 'SYSTEM'; A.state.theme.committedChoice = A.state.theme.choice; A.persist(); M.render(); return A.state.theme.choice; },
     setSystemDark(v) { A.state.theme.systemDark = !!v; A.persist(); M.render(); return A.state.theme.systemDark; },
@@ -284,7 +287,7 @@
     A.state = booted.state; A.initAccessState(); A.ready = true;
     if (booted.ui && Object.keys(booted.ui).length) applyScenarioUi(booted.ui); else { A.ui = A.freshUi(); if (A.ui.page === 'routes') A.startCatalogLoad(); }
     if (A.state.meta.scenario === 'work' || !A.state.cards) { /* valid saved state */ }
-    const q = new URLSearchParams(location.search), w = Number(q.get('width')); if ([320, 360, 412, 480].includes(w)) A.cfg.width = w;
+    const q = new URLSearchParams(location.search), w = Number(q.get('width')); if ([320, 360, 375, 412, 480].includes(w)) A.cfg.width = w;
     const fs = Number(q.get('fontScale')); if ([1, 1.15, 1.3, 1.5].includes(fs)) A.cfg.fontScale = fs;
     if (q.get('scenario')) { A.cfg.width = A.cfg.width || 412; }
     M.render();

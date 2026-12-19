@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="styles/win1412.css">
   <link rel="stylesheet" href="styles/routing1412.css">
   <link rel="stylesheet" href="styles/download-site.css">
+<link rel="stylesheet" href="styles/device30.css">
 </head>
 <body>
   <header class="host-header">
@@ -18,7 +19,7 @@
       <div>
         <div class="host-kicker">Интерактивные макеты</div>
         <h1>MIGA 1.4.12 — Windows и Android</h1>
-        <p>Рабочий макет интерфейса · master 123449b · MIGA-31 и MIGA-32 · локальные тестовые данные</p>
+        <p>Рабочий макет интерфейса · master a3f49bc · MIGA-30, 31 и 32 · локальные тестовые данные</p>
       </div>
     </div>
     <div class="host-meta" aria-label="Версии контрольной точки">
@@ -26,7 +27,7 @@
       <span class="host-pill">Windows 1.4.12</span>
       <span class="host-pill">Android 1.4.12 · 43</span>
       <span class="host-pill">Linux server 1.4.4</span>
-      <span class="host-pill">123449bf…</span>
+      <span class="host-pill">a3f49bca…</span>
     </div>
   </header>
 
@@ -43,6 +44,20 @@
       <button type="button" id="referenceStageButton" aria-pressed="false">Кадр 1920×1080 для сравнения</button>
     </div>
 
+    <section id="lab30">
+      <strong>MIGA-30 · Управление VPS</strong>
+      <label>Управление <select id="access30">
+        <option value="both">SSH и приглашение</option><option value="ssh">Только SSH</option><option value="grant">Только приглашение</option>
+      </select></label>
+      <label>Мои серверы <select id="profiles30">
+        <option value="empty">Пусто</option><option value="other">Другой VPS</option><option value="present">Уже добавлен</option><option value="active">VPN работает</option><option value="missing">Нет доступа</option><option value="multiple">Две записи без доступа</option>
+      </select></label>
+      <label>Проверка <select id="failure30">
+        <option value="ok">Без ошибок</option><option value="offline">Нет ответа</option><option value="key">Изменился ключ</option><option value="lost">Обрыв при добавлении</option><option value="write">Сбой сохранения</option>
+      </select></label>
+      <button id="start30">Открыть заново</button><button id="restart30" disabled>Перезапуск и синхронизация</button><button id="end30" disabled>Выйти из MIGA-30</button>
+      <output id="result30">Выберите условия и нажмите «Открыть заново». Данные каждой платформы независимы.</output>
+    </section>
     <div class="host-stage" id="stagePaper" data-testid="host-stage">
       <aside class="host-harness" aria-label="Стенд проверки Windows 1.4.12">
         <div id="harnessControls" aria-live="off"></div>
@@ -87,5 +102,7 @@
 <script src="src/win1412/exchange-view.js"></script>
 <script src="src/win1412/harness.js"></script>
   <script src="src/win1412/app.js"></script>
+<script src="src/device30.js"></script>
+<script src="review/lab30.js"></script>
 </body>
 </html>

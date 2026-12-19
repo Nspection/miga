@@ -1,0 +1,17 @@
+Windows PASS both, closed SSH, cancel, detach without VPN, restart
+Windows PASS SSH, other VPS, cancel, double click, no auto-start
+Windows PASS grant, delete VPN, restart, explicit reuse
+Windows PASS both, reuse, active VPN after detach, preserved profile
+Windows PASS existing, missing access, conflict
+Windows PASS key, offline, write rollback, loss and recovery
+Windows PASS back, open, navigation
+Windows PASS adjacent commands open-server-management, admin-open-vpn, admin-open-site, admin-ssh-credentials, admin-rename, admin-import-ports, admin-replace-invite, admin-remove
+Android PASS 375dp regular VPS, nested service, full removal preview
+Android PASS both, closed SSH, cancel, detach without VPN, restart
+Android PASS SSH, other VPS, cancel, double click, no auto-start
+Android PASS grant, delete VPN, restart, explicit reuse
+Android PASS both, reuse, active VPN after detach, preserved profile
+Android PASS existing, missing access, conflict
+Android PASS key, offline, write rollback, loss and recovery
+Android PASS back, open, navigation
+Android PASS adjacent commands openServerAdmin, openServiceDetails, openSite, vpsCredentialsOpen, vpsRenameOpen, openFilePicker, replaceAdminInvite, vpsRemoveOpen

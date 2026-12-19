@@ -110,8 +110,8 @@
 
   function adminEditor(state, d) {
     return `<div class="w1412-admin-card-page" data-testid="admin-card" data-draft="true">
-      <div class="w1412-vps-heading"><button type="button" class="w1412-back-btn" data-action="1412-admin-back" data-testid="admin-card-back">‹ Назад</button><h2>Управление VPS</h2></div>
-      <div class="w1412-vps-card">
+      <div class="w1412-sv-card-top"><button type="button" class="w1412-back-btn" data-action="1412-admin-back" data-testid="admin-card-back">‹ Назад</button><h2>Управление VPS</h2></div>
+      <div class="w1412-vps-card w1412-ssh-add">
         <h3>SSH владельца</h3>
         <div class="w1412-sv-form-grid">
           <label>Название сервера<input type="text" data-change="1412-sv-admin-draft" data-field="displayName" data-testid="sv-draft-name" value="${esc(d.displayName)}" autocomplete="off"></label>
@@ -119,16 +119,14 @@
           <label>Пользователь SSH<input type="text" data-change="1412-sv-admin-draft" data-field="sshUser" data-testid="sv-draft-user" value="${esc(d.sshUser)}" autocomplete="off"></label>
           <label>Пароль SSH<input type="password" data-change="1412-sv-admin-draft" data-field="sshPassword" data-testid="sv-draft-password" value="${esc(d.sshPassword)}" autocomplete="off"></label>
         </div>
-        <p class="w1412-sv-hint">Меняются данные на устройстве, пароль на сервере останется прежним.</p>
-        <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-admin-save" data-testid="sv-admin-save">Сохранить сервер</button>
+        <label class="ssh-remember"><input type="checkbox" data-change="1412-sv-admin-draft" data-field="saveSshPassword" data-testid="sv-draft-remember"${d.saveSshPassword ? ' checked' : ''}>Сохранить пароль SSH на этом устройстве</label>
+        <button type="button" data-action="1412-sv-admin-save" data-testid="sv-admin-save">Добавить</button>
       </div>
     </div>`;
   }
 
-  function adminCard(state, record) {
-    if (record.draft) return adminEditor(state, record);
-    const r = S.recordRow(state, record);
-    const p = S.findProfile(state, record.profileInternalId);
+  function maintenanceActions(record, page = false) {
+    const r = record;
     const mnt = record.maintenance || {};
     const mntBusy = mnt.status === 'running';
     const mntPending = !!mnt.pending;
@@ -138,17 +136,28 @@
     let maintenanceButtons = '';
     if (mntPending) maintenanceButtons = `<button type="button" class="w1412-btn" data-action="1412-sv-mnt-check-outcome" data-id="${esc(r.id)}" data-testid="admin-maintenance-check-outcome">Проверить исход обновления</button>`;
     else if (inviteMaintenance || sshInstalled) {
-      if (inviteMaintenance || r.updateAvailable) maintenanceButtons += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="update-miga" data-id="${esc(r.id)}" data-testid="admin-update-miga"${mntBusy ? ' disabled' : ''}>Обновить MIGA</button>`;
+      if (inviteMaintenance || r.updateAvailable || page) maintenanceButtons += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="update-miga" data-id="${esc(r.id)}" data-testid="admin-update-miga"${mntBusy || (!inviteMaintenance && !r.updateAvailable && !r.bundleAvailable) ? ' disabled' : ''}>Обновить MIGA</button>`;
       maintenanceButtons += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="reinstall-miga" data-id="${esc(r.id)}" data-testid="admin-reinstall-miga"${mntBusy ? ' disabled' : ''}>Переустановить с сохранением данных</button>`;
     }
+    return maintenanceButtons;
+  }
+  function adminCard(state, record) {
+    if (record.draft) return adminEditor(state, record);
+    const r = S.recordRow(state, record);
+    const p = S.findProfile(state, record.profileInternalId);
+    const mntBusy = record.maintenance?.status === 'running';
+    const device = root.device30?.forCard(record);
     const extraButtons = [
-      (r.canConnectDevice || (r.showDashboard && M.win1412admindirect && M.win1412admindirect.candidates(r).length > 0)) ? button('Подключить это устройство', '1412-sv-admin-action', `data-act="connect-device" data-id="${esc(r.id)}" data-testid="admin-connect-device"`) : '',
-      r.canShareHidden ? button('Поделиться', '1412-sv-admin-action', `data-act="share-hidden" data-id="${esc(r.id)}"`) : '',
+      device?.commands || '',
+      !device && (r.canConnectDevice || (r.showDashboard && M.win1412admindirect && M.win1412admindirect.candidates(r).length > 0)) ? button('Подключить это устройство', '1412-sv-admin-action', `data-act="connect-device" data-id="${esc(r.id)}" data-testid="admin-connect-device"`) : '',
+      !device && r.canShareHidden ? button('Поделиться', '1412-sv-admin-action', `data-act="share-hidden" data-id="${esc(r.id)}"`) : '',
       button('Импорт обновления портов', '1412-sv-admin-action', `data-act="import-ports" data-id="${esc(r.id)}" data-testid="admin-import-ports"`),
       `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="rename" data-id="${esc(r.id)}" data-testid="admin-rename">Переименовать</button>`,
       p ? `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="replace-invite" data-id="${esc(r.id)}" data-testid="admin-replace-invite">Заменить приглашение администратора</button>` : '',
-      maintenanceButtons,
+      device || record.maintenanceOnVpnPage ? '' : maintenanceActions(record),
       M.win1412adminconditions ? M.win1412adminconditions.view(state, record) : '',
+    ].join('');
+    const removal = [
       r.canRemoveViaSsh ? `<button type="button" class="w1412-btn w1412-sv-danger" data-action="1412-sv-admin-action" data-act="remove-miga" data-id="${esc(r.id)}" data-testid="admin-remove-miga">Полностью удалить MIGA с VPS</button>` : '',
       r.canRemoveByInvitation ? `<button type="button" class="w1412-btn w1412-sv-danger" data-action="1412-sv-admin-action" data-act="remove-miga" data-id="${esc(r.id)}" data-testid="admin-remove-by-invitation">Полностью удалить MIGA с VPS</button>` : '',
       r.showRemovalPlan ? `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="removal-plan" data-id="${esc(r.id)}" data-testid="admin-removal-plan">План полного удаления…</button>` : ''
@@ -167,7 +176,7 @@
         : `<div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="remove" data-id="${esc(r.id)}" data-testid="admin-remove">Удалить из администрирования</button></div>`;
     const quickList = r.showDashboard
       ? `<div class="w1412-sv-quick-list">
-            <button type="button" class="w1412-btn is-primary-quick w1412-sv-quick" data-action="1412-sv-open-section" data-section="clients" data-testid="open-server-management"><span aria-hidden="true">☷</span> Управление сервером</button>
+            <button type="button" class="w1412-btn w1412-sv-quick" data-action="1412-sv-open-section" data-section="clients" data-testid="open-server-management"><span aria-hidden="true">☷</span> Управление сервером</button>
             <button type="button" class="w1412-btn w1412-sv-quick" data-action="1412-sv-admin-action" data-act="open-vpn" data-id="${esc(r.id)}" data-testid="admin-open-vpn"><span aria-hidden="true">↻</span> Управление VPN</button>
             <button type="button" class="w1412-btn w1412-sv-quick" data-action="1412-sv-admin-action" data-act="open-site" data-id="${esc(r.id)}" data-testid="admin-open-site" ${r.siteAvailable ? '' : 'disabled'}><span aria-hidden="true">↗</span> Сайт загрузок</button>
           </div>`
@@ -177,8 +186,7 @@
       : '';
     return `<div class="w1412-admin-card-page w1412-sv-admin-card" data-testid="admin-card" data-card-id="${esc(r.id)}">
       <div class="w1412-sv-card-top"><button type="button" class="w1412-back-btn" data-action="1412-admin-back" data-testid="admin-card-back">‹ Назад</button><h2>Управление VPS</h2></div>
-      <div class="w1412-sv-card-grid">
-        <div class="w1412-vps-card w1412-sv-card-main">
+      <div class="w1412-vps-card w1412-sv-card-main">
           <div class="w1412-sv-card-line"><h3 data-testid="admin-card-title">${esc(r.displayName)}</h3><span class="w1412-sv-ip">${esc(r.host)}</span></div>
           <div class="w1412-sv-channel" data-testid="admin-card-channel">${esc(r.channelLabel)}</div>
           <div class="w1412-sv-situation" data-testid="admin-card-situation">${esc(r.situation)}</div>
@@ -187,11 +195,12 @@
           ${M.win1412adminoperations ? M.win1412adminoperations.view(state, record) : ''}
           ${M.win1412adminmaintenance ? M.win1412adminmaintenance.view(state, record) : ''}
           ${M.win1412adminremoval ? M.win1412adminremoval.view(state, record) : ''}
-          ${quickList}
         </div>
+      <div class="w1412-sv-card-grid">
+        ${quickList ? '<div class="w1412-vps-card">' + quickList + '</div>' : ''}
         <div class="w1412-vps-card w1412-sv-owner-card">
           <h3>SSH владельца</h3>
-          ${M.win1412adminowners ? M.win1412adminowners.view(state, record) : ownerSelect}
+          ${M.win1412adminowners ? (record.sshOwners?.length > 1 || record.ownerEditor ? M.win1412adminowners.view(state, record) : "") : ownerSelect}
           <div class="w1412-sv-owner-summary" data-testid="admin-owner-summary">${esc(r.ownerSummary)}</div>
           <div class="w1412-sv-actions-row">
             <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="ssh-toggle" data-id="${esc(r.id)}" data-testid="admin-ssh-toggle" ${(M.win1412adminowners || r.hasSsh) ? '' : 'disabled'}>${esc(r.ownerAction)}</button>
@@ -199,18 +208,45 @@
           </div>
         </div>
       </div>
-      <details class="w1412-sv-extras" data-testid="admin-extras">
+      <details class="w1412-sv-extras ${device ? "d30" : ""}" data-testid="admin-extras" ${device?.open || ""}>
         <summary>Дополнительные действия</summary>
         <div class="w1412-sv-actions-row">${extraButtons}</div>
+        ${device?.feedback || ""}
         ${p ? '<div class="w1412-sv-hint">При замене приглашения администратора VPN и маршруты сохранятся.</div>' : ''}
+        ${removal ? `<section class="w1412-full-removal" data-testid="full-removal"><h3>Полное удаление MIGA</h3>
+          <div>${r.showRemovalPlan ? 'Можно проверить план. Для удаления нужен SSH владельца.' : 'Требуется подтверждение плана удаления'}</div>${removal}</section>` : ''}
       </details>
     </div>`;
   }
 
+  function vpnManager(state, record) {
+    const r = S.recordRow(state, record), ssh = M.win1412adminmaintenance?.hasConfirmedSsh(record);
+    const restart = M.win1412adminconditions?.canRestart(record);
+    const busy = record.busy || record.maintenance?.status === 'running' || record.maintenance?.pending;
+    const action = (key, title, danger = false) =>
+      button(title, '1412-sv-vpn-'+key, `data-testid="sv-vpn-${key}" ${busy ? 'disabled' : ''} ${danger ? 'data-danger' : ''}`);
+    return `<section class="w1412-vpn-page" data-testid="vpn-manager">
+      <div class="w1412-admin-title-row"><button class="w1412-back-btn" data-action="1412-admin-back" data-testid="vpn-back">‹ Назад</button>
+        <h1 class="w1412-admin-heading">Управление VPN</h1></div>
+      <div class="w1412-admin-context">${esc(r.displayName)} · ${esc(r.channelLabel)}</div>
+      <div class="w1412-vpn-panels">
+        <section class="w1412-vps-card"><h3 data-testid="vpn-status">${esc(r.situation)}</h3>
+          <div>Встроенное управление доступно</div>
+          <div class="w1412-sv-actions-row">${restart ? action('restart','Перезапустить MIGA') : ''}
+            ${!r.statusUnavailable && r.service.running && r.access?.capabilities?.vpn_control !== false ? action('pause',r.service.paused ? 'Возобновить VPN' : 'Остановить VPN',!r.service.paused) : ''}</div>
+        </section>
+        <section class="w1412-vps-card"><h3>Обслуживание</h3>
+          <div>Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.</div>
+          ${maintenanceActions(record,true)}
+          ${ssh ? `<div>Выходной интерфейс · ${esc(r.service.outgoing || 'ens192')}</div>${action('service',r.service.running ? 'Остановить службу' : 'Запустить службу',r.service.running)}` : ''}
+        </section>
+      </div>${M.win1412adminmaintenance?.view(state, record) || ''}</section>`;
+  }
   function adminTab(state) {
     if (state.serversAdmin?.modal?.type === 'site-manager' && M.win1412downloadsite) return M.win1412downloadsite.render(state,state.serversAdmin.modal,true);
     if (state.adminView === 'card') {
       const rec = S.currentCard(state);
+      if (rec && state.serversAdmin.vpnPage === rec.id) return vpnManager(state, rec);
       if (rec) return adminCard(state, rec);
     }
     return adminList(state);
@@ -266,8 +302,7 @@
 
   function sectionPorts(state, r) {
     const p = r.ports;
-    return `<div class="w1412-clients-root w1412-sv-section" data-testid="admin-section-ports">
-      <div class="w1412-sv-section-head"><h2>Управляющие порты MIGA — ${esc(r.host)}</h2></div>
+    return `<div class="w1412-clients-root w1412-sv-section w1412-ports" data-testid="admin-section-ports">
       <div class="w1412-vps-card">
         <h3>Управляющие порты UDP</h3><div class="w1412-sv-hint" data-testid="sv-ports-current">Действующий диапазон: ${p.start}–${p.end}</div>
         <div class="w1412-sv-form-grid"><label class="w1412-sv-field"><span>Первый порт</span><input type="text" inputmode="numeric" data-change="1412-sv-port-input" data-field="first" data-testid="sv-ports-first" value="${esc(p.first)}"><small>От 1024</small></label><label class="w1412-sv-field"><span>Последний порт</span><input type="text" inputmode="numeric" data-change="1412-sv-port-input" data-field="last" data-testid="sv-ports-last" value="${esc(p.last)}"><small>До 65535</small></label></div>
@@ -311,7 +346,7 @@
 
   function modalButtons(m, confirmLabel, extra) {
     const done = m.done;
-    const noSubmit = ['share', 'invitation-source', 'vpn-manager', 'qr-scan', 'site-manager', 'removal-plan', 'issued-invitation'].includes(m.type) || (m.type === 'add-server' && m.step !== 'text');
+    const noSubmit = ['share', 'invitation-source', 'qr-scan', 'site-manager', 'removal-plan', 'issued-invitation'].includes(m.type) || (m.type === 'add-server' && m.step !== 'text');
     const isConfirm = m.type === 'confirm' && m.options && m.options.length;
     const removalIncomplete = !!(m.removalFlow && m.removalStage !== 'yesno' && (!m.removalAck || String(m.removalHost || '').trim() !== String(m.removeHost || '')));
     const cannotConfirm = (isConfirm && !m.options.some((o) => o.checked)) || removalIncomplete || ((m.type === 'invitation-import' || (m.type === 'add-server' && m.step === 'text')) && !done && !String(m.value || '').trim()) || (m.type === 'import-preview' && !m.preview) || (m.type === 'package-import-preview' && !(m.previewChanges > 0)) ||
@@ -374,6 +409,8 @@
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-add-method" data-method="file" data-testid="sv-add-file">Из файла</button>
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-add-method" data-method="text" data-testid="sv-add-text">Ввести текст</button>
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-add-method" data-method="qr" data-testid="sv-add-qr">Добавить по QR</button>
+        ${state.serversAdmin.files.length ? '<button type="button" class="w1412-sv-link" data-action="1412-sv-add-method" data-method="virtual" data-testid="sv-add-virtual">Из файлов стенда</button>' : ''}
+        ${m.error ? `<div class="w1412-sv-error" role="alert" data-testid="sv-dialog-error">${esc(m.error)}</div>` : ''}
       </div>`;
       footer = m.step === 'text'
         ? modalButtons(m, 'Продолжить', '<button type="button" class="w1412-btn" data-action="1412-sv-add-back" data-testid="sv-add-back">‹ Назад</button>' + (state.serversAdmin.clipboard ? '<button type="button" class="w1412-btn" data-action="1412-sv-paste-buffer" data-testid="sv-paste-buffer">Вставить из буфера</button>' : ''))
@@ -431,12 +468,6 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     } else if (m.type === 'ports-import') {
       body = `<label class="w1412-sv-field"><span>${esc(m.fileName || "Содержимое пакета .miga-ports")}</span><textarea data-change="1412-sv-input" data-field="value" data-testid="sv-ports-import-text" rows="4">${esc(m.value)}</textarea></label>${dialogNotice(m)}${m.error ? `<div class="w1412-sv-error" role="alert" data-testid="sv-dialog-error">${esc(m.error)}</div>` : ''}`;
       footer = modalButtons(m, 'Импортировать');
-    } else if (m.type === 'vpn-manager') {
-      const r = S.findRecord(state, m.cardId);
-      body = r ? `<div class="w1412-sv-dialog-subline">${esc(r.displayName)} · ${esc(S.recordRow(state, r).channelLabel)}</div>
-        <div class="w1412-sv-situation">${esc(S.serviceLine(r))}</div>
-        <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-vpn-pause" data-testid="sv-vpn-pause">${r.service.paused ? 'Возобновить VPN' : 'Остановить VPN'}</button></div>` : '<div>Сервер не найден.</div>';
-      footer = modalButtons(m, '', '');
     } else if (m.type === 'package-import-preview') {
       const groups = m.previewGroups || [];
       const preview = groups.length ? `<div class="w1412-ex-preview" data-testid="ex-preview">${groups.map((group) => `<div class="w1412-ex-preview-group" data-testid="ex-preview-${esc(group.key)}"><div class="w1412-ex-preview-title">${esc(group.title)}</div><ul class="w1412-ex-preview-list">${group.entries.map((entry) => `<li>${esc(entry)}</li>`).join('')}</ul></div>`).join('')}</div>` : `<div class="w1412-ex-preview-empty" data-testid="ex-preview-empty">Изменений для импорта нет.</div>`;

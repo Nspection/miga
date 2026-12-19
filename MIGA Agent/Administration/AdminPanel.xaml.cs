@@ -155,6 +155,8 @@ public partial class AdminPanel : UserControl, IDisposable
         server.SaveHiddenAdminInvitation = (invitation, name, replaceObsolete) =>
             AdminModel?.SaveHiddenAdminInvitationAsync(invitation, name, replaceObsolete, bootstrap: true) ?? Task.FromResult(false);
         server.ConfigureQuickDevice(config.FilePath, findProfiles is null ? null : () => findProfiles(Entry(server)), importNamedQuickProfile);
+        if (AdminModel != null)
+            server.PrepareDevice = (host, target) => PrepareSshDeviceAsync(server, host, target);
         if (syncLocalInvitations is { } sync)
             server.SyncLocalInvitations = active => sync(Entry(server), active);
         return server;

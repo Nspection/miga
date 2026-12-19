@@ -52,8 +52,15 @@ public partial class AdminPanel
                 .Select(item => GetIdentityCard(item.Fingerprint)))
             .Distinct().ToArray();
         foreach (var card in next)
+        {
+            card.OtherVpnAccess = cardProfiles.Any(row => !row.Profile.HiddenFromRoutes &&
+                string.Equals(row.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase));
+            card.ProfileLookupFailed = AdminModel is { } model && model.SavedClientProfiles.Any(tab =>
+                !tab.RequiresInvitation && tab.ProfileId is { Length: 32 } &&
+                !cardProfiles.Any(row => ReferenceEquals(row.Profile, tab) && row.Id == tab.ProfileId));
             card.Update(entries.Where(item => ReferenceEquals(item.Card, card)).Select(item => item.Server).ToArray(),
                 AdministrativeProfiles.Where(row => string.Equals(row.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray());
+        }
         foreach (var removed in cards.Except(next))
         {
             removed.VpnAtSameHost = null;
@@ -384,7 +391,12 @@ public partial class AdminPanel
 
     internal async Task ProbeCardAccessAsync(ServerAdministrationCard card, Func<bool>? isCurrent = null, bool vpnOnly = false)
     {
-        if (!vpnOnly) await FindSshChannelAsync(card, isCurrent: isCurrent);
+        if (!vpnOnly)
+        {
+            await FindSshChannelAsync(card, isCurrent: isCurrent);
+            if (isCurrent?.Invoke() != false && card.Ssh is { } server)
+                await server.RefreshQuickProfilesAsync();
+        }
         try { await FindVpnChannelAsync(card, isCurrent: isCurrent); }
         catch (Exception error) when (IsChannelUnavailable(error))
         {
@@ -459,11 +471,18 @@ public partial class AdminPanel
         if (sender is not Button { DataContext: ServerAdministrationCard card } button || AdminModel is not { } model) return;
         await ChooseHiddenInvitationAsync(button, card, async target =>
         {
-            var current = await model.ReadAdminCardProfilesAsync();
-            if (current.Contains(target) && model.StageRouteVisibility(target, hidden: false))
+            var destination = await PrepareDeviceAsync(card, target.Host, null, target);
+            if (destination == null) return;
+            try
             {
+                var value = await model.ReadExchangeAccessAsync(target.Id);
+                if (!await destination.Save(value)) return;
                 await RefreshQuickProfilesAsync();
-                dialogs.ShowInfo("Чтобы изменить маршрутизацию, нажмите «Применить изменения».");
+                dialogs.ShowInfo("Доступ сохранён. Изменения работы VPN можно применить отдельно.");
+            }
+            catch (Exception error) when (IsChannelUnavailable(error) || error is InvalidOperationException or InvalidDataException)
+            {
+                dialogs.ShowWarning("Не удалось подтвердить или сохранить доступ. Проверьте приглашение и повторите проверку.");
             }
         });
     }
@@ -591,7 +610,8 @@ public partial class AdminPanel
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card } ||
             !ReferenceEquals(VpsDetails.Content, card)) return;
-        if (card.HasHiddenRouteProfiles)
+        if (!card.CanConnectDevice) return;
+        if (card.HasProfile)
         {
             await RestoreRouteProfileAsync(sender);
             return;

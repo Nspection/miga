@@ -13,11 +13,11 @@ const fontCss = [['Regular', 400], ['Medium', 500], ['Bold', 700]].map(([name, w
   return `@font-face{font-family:Roboto;src:url(data:font/ttf;base64,${source}) format('truetype');font-weight:${weight};font-display:swap}`;
 }).join('\n');
 const nested = path.join(src, 'nested-emulator.css');
-const css = fontCss + '\n' + fs.readFileSync(path.join(src, 'app.css'), 'utf8') +
+const css = fs.readFileSync(path.join(root, '../styles/device30.css'),'utf8') + fontCss + '\n' + fs.readFileSync(path.join(src, 'app.css'), 'utf8') +
   (fs.existsSync(nested) ? '\n' + fs.readFileSync(nested, 'utf8') : '');
 const notice = fs.readFileSync(path.join(fonts, 'NOTICE.txt'), 'utf8');
 const files = [
-  '../../src/win1412/invitation-qr.js', 'model.js', 'package-exchange.js', 'components.js', 'context.js', 'invitations.js', 'screens-core.js',
+  '../../src/win1412/invitation-qr.js', '../../src/device30.js', 'model.js', 'package-exchange.js', 'components.js', 'context.js', 'invitations.js', 'screens-core.js',
   'screens-transfer-updates.js', 'screens-routes.js', 'screens-admin.js', 'main.js'
 ];
 const js = files.map((name) => '\n/* ===== ' + name + ' ===== */\n' + fs.readFileSync(path.join(src, name), 'utf8')).join('\n');

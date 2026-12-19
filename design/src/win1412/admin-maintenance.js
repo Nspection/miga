@@ -65,7 +65,7 @@
     if (Array.isArray(record.pendingOps) && record.pendingOps.length > 0) return false;
     if (kind === 'install') return canInstall(record) && !!record.service;
     if (isVpnUpdate(record)) return kind === 'update' || kind === 'reinstall';
-    if (kind === 'update') return !!(hasConfirmedSsh(record) && record.updateAvailable);
+    if (kind === 'update') return !!(hasConfirmedSsh(record) && (record.updateAvailable || record.bundleAvailable));
     if (kind === 'reinstall') return !!(hasConfirmedSsh(record) && record.showDashboard !== false && !record.showInstallation && record.service && record.service.version);
     return false;
   }

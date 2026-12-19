@@ -22,6 +22,9 @@ public partial class AdminPanel
          HasRememberedAdministrator(config, p.Id, p.Profile.StoredCredentialId, p.Fingerprint, p.ClientId,
              AdminModel?.CanDiscoverLegacyAdministration(p.Id, p.Profile.StoredCredentialId) == true)));
 
+    internal bool IsInvitationUnlinked(ServerTabViewModel profile) =>
+        profile.ProfileId is { } id && removedProfileIds.Contains(id);
+
     internal bool HasAdministrativeProfile(ServerTabViewModel profile) =>
         AdministrativeProfiles.Any(p => ReferenceEquals(profile, p.Profile));
 

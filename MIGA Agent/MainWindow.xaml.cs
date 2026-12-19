@@ -286,7 +286,7 @@ namespace MIGA_Agent.Views
             menu.Items.Add(invitation);
             menu.Items.Add(new Separator());
             menu.Items.Add(routing);
-            if (server.LocalAdminOnly || _adminPanel?.HasAdministrativeProfile(server) == true) menu.Items.Add(management);
+            if (_adminPanel?.HasAdministrativeProfile(server) == true || server.LocalAdminOnly && _adminPanel?.IsInvitationUnlinked(server) != true) menu.Items.Add(management);
             menu.Items.Add(remove);
             button.ContextMenu = menu;
             menu.IsOpen = true;
@@ -297,11 +297,12 @@ namespace MIGA_Agent.Views
             bool admin;
             try
             {
-                Task<string?> ReadFingerprint() => model.ReadProfileServerFingerprintAsync(server);
-                string endpoint = server.ServerIp;
-                admin = _adminPanel is { RecordsLoaded: true } adminPanel
-                    ? await adminPanel.HasVerifiedManagementAsync(endpoint, ReadFingerprint)
-                    : await (_adminConfig ?? new AdminConfigService()).HasVerifiedManagementAsync(endpoint, ReadFingerprint, SshManager.MatchesPinnedIdentity);
+                var panel = EnsureAdminPanel();
+                await panel.ActivateAsync();
+                if (!panel.RecordsLoaded) throw new IOException();
+                admin = panel.HasAdministrativeProfile(server);
+                if (!admin && server.LocalAdminOnly && !panel.IsInvitationUnlinked(server))
+                    throw new IOException();
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
@@ -329,7 +330,8 @@ namespace MIGA_Agent.Views
         {
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return null;
             var profiles = await model.FindVpsProfilesAsync(entry, SshManager.MatchesPinnedIdentity);
-            return profiles?.GroupBy(match => match.Profile.SelectionLabel, StringComparer.CurrentCultureIgnoreCase)
+            return profiles?.Where(match => !match.Profile.HiddenFromRoutes)
+                .GroupBy(match => match.Profile.SelectionLabel, StringComparer.CurrentCultureIgnoreCase)
                 .SelectMany(group => group.Select(match => new VpsQuickProfile(
                     group.Count() == 1 ? match.Profile.SelectionLabel : $"{match.Profile.SelectionLabel} · {match.Profile.ProfileId![^6..]}",
                     match.ClientId,

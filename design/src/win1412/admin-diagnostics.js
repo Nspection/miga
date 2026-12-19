@@ -20,7 +20,7 @@
   function attach(record) {
     record.diag = {
       server: {
-        running: record.service ? record.service.running : true, version: (record.service && record.service.version) || '1.4.12',
+        running: record.service ? record.service.running : true, version: (record.service && record.service.version) || '1.4.4',
         interface: 'MIGA TUN', udp_receive_errors: 0, udp_send_errors: 2, tun_read_errors: 0, tun_write_errors: 1,
         udp_sent: 1234, tun_written: 2048, unix_time: BASE_EPOCH, ntp_synchronized: null, sync_request: '',
         udpReports: true, sshDiagnostics: false
@@ -42,7 +42,7 @@
     return (record.sessions || []).length;
   }
   function statusReport(record) {
-    const s = record.diag ? record.diag.server : { running: false, version: '1.4.12' };
+    const s = record.diag ? record.diag.server : { running: false, version: '1.4.4' };
     return 'Служба ' + (s.running ? 'запущена' : 'остановлена') + '. Версия ' + s.version + '. Сеансов ' + liveSessions(record) + ' из ' + ((record.settings && record.settings.maxSessions) || 64) + '.';
   }
   function networkReport(record) {

@@ -46,44 +46,69 @@
     return h;
   }
   function renderVpsDetail(card) {
+    const device = global.device30?.forCard(card);
     const access = accessFor(card), profiles = cardProfiles(card), shown = profiles.filter((p) => !p.hiddenFromRoutes), hidden = profiles.filter((p) => p.hiddenFromRoutes), canRestore = !!card.identity && hidden.length > 0;
     const canManage = access.route != null, sshConnected = card.ssh.some((e) => e.connected);
+    const vpn = adminState(card.id).vpn || A.state.admins[card.id]?.vpn;
+    const pending = A.state.lifecycle[card.id];
+    const stopped = !canManage && (card.serviceStopped || (sshConnected && !card.serviceActive));
+    const status = canManage && vpn ? C.vpsHint('VPN ' + (vpn.paused ? 'приостановлен' : 'работает') +
+      ' · MIGA ' + esc(card.serviceVersion || vpn.version) + ' · сеансов ' + vpn.sessions) : '';
     let h = C.vpsHeader('Управление VPS', { backAct: 'vpsBack' });
     if (A.ui.vpsConnecting) h += '<div class="loading-block"><span class="spinner lg"></span><div class="fs14">Подключение…</div></div>';
     else {
-      h += '<div class="scroll"><div class="admin-page" style="padding:0 12px 14px;gap:12px">';
-      h += C.vpsPanel('<div class="row gap8"><div class="vps-title grow">' + esc(card.name) + '</div><div class="vps-hint">' + esc(card.address) + '</div></div><div class="vps-hint">' + (sshConnected ? 'SSH · Ключ проверен' + (card.serviceVersion ? ' · ' + esc(card.serviceVersion) : '') : access.route === 'miga' ? 'MIGA · администратор' : 'Управление не подключено') + '</div>' + (access.route ? '' : access.legacy && sshConnected ? '<div class="vps-hint">' + esc(legacyUpdateAvailable(card, access) ? access.reason + ' Доступно обновление до ' + KIT_VERSION + '.' : access.reason) + '</div>' : '<div class="vps-hint">' + esc(access.reason) + '</div>') + '<div class="flow">' +
-        (!card.ssh.some((e) => e.connected) && card.grantIds.length ? (card.route === 'miga' ? C.vpsButton('Отключить MIGA', 'vpsDisconnectMiga', {}, { disabled: A.ui.vpsConnecting }) : C.vpsButton('Подключиться по MIGA', 'vpsConnectMiga', {}, { disabled: A.ui.vpsConnecting })) : '') +
-        (access.legacy && sshConnected && !A.state.lifecycle[card.id] ? (!card.serviceActive ? C.vpsButton('Запустить службу', 'vpsServiceOpen', { action: 'start' }, { primary: true }) : legacyUpdateAvailable(card, access) ? C.vpsButton('Обновить службу', 'vpsServiceOpen', { action: 'update' }, { primary: true }) : C.vpsButton('Повторить', 'vpsCheckState', {}, { primary: true })) : '') +
+      h += '<div class="scroll"><div class="admin-page vps-directory">';
+      h += C.vpsPanel('<div class="row gap8"><div class="vps-title grow">' + esc(card.name) + '</div><div class="vps-hint">' + esc(card.address) + '</div></div><div class="vps-hint">' + (sshConnected ? 'SSH · Ключ проверен' + (card.serviceVersion ? ' · ' + esc(card.serviceVersion) : '') : access.route === 'miga' ? 'MIGA · администратор' : 'Управление не подключено') + '</div>' + (access.route ? status : access.legacy && sshConnected ? '<div class="vps-hint">' + esc(legacyUpdateAvailable(card, access) ? access.reason + ' Доступно обновление до ' + KIT_VERSION + '.' : access.reason) + '</div>' : '<div class="vps-hint">' + esc(access.reason) + '</div>') + '<div class="flow">' +
+        (!card.hostChanged && !sshConnected && card.grantIds.length ? (card.route === 'miga' ? C.vpsButton('Отключить MIGA', 'vpsDisconnectMiga', {}, { disabled: A.ui.vpsConnecting }) : C.vpsButton('Подключиться по MIGA', 'vpsConnectMiga', {}, { disabled: A.ui.vpsConnecting })) : '') +
         (access.route ? C.vpsButton('Проверить состояние', 'vpsCheckState', {}, { disabled: A.ui.vpsConnecting }) : '') +
         C.vpsButton('<span class="danger">Удалить из администрирования</span>', 'vpsRemoveOpen', { id: card.id }, { disabled: A.ui.vpsConnecting || A.ui.applying }) + '</div>');
-      h += C.vpsPanel((canManage ? C.vpsItem('Управление сервером', 'Приглашения, Сеансы, Проверка, Настройки' + (access.caps.ports ? ', Порты' : ''), '☷', { act: 'openServerAdmin', data: { id: card.id } }) : '') + ((canManage || sshConnected) ? C.vpsItem('Управление VPN', 'Состояние, запуск и обслуживание', '↻', { act: 'openServiceDetails', green: true }) : '') + ((canManage || sshConnected) && (access.route === 'ssh' || access.caps.siteTransfer) ? C.vpsItem('Сайт загрузок', card.site && card.site.configured ? 'HTTPS и публикации' : 'Настроить сайт', '↗', { act: 'openSite' }) : '') + (!canManage && !sshConnected ? '<div class="vps-title">Доступ к управлению</div>' + (card.grantIds.length ? C.vpsHint('Подключитесь по MIGA выше.') : C.vpsButton('Импорт приглашения', 'openAdminInvitation', {}, { primary: true, full: true, disabled: A.ui.applying })) : ''));
+      let links = '';
+      if (canManage) links += C.vpsItem('Управление сервером', 'Приглашения, Сеансы, Проверка, Настройки' +
+        (access.caps.ports ? ', Порты' : ''), '☷', { act:'openServerAdmin', data:{id:card.id} });
+      if (!canManage && card.ssh.length && !pending) {
+        if (card.hostChanged) links += C.vpsButton('Изменить реквизиты SSH','vpsCredentialsOpen',{id:card.id});
+        else if (stopped && card.identity) links += C.vpsButton('Запустить службу','vpsServiceOpen',{action:'start'},{primary:true});
+        else if (legacyUpdateAvailable(card,access)) links += C.vpsButton('Обновить службу','vpsServiceOpen',{action:'update'},{primary:true});
+        else links += C.vpsButton('Повторить','vpsCheckState',{},{primary:true});
+      }
+      if (pending) links += C.vpsHint('Действие ещё не подтверждено. Откройте «Управление VPN» → «Получить результат».');
+      if (canManage || sshConnected || pending)
+        links += C.vpsItem('Управление VPN','Состояние, запуск и обслуживание','↻',{act:'openServiceDetails',green:true});
+      if (card.identity && !stopped && ((sshConnected && !pending && !card.hostChanged) || (canManage && access.caps.siteTransfer)))
+        links += C.vpsItem('Сайт загрузок','HTTPS и публикации','↗',{act:'openSite'});
+      else if (canManage)
+        links += C.vpsItem('Сайт загрузок',access.caps.siteStatus ? 'Состояние сайта' : 'Для управления сайтом подключитесь по SSH',
+          '↗',{act:'inspectSite',disabled:!access.caps.siteStatus});
+      if (!canManage && !sshConnected) links += '<div class="vps-title">Доступ к управлению</div>' +
+        (card.grantIds.length ? C.vpsHint('Подключитесь по MIGA выше.') : C.vpsButton('Импорт приглашения','openAdminInvitation',{},{primary:true,full:true,disabled:A.ui.applying}));
+      h += C.vpsPanel(links);
       const legacyAd = access.legacy && A.ui.admin ? A.ui.admin[card.id] : null;
       if (legacyAd && legacyAd.details) h += '<div class="vps-hint">' + esc(legacyAd.details) + '</div>';
-      if (canRestore) h += '<div class="vps-hint">Сохранённое подключение можно вернуть в «Мои серверы».</div>';
-      if (A.state.lifecycle[card.id]) h += '<div class="vps-warning">Действие ещё не подтверждено. Откройте «Управление VPN» → «Получить результат».</div>';
       // SSH owner card
       const endpoint = card.ssh.find((e) => e.connected) || card.ssh[0];
       if (endpoint) {
         let sshPanel = '<div class="vps-title">SSH владельца</div><div class="vps-hint">' + esc(endpoint.user + '@' + endpoint.host + ':' + endpoint.port + ' · ' + (endpoint.connected ? 'ключ проверен' : 'нет сеанса')) + '</div>';
         if (card.ssh.length > 1) card.ssh.forEach((ep) => { sshPanel += C.variantRow({ label: ep.name, detail: ep.user + '@' + ep.host + ':' + ep.port, disabled: ep === endpoint || A.ui.vpsConnecting, act: 'vpsPickEndpoint', data: { id: ep.id } }); });
-        sshPanel += '<div class="flow">' + (endpoint.connected ? C.vpsButton('Отключить SSH', 'vpsDisconnectSsh') : C.vpsButton(endpoint.verified ? 'Подключиться по SSH' : 'Сверить отпечаток', 'vpsSshLoginOpen', { id: card.id })) + C.vpsButton('Реквизиты SSH', 'vpsCredentialsOpen', { id: card.id }, { disabled: A.ui.vpsConnecting }) + C.vpsButton('Добавить SSH-адрес', 'vpsAddSshEndpointOpen', {}, { disabled: A.ui.vpsConnecting }) + '</div><div class="vps-hint">' + (endpoint.connected ? 'Доступны установка и аварийное восстановление.' : 'Для управления по приглашению вводить пароль SSH не нужно.') + '</div>';
+        sshPanel += '<div class="flow">' + (endpoint.connected ? C.vpsButton('Отключить SSH', 'vpsDisconnectSsh') : C.vpsButton(endpoint.verified ? 'Подключиться по SSH' : 'Сверить отпечаток', 'vpsSshLoginOpen', { id: card.id })) + C.vpsButton('Реквизиты SSH', 'vpsCredentialsOpen', { id: card.id }, { disabled: A.ui.vpsConnecting }) + (card.ssh.length > 1 ? C.vpsButton('Добавить SSH-адрес','vpsAddSshEndpointOpen',{}, {disabled: A.ui.vpsConnecting}) : '') + '</div><div class="vps-hint">' + (endpoint.connected ? 'Доступны установка и аварийное восстановление.' : 'Для управления по приглашению вводить пароль SSH не нужно.') + '</div>';
         h += C.vpsPanel(sshPanel);
       } else {
         h += C.vpsPanel('<div class="vps-title">SSH владельца</div><div class="vps-hint">' + esc(card.address) + '</div><div class="flow">' + C.vpsButton('Подключиться по SSH', 'vpsSshLoginOpen', { id: card.id }) + C.vpsButton('Реквизиты SSH', 'vpsCredentialsOpen', { id: card.id }) + '</div><div class="vps-hint">Для управления по приглашению вводить пароль SSH не нужно.</div>');
       }
       // local actions
       let local = '<div class="vps-title">На этом устройстве</div><div class="flow">';
-      if (canRestore) local += C.vpsButton('Подключить это устройство', 'vpsRestoreConnect', {}, { disabled: A.ui.vpsConnecting });
+      if (!device && canRestore) local += C.vpsButton('Подключить это устройство', 'vpsRestoreConnect', {}, { disabled: A.ui.vpsConnecting });
       local += C.vpsButton('Импорт обновления портов', 'openFilePicker', { purpose: 'ports', fromCard: card.id });
       local += C.vpsButton('Переименовать', 'vpsRenameOpen', { id: card.id });
       card.grantIds.forEach((pid) => { const p = A.state.settings.profiles.find((x) => x.id === pid); if (p) local += C.vpsButton('Заменить приглашение администратора' + (card.grantIds.length === 1 ? '' : ' · ' + esc(p.name) + ' · ' + pid.slice(0, 8)), 'replaceAdminInvite', { id: pid }, { disabled: A.ui.applying }); });
       local += '</div>' + (card.grantIds.length ? '<div class="vps-hint">При замене приглашения администратора VPN и маршруты сохранятся.</div>' : '');
-      h += C.vpsPanel(local);
-      // Installed state and service buttons
-      if (access.route === 'ssh' && card.serviceVersion) {
-        h += C.vpsPanel('<div class="vps-title">Служба MIGA</div><div class="vps-hint">' + (card.serviceActive ? 'Служба работает · версия ' + esc(card.serviceVersion) : 'Служба остановлена') + '</div><div class="flow">' + (card.serviceActive ? C.vpsButton('Обновить MIGA', 'vpsServiceOpen', { action: 'update' }, { disabled: A.ui.vpsConnecting }) + C.vpsButton('Переустановить с сохранением данных', 'vpsServiceOpen', { action: 'reinstall' }, { disabled: A.ui.vpsConnecting }) + C.vpsButton('<span class="danger">Остановить службу</span>', 'vpsServiceOpen', { action: 'stop' }) : C.vpsButton('Запустить службу', 'vpsServiceOpen', { action: 'start' }, { primary: true })) + '</div><div class="vps-hint">Выходной интерфейс · Автоматически</div>');
-        h += C.vpsPanel('<div class="vps-title">Удаление с VPS</div><div class="vps-row"><button type="button" class="variant-row" data-act="vpsFullRemoveOpen" style="padding:0"><span class="grow stack"><span class="vr-label fs14 destroy">Полностью удалить MIGA с VPS</span><span class="vr-detail">Требуется подтверждение плана удаления</span></span><span class="vr-chev">›</span></button></div>');
+      if (device) {
+        local = local.replace('<div class="vps-title">На этом устройстве</div><div class="flow">', '<div class="flow">' + device.commands);
+        h += C.vpsPanel('<details class="d30" ' + device.open + '><summary class="vps-title">Дополнительные действия</summary>' + local + device.feedback + '</details>');
+      } else h += C.vpsPanel(local);
+      if ((sshConnected || (access.route === 'miga' && access.caps.removalPreview)) && card.identity && !pending && !card.hostChanged) {
+        h += C.variantPanel(
+          C.variantRow({label:'Удаление с VPS',detail:'Требуется подтверждение плана удаления'}) +
+          C.variantRow({label:'Полностью удалить MIGA с VPS',destructive:true,act:'vpsFullRemoveOpen'}),'vps-removal');
       } else if (access.route === 'ssh' && !card.serviceVersion) {
         h += C.variantPanel(C.variantRow({ label: 'Установить MIGA', act: 'vpsInstallOpen', disabled: A.ui.vpsConnecting }));
       }
@@ -98,11 +123,19 @@
     const access = accessFor(card);
     let h = C.vpsHeader('Управление VPN', { backAct: 'closeServiceDetails', detail: card.name + ' · ' + (access.route === 'ssh' ? 'SSH · владелец' : access.description) });
     if (!access.route) return access.legacy && card.ssh.some((e) => e.connected) ? renderLegacyServiceDetails(card, access, ad) : h + '<div class="admin-page"><div class="vps-warning">' + esc(access.reason) + '</div></div>';
-    h += '<div class="scroll"><div class="admin-page" style="padding:0 12px 14px;gap:12px"><div class="vps-panel"><div class="vps-title">' + esc('VPN ' + (vpn.paused ? 'приостановлен' : 'работает') + ' · MIGA ' + (vpn.version || '1.4.1') + ' · сеансов ' + vpn.sessions) + '</div><div class="vps-hint">Встроенное управление доступно</div><div class="flow">' + (access.route === 'ssh' ? C.vpsButton(ad.restartPending ? 'Проверить результат перезапуска' : 'Перезапустить MIGA', ad.restartPending ? 'vpsCheckRestart' : 'vpsRestartConfirm') : '') + C.vpsButton(vpn.paused ? 'Возобновить VPN' : 'Остановить VPN', 'vpsToggleVpnOpen', {}, { primary: !!vpn.paused }) + C.vpsButton('Проверить состояние', 'vpsRefreshVpn') + '</div>' + (ad.details ? '<div class="vps-hint pre">' + esc(ad.details) + '</div>' : '') + '</div>';
+    h += '<div class="scroll"><div class="admin-page vpn-details"><div class="vps-panel"><div class="vps-title">' + esc('VPN ' + (vpn.paused ? 'приостановлен' : 'работает') + ' · MIGA ' + (card.serviceVersion || vpn.version || '1.4.1') + ' · сеансов ' + vpn.sessions) + '</div><div class="vps-hint">Встроенное управление доступно</div><div class="flow">' + (access.route === 'ssh' ? C.vpsButton(ad.restartPending ? 'Проверить результат перезапуска' : 'Перезапустить MIGA', ad.restartPending ? 'vpsCheckRestart' : 'vpsRestartConfirm') : '') + C.vpsButton(vpn.paused ? 'Возобновить VPN' : '<span class="danger">Остановить VPN</span>', 'vpsToggleVpnOpen', {}, { primary: !!vpn.paused }) + '</div>' + (ad.details ? '<div class="vps-hint pre">' + esc(ad.details) + '</div>' : '') + '</div>';
     const pend = A.state.lifecycle[card.id];
     if (pend) h += C.vpsPanel(C.variantRow({ label: 'Получить результат', detail: '№ ' + pend.id + ' · повтор заблокирован до подтверждения', act: 'vpsRecoverLifecycle' }) + '<div class="vps-hint">Исход не подтверждён. Проверьте журнал VPS и получите результат — повтор действия пока заблокирован.</div>');
     if (pend) h += '<div class="vps-warning">Действие ещё не подтверждено: ' + esc(lifecycleStateLabel(pend.state)) + '</div>';
-    h += '<div class="vps-panel"><div class="vps-title">Обслуживание</div><div class="vps-hint">Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.</div>' + C.vpsButton('Обновить MIGA', 'vpsUpdateOpen', { label: 'Обновить MIGA' }, { disabled: !access.caps.vpnUpdate || !!pend }) + C.vpsButton('Переустановить с сохранением данных', 'vpsUpdateOpen', { label: 'Переустановить с сохранением данных' }, { disabled: !access.caps.vpnUpdate || !!pend }) + (ad.vpnUpdateNote ? '<div class="vps-hint">' + esc(ad.vpnUpdateNote) + '</div>' : '') + '</div></div></div>';
+    if (access.route === 'ssh') {
+      const lock = !!pend || !card.identity || !!card.hostChanged;
+      const service = !card.serviceActive ? C.vpsButton('Запустить службу','vpsServiceOpen',{action:'start'},{primary:true,disabled:lock}) :
+        '<div class="flow">' + C.vpsButton('Обновить MIGA','vpsServiceOpen',{action:'update'},{disabled:lock || !card.hasKit}) +
+        C.vpsButton('Переустановить с сохранением данных','vpsServiceOpen',{action:'reinstall'},{disabled:lock || !card.hasKit}) +
+        '</div>' + C.vpsHint('Выходной интерфейс · ' + esc(card.outgoing || 'eth0')) +
+        C.vpsButton('<span class="danger">Остановить службу</span>','vpsServiceOpen',{action:'stop'},{full:true,disabled:lock});
+      h += C.vpsPanel(C.vpsTitle('Обслуживание') + C.vpsHint('Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.') + service) + '</div></div>';
+    } else h += '<div class="vps-panel"><div class="vps-title">Обслуживание</div><div class="vps-hint">Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.</div>' + C.vpsButton('Обновить MIGA', 'vpsUpdateOpen', { label: 'Обновить MIGA' }, { disabled: !access.caps.vpnUpdate || !!pend }) + C.vpsButton('Переустановить с сохранением данных', 'vpsUpdateOpen', { label: 'Переустановить с сохранением данных' }, { disabled: !access.caps.vpnUpdate || !!pend }) + (ad.vpnUpdateNote ? '<div class="vps-hint">' + esc(ad.vpnUpdateNote) + '</div>' : '') + '</div></div></div>';
     return h;
   }
 
@@ -134,7 +167,7 @@
     const tab = Math.min(ad.tab || 0, tabs.length - 1);
     if (ad.invitationEditor) return renderAdminInvitationEditor(card, ad, data, access, busy);
     let h = C.vpsHeader('Управление сервером', { backAct: 'closeServerAdmin', detail: card.name + ' · ' + adminAccessText(card) });
-    h += '<div class="scroll"><div class="admin-page" style="padding:10px 12px 16px;gap:10px">';
+    h += '<div class="scroll"><div class="admin-page' + (tab === 1 ? ' session-details' : '') + '" style="padding:10px 12px 16px;gap:10px">';
     // dropdown tab switcher
     h += '<div class="relative"><button type="button" class="selectbox" data-act="adminTabMenu" data-id="' + esc(card.id) + '" ' + (busy ? 'disabled' : '') + '><span class="grow fs15 medium">' + tabs[tab] + '</span><span class="chev"></span></button>' + (ad.tabMenu ? '<div class="menu-pop" style="left:0;right:0;top:52px;min-width:0">' + tabs.map((t, i) => '<button type="button" class="menu-item ' + (i === tab ? 'selected' : '') + '" data-act="adminTab" data-card="' + esc(card.id) + '" data-index="' + i + '">' + (i === tab ? '✓ ' : '') + esc(t) + '</button>').join('') + '</div>' : '') + '</div>';
     if (busy) h += '<div class="progress indeterminate"><i></i></div>';
@@ -147,6 +180,7 @@
     } else if (tab === 1) {
       h += C.vpsTitle('Сеансы · ' + data.sessions.length) + (access.sessionId ? '<div class="vps-hint">Ваш сеанс · ' + esc(access.sessionId) + '</div>' : '') + C.vpsButton('Обновить сеансы', 'adminRefreshSessions', { cardId: card.id }, { disabled: busy });
       if (!data.sessions.length) h += '<div class="fs14">Открытых сеансов нет.</div>';
+      if (!data.sessions.length && !busy) h += '<div>Открытых сеансов нет.</div>';
       data.sessions.forEach((row) => { const client = data.clients.find((x) => x.id === row.client_id); const own = row.client_id === accessClientId(card); h += C.vpsPanel('<div class="bold fs14">' + esc(client ? client.name : row.client_id) + '</div>' + (own ? '<div class="vps-hint">Ваш сеанс</div>' : '') + '<div class="vps-hint">' + (row.state === 'active' ? 'Активен' : 'Ожидает подключения') + ' · client_id ' + esc(row.client_id) + ' · ' + esc(row.protocol) + '</div><div class="vps-hint">ID ' + esc(row.id) + '</div>' + (!own ? C.vpsButton('<span class="danger">Отключить</span>', 'adminAskDisconnectSession', { cardId: card.id, id: row.id }, { disabled: busy }) : '')); });
     } else if (tab === 2) {
       h += '<div class="vps-panel"><div class="vps-title">Состояние сервера</div>' + C.vpsButton('Состояние и версия', 'adminServerCheck', { cardId: card.id, check: 'status' }, { disabled: busy }) + C.vpsButton('Проверить сеть', 'adminServerCheck', { cardId: card.id, check: 'network' }, { disabled: busy }) + (ad.resultPanel === 0 && ad.details ? '<div class="vps-hint pre">' + esc(ad.details) + '</div>' : '') + '</div>';
@@ -283,7 +317,7 @@
   ACT.vpsDisconnectMiga = () => { const c = selectedCard(); if (!c) return; c.route = null; c.connected = false; c.serviceStopped = true; A.persist(); };
   ACT.vpsCheckState = () => { const c = selectedCard(); if (!c) return; A.ui.vpsConnecting = true; M.render(); A.after(() => { A.ui.vpsConnecting = false; if (A.ui.sshVpsId === c.id) { if (c.route === 'miga') c.connected = true; A.toast(c.route === 'ssh' ? 'SSH · ключ проверен' : 'MIGA · администратор'); M.render(); } }, 420); };
   ACT.vpsPickEndpoint = (d) => { const c = selectedCard(); if (!c) return; const ep = c.ssh.find((x) => x.id === d.id); if (ep) { c.ssh.forEach((x) => { x.connected = x === ep && x.verified; }); if (ep.connected) { c.route = 'ssh'; c.connected = true; } } };
-  ACT.vpsDisconnectSsh = () => { const c = selectedCard(); if (!c) return; c.ssh.forEach((e) => { e.connected = false; }); if (c.route === 'ssh') c.route = null; c.connected = c.route === 'miga'; };
+  ACT.vpsDisconnectSsh = () => { const c = selectedCard(); if (!c) return; c.ssh.forEach((e) => { e.connected = false; }); if (c.route === 'ssh') c.route = c.grantIds.length ? 'miga' : null; c.connected = c.route === 'miga'; };
   ACT.vpsSshLoginOpen = (d) => { const c = A.card(d.id); if (!c) return; A.openModal({ kind: 'sshLogin', cardId: c.id, login: (c.ssh[0] || {}).user || 'root', port: String((c.ssh[0] || {}).port || 22), password: '', error: '', fingerprint: null, remember: false }); };
   ACT.sshLoginSubmit = () => { const m = A.ui.modal, c = A.card(m.cardId); if (!c) return; const login = String(m.login || '').trim(), port =Number(m.port); if (!/^[a-zA-Z0-9._-]{1,64}$/.test(login) || !Number.isInteger(port) || port < 1 || port > 65535 || !String(m.password || '').trim()) { m.error = 'Проверьте логин, порт и пароль SSH'; return; } if (!m.fingerprint) { m.fingerprint = 'SHA256:demo-' + Math.abs((login + m.port).split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0) | 0, 7)).toString(16) + 'a9e1'; return; } let ep = c.ssh[0]; if (!ep) { ep = { id: 'ssh-' + model.rand('new'), name: c.name + ' · SSH', user: login, host: c.address, port, pin: m.fingerprint, verified: true, connected: true, passwordSaved: !!m.remember }; c.ssh.push(ep); } else { ep.user = login; ep.port = port; ep.pin = ep.pin || m.fingerprint; ep.verified = true; ep.connected = true; ep.passwordSaved = !!m.remember; } c.route = 'ssh'; c.connected = true; if (!c.serviceVersion) c.serviceActive = false; A.closeModal(); A.persist(); };
   ACT.vpsCredentialsOpen = (d) => { const c = A.card(d.id); if (!c) return; const ep = c.ssh[0] || { user: 'root', port: 22 }; A.openModal({ kind: 'vpsCredentials', cardId: c.id, login: ep.user, port: String(ep.port), password: '', keep: !!ep.passwordSaved, error: '' }); };
@@ -312,6 +346,10 @@
   ACT.closeServerAdmin = () => { const c = selectedCard(); if (c) { const ad = adminState(c.id); const s = A.state.admins[c.id].settings; if (ad.settingsDraft && (ad.settingsDraft.dns_server !== s.dns_server || ad.settingsDraft.log_level !== s.log_level || String(ad.settingsDraft.max_sessions) !== String(s.max_sessions))) { A.openModal({ kind: 'adminDiscard', cardId: c.id }); return; } } A.ui.adminScreen = false; A.ui.adminScreen = false; };
   ACT.adminDiscardStay = () => A.closeModal();
   ACT.adminDiscardConfirm = () => { const m = A.ui.modal; if (m) { const ad = adminState(m.cardId); ad.settingsDraft = model.clone(A.state.admins[m.cardId].settings); } A.closeModal(); A.ui.adminScreen = false; };
+  ACT.inspectSite = () => {
+    const site = selectedCard()?.site;
+    A.toast((site?.enabled ? 'Включён' : 'Отключён') + ' · ' + (site?.origin || '') + ' · Для настройки и публикации подключитесь по SSH.');
+  };
   ACT.openSite = () => { const c = selectedCard(); if (!c) return; A.ui.siteOpen = true; const st = A.ensureSite(c.id); st.page = 'summary'; st.task = null; st.notice = ''; };
 
   // server administration actions

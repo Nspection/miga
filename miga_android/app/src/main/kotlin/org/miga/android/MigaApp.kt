@@ -124,14 +124,42 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         if (config != null && !config.full.enabled && RoutePlan(config).conflicts.isNotEmpty()) conflictPrompt = true
         else onApply(exit)
     }
+    var leaveAfterRename by remember(serverDetailsId, pageName) { mutableStateOf<(() -> Unit)?>(null) }
+    val details = saved?.routeProfiles?.firstOrNull { it.id == serverDetailsId && pageName == Page.SERVER_DETAILS.name }
+    var draftName by rememberSaveable(details?.id, details?.name) { mutableStateOf(details?.name.orEmpty()) }
+    var renameError by remember(details?.id) { mutableStateOf("") }
+    var renameBusy by remember(details?.id) { mutableStateOf(false) }
+    // Read the live draft on every exit, including callbacks retained by nested rows.
+    fun nameChanged() = details != null && draftName.trim() != details.name
+    fun leaveDetails(next: () -> Unit) {
+        if (renameBusy) return
+        if (nameChanged()) leaveAfterRename = next else next()
+    }
+    fun saveName(next: () -> Unit = {}) {
+        val profile = details ?: return
+        if (renameBusy || applying) return
+        leaveAfterRename = null
+        val value = draftName.trim()
+        if (value.isEmpty()) {
+            renameError = "Введите название сервера."
+            return
+        }
+        renameBusy = true
+        renameError = ""
+        model.renameProfile(profile.id, value, profile.address,
+            onSuccess = { renameBusy = false; next() },
+            onFailure = { renameBusy = false; renameError = it })
+    }
     if (conflictPrompt) {
         AlertDialog(onDismissRequest = { conflictPrompt = false }, title = { Text("Конфликт маршрутов") },
             text = { Text("Перед применением раздельного режима исправьте пересечения активных правил разных серверов.") },
             confirmButton = { TextButton({
                 conflictPrompt = false
-                manualOpen = false
-                listsFilter = ALL_LISTS
-                pageName = Page.ROUTES.name
+                leaveDetails {
+                    manualOpen = false
+                    listsFilter = ALL_LISTS
+                    pageName = Page.ROUTES.name
+                }
             }) { Text("К спискам") } },
             dismissButton = { TextButton({ conflictPrompt = false }) { Text("Отмена") } })
     }
@@ -168,15 +196,17 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val invitationEditor = editor == Editor.ADD || editor == Editor.ADD_ADMIN || editor == Editor.SERVER
     val colors = if (page == Page.VPS || page == Page.SERVERS || invitationEditor) appColors.administrationColors(dark) else appColors
     val locked = editsLocked(status.phase)
-    val selectedServer = saved?.routeProfiles?.firstOrNull { it.id == serverDetailsId }
+    val selectedServer = details
     LaunchedEffect(page, selectedServer?.id, saved != null) {
         if (page == Page.SERVER_DETAILS && saved != null && selectedServer == null) pageName = Page.SERVERS.name
     }
     LaunchedEffect(externalFile) {
         if (externalFile != null) {
-            pageName = Page.SERVERS.name
-            editorName = Editor.ADD.name
-            editingId = null
+            leaveDetails {
+                pageName = Page.SERVERS.name
+                editorName = Editor.ADD.name
+                editingId = null
+            }
         }
     }
     LaunchedEffect(page, directAvailable) {
@@ -207,7 +237,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         pageName = Page.SERVERS.name
     }
     BackHandler(enabled = editor == Editor.NONE && page in setOf(Page.PRIMARY_SERVER, Page.SERVER_DETAILS)) {
-        pageName = if (page == Page.PRIMARY_SERVER) Page.TUNNEL.name else Page.SERVERS.name
+        leaveDetails { pageName = if (page == Page.PRIMARY_SERVER) Page.TUNNEL.name else Page.SERVERS.name }
     }
     BackHandler(enabled = dirty && editor == Editor.NONE && page in listOf(Page.TUNNEL, Page.SERVERS, Page.ROUTES, Page.TRANSFER)) {
         if (!applying) exitPrompt = true
@@ -226,13 +256,30 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
             onOpenUpdates = {
                 // After consent in the card open the standard Updates screen and make sure its
                 // top (progress/permission/errors) is visible without a manual search.
-                pageName = Page.UPDATES.name
-                scope.launch { updateScroll.scrollTo(0) }
+                leaveDetails {
+                    pageName = Page.UPDATES.name
+                    scope.launch { updateScroll.scrollTo(0) }
+                }
             },
             modifier = noticeModifier,
         )
     }
     MaterialTheme(colorScheme = colors) {
+        leaveAfterRename?.let { next ->
+            AlertDialog(onDismissRequest = { leaveAfterRename = null },
+                title = { Text("Сохранить изменения имени?") },
+                text = { Text("Название сервера изменено.") },
+                confirmButton = { TextButton(enabled = !applying, onClick = { saveName(next) }) { Text("Сохранить") } },
+                dismissButton = {
+                    TextButton(onClick = {
+                        leaveAfterRename = null
+                        draftName = details?.name.orEmpty()
+                        renameError = ""
+                        next()
+                    }) { Text("Не сохранять") }
+                    TextButton(onClick = { leaveAfterRename = null }) { Text("Остаться") }
+                })
+        }
         recoverInvitation?.let { pending ->
             InvitationImportDialog(pending.input, model, applying, { recoverInvitation = null }, { deferred ->
                 recoverInvitation = null
@@ -343,7 +390,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                         }
                                         Column(Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(10.dp))
                                             .background(if (selected) colors.secondaryContainer else Color.Transparent)
-                                            .selectable(selected = selected, role = Role.Tab, onClick = { pageName = item.name })
+                                            .selectable(selected = selected, role = Role.Tab, onClick = { leaveDetails { pageName = item.name } })
                                             .padding(horizontal = 3.dp, vertical = 3.dp),
                                             verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
                                             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -534,12 +581,15 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
                 }
                 Page.SERVER_DETAILS -> PageColumn(base) {
-                    Header(selectedServer?.name ?: "Настройки сервера", onBack = { pageName = Page.SERVERS.name })
+                    Header(selectedServer?.name ?: "Настройки сервера", onBack = { leaveDetails { pageName = Page.SERVERS.name } })
                     updateNotice(Modifier.fillMaxWidth())
                     val settings = saved
                     val profile = selectedServer
                     if (settings != null && profile != null) key(profile.id) {
                         ServerDetails(settings, profile, applying, model,
+                            name = draftName, nameChanged = nameChanged(), renameBusy = renameBusy, renameError = renameError,
+                            onNameChange = { draftName = it; renameError = "" }, onSaveName = { saveName() },
+                            leave = { action -> leaveDetails(action) },
                             onEditInvitation = { editingId = profile.id; editorName = Editor.SERVER.name },
                             onAdministration = { sshVpsId = "profile:${profile.id}"; pageName = Page.VPS.name },
                             onRoutes = {
@@ -982,27 +1032,21 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
 }
 
 @Composable private fun ServerDetails(saved: SavedSettings, profile: ServerProfile, applying: Boolean, model: MigaViewModel,
+    name: String, nameChanged: Boolean, renameBusy: Boolean, renameError: String,
+    onNameChange: (String) -> Unit, onSaveName: () -> Unit, leave: (() -> Unit) -> Unit,
     onEditInvitation: () -> Unit, onAdministration: () -> Unit, onRoutes: () -> Unit,
     onDeleteConnection: (String, Boolean) -> Unit) {
-    var name by rememberSaveable(profile.id) { mutableStateOf(profile.name) }
-    var renameError by remember(profile.id) { mutableStateOf("") }
-    var renameBusy by remember(profile.id) { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var confirmRemoval by remember { mutableStateOf(false) }
     VariantPanel {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(name, { value -> if (value.length <= 80) { name = value; renameError = "" } },
+            OutlinedTextField(name, { value -> if (value.length <= 80) onNameChange(value) },
                 Modifier.fillMaxWidth(), enabled = !applying && !renameBusy, singleLine = true,
                 label = { Text("Название сервера") }, isError = name.isBlank() || renameError.isNotEmpty())
             if (renameError.isNotEmpty()) VpsWarning(renameError)
-            TextButton(enabled = !applying && !renameBusy && name.trim().length in 1..80 && name.trim() != profile.name,
-                onClick = {
-                    renameBusy = true
-                    renameError = ""
-                    model.renameProfile(profile.id, name.trim(), profile.address,
-                        onSuccess = { renameBusy = false }, onFailure = { renameBusy = false; renameError = it })
-                }) { Text(if (renameBusy) "Сохраняем…" else "Сохранить имя") }
+            if (nameChanged) TextButton(enabled = !applying && !renameBusy && name.isNotBlank(),
+                onClick = onSaveName) { Text(if (renameBusy) "Сохраняем…" else "Сохранить имя") }
             Text(profile.address, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -1015,27 +1059,27 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
     }
     VariantPanel {
         val ruleCount = saved.activeLists(profile).sumOf { it.count }
-        VariantRow("Правила маршрутизации", "Правил: $ruleCount", leadingIcon = R.drawable.ic_nav_routes, onClick = onRoutes)
+        VariantRow("Правила маршрутизации", "Правил: $ruleCount", leadingIcon = R.drawable.ic_nav_routes, onClick = { leave(onRoutes) })
         HorizontalDivider()
         VariantRow("Поделиться приглашением", enabled = !applying && !profile.requiresInvitation,
             leadingIcon = R.drawable.ic_nav_share, onClick = { sharing = true })
         HorizontalDivider()
         VariantRow(if (profile.requiresInvitation) "Добавить приглашение" else "Изменить приглашение",
-            enabled = !applying, onClick = onEditInvitation)
+            enabled = !applying, onClick = { leave(onEditInvitation) })
         val directory by model.vpnDirectoryProfiles.collectAsState()
         val canManage by produceState(false, profile, directory) {
             value = !profile.requiresInvitation && model.administers(profile.id)
         }
         if (canManage) {
             HorizontalDivider()
-            VariantRow("Управление VPS", enabled = !applying, onClick = onAdministration)
+            VariantRow("Управление VPS", enabled = !applying, onClick = { leave(onAdministration) })
         }
     }
     Box {
         TextButton(onClick = { more = true }, enabled = !applying) { Text("Дополнительные действия") }
         DropdownMenu(more, { more = false }) {
             DropdownMenuItem(text = { Text("Удалить подключение с этого устройства") },
-                onClick = { more = false; confirmRemoval = true })
+                onClick = { more = false; leave { confirmRemoval = true } })
         }
     }
     if (sharing) PackageActions(saved, applying, model, sharing = profile, onFinish = { sharing = false })

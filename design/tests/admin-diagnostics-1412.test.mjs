@@ -18,7 +18,7 @@ function step(s, n) { for (let i = 0; i < (n || 1); i++) D.advanceUdp(rec(s)); }
 test('Современная диагностика открывается для сценария с access; статус и сеть читают поля сервера', () => {
   const s = st(), r = rec(s); open(s); assert.equal(D.isModern(s), true);
   const html = D.view(s, r); assert.match(html, /data-adm-modern="diagnostics"/); assert.equal(html.includes('adm-diag-udp-server'), true);
-  assert.equal(diag(s).statusText, 'Служба запущена. Версия 1.4.12. Сеансов 3 из 64.');
+  assert.equal(diag(s).statusText, 'Служба запущена. Версия 1.4.4. Сеансов 3 из 64.');
   act(s, '1412-dg-network');
   assert.equal(diag(s).networkText, 'Интерфейс MIGA TUN\nОшибки UDP (приём / отправка): 0 / 2\nОшибки TUN (чтение / запись): 0 / 1\nОтправлено UDP · 1234   Записано TUN · 2048');
   diag(s).server.udp_sent = null; diag(s).server.tun_written = null; act(s, '1412-dg-network');
@@ -121,7 +121,7 @@ test('Эталонный ref-invitations: первый экран прежний
   assert.equal(D.isModern(s), false); // adminSection ещё clients и экран не покидали
   S.adminBack(s); assert.equal(M.win1412adminaccess.hasModern(s), true);
   assert.equal(S.openSection(s, r, 'diagnostics'), true); assert.equal(D.isModern(s), true);
-  assert.match(D.view(s, r), /Служба запущена\. Версия 1\.4\.12\./);
+  assert.match(D.view(s, r), /Служба запущена\. Версия 1\.4\.4\./);
 });
 
 console.log(`\nИтого современная диагностика 1.4.12: ${pass}/${pass + fail} PASS`);

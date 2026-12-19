@@ -114,6 +114,34 @@
     return '<div class="server-row"><button type="button" class="server-main" data-act="openServerDetails" data-id="' + esc(p.id) + '"><span class="server-avatar">' + esc((p.name[0] || '?').toUpperCase()) + '</span><span class="grow"><span class="server-name" style="display:block">' + esc(p.name) + '</span><span class="server-sub" style="display:block">' + esc(sub) + '</span></span></button>' + C.checkboxHtml(p.enabled, 'toggleServerEnabled', { id: p.id }, { disabled: A.ui.applying }) + '<button type="button" class="server-menu-btn" data-act="toggleServerMenu" data-id="' + esc(p.id) + '" aria-label="Действия · ' + esc(p.name) + '">…</button></div>';
   }
 
+  const currentProfile = () => model.profileById(A.state.settings, A.ui.serverDetailsId);
+  function nameChanged() {
+    const profile = currentProfile();
+    return !!profile && A.ui.nameDraft != null && A.ui.nameDraft.trim() !== profile.name.trim();
+  }
+  function nameControl() {
+    if (!nameChanged()) return '';
+    return C.textbtn('Сохранить имя','saveServerDetailsName',{}, {disabled:A.ui.applying || !A.ui.nameDraft.trim()});
+  }
+  A.confirmNameBeforeLeaving = (act, data = {}) => {
+    if (A.ui.page !== 'serverDetails' || A.ui.editor !== 'NONE' || A.ui.modal || !nameChanged()) return false;
+    A.openModal({kind:'leaveServerName',act,data});
+    M.render();
+    return true;
+  };
+  MR.leaveServerName = () => C.dialog('Сохранить изменения имени?',
+    '<div class="fs14 break">' + esc(currentProfile().name) + ' → ' + esc(A.ui.nameDraft.trim() || 'Пустое имя') + '</div>',
+    C.textbtn('Сохранить','finishServerName',{choice:'save'}) +
+    C.textbtn('Не сохранять','finishServerName',{choice:'discard'}) +
+    C.textbtn('Остаться','closeModal'),{actionsCls:'name-decisions'});
+  ACT.finishServerName = ({choice}) => {
+    const {act,data} = A.ui.modal;
+    A.closeModal();
+    if (choice === 'save' && !ACT.saveServerDetailsName()) return;
+    A.ui.nameDraft = currentProfile().name;
+    A.ui.nameError = '';
+    return ACT[act](data);
+  };
   S.serverDetails = function () {
     const s = A.state.settings, profile = s.profiles.find((p) => p.id === A.ui.serverDetailsId);
     if (!profile) return '<div class="scroll"><div class="page-pad">' + C.header('Настройки сервера', { back: true }) + '<div class="fs14">Настройки недоступны. Сохранённые данные не изменены.</div></div></div>';
@@ -121,9 +149,8 @@
     const name = A.ui.nameDraft, blank = name.trim() === '';
     const locked = A.ui.applying, count = model.routeProfiles(s).filter((p) => p.id === profile.id).reduce((n, p) => n + model.activeLists(s, p).reduce((m, l) => m + model.listCount(l), 0), 0);
     const card = A.state.cards.find((c) => c.grantIds.includes(profile.id));
-    let body = C.variantPanel('<div class="pad12 stack gap8">' + C.tf('Название сервера', name, 'ui.nameDraft', { live: true, action: 'serverNameInput', id: 'server-name', error: blank || !!A.ui.nameError, disabled: locked }) +
-      (A.ui.nameError ? '<div class="error-text" role="alert">' + esc(A.ui.nameError) + '</div>' : '') +
-      C.textbtn('Сохранить имя', 'saveServerDetailsName', {}, { disabled: locked || !name.trim() || name.trim().length > 80 || name.trim() === profile.name }) +
+    let body = C.variantPanel('<div class="pad12 stack gap8">' + C.tf('Название сервера', name, 'ui.nameDraft', { maxlength: 80, action: 'serverNameInput', id: 'server-name', error: blank || !!A.ui.nameError, disabled: locked }) +
+      '<div id="name-actions" style="display:contents">' + (A.ui.nameError ? '<div class="error-text" role="alert">' + esc(A.ui.nameError) + '</div>' : '') + nameControl() + '</div>' +
       '<div class="fs12 muted">' + esc(profile.address) + '</div><div class="split-row" style="padding:0"><span class="split-label">Активный</span>' + C.switchHtml(profile.enabled, 'toggleProfileEnabled', { id: profile.id }, { disabled: locked, aria: 'Активный сервер' }) + '</div></div>');
     body += '<div class="variant-panel">' + C.variantRow({ label: 'Правила маршрутизации', detail: 'Правил: ' + count, leadingIcon: 'routes', act: 'openProfileRoutes', data: { id: profile.id } }) + C.divider + C.variantRow({ label: 'Поделиться приглашением', disabled: locked || profile.requiresInvitation, leadingIcon: 'share', act: 'shareProfile', data: { id: profile.id } }) + C.divider + C.variantRow({ label: profile.requiresInvitation ? 'Добавить приглашение' : 'Изменить приглашение', disabled: locked, act: 'editInvitation', data: { id: profile.id } }) + (card ? C.divider + C.variantRow({ label: 'Управление VPS', disabled: locked, act: 'openAdminProfile', data: { id: profile.id } }) : '') + '</div>';
     body += '<div><button type="button" class="textbtn" data-act="openMoreProfileActions" ' + (locked ? 'disabled' : '') + '>Дополнительные действия</button></div>';
@@ -350,7 +377,12 @@
   }
   ACT.toggleServerEnabled = setServerActivity;
   ACT.toggleProfileEnabled = setServerActivity;
-  ACT.serverNameInput = () => { A.ui.nameDraft = A.ui.nameDraft.slice(0, 80); A.ui.nameError = ''; };
+  ACT.serverNameInput = (_, input) => {
+    A.ui.nameError = '';
+    input.closest('.tf-wrap').classList.toggle('error', !input.value.trim());
+    document.getElementById('name-actions').innerHTML = nameControl();
+    return false;
+  };
   function renameSavedProfile(id, name) {
     if (A.state.flags.metadataSaveFail) { A.state.flags.metadataSaveFail = false; return 'Не удалось сохранить имя сервера.'; }
     const base = model.clone(A.state.savedSettings), saved = model.profileById(base, id), draft = model.profileById(A.state.settings, id);
@@ -359,8 +391,11 @@
     return '';
   }
   ACT.saveServerDetailsName = () => {
-    const name = (A.ui.nameDraft || '').trim(); if (!name || name.length > 80) return;
-    A.ui.nameError = renameSavedProfile(A.ui.serverDetailsId, name);
+    const name = (A.ui.nameDraft || '').trim();
+    A.ui.nameError = !name || name.length > 80 ? 'Проверьте название сервера.' :
+      A.state.routingFault ? M.routeMessages.unavailable : renameSavedProfile(A.ui.serverDetailsId, name);
+    if (!A.ui.nameError) A.ui.nameDraft = name;
+    return !A.ui.nameError || undefined;
   };
   ACT.openRenameProfile = (d) => { A.ui.serverMenu = null; const p = A.state.settings.profiles.find((x) => x.id === d.id); A.openModal({ kind: 'renameProfile', id: d.id, name: p ? p.name : '', error: '' }); };
   ACT.renameProfileSave = () => {

@@ -133,7 +133,62 @@ public partial class MainViewModel
                 : "У этого VPS уже есть профили. Выберите, куда добавить доступ.");
     }
 
-    internal async Task<string?> CommitInvitationAsync(InvitationImportPlan plan, PendingInvitation operation, string value)
+    internal Task<ClientConfigSnapshot> ReadDeviceSnapshotAsync() => _configService.ReadSnapshotAsync();
+
+    internal async Task<bool> CanAddDeviceAsync(ClientConfigSnapshot snapshot, string fingerprint, AdminCardProfile? grant)
+    {
+        if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || _serviceTransitionInProgress) return false;
+        bool found = grant == null;
+        foreach (var row in snapshot.Config.Servers)
+        {
+            if (row.RequiresInvitation || row.StoredCredentialId is not { } credential) continue;
+            var access = ProtocolInvitation.Parse(await _profileAccess.ExportAccessAsync(credential));
+            if (!string.Equals(access.ServerKeyFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!row.HiddenFromRoutes) return false;
+            if (grant == null) continue;
+            if (row.ProfileId == grant.Id && credential == grant.Profile.StoredCredentialId &&
+                access.ClientId == grant.ClientId && ManagedServerEntry.SameHost(grant.Host, access.Host))
+                found = true;
+        }
+        return found;
+    }
+
+    internal async Task<bool> SaveDeviceAccessAsync(ClientConfigSnapshot snapshot, ServerEntry? target,
+        AdminCardProfile? grant, string name, string value)
+    {
+        var invitation = ProtocolInvitation.Parse(value);
+        if (invitation.RequiresClaim || grant == null && invitation.DeviceBound ||
+            target != null && (!snapshot.Config.Servers.Contains(target) || !target.RequiresInvitation ||
+                !ManagedServerEntry.SameHost(target.ServerIp, invitation.Host))) throw new InvalidDataException();
+        var rows = snapshot.Config.Servers;
+        if (grant != null)
+        {
+            var source = rows.Single(row => row.ProfileId == grant.Id && row.HiddenFromRoutes &&
+                !row.RequiresInvitation && row.StoredCredentialId == grant.Profile.StoredCredentialId);
+            if (grant.ClientId != invitation.ClientId || grant.Fingerprint != invitation.ServerKeyFingerprint ||
+                !ManagedServerEntry.SameHost(grant.Host, invitation.Host) || _pendingInvitations.ContainsKey(grant.Id) ||
+                _pendingPortUpdates.ContainsKey(grant.Id)) throw new InvalidDataException();
+            target ??= source;
+        }
+        var plan = new InvitationImportPlan(snapshot, invitation, name, true, false,
+            target == null ? null : rows.IndexOf(target), false, grant != null, []);
+        var pending = new PendingInvitation(InvitationImportJournal.Id(invitation), value, name,
+            InvitationImportSource.LocalIssue, null, null, plan.Effects);
+        if (grant != null)
+            return await CommitInvitationAsync(plan, pending, value, grant) == grant.Id;
+
+        if (InvitationImports.Read(pending.Id) is { Completed: false } previous)
+        {
+            if (previous.Effects != pending.Effects || previous.Value != value) throw new InvalidDataException();
+            pending = previous;
+        }
+        InvitationImports.Save(pending);
+        var id = await CommitInvitationAsync(plan, pending, value);
+        InvitationImports.Save(pending with { Completed = true, Value = "" });
+        return id != null;
+    }
+
+    internal async Task<string?> CommitInvitationAsync(InvitationImportPlan plan, PendingInvitation operation, string value, AdminCardProfile? grant = null)
     {
         if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || _serviceTransitionInProgress)
             throw new InvalidOperationException("Дождитесь завершения текущей операции.");
@@ -171,7 +226,21 @@ public partial class MainViewModel
             string? id = row?.ProfileId;
             string? shared = row?.SharedId;
             string credential;
-            if (previousCredential != null && !plan.Replace && row is { RequiresInvitation: false })
+            if (grant != null && attachNewAccess)
+            {
+                // Reuse the administration identity while retaining the vacant row's shared ID and rules.
+                foreach (var config in draft == null ? new[] { desired } : new[] { desired, draft })
+                {
+                    var hidden = config.Servers.Single(item => item.ProfileId == grant.Id);
+                    if (!AdministrationOnly(config, hidden) || hidden.Binding.Lists.Count != 0)
+                        throw new InvalidOperationException("Проверьте правила скрытого профиля.");
+                    config.Servers.Remove(hidden);
+                }
+                row!.ProfileId = grant.Id;
+                row.LocalAdminOnly = grant.Profile.LocalAdminOnly;
+                credential = grant.Profile.StoredCredentialId!;
+            }
+            else if (previousCredential != null && !plan.Replace && row is { RequiresInvitation: false })
                 credential = previousCredential;
             else
             {

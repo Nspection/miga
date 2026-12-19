@@ -510,15 +510,38 @@ internal static class AdministrationCardTests
             CardPinCheck = (_, _, fingerprint) => fingerprint == pin
         };
 
+        using (var first = OpenPanel())
+        {
+            await SeedLegacyAccessAsync(first, access, primary, adminOnly, new string('e', 32));
+            await first.ActivateAsync();
+            var card = ((ListView)first.FindName("VpsTable")).Items.Cast<ServerAdministrationCard>()
+                .Single(item => string.Equals(item.Fingerprint, key, StringComparison.OrdinalIgnoreCase));
+            var hidden = card.Profiles.Single(item => item.Id == adminOnly);
+            await first.UnlinkInvitationAsync(card, hidden);
+            Require(!first.HasAdministrativeProfile(hidden.Profile) && access.Values.ContainsKey(adminOnly),
+                "MIGA-30 unlink did not exclude a hidden administration invitation");
+        }
         using (var panel = OpenPanel())
         {
-            await SeedLegacyAccessAsync(panel, access, primary, adminOnly, new string('e', 32));
+            await panel.ActivateAsync();
+            Require(!panel.HasAdministrativeProfile(model.SavedClientProfiles.Single(item => item.ProfileId == adminOnly)),
+                "MIGA-30 restart restored the excluded invitation");
+            await panel.RestoreAdministrativeProfileAsync(adminOnly);
             await panel.ActivateAsync();
             var list = (ListView)panel.FindName("VpsTable");
             var details = (ContentControl)panel.FindName("VpsDetails");
             Require(await panel.OpenProfileCardAsync(primaryProfile), "could not open the grouped VPS before removal");
             var grouped = (ServerAdministrationCard)details.Content;
             Require(grouped.SshRecords.Count == 2, "removal fixture did not have both SSH records");
+            var before = JsonSerializer.Serialize((await tunnel.ReadSnapshotAsync()).Config);
+            Require(grouped.CanUnlinkInvitation && !grouped.CanConnectDevice, "MIGA-30 saved SSH + visible VPN state");
+            await panel.UnlinkInvitationAsync(grouped, grouped.Profiles.Single(item => item.Id == primary));
+            await panel.RefreshQuickProfilesAsync();
+            Require(!panel.HasAdministrativeProfile(primaryProfile) && grouped.SshRecords.Count == 2 &&
+                (await config.ReadDirectoryAsync())!.RemovedProfileIds.Contains(primary) &&
+                before == JsonSerializer.Serialize((await tunnel.ReadSnapshotAsync()).Config) && access.Values.ContainsKey(primary),
+                "MIGA-30 unlink altered VPN, credentials or SSH");
+            await panel.RestoreAdministrativeProfileAsync(primary);
             panel.ChooseRemoval = (_, _, _) => true;
             await panel.RemoveCardAsync(grouped);
             Require(!list.Items.Contains(grouped) && details.Content == null && (await config.LoadAsync()).Count == 4,
@@ -1109,6 +1132,7 @@ internal static class AdministrationCardTests
     {
         using var ssh = DispatchProxy.Create<ISshManager, UnifiedServersTests.SimulatedSsh>();
         var fixture = (UnifiedServersTests.SimulatedSsh)(object)ssh;
+        fixture.InstalledVersion = "1.4.4";
         fixture.Capabilities = """{"add_request_id":true}""";
         fixture.ManagedDns = "192.0.2.53";
         fixture.ManagedLog = "info";
@@ -1127,6 +1151,13 @@ internal static class AdministrationCardTests
         await panel.ProbeCardAccessAsync(card);
         Require(card.ShowOperations && card.ShowLegacySshSettings && !card.ShowModernSettings && server.CanManageInstalled,
             "the legacy installation lost its confirmed SSH editor");
+        Require(card.CanConnectDevice && !card.CanUnlinkInvitation, "MIGA-30 SSH-only empty list");
+        CaptureDeviceActions(panel, card, "ssh");
+        card.Update([server], profiles.Where(profile => profile.Profile.HiddenFromRoutes).ToArray());
+        Require(card.CanConnectDevice && card.CanUnlinkInvitation, "MIGA-30 SSH + hidden grant");
+        CaptureDeviceActions(panel, card, "both");
+        card.Update([server], profiles);
+        CaptureDeviceActions(panel, card, "vpn");
         var otherLogin = new ManagedServerViewModel(dialogs, ssh, _ => Task.FromResult(false));
         card.Update([server, otherLogin], profiles);
         card.Ssh = otherLogin;
@@ -1150,10 +1181,18 @@ internal static class AdministrationCardTests
             !await AdminPanel.IsOnlinePortsAvailableAsync(stopped), "stopped 2.1 exposed online ports or role changes");
         fixture.ServerRunning = true;
         Require(await AdminPanel.IsOnlinePortsAvailableAsync(stopped), "running 2.1 did not expose online ports");
-        fixture.Capabilities = """{"management":1,"control_ports":1,"client_roles":true,"vpn_control":true,"server_restart":true}""";
-        fixture.StatusReply = """{"running":true,"version":"1.4.7","sessions":2,"vpn_paused":false}""";
+        fixture.Capabilities = """{"management":true,"add_request_id":true,"control_ports":1,"client_roles":true,"vpn_control":true,"server_restart":true}""";
+        fixture.StatusReply = """{"running":true,"version":"1.4.4","sessions":2,"vpn_paused":false}""";
+        server.ConnectionName = "Север";
         card.Update([server], []);
         await panel.ProbeCardAccessAsync(card);
+        card.ServiceStatus = "VPN работает · Сеансов 2";
+        CaptureDeviceActions(panel, card, "modern-ssh");
+        card.Update([server], profiles.Where(profile => profile.Profile.HiddenFromRoutes).ToArray());
+        CaptureDeviceActions(panel, card, "modern-both");
+        card.Update([server], profiles);
+        CaptureDeviceActions(panel, card, "modern-vpn");
+        card.Update([server], []);
         var view = (ContentControl)panel.FindName("VpsDetails");
         var previous = view.Content;
         var previousVisibility = view.Visibility;
@@ -1181,6 +1220,22 @@ internal static class AdministrationCardTests
                 Require(panel.NavigateBack(), "SSH VPN back");
                 await RenderAsync(hostWindow);
                 UnifiedServersTests.Capture(hostWindow, $"ssh-card-{theme}.png");
+                Click(Buttons(view).Single(b => b.IsVisible && Equals(b.Content, "Управление сервером")));
+                await RenderAsync(hostWindow);
+                Walk(editor).OfType<RadioButton>().Single(item => Equals(item.Tag, "settings"))
+                    .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                await RenderAsync(hostWindow);
+                await RenderAsync(hostWindow);
+                var fields = Walk(editor).OfType<TextBox>().Where(item => item.IsVisible).Select(item => item.Text).ToArray();
+                Require(fields.Contains(fixture.ManagedDns) && fields.Contains("64") &&
+                    Walk(editor).OfType<ComboBox>().Any(item => item.IsVisible) &&
+                    Buttons(editor).Any(item => item.IsVisible && Equals(item.Content, "Сохранить")) &&
+                    Buttons(editor).Any(item => item.IsVisible && Equals(item.Content, "Обновить настройки")),
+                    "modern settings fields " + string.Join(", ", fields));
+                UnifiedServersTests.Capture(hostWindow, $"miga30-modern-settings-{theme}.png");
+                Console.WriteLine($"MIGA-30 modern settings {theme}: DNS, log, max sessions, save and refresh present");
+                Require(panel.NavigateBack(), "SSH settings back");
+                await RenderAsync(hostWindow);
             }
         }
         finally
@@ -1205,6 +1260,44 @@ internal static class AdministrationCardTests
         Require(!card.ShowOperations, "a disconnected SSH route retained management access");
     }
 
+    private static void CaptureDeviceActions(AdminPanel panel, ServerAdministrationCard card, string state)
+    {
+        bool modern = state.StartsWith("modern-");
+        if (!modern && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY"))) return;
+        var details = (ContentControl)panel.FindName("VpsDetails");
+        var view = new ContentControl { Content = card, ContentTemplate = details.ContentTemplate };
+        var window = new Window { Content = view, Width = 984, Height = 562, WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var extras = Walk(view).OfType<Expander>().Single(item => Equals(item.Header, "Дополнительные действия"));
+            extras.IsExpanded = true;
+            window.UpdateLayout();
+            extras.BringIntoView();
+            window.UpdateLayout();
+            if (modern)
+            {
+                Require(card.ShowDashboard && !card.ShowLegacySshSettings && card.ShowModernSettings &&
+                    !Walk(view).OfType<GroupBox>().Any(group => group.IsVisible && Equals(group.Header, "Настройки службы")),
+                    "legacy settings on modern dashboard " + state);
+                int Count(string label) => Buttons(view).Count(button => button.IsVisible && Equals(button.Content, label));
+                Require(!card.ShowFallbackSite && Count("Сайт загрузок…") == 0 && Count("Сайт загрузок") == 1 &&
+                    Buttons(view).Single(item => item.IsVisible && Equals(item.Content, "Сайт загрузок"))
+                        .TranslatePoint(new Point(), view).Y >
+                    Buttons(view).Single(item => item.IsVisible && Equals(item.Content, "Управление VPN"))
+                        .TranslatePoint(new Point(), view).Y, "modern download site position " + state);
+                Require(Count("Управление сервером") == 1 &&
+                    Count("Подключить это устройство") == (state == "modern-vpn" ? 0 : 1) &&
+                    Count("Удалить приглашение") == (state == "modern-ssh" ? 0 : 1), "MIGA-30 modern actions: " + state);
+                Console.WriteLine($"MIGA-30 1.4.4 management=true {state}: device actions, download site below VPN and hidden legacy settings passed");
+            }
+            UnifiedServersTests.Capture(window, $"miga30-{state}.png");
+        }
+        finally { window.Close(); }
+    }
+
     private static void VerifySshCardControls(AdminPanel panel, ServerAdministrationCard card,
         UnifiedServersTests.SimulatedSsh ssh)
     {
@@ -1220,7 +1313,9 @@ internal static class AdministrationCardTests
             Walk(view).OfType<Expander>().Single(p => Equals(p.Header, "Дополнительные действия")).IsExpanded = true;
             window.UpdateLayout();
             var buttons = Buttons(view).Where(button => button.IsVisible).ToArray();
-            var device = buttons.Single(button => Equals(button.Content, "Подключить это устройство"));
+            Require(card.HasRouteProfile && !buttons.Any(button => Equals(button.Content, "Подключить это устройство")),
+                "MIGA-30 must not offer another access when a visible VPN already exists");
+            var device = buttons.Single(button => Equals(button.Content, "Удалить приглашение"));
             var share = buttons.Single(button => Equals(button.Content, "Поделиться"));
             var devicePosition = device.TranslatePoint(new Point(), view);
             var sharePosition = share.TranslatePoint(new Point(), view);

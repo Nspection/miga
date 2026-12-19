@@ -18,6 +18,8 @@ public partial class ManagedServerViewModel
     private long quickProfileRevision;
     private IReadOnlyList<VpsQuickProfile>? quickProfiles;
 
+    internal bool QuickLookupFailed => findQuickProfiles != null && quickProfiles == null && CanIssueDevice;
+    internal Func<string, string?, Task<DeviceDestination?>>? PrepareDevice { get; set; }
     internal IReadOnlyList<VpsQuickProfile> QuickProfiles => quickProfiles ?? [];
     public bool ShowConnectThisDevice => CanIssueDevice &&
         (findQuickProfiles is null || quickProfiles is { Count: 0 });
@@ -34,11 +36,12 @@ public partial class ManagedServerViewModel
     {
         if (findQuickProfiles is null) return;
         long revision = ++quickProfileRevision;
-        var identity = VerifiedManagement?.VpnFingerprint;
+        var binding = VerifiedManagement;
+        var identity = binding?.VpnFingerprint;
         IReadOnlyList<VpsQuickProfile>? profiles = null;
         try { profiles = await findQuickProfiles(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException) { }
-        if (revision != quickProfileRevision) return;
+        if (revision != quickProfileRevision || binding != VerifiedManagement) return;
         quickProfiles = profiles;
         OnPropertyChanged(nameof(ShowConnectThisDevice));
         if (identity is null || profiles is not { Count: > 0 }) return;
@@ -150,11 +153,24 @@ public partial class ManagedServerViewModel
             var issue = ReadDeviceIssue(path);
             if (admin && (issue?.Name != "admin" || issue.VpnHost != host ||
                 issue.VpnFingerprint is { } bound && !string.Equals(bound, identity, StringComparison.OrdinalIgnoreCase))) return false;
+            if (!admin && issue?.VpnHost is { } issuedHost && issuedHost != host)
+                throw new InvalidDataException();
             received = issue?.ClientId is not null;
-            if (!admin && issue is { ClientId: null } && !_dialogService.ShowYesNo(
+            DeviceDestination? destination = null;
+            if (!admin && PrepareDevice != null)
+            {
+                if (string.IsNullOrEmpty(host) || !HasLiveCardBinding(identity))
+                {
+                    _dialogService.ShowWarning("Не удалось подтвердить ключ VPS. Повторите подключение по SSH.");
+                    return false;
+                }
+                destination = await PrepareDevice(host, issue?.Target);
+                if (destination == null || !HasLiveCardBinding(identity)) return false;
+            }
+            else if (!admin && issue is { ClientId: null } && !_dialogService.ShowYesNo(
                 "Исход операции не подтверждён. Запросить результат выдачи по SSH с прежним идентификатором?",
                 "Проверить исход")) return false;
-            if (!admin && issue is null && !_dialogService.ShowYesNo(
+            if (!admin && destination == null && issue is null && !_dialogService.ShowYesNo(
                 $"Выдать на «{DisplayName}» отдельное приглашение для этого устройства и добавить сервер на вкладку «Мои серверы»?",
                 "Подключить это устройство")) return false;
 
@@ -181,10 +197,13 @@ public partial class ManagedServerViewModel
             }
             if (!CheckConnectedIdentity() || !CanIssueDevice ||
                 !string.Equals(installation?.ServerFingerprint, identity, StringComparison.OrdinalIgnoreCase)) return false;
-            if (admin && (!HasLiveCardBinding(identity) || host != AcceptedManagement?.VpnHost)) return false;
+            if ((admin || destination != null) && (!HasLiveCardBinding(identity) || host != AcceptedManagement?.VpnHost)) return false;
+            if (destination != null && (!await destination.Current() || !HasLiveCardBinding(identity) ||
+                !CanIssueDevice || AcceptedManagement?.VpnHost != host)) return false;
             if (issue is null)
             {
-                issue = new PendingDeviceIssue(Guid.NewGuid().ToString("N"), "Windows " + Environment.MachineName, ProfileName: DisplayName);
+                issue = new PendingDeviceIssue(Guid.NewGuid().ToString("N"), "Windows " + Environment.MachineName,
+                    ProfileName: DisplayName, VpnHost: host, Limit: 5, Target: destination?.Key);
                 WriteDeviceIssue(path, issue);
             }
             string escaped = "'" + issue.Name.Replace("'", "'\"'\"'") + "'";
@@ -195,7 +214,7 @@ public partial class ManagedServerViewModel
                     : await _sshManager.ExecuteCheckedAsync(
                         "set -eu; exec 9>>/run/miga-update.lock; flock -n 9; " +
                         "test ! -e /etc/miga/.miga-control-ports.journal && test ! -L /etc/miga/.miga-control-ports.journal; " +
-                        "/usr/local/miga_server client add --name " + escaped + " --limit 1 --request-id " +
+                        "/usr/local/miga_server client add --name " + escaped + " --limit " + issue.Limit + " --request-id " +
                         issue.RequestId + " --json", TimeSpan.FromSeconds(45));
             }
             catch (SshCommandFailure error) when (error.ServerErrorCode == "client_revoked")
@@ -222,7 +241,8 @@ public partial class ManagedServerViewModel
             string value = ProtocolInvitation.ReadIssuedInvitation(reply.RootElement);
             string id = ProtocolInvitation.ParseClientId(reply.RootElement.GetProperty("id").GetString() ?? "");
             var parsed = ProtocolInvitation.Parse(value);
-            if (admin && (parsed.Host != host || AcceptedManagement?.VpnHost != host) ||
+            if ((admin || destination != null) && (parsed.Host != host || AcceptedManagement?.VpnHost != host || !HasLiveCardBinding(identity)) ||
+                !admin && (parsed.RequiresClaim || parsed.DeviceBound) ||
                 !string.Equals(parsed.ServerKeyFingerprint, identity, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(parsed.ClientId, id, StringComparison.OrdinalIgnoreCase) ||
                 (issue.ClientId is { } prior && !string.Equals(prior, id, StringComparison.OrdinalIgnoreCase)))
@@ -243,7 +263,8 @@ public partial class ManagedServerViewModel
                 await RefreshQuickProfilesAsync();
                 return true;
             }
-            var import = importNamedQuickProfile is { } named
+            var import = destination != null ? destination.Save(value)
+                : importNamedQuickProfile is { } named
                 ? named(value, issue.ProfileName ?? DisplayName)
                 : _importInvitation(value);
             if (!await import)
@@ -277,7 +298,7 @@ public partial class ManagedServerViewModel
         }
     }
 
-    private sealed record PendingDeviceIssue(string RequestId, string Name, string? ClientId = null, string? ProfileName = null, string? VpnHost = null, string? VpnFingerprint = null);
+    private sealed record PendingDeviceIssue(string RequestId, string Name, string? ClientId = null, string? ProfileName = null, string? VpnHost = null, string? VpnFingerprint = null, int Limit = 1, string? Target = null);
 
     private string DeviceIssuePath(string identity, bool admin = false)
     {
@@ -294,7 +315,7 @@ public partial class ManagedServerViewModel
         catch (DirectoryNotFoundException) { return null; }
         var issue = JsonSerializer.Deserialize<PendingDeviceIssue>(json);
         if (issue?.RequestId is not { Length: 32 } request || !request.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ||
-            string.IsNullOrWhiteSpace(issue.Name) || issue.Name.Length > 256 || issue.Name.Contains('\0'))
+            issue.Limit is not (1 or 5) || string.IsNullOrWhiteSpace(issue.Name) || issue.Name.Length > 256 || issue.Name.Contains('\0'))
             throw new InvalidDataException();
         return issue;
     }

@@ -413,3 +413,42 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 }
 @media (max-height:650px){#phone-frame{min-height:440px;height:calc(100vh - 12px)}}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+.vps-directory{padding:12px 18px 14px 12px;gap:12px}
+.vps-directory .vps-panel{gap:12px;padding:12px}
+.vps-directory .vps-hint {display:block;line-height:calc(18px * var(--font-scale));letter-spacing:.12px}
+.vps-directory .vps-item {line-height:calc(20px * var(--font-scale));letter-spacing:.14px}
+.vps-directory .vps-item:last-child {border-bottom:1px solid var(--outline-variant)}
+.vps-directory .vps-item .fs20 {font-size:calc(21px * var(--font-scale))}
+.vps-directory .vps-item .fs14 {letter-spacing:.14px}
+#phone-frame[data-width="375"] {height:834px}
+
+.vps-removal .gap4{gap:3px}
+.vps-removal .vr-label{font-weight:400;line-height:calc(24px * var(--font-scale));letter-spacing:.5px}
+.vps-removal .vr-detail{line-height:calc(20px * var(--font-scale));letter-spacing:.25px}
+.vps-removal .vr-chev{font-size:calc(22px * var(--font-scale));line-height:28px;color:var(--primary)}
+
+.vps-directory .vps-panel:first-child{gap:9px}
+.vps-directory .vps-panel:not(:first-child):not(:has(.vps-item)){gap:10px}
+.vps-directory .vps-item .grow{line-height:calc(18px * var(--font-scale))}
+.vps-directory .vps-item .grow .fs14 {line-height:calc(19px * var(--font-scale))}
+.vps-directory{padding-top:8px}
+.vps-directory .d30 summary:focus-visible {outline:2px solid var(--primary);border-radius:8px}
+
+.name-decisions{flex-direction:column;align-items:stretch}
+.name-decisions .textbtn{min-height:48px}
+.name-decisions .textbtn:first-child{background:var(--primary);color:var(--on-primary);border-radius:22px}
+
+.vpn-details,.session-details {padding:8px 11px 12px;gap:12px}
+.session-details .chev {height:10px;width:10px;color:var(--primary)}
+.session-details .selectbox {background:var(--surface-container);min-height:48px}
+.session-details .vps-hint {letter-spacing:.2px}
+.vpn-details .vps-btn {letter-spacing:.13px}
+.vpn-details .vps-panel, .session-details .vps-panel {border-width:1px}
+.vpn-details .vps-panel,.session-details .vps-panel {padding:11px;gap:10px}
+.vpn-details .vps-title,.session-details .vps-title {line-height:calc(25px * var(--font-scale))}
+.vpn-details .vps-hint,.session-details .vps-hint {line-height:calc(18px * var(--font-scale));letter-spacing:.12px;overflow-wrap:anywhere}
+.vpn-details .vps-btn,.session-details .vps-btn {padding:7px 10px}
+.admin-page.session-details {padding:0 11px 16px!important;gap:10px!important}
+.session-details>.vps-btn,.session-details .vps-panel,.session-details .vps-btn {width:fit-content;max-width:100%}
+.session-details .vps-panel .bold {font-size:calc(16px * var(--font-scale));line-height:calc(24px * var(--font-scale))}

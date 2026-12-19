@@ -99,6 +99,24 @@
 .ds-window input, .ds-window select { min-width: min(180px,100%); max-width: 100%; min-height: 32px; border: 1px solid var(--ds-line); border-radius: 4px; padding: 3px 8px; color: var(--ds-text); background: var(--ds-card); font: inherit; }
 .ds-window details { border: 1px solid var(--ds-line); border-radius: 7px; padding: 6px 8px; margin: 6px 0; }
 .ds-window summary { cursor: pointer; }
+.ds-embedded fieldset:has(> .ds-heading) {font:14px/19px "Segoe UI",sans-serif}
+.ds-embedded .ds-heading {gap:16px; margin:10px 0 17px}
+.ds-embedded .ds-heading .w1412-btn {width:88px; height:38px; color:var(--w-accent); border-radius:7px; background:var(--w-site-button)}
+.ds-embedded .ds-heading ~ .ds-card, .ds-embedded .ds-packages .ds-card {padding:16px 15px; min-height:98px}
+.ds-embedded .ds-heading ~ .ds-card .ds-address {font-size:17px}
+.ds-embedded .ds-heading ~ .ds-card .ds-row {gap:9px}
+.ds-embedded .ds-heading ~ .ds-card .w1412-btn,.ds-embedded .ds-packages .w1412-btn {font:13px/17px "Segoe UI",sans-serif; padding:0 12px; min-height:31px; border-radius:4px; background:var(--w-site-button); border-color:var(--w-track)}
+.ds-embedded .ds-heading ~ .ds-card .w1412-btn:hover,.ds-embedded .ds-packages .w1412-btn:hover {background:var(--w-hover)}
+.ds-embedded .ds-packages .w1412-btn.is-primary {background:var(--ds-accent); border-color:var(--ds-accent); font-weight:600}
+.ds-embedded .ds-packages .ds-hint {margin:4px 0}
+.ds-embedded .ds-packages h3 + .ds-hint {font-size:13px}
+.ds-embedded .ds-packages .ds-card {min-height:172px}
+.ds-embedded .ds-module {flex:1 1 200px; min-height:70px}
+.ds-embedded .ds-module .ds-hint {font-size:13px; margin:8px 0}
+.ds-embedded .ds-heading ~ details {padding:10px 11px; border-radius:4px; background:var(--ds-card)}
+.ds-embedded .ds-heading ~ details summary {list-style:none; font-size:13px}
+.ds-embedded .ds-heading ~ details summary::after {content:'⌄';float:right}
+.ds-embedded .ds-heading ~ details[open] summary::after {content:'⌃'}
 .ds-window .w1412-btn.is-primary { background: var(--ds-accent); color: var(--ds-bg); border-color: var(--ds-accent); }
 .ds-window .w1412-btn.is-primary:disabled { opacity: .55; }
 .ds-ok { color: var(--ds-success); }

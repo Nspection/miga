@@ -300,6 +300,33 @@
       if (!inSvMenu && action !== '1412-sv-vpn-menu' && action !== '1412-sv-admin-menu') S.closeMenusOnOutsideClick(s, event.target);
     }
     if (S && action && (action.startsWith('1412-sv-') || action.startsWith('1412-adm-') || action.startsWith('1412-dg-'))) {
+      if (action === '1412-sv-add-method' && el.dataset.method === 'file') {
+        const source = s.serversAdmin.modal;
+        const picker = document.createElement('input');
+        picker.type = 'file';
+        picker.accept = '.miga,.txt';
+        picker.hidden = true;
+        document.body.append(picker);
+        picker.oncancel = () => picker.remove();
+        picker.onchange = async () => {
+          const file = picker.files[0];
+          picker.remove();
+          if (!file) return;
+          try {
+            if (file.size > S.USER_PACKAGE_MAX_BYTES) throw new Error(S.INVITATION_SIZE_ERROR);
+            const value = await file.text();
+            if (s !== state() || source !== s.serversAdmin.modal) return;
+            S.openUnifiedInvitation(s, { value, source: source.administrative ? 'Administration' : 'MyServers' })
+              || (source.error = 'Выберите файл с одним приглашением MIGA.');
+          } catch (error) {
+            if (s !== state() || source !== s.serversAdmin.modal) return;
+            source.error = file.size > S.USER_PACKAGE_MAX_BYTES ? S.INVITATION_SIZE_ERROR : 'Не удалось прочитать файл.';
+          }
+          render();
+        };
+        picker.click();
+        return;
+      }
       S.handleAction(s, action, el);
       log(action.startsWith('1412-adm-') ? 'Администрирование: ' + action.replace('1412-adm-', '') : 'Серверы: ' + action.replace('1412-sv-', ''));
       if (renderNeeded) render();

@@ -183,7 +183,7 @@
     const ed = state.invitations.editor;
     const edit = ed.mode === 'edit';
     return `<div class="w1412-clients-root">
-      <div class="w1412-editor" data-testid="invitation-editor">
+      <div class="w1412-editor ${edit ? "" : "w1412-issue"}" data-testid="invitation-editor">
         <button type="button" class="w1412-btn w1412-editor-back" data-action="1412-editor-cancel" data-testid="editor-back">‹ К приглашениям</button>
         <h2 class="w1412-editor-title">${edit ? 'Изменить приглашение' : 'Новое приглашение'}</h2>
         <div class="w1412-editor-identity">ID ${esc(edit ? ed.id : 'будет создан после выдачи')}</div>
@@ -194,8 +194,9 @@
             <input type="text" inputmode="numeric" data-change="1412-editor-limit" data-testid="editor-limit" value="${esc(ed.limit)}" autocomplete="off"></label>
           <label class="w1412-field w1412-field-days"><span>${edit ? 'Срок в днях (0 — бессрочно, пусто — без изменения)' : 'Срок в днях (от 1)'}</span>
             <input type="text" inputmode="numeric" data-change="1412-editor-days" data-testid="editor-days" value="${esc(ed.days)}" autocomplete="off"></label>
-        </div>
-        <label class="w1412-check w1412-editor-check"><input type="checkbox" data-change="1412-editor-role" data-testid="editor-role" ${ed.role ? 'checked' : ''}> Администратор</label>
+        <div class="w1412-issue-role"><label class="w1412-check w1412-editor-check"><input type="checkbox" data-change="1412-editor-role" data-testid="editor-role" ${ed.role ? 'checked' : ''}> Администратор</label>
+        ${edit ? '' : '<div class="w1412-sv-hint">' + (ed.role ? 'Один администратор на одном устройстве. Может управлять и удалять MIGA с подтверждением.' : 'Только подключение к VPN.') + '</div>'}
+        </div></div>
         <div class="w1412-editor-error" role="alert" data-testid="editor-error">${esc(ed.error || '')}</div>
         <div class="w1412-editor-actions">
           ${edit ? `<button type="button" class="w1412-btn is-primary-quick" data-action="1412-editor-save" data-testid="editor-save">Сохранить изменения</button>`

@@ -15,8 +15,8 @@ VPN_CONFIG = Path("/etc/miga/config.json")
 VPN_UPDATE_LOCK = Path("/run/miga-update.lock")
 
 
-def issue_bound_invitation(host, key, operation, admin):
-    if type(admin) is not bool or not re.fullmatch(r"[0-9a-f]{32}", operation):
+def issue_bound_invitation(host, key, operation, admin, limit=5):
+    if type(limit) is not int or limit not in (1, 5) or type(admin) is not bool or not re.fullmatch(r"[0-9a-f]{32}", operation):
         raise ValueError("invalid_operation")
     with os.fdopen(os.open(VPN_UPDATE_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "rb") as lock:
         try:
@@ -56,7 +56,7 @@ def issue_bound_invitation(host, key, operation, admin):
         capability = json.loads(subprocess.check_output([cli, "client", "capabilities", "--json"]))
         if capability.get("add_request_id") is not True or admin and capability.get("client_roles") is not True:
             return {"error": "issuance_unavailable"}
-        rights = ["admin", "--limit", "0", "--role", "admin"] if admin else ["Android", "--limit", "1"]
+        rights = ["admin", "--limit", "0", "--role", "admin"] if admin else ["Android", "--limit", str(limit)]
         result = subprocess.run([cli, "client", "add", "--name", *rights, "--request-id", operation, "--json"],
                                 stdout=subprocess.PIPE)
         return json.loads(result.stdout)

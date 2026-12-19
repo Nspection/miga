@@ -1,0 +1,14 @@
+node review/server-name.mjs
+PASS name visibility, trim, input focus, revert, Back, stay, system back, discard
+PASS failed save stays, retry saves and continues bottom tab
+PASS save name separately, preserve MIGA-32 draft, continue routes
+PASS blank, discard, continue invitation editor
+node android/tests/browser-1412.mjs --match="server details explicit rename|MIGA-32"
+PASS MIGA-32: theme-only package saves immediately and survives reloading
+PASS server details explicit rename save, sharing QR actions and more-actions deletion dialog
+PASS MIGA-32: dependent deletion stages a draft, undo restores it and neutral deletion is immediate
+PASS MIGA-32: LISTS draft with inactive rules can undo dependent deletion and keep neutral deletion
+PASS MIGA-32: an IP rule added through SimpleRoutes survives as ordinary and drives activation
+PASS MIGA-32: pending protocol and UDP summary, retry state and undo are accessible
+PASS MIGA-32: saved port changes lag a running VPN and cannot be undone as a draft
+SUMMARY {"total":7,"passed":7,"failed":0}

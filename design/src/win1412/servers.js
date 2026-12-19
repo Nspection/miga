@@ -153,7 +153,7 @@
       channelLabelOverride: o.channelLabelOverride || '',
       site: o.site ? JSON.parse(JSON.stringify(o.site)) : { enabled: true, https: 'unknown', address: 'https://downloads.example.test', status: '', log: [], operation: '' },
       busy: false, isAvailable: true,
-      service: { running: o.running !== false, version: '1.4.12', paused: !!o.paused },
+      service: { running: o.running !== false, version: '1.4.4', paused: !!o.paused },
       settings: settingsFor(),
       sessions: o.sessions || defaultSessions(),
       diagnostics: diagnosticsFor(),
@@ -173,12 +173,22 @@
     const svc = record.service || {};
     const sessions = (record.sessions || []).length;
     const max = (record.settings && record.settings.maxSessions) || 64;
-    return `Служба ${svc.running ? 'запущена' : 'остановлена'}. Версия ${svc.version || '1.4.12'}. Сеансов ${sessions} из ${max}.`;
+    return `Служба ${svc.running ? 'запущена' : 'остановлена'}. Версия ${svc.version || '1.4.4'}. Сеансов ${sessions} из ${max}.`;
   }
   function channelLabel(record) {
     if (record.channelLabelOverride) return record.channelLabelOverride;
-    if (record.kind === 'vpn') return 'По приглашению · Администратор';
-    return record.hasSsh ? 'SSH · Ключ проверен · ' + ((record.service && record.service.version) || '1.4.12') : 'Управление не подключено';
+    if (record.showInstallation) return 'SSH подключён · MIGA не установлена · Есть права на установку';
+    const confirmed = M.win1412adminowners ? M.win1412adminowners.hasConfirmedSsh(record) : record.sshConnected;
+    if (confirmed) return 'SSH · Ключ проверен' + (record.service.version ? ' · ' + record.service.version : '');
+    if (record.showDashboard) return 'По приглашению · Администратор';
+    return record.sshConnected ? 'SSH подключён' : 'Управление не подключено';
+  }
+  function cardStatus(record) {
+    if (!record.showDashboard || record.showInstallation) return '';
+    const svc = record.service;
+    if (record.statusUnavailable || !svc?.version) return 'Состояние VPN не подтверждено. Повторите проверку.';
+    const status = svc.paused ? 'VPN остановлен' : svc.running ? 'VPN работает' : 'Служба остановлена';
+    return `${status} · версия ${svc.version} · сеансов ${record.sessions.length}`;
   }
   function ensureProfileExtras(state) {
     for (const p of state.tunnel.profiles) {
@@ -196,6 +206,10 @@
     const south = adminRecord('vps-south', 'Юг', '198.51.100.77', { sshUser: 'operator', profileInternalId: null, kind: 'ssh', sessions: [session('sess-south', 'Резервный ноутбук', 'v2', false, false)] });
     south.directProfiles = [{ id: 'direct-south-1', clientId: 'client-admin', host: '198.51.100.77', selectionLabel: 'Юг · приглашение администратора', hiddenFromRoutes: true, enabled: true, storedCredentialId: 'direct-cred-south-1' }];
     south.listLabelOverride = '198.51.100.77 · Нет подключения';
+    north.maintenanceOnVpnPage = true;
+    north.canRemoveViaSsh = true;
+    north.bundleAvailable = true;
+    north.accessCapabilities = {server_restart:true};
     const west = adminRecord('vps-west', 'Запад', '203.0.113.11', { sshUser: 'operator', sshConnected: true, profileInternalId: null, kind: 'ssh', sessions: [], siteAvailable: true, updateAvailable: true });
     west.service.version = '1.4.2';
     west.listLabelOverride = '203.0.113.11 · SSH владельца';
@@ -232,7 +246,7 @@
     const main = adminRecord('vps-full', 'Север', '203.0.113.10', {
       sshUser: 'root', sshConnected: true, profileInternalId: stockholm ? stockholm.id : null, kind: 'ssh', sessions: defaultSessions(),
       siteAvailable: true, updateAvailable: true, canRemoveViaSsh: true, showRemovalPlan: true, ownerUsers: ['root', 'operator', 'admin'],
-      site: { enabled: true, https: 'ok', address: 'https://downloads.example.test', status: 'HTTPS работает. Сайт включён.', log: ['Сайт включён.', 'HTTPS проверен: сертификат действителен.'], operation: '' }
+      site: { enabled: true, https: 'ok', address: 'https://downloads.example.test', status: '', mode: 'full', sequence: 116, release: '1.4.12', channel: 'qa', publishedChannel: 'qa', lastCheck: '18:14:08', log: ['Сайт включён.', 'HTTPS проверен: сертификат действителен.'], operation: '' }
     });
     main.site.checkedAt = '2026-12-18 12:00:00Z';
     main.service.version = '1.4.2'; main.availableUpdate = '1.4.4';
@@ -332,7 +346,7 @@
       ...record, profile: p, hasProfile: !!p,
       channelLabel: channelLabel(record),
       listLabel: record.listLabelOverride || `${record.host} · ${record.hasSsh ? 'SSH владельца' : 'Нет подключения'}`,
-      situation: record.situationOverride || (record.showDashboard === false ? '' : serviceLine(record)),
+      situation: record.situationOverride || cardStatus(record),
       ownerSummary: ao ? `${ao.user}@${ao.host}:22 · ${ao.connected ? 'подключён' : 'нет сеанса'}` : (record.hasSsh && record.sshUser ? `${record.sshUser}@${record.host}:22 · ${record.sshConnected ? 'подключён' : 'нет сеанса'}` : `${record.host}:22 · нет сеанса`),
       ownerAction: ao ? (ao.connected ? 'Отключить SSH' : 'Подключиться по SSH') : (record.hasSsh ? (record.sshConnected ? 'Отключить SSH' : 'Подключиться по SSH') : 'Подключиться по SSH'),
       canRemoveViaSsh: M.win1412adminremoval ? M.win1412adminremoval.canRemoveViaSsh(record) : (M.win1412adminowners ? !!(record.canRemoveViaSsh && hasConfirmed) : record.canRemoveViaSsh),
@@ -735,7 +749,7 @@
     state.serversAdmin.draft = adminRecord('draft-vps', '', '', { sshUser: 'root' });
     state.serversAdmin.draft.draft = true;
     state.serversAdmin.draft.sessions = [];
-    state.serversAdmin.draft.service = { running: true, version: '1.4.12', paused: false };
+    state.serversAdmin.draft.service = { running: true, version: '1.4.4', paused: false };
     state.serversAdmin.selectedId = null;
     state.serversTab = 'admin';
     state.section = 'servers';
@@ -783,6 +797,11 @@
     return true;
   }
   function adminBack(state) {
+    if (state.serversAdmin.vpnPage) {
+      state.serversAdmin.vpnPage = null;
+      state.serversAdmin.notice = null;
+      return true;
+    }
     if (state.adminView === 'section') {
       if (M.win1412adminaccess && M.win1412adminaccess.blockLeave(state, { kind: 'back' })) return false;
       const record = currentSectionRecord(state);
@@ -1359,7 +1378,7 @@
       return true;
     }
     if (kind === '1412-sv-admin-draft') {
-      if (a.draft) a.draft[el.dataset.field] = el.value;
+      if (a.draft) a.draft[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.value;
       return true;
     }
     if (kind === '1412-sv-confirm-option' && m && m.options) {
@@ -1533,6 +1552,23 @@
 
   function submitConfirm(state, m) {
     const a = state.serversAdmin;
+    if (m.purpose === 'vpn-operation') {
+      const r = findRecord(state, m.cardId);
+      closeModal(state);
+      if (!r || a.vpnPage !== r.id || r.busy || r.maintenance?.pending) return;
+      r.situationOverride = '';
+      if (m.op === 'restart') {
+        handleAction(state,'1412-sv-admin-action',{dataset:{id:r.id,act:'restart-server'}});
+      } else if (m.op === 'service' && M.win1412adminmaintenance?.hasConfirmedSsh(r)) {
+        r.service.running = m.next;
+        r.service.paused = false;
+        setNotice(state,'Управление VPN',m.next ? 'Служба запущена.' : 'Служба остановлена.','success');
+      } else if (m.op === 'pause' && !r.statusUnavailable && r.service.running) {
+        r.service.paused = m.next;
+        setNotice(state,'Управление VPN',m.next ? 'VPN остановлен.' : 'VPN возобновлён.','success');
+      }
+      return;
+    }
     if (m.purpose === 'remove-vpn' || m.purpose === 'remove-vpn-affected') {
       const p = findProfile(state, m.profileId);
       if (!p) { closeModal(state); return; }
@@ -1883,7 +1919,7 @@
           m.step = 'text'; m.value = ''; m.error = ''; m.notice = null; m.confirmLabel = 'Продолжить';
           return true;
         }
-        if (method === 'file') {
+        if (method === 'virtual' || method === 'file') {
           openModal(state, makeInvitationImport(state, { method: 'file', newServer: !m.administrative, administrative: m.administrative,
             title: 'Открыть файл с данными MIGA или QR-кодом' }));
           return true;
@@ -2005,8 +2041,14 @@
         }
         if (act === 'rename') { openRenameAdmin(state, r); return true; }
         if (act === 'remove') { openRemoveAdminModal(state, r); return true; }
-        if (act === 'check-status') { r.situationOverride = serviceLine(r); setNotice(state, 'Проверка состояния', serviceLine(r), 'info'); return true; }
-        if (act === 'open-vpn') { openModal(state, { type: 'vpn-manager', cardId: r.id, title: 'Управление VPN', error: '' }); return true; }
+        if (act === 'check-status') {
+          if (r.showDashboard && !r.showInstallation) {
+            r.situationOverride = '';
+            if (r.statusUnavailable === 'once') r.statusUnavailable = false;
+          }
+          return true;
+        }
+        if (act === 'open-vpn') { a.vpnPage = r.id; a.notice = null; return true; }
         if (act === 'open-site') {
           if (!r.siteAvailable) return true;
           a.modal = M.win1412downloadsite.open(state, r);
@@ -2016,7 +2058,7 @@
           if (!r.showInstallation) return true;
           if (M.win1412adminmaintenance) { M.win1412adminmaintenance.begin(state, r, 'install'); return true; }
           r.showInstallation = false; r.showDashboard = true; r.channelLabelOverride = '';
-          r.situationOverride = ''; r.service.running = true; r.service.version = '1.4.12';
+          r.situationOverride = ''; r.service.running = true; r.service.version = '1.4.4';
           setNotice(state, 'Установка службы', 'MIGA установлена. Служба запущена.', 'success');
           return true;
         }
@@ -2123,6 +2165,10 @@
         if (!host || !user) { state.ui.alert = { kind: 'warning', title: 'MIGA', message: 'Укажите адрес сервера и пользователя SSH.' }; return true; }
         if (a.records.some((x) => x.host === host && x.hasSsh && x.sshUser === user)) { state.ui.alert = { kind: 'warning', title: 'MIGA', message: 'Сервер с таким адресом и пользователем SSH уже есть в списке.' }; return true; }
         d.id = 'vps-new-' + (a.nextImport++); d.displayName = String(d.displayName || '').trim() || host; d.host = host; d.sshUser = user; d.draft = false;
+        // Only model the choice. Never retain the entered password in a demo record.
+        d.sshOwnerSeeds = [{ host, user, connected: d.sshConnected, confirmed: d.sshConnected,
+          savedPassword: d.saveSshPassword && !!d.sshPassword }];
+        d.sshPassword = '';
         a.records.push(d); a.selectedId = d.id; a.draft = null; a.adminView = 'card';
         syncServerContext(state); setNotice(state, 'Администрирование', 'Сервер сохранён.', 'success'); return true;
       }
@@ -2219,13 +2265,21 @@
         if (op === 'import') { openPortsImport(state, r.id); return true; }
         return true;
       }
+      case '1412-sv-vpn-restart':
+      case '1412-sv-vpn-service':
       case '1412-sv-vpn-pause': {
-        if (!m || m.type !== 'vpn-manager') return true;
-        const r = findRecord(state, m.cardId); if (!r) return true;
-        r.service.paused = !r.service.paused;
-        r.situationOverride = '';
-        setNotice(state, 'Управление VPN', r.service.paused ? 'VPN остановлен.' : 'VPN возобновлён.', 'success');
-        closeModal(state); return true;
+        const r = findRecord(state,a.vpnPage);
+        if (!r || r.busy || r.maintenance?.pending || r.maintenance?.status === 'running') return true;
+        const op = action.slice('1412-sv-vpn-'.length);
+        if (op === 'service' && !M.win1412adminmaintenance?.hasConfirmedSsh(r)) return true;
+        if (op === 'restart' && !M.win1412adminconditions?.canRestart(r)) return true;
+        const next = op === 'service' ? !r.service.running : !r.service.paused;
+        const message = op === 'restart' ? `Перезапустить MIGA на ${r.displayName}? Сеансы прервутся.` :
+          op === 'service' ? (next ? 'Запустить службу?' : 'Остановить службу? Сеансы прервутся.') :
+          next ? 'Остановить VPN? Сеансы прервутся. Управление останется доступно.' : 'VPN остановлен. Возобновить VPN?';
+        openModal(state,{type:'confirm',purpose:'vpn-operation',op,next,cardId:r.id,title:'Управление VPN',
+          message,confirmLabel:'Да',cancelLabel:'Нет',options:[]});
+        return true;
       }
       case '1412-sv-route-back':
         state.section = 'servers'; state.serversTab = 'vpn'; return true;
@@ -2247,6 +2301,7 @@
     if (modal?.type === 'invitation-confirm' || modal?.type === 'invitation-recovery')
       return handleAction(state, '1412-sv-modal-cancel', { dataset: {} });
     if (modal) { closeModal(state); return true; }
+    if (state.section === 'servers' && state.serversAdmin?.vpnPage) return adminBack(state);
     if (state.serversAdmin && state.serversAdmin.rowMenu) { closeMenu(state); return true; }
     return false;
   }

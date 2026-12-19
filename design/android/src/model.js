@@ -171,7 +171,7 @@
       server: { version: '1.4.4', sessions: 2, maxSessions: 32, running: true, instance_id: 'inst-7d91a0c2' },
       settings: { dns_server: '1.1.1.1', log_level: 'info', max_sessions: 32, revision: 5 },
       control_ports: { control_ports: [41000, 41003], pending_id: null, package_id: null, revision: 2 },
-      vpn: { paused: false, version: '1.4.1', sessions: 2 },
+      vpn: { paused: false, version: isFin ? '1.4.4' : '1.4.1', sessions: isFin ? 1 : 2 },
       last_vpn_update: null,
       clientsLoaded: true
     };

@@ -288,35 +288,100 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    internal suspend fun deviceInvitation(identity: VpnIdentity, connection: VpsAccess.Connection?): ServerQr {
+    internal suspend fun deviceInvitation(identity: VpnIdentity, connection: VpsAccess.Connection?,
+                                          destination: String? = null): ServerQr {
+        val key = key(identity)
         val previous = pendingDevice(identity)
         val request = previous ?: java.util.UUID.randomUUID().toString().also {
-            check(connection?.connected == true && connection.ready)
-            check(pendingDevices.edit().putString(key(identity), it).commit()) { "Не удалось сохранить запрос выдачи" }
+            check(connection?.connected == true && connection.ready && connection.identity == identity)
+            check(pendingDevices.edit().putString(key, it).putInt("$key/limit", 5)
+                .putString("$key/target", destination.orEmpty()).commit()) { "Не удалось сохранить запрос выдачи" }
+        }
+        val limit = pendingDevices.getInt("$key/limit", 1)
+        if (!pendingDevices.contains("$key/target")) {
+            check(pendingDevices.edit().putString("$key/target", destination.orEmpty()).commit())
+        }
+        check(pendingDevices.getString("$key/target", "") == destination.orEmpty()) {
+            "Продолжите добавление в ранее выбранный профиль."
         }
         val cached = try { pendingSecrets.get(request) } catch (_: SecretUnavailable) { null }
         val qr = if (cached == null) {
-            check(connection?.connected == true && connection.identity == identity && connection.ready) { "Для продолжения подключитесь к этому VPS" }
-            connection.issue(getApplication(), request.replace("-", "")).also { pendingSecrets.put(request, InvitationSecret(it.invitation)) }
+            check(connection?.connected == true && connection.identity == identity && connection.ready) {
+                "Для продолжения подключитесь к этому VPS"
+            }
+            connection.issue(getApplication(), request.replace("-", ""), limit = limit).also {
+                pendingSecrets.put(request, InvitationSecret(it.invitation))
+            }
         } else parseServerQr(cached.invitation)
-        check(VpnIdentity(qr.address, qr.publicKey) == identity) { "Приглашение относится к другому VPS" }
+        check(VpnIdentity(qr.address, qr.publicKey) == identity && !qr.needsClaim && !qr.deviceBound) {
+            "Не удалось подтвердить обычное приглашение для этого VPS"
+        }
         return qr
     }
 
-    internal suspend fun importDevice(name: String, qr: ServerQr) {
-        val identity = VpnIdentity(qr.address, qr.publicKey)
-        val request = checkNotNull(pendingDevice(identity))
+    internal suspend fun addDevice(card: AdministrationCard, expected: DeviceAccess, grant: ServerProfile?,
+                                   destination: ServerProfile?, route: AdministrationRoute, current: () -> Boolean) =
         editLock.withLock {
-            val updated = normalize(access.importInvitation(editor, null, name, qr.invitation,
-                operationId = request, deviceRequest = request))
-            publish(updated)
-            // The issue request is complete: neither the cached invitation nor the request id
-            // may trigger a second issue on retry (the profile id equals the request id).
-            try { finishDevice(identity) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { }
+            val identity = checkNotNull(card.identity)
+            fun validate() {
+                val state = vpnDirectoryProfiles.value.deviceAccess(identity, expected.owner)
+                requireAdministrationRoute(current)
+                requireAdministrationExclusions(legacyAdministration.removed())
+                check(!applySession.isApplying && state == expected && state.canAdd(true) &&
+                    (if (grant == null) state.grants.isEmpty() else grant in state.grants) &&
+                    (destination == null || destination in state.destinations)) {
+                    "Доступ изменился. Откройте карточку заново."
+                }
+            }
+            validate()
+            val before = persistent.load()
+            val known = vpnDirectoryProfiles.value
+            check(before.profiles.none { profile ->
+                !profile.hiddenFromRoutes && !profile.requiresInvitation &&
+                    (profile.address == identity.host || known.identities[profile.id] == identity) &&
+                    (profile !in known.profiles || known.identities[profile.id] == identity)
+            }) { "Сначала завершите изменения в «Моих серверах»." }
+            val target = destination ?: grant
+            check(target == null || target in before.profiles) { "Сначала примените изменения профиля." }
+            val qr = if (grant != null) {
+                check(allowsAdministration(grant.id) && grant in before.profiles)
+                parseServerQr(persistent.hiddenAdministrationSession(grant.id).invitation).also {
+                    check(!it.needsClaim && matchesDeviceReceipt(known.targets[grant.id], identity, it.clientId))
+                    val activeId = when (route) {
+                        is AdministrationRoute.Vpn -> route.target.profileId
+                        is AdministrationRoute.Direct -> route.target.profileId
+                        is AdministrationRoute.Ssh -> null
+                    }
+                    if (activeId != grant.id) {
+                        check(isAdminClient(it.clientId) { command ->
+                            route.request(java.util.UUID.randomUUID(), command, current)
+                        }) { "Сервер не подтвердил приглашение администратора." }
+                    }
+                }
+            } else {
+                val ssh = route as? AdministrationRoute.Ssh ?: error("Подключитесь по SSH владельца.")
+                check(ssh.identity == identity && ssh.connection.verifiedIdentity() == identity)
+                validate()
+                deviceInvitation(identity, ssh.connection, destination?.id).also {
+                    check(ssh.connection.verifiedIdentity() == identity) { "Изменился ключ VPS." }
+                }
+            }
+            check(VpnIdentity(qr.address, qr.publicKey) == identity)
+            validate()
+            withContext(NonCancellable) {
+                if (grant != null && destination != null) {
+                    // Only the original grant owns administration, even for device-bound credentials.
+                    val removed = requireAdministrationExclusions(legacyAdministration.removed())
+                    legacyAdministration.saveExclusions(removed, removed + destination.id)
+                }
+                val plan = InvitationPlan(ImportInvitation(card.name, qr, InvitationOrigin.LOCAL_ISSUE),
+                    before, target, vpn = true, admin = false, replace = false, choices = emptyList())
+                val ref = java.util.UUID.randomUUID().toString()
+                val committed = persistent.commitInvitation(plan, qr, ref)
+                publish(mergeInvitationAccess(committed, plan))
+                if (grant == null) finishDevice(identity)
+            }
         }
-    }
 
     internal suspend fun saveInstalledAdmin(name: String, identity: VpnIdentity, connection: VpsAccess.Connection,
                                             installRequest: java.util.UUID) {
@@ -371,14 +436,6 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         } else input.qr
         val grants = withContext(Dispatchers.IO) { legacyAdministration.grants(snapshot.profiles, targets, legacyProfiles, removed) }
         return planInvitation(input, identity, snapshot, targets, grants, choice, identicalVpn)
-    }
-
-    private fun saveAdministrationExclusions(expected: Set<String>, next: Set<String>, grant: String? = null) {
-        check(directory.update {
-            check(it.removedAdministrationIds() == expected)
-            if (grant != null) it[grant] = true
-            it[removedAdminProfilesKey] = next
-        }) { "Не удалось сохранить исключения администрирования. Проверьте список и повторите действие." }
     }
 
     internal suspend fun recoverLegacyAdministrationGrants() {
@@ -485,26 +542,13 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     gate()
                     val committed = persistent.commitInvitation(current, access, pending.credentialRef)
+                    val next = mergeInvitationAccess(committed, current)
                     val base = committed.settings.profiles.single { it.id == committed.profileId }
-                    val draft = editor.read().decode()
-                    val edited = draft.profiles.firstOrNull { it.id == base.id }
-                    val next = if (edited == null) draft.copy(profiles = draft.profiles + base) else
-                        draft.copy(profiles = draft.profiles.map { profile -> if (profile.id != base.id) profile else
-                            profile.copy(
-                                address = if (current.replace || profile.requiresInvitation) base.address else profile.address,
-                                firstPort = if (current.replace || profile.requiresInvitation) base.firstPort else profile.firstPort,
-                                lastPort = if (current.replace || profile.requiresInvitation) base.lastPort else profile.lastPort,
-                                secretRef = base.secretRef, requiresInvitation = false,
-                                enabled = profile.enabled && !profile.requiresInvitation && !profile.hiddenFromRoutes,
-                                hiddenFromRoutes = if (current.vpn) false else profile.hiddenFromRoutes,
-                            )
-                        })
-                    editor.applyAccessCommit(committed.settings, next)
                     if (current.admin) {
                         val target = checkNotNull(persistent.administrationTarget(base.id))
                         val previous = checkNotNull(removed)
                         val nextRemoved = removedAfterAdminImport(previous, base.id, current.replaceAdministrationId)
-                        saveAdministrationExclusions(previous, nextRemoved, target.profileGrantKey(base))
+                        legacyAdministration.saveExclusions(previous, nextRemoved, target.profileGrantKey(base))
                     }
                     publish(next)
                     invitationImports.complete(input.id)
@@ -513,6 +557,25 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 null
             }
         }
+
+    private suspend fun mergeInvitationAccess(committed: AccessCommitResult, current: InvitationPlan): SavedSettings {
+        val base = committed.settings.profiles.single { it.id == committed.profileId }
+        val draft = editor.read().decode()
+        val edited = draft.profiles.firstOrNull { it.id == base.id }
+        val next = if (edited == null) draft.copy(profiles = draft.profiles + base) else
+            draft.copy(profiles = draft.profiles.map { profile -> if (profile.id != base.id) profile else
+                profile.copy(
+                    address = if (current.replace || profile.requiresInvitation) base.address else profile.address,
+                    firstPort = if (current.replace || profile.requiresInvitation) base.firstPort else profile.firstPort,
+                    lastPort = if (current.replace || profile.requiresInvitation) base.lastPort else profile.lastPort,
+                    secretRef = base.secretRef, requiresInvitation = false,
+                    enabled = profile.enabled && !profile.requiresInvitation && !profile.hiddenFromRoutes,
+                    hiddenFromRoutes = if (current.vpn) false else profile.hiddenFromRoutes,
+                )
+            })
+        editor.applyAccessCommit(committed.settings, next)
+        return next
+    }
 
     private suspend fun saveHiddenAdminProfile(name: String, qr: ServerQr, request: String, expectedRemoved: Set<String>,
                                                checkDraft: Boolean = false, replacing: ServerProfile? = null) {
@@ -546,7 +609,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             val old = replacing?.takeIf { it.id != id }
             val nextRemoved = removedAfterAdminImport(removed, id, old?.id)
             val profile = committed.profiles.single { it.id == id }
-            saveAdministrationExclusions(removed, nextRemoved, target.profileGrantKey(profile))
+            legacyAdministration.saveExclusions(removed, nextRemoved, target.profileGrantKey(profile))
             var next = editor.addCommittedProfile(committed, request)
             if (old != null) {
                 disconnectHiddenAdministration(target.identity.cardId)
@@ -562,19 +625,16 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    internal suspend fun restoreRouteProfile(id: String, identity: VpnIdentity) {
-        editLock.withLock {
-            check(repository.administrationTarget(id)?.identity == identity) { "VPN-профиль изменился" }
-            publish(normalize(repository.setRouteVisibility(id, hidden = false)))
-        }
-    }
-
-    internal suspend fun removeAdministrationInvitations(profiles: List<ServerProfile>) = editLock.withLock {
+    internal suspend fun removeAdministrationInvitations(profiles: List<ServerProfile>, ownerPresent: (() -> Boolean)? = null) = editLock.withLock {
+        check(ownerPresent == null || ownerPresent()) { "Привязка SSH изменилась." }
         val draft = editor.read().decode()
         val selected = draft.profiles.filter { it in profiles && it.id in vpnDirectoryProfiles.value.grants }
+        check(ownerPresent == null || selected == profiles) { "Приглашение изменилось." }
         if (selected.isEmpty()) return@withLock
         val removed = requireAdministrationExclusions(legacyAdministration.removed())
-        saveAdministrationExclusions(removed, removed + selected.map { it.id })
+        legacyAdministration.saveExclusions(removed, removed + selected.map { it.id })
+        directAdministration.filterValues { route -> selected.any { it.id == route.target.profileId } }
+            .keys.toList().forEach(::disconnectHiddenAdministration)
         publish(draft)
         val candidates = selected.filter {
             draft.administrationOnly(it) && MigaVpnService.current?.usesProfile(it.id) != true
@@ -632,9 +692,19 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun finishDevice(identity: VpnIdentity) {
         val request = pendingDevice(identity) ?: return
-        if (committedSettings().profiles.none { it.id == request && !it.requiresInvitation }) return
+        val key = key(identity)
+        val target = pendingDevices.getString("$key/target", null)?.takeIf { it.isNotEmpty() }
+        val cached = try { pendingSecrets.get(request) } catch (_: SecretUnavailable) { return }
+        val qr = parseServerQr(cached.invitation)
+        val match = committedSettings().vpnProfiles.any {
+            !it.requiresInvitation && (target == null || it.id == target) &&
+                matchesDeviceReceipt(persistent.administrationTarget(it.id), identity, qr.clientId)
+        }
+        if (!match || pendingDevice(identity) != request) return
+        check(pendingDevices.edit().remove(key).remove("$key/limit").remove("$key/target").commit()) {
+            "Не удалось завершить выдачу"
+        }
         pendingSecrets.delete(request)
-        check(pendingDevices.edit().remove(key(identity)).commit()) { "Не удалось завершить выдачу" }
     }
 
     internal fun allowsAdministration(id: String): Boolean = id in vpnDirectoryProfiles.value.grants &&

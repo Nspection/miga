@@ -109,6 +109,7 @@ public partial class MainViewModel
             if (_dialogService.ShowYesNo("Профиль теперь используется VPN или маршрутами. " +
                 "Добавить его удаление в отложенные изменения?", "Удаление влияет на VPN"))
             {
+                if (hasManagement) return tab.ProfileId is { } profileId && StageRouteVisibility(tab, profileId, hidden: true);
                 DiscardProfileTab(tab);
                 DropUnusedPendingInvitations();
                 UpdatePendingEdits();
@@ -215,7 +216,7 @@ public partial class MainViewModel
 
         target.HiddenFromRoutes = true;
         target.Enabled = false;
-        target.LocalAdminOnly = true;
+        // Preserve the original role. A local VPN removal cannot grant administrative rights.
     }
 
     private void RemovePersistedTab(ServerTabViewModel tab, bool preserveAdmin = false)
@@ -226,7 +227,13 @@ public partial class MainViewModel
             if (target is not null) RemoveFromProjection(baseline, target, preserveAdmin);
         }
         _pendingPackageRouting = _pendingPackageRouting?.Primary == tab.SharedId ? null : _pendingPackageRouting;
-        DiscardProfileTab(tab);
+        if (preserveAdmin)
+        {
+            _restoringEdits = true;
+            try { tab.HiddenFromRoutes = true; tab.Enabled = false; }
+            finally { _restoringEdits = false; }
+        }
+        else DiscardProfileTab(tab);
         DropUnusedPendingInvitations();
         UpdatePendingEdits();
     }

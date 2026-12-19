@@ -98,7 +98,13 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public bool ShowEditor => !ShowHeader;
     public bool HasProfile => Profiles.Count != 0;
     public bool HasRouteProfile => Profiles.Any(row => !row.Profile.HiddenFromRoutes);
-    public bool CanConnectDevice => (ShowDashboard || HasConfirmedSsh) && HasHiddenRouteProfiles || Ssh?.ShowConnectThisDevice == true;
+    internal bool OtherVpnAccess { get; set; }
+    internal bool ProfileLookupFailed { get; set; }
+    public bool ShowLookupFailure => !BlockedByKeyChange && (ShowDashboard || HasConfirmedSsh) &&
+        (ProfileLookupFailed || Ssh?.QuickLookupFailed == true && !HasProfile);
+    public bool CanConnectDevice => !BlockedByKeyChange && !ProfileLookupFailed && !OtherVpnAccess && !HasRouteProfile &&
+        (HasProfile ? (ShowDashboard || HasConfirmedSsh) && HasHiddenRouteProfiles : Ssh?.ShowConnectThisDevice == true);
+    public bool CanUnlinkInvitation => HasIdentity && HasProfile && SshRecords.Any(server => !server.IsDraft && server.CardFingerprint == Fingerprint) && !BlockedByKeyChange;
     public bool CanRemoveViaSsh => HasConfirmedSsh && SshActionServer is { ShowVpsActions: true };
     internal ServerUpdateJob VpnUpdate { get; } = new();
     internal ServerUpdateJob SiteUpdate { get; } = new();
@@ -145,6 +151,8 @@ internal sealed class ServerAdministrationCard : ObservableObject
         OnPropertyChanged(nameof(HasProfile));
         OnPropertyChanged(nameof(HasRouteProfile));
         OnPropertyChanged(nameof(CanConnectDevice));
+        OnPropertyChanged(nameof(CanUnlinkInvitation));
+        OnPropertyChanged(nameof(ShowLookupFailure));
         OnPropertyChanged(nameof(CanRemoveViaSsh));
         OnPropertyChanged(nameof(SiteAvailable));
         OnPropertyChanged(nameof(RemovalHint));

@@ -43,7 +43,7 @@ try {
 
   await test('Современная «Проверка»: статус/сеть/время читают поля, а не константы; счётчик сеансов общий', async () => {
     await load(); await openDiag();
-    assert.match(await text('[data-testid="adm-diag-status"]'), /Служба запущена\. Версия 1\.4\.12\. Сеансов 3 из 64\./);
+    assert.match(await text('[data-testid="adm-diag-status"]'), /Служба запущена\. Версия 1\.4\.4\. Сеансов 3 из 64\./);
     await click('[data-testid="adm-diag-network-btn"]');
     assert.match(await text('[data-testid="adm-diag-network"]'), /Интерфейс MIGA TUN/);
     assert.match(await text('[data-testid="adm-diag-network"]'), /Ошибки UDP \(приём \/ отправка\): 0 \/ 2/);

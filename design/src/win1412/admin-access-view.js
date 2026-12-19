@@ -65,7 +65,7 @@
       }
     }
     return `<div class="w1412-clients-root w1412-adm-clients" data-testid="adm-client-editor" data-adm-client="${esc(isNew ? 'new' : row.id)}">
-      <div class="w1412-editor">
+      <div class="w1412-editor ${isNew ? "w1412-issue" : ""}">
         <button type="button" class="w1412-btn w1412-editor-back" data-action="1412-adm-client-back" data-testid="adm-client-back">‹ К приглашениям</button>
         <h2 class="w1412-editor-title" data-testid="adm-editor-title">${esc(title)}</h2>
         <div class="w1412-editor-identity" data-testid="adm-editor-identity">${identity}</div>
@@ -73,8 +73,9 @@
           <label class="w1412-field"><span>Имя устройства или получателя</span><input type="text" data-change="1412-adm-client-name" data-testid="adm-client-name" value="${esc(d.name)}" autocomplete="off"${editable ? '' : ' disabled'}></label>
           <label class="w1412-field w1412-field-limit"><span>Лимит подключений (0 — общий)</span><input type="text" inputmode="numeric" data-change="1412-adm-client-limit" data-testid="adm-client-limit" value="${esc(d.limit)}" autocomplete="off"${editable ? '' : ' disabled'}></label>
           ${days}
+          ${isNew && role ? '<div class="w1412-issue-role">' + role + '</div>' : ''}
         </div>
-        ${role}
+        ${isNew ? '' : role}
         <div class="w1412-editor-error" role="alert" data-testid="adm-editor-error">${esc(ui.error || '')}</div>
         <div class="w1412-editor-actions">${actions}</div>
       </div>

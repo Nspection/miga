@@ -36,8 +36,8 @@
   function view(state, record) {
     let html = '';
     if (canTransferSite(record)) html += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="transfer-site" data-id="${esc(record.id)}" data-testid="admin-transfer-site">Передать сайт загрузок…</button>`;
-    if (canRestart(record)) html += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="restart-server" data-id="${esc(record.id)}" data-testid="admin-restart-server">Перезапустить службу</button>`;
-    if (canStart(record)) html += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="start-service" data-id="${esc(record.id)}" data-testid="admin-start-service">Запустить службу</button>`;
+    if (!record.maintenanceOnVpnPage && canRestart(record)) html += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="restart-server" data-id="${esc(record.id)}" data-testid="admin-restart-server">Перезапустить службу</button>`;
+    if (!record.maintenanceOnVpnPage && canStart(record)) html += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="start-service" data-id="${esc(record.id)}" data-testid="admin-start-service">Запустить службу</button>`;
     if (showLegacySshSettings(record)) html += `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="legacy-settings" data-id="${esc(record.id)}" data-testid="admin-legacy-settings">Настройки службы…</button>`;
     return html;
   }

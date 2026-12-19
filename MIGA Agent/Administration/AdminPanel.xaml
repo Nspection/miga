@@ -294,6 +294,11 @@
                     <WrapPanel>
                         <Button Content="Подключить это устройство" Click="ConnectCardDevice_Click" Style="{StaticResource VpsButton}"
                                 Visibility="{Binding CanConnectDevice, Converter={StaticResource ShowWhenAuthorized}}"/>
+                        <Button Content="Удалить приглашение" Click="UnlinkInvitation_Click" Style="{StaticResource VpsButton}"
+                                Foreground="{DynamicResource SiteBadIcon}"
+                                Visibility="{Binding CanUnlinkInvitation, Converter={StaticResource ShowWhenAuthorized}}"/>
+                        <Button Content="Не удалось проверить VPN-доступ. Повторить" Click="RetryLookup_Click" Style="{StaticResource VpsButton}"
+                                Visibility="{Binding ShowLookupFailure, Converter={StaticResource ShowWhenAuthorized}}"/>
                   <Button Content="Поделиться" Click="ShareCardInvitation_Click" IsEnabled="{Binding IsAvailable}" ToolTip="Поделиться доступом"
                           Visibility="{Binding CanShareHidden, Converter={StaticResource ShowWhenAuthorized}}"
                           Style="{StaticResource VpsButton}"/>

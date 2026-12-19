@@ -118,6 +118,17 @@ with tempfile.TemporaryDirectory() as scratch:
         os.close(descriptor)
     assert invoke("list") == []
 
+    # A retried automatic SSH request must never create an administrator or a second device.
+    device = ["add", "--request-id", "af" * 16, "--name", "Device", "--limit", "5"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        issued = list(pool.map(lambda _: invoke(*device), range(12)))
+    assert all(reply == issued[0] for reply in issued)
+    row, = invoke("list")
+    assert row["role"] == "user" and row["limit"] == 5
+    assert invoke(*device[:-1], "1", ok=False)["error"] == "request_conflict"
+    assert invoke("revoke", "--id", issued[0]["id"])["ok"]
+    print("PASS: 12 parallel retries of the same request, one ordinary device, limit 5")
+
     old_issuance = invoke("add", "--name", "Old", "--limit", "1")
     settings["control_ports"] = [12000, 12001]
     config.write_text(json.dumps(settings))
@@ -130,8 +141,8 @@ with tempfile.TemporaryDirectory() as scratch:
         bad[2] = value
         invoke(*bad, ok=False)
     with sqlite3.connect(directory / "clients.sqlite3") as db:
-        assert db.execute("SELECT count(*) FROM clients").fetchone()[0] == 5
+        assert db.execute("SELECT count(*) FROM clients").fetchone()[0] == 6
         assert db.execute("SELECT revoked FROM clients WHERE name=?", ("Existing",)).fetchone() == (1,)
-        assert db.execute("SELECT count(*) FROM client_issuances").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM client_issuances").fetchone()[0] == 3
         assert os.stat(directory / "clients.sqlite3").st_mode & 0o077 == 0
 print("PASS: old daemon before and after bind, unchanged database, offline compatibility, 24 repeats and revoke")

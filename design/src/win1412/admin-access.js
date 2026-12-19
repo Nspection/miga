@@ -305,9 +305,9 @@
     const record = selected(state), a = record && record.access, row = currentClient(record); if (!a || !row || !row.hasDetails) return true;
     a.ui.confirm = { kind: row.pending ? 'revoke-pending' : 'revoke', clientId: row.id }; return true;
   }
-  function requestBack(state) {
+  function requestBack(state, target = 'back') {
     const record = selected(state), a = record && record.access; if (!a) return false;
-    if (hasDraft(record)) { a.ui.confirm = { kind: 'discard', next: { kind: 'back' } }; return true; }
+    if (hasDraft(record)) { a.ui.confirm = { kind: 'discard', next: { kind: target } }; return true; }
     closeEditor(record); return true;
   }
   function requestSessionDisconnect(state, sessionId) {
@@ -402,7 +402,7 @@
     const ds = el && el.dataset ? el.dataset : {};
     if (action === '1412-adm-client-new') return openNew(state);
     if (action === '1412-adm-client-edit') return openEditor(state, ds.id);
-    if (action === '1412-adm-client-back') return requestBack(state);
+    if (action === '1412-adm-client-back') return requestBack(state,'list');
     if (action === '1412-adm-client-save') return saveDraft(state);
     if (action === '1412-adm-client-disconnect') return requestDisconnect(state);
     if (action === '1412-adm-client-revoke') return requestRevoke(state);

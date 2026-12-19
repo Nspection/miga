@@ -1,0 +1,78 @@
+/* AdminPanel.xaml · 96 DPI. Leave room for the WPF scroll track only on overflow. */
+.w1412-servers-page:has(.w1412-sv-admin-card)::-webkit-scrollbar {width:12px;background:transparent}
+.w1412-servers-page:has(.w1412-sv-admin-card)::-webkit-scrollbar-thumb {border:5px solid var(--w-bg); border-radius:8px;background:#989898}
+.w1412-sv-admin-card {max-width:none}
+.w1412-sv-admin-card .w1412-sv-card-top {height:44px; gap:16px; margin-bottom:16px}
+.w1412-sv-admin-card .w1412-back-btn {width:88px;height:38px;margin-right:0;color:var(--w-accent);background:var(--w-site-button);border-radius:7px;font-size:13px}
+.w1412-sv-admin-card h2 {font-size:23px;font-weight:700}
+.w1412-sv-admin-card .w1412-vps-card {padding:15px;border-radius:12px}
+.w1412-sv-admin-card .w1412-sv-card-main {min-height:156px}
+.w1412-sv-admin-card .w1412-sv-card-line h3 {font-size:18px;line-height:25px;margin:0 0 8px}
+.w1412-sv-admin-card .w1412-sv-ip {font-size:13px;color:var(--w-vps-secondary)}
+.w1412-sv-admin-card .w1412-sv-channel {line-height:20px;margin-bottom:6px}
+.w1412-sv-admin-card .w1412-sv-situation {font-size:12px;line-height:20px;margin-bottom:9px;color:var(--w-text)}
+.w1412-sv-admin-card .w1412-sv-actions-row {gap:8px;margin-top:0}
+.w1412-sv-admin-card .w1412-btn {flex:none!important;font-weight:600!important;padding:7px 12px;min-height:35px;border-radius:8px}
+.w1412-sv-admin-card [data-testid=admin-remove],.d30 .d30-danger {color:var(--w-error,var(--error))}
+.w1412-sv-admin-card .w1412-sv-card-grid {grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px;align-items:stretch}
+.w1412-sv-admin-card .w1412-sv-quick-list {gap:12px;margin:0}
+.w1412-sv-admin-card .w1412-sv-quick {position:relative;height:36px;justify-content:center;padding:0 34px}
+.w1412-sv-quick span {position:absolute;left:7px;text-align:center;line-height:24px;width:26px;border-radius:8px;color:var(--w-accent);background:color-mix(in srgb,var(--w-bg) 40%,transparent)}
+.w1412-sv-quick:nth-child(2) span {color:#7cdd71}
+.w1412-sv-quick:after {content:'›';position:absolute;right:11px;color:var(--w-vps-secondary);font-size:16px}
+.w1412-sv-admin-card .w1412-sv-owner-card h3 {font-size:15px;line-height:21px;margin-bottom:8px}
+.w1412-sv-admin-card .w1412-sv-owner-summary {min-height:28px}
+.w1412-sv-admin-card .w1412-sv-extras {padding:0;border:0;margin-top:12px;background:transparent}
+.w1412-sv-admin-card .w1412-sv-extras summary {list-style:none;display:flex;align-items:center;gap:11px;min-height:38px;border-radius:8px;padding:6px 9px;border:1px solid transparent;font-size:16px;font-weight:600;outline:none}
+.w1412-sv-extras summary::before {content:'';width:7px;height:7px;transform:rotate(-45deg);border:solid var(--w-vps-secondary);border-width:0 2px 2px 0}
+.w1412-sv-extras[open] summary::before {transform:rotate(45deg);margin-top:-3px}
+.w1412-sv-admin-card .w1412-sv-extras summary:hover {border-color:var(--w-outline);background:var(--w-hover)}
+.w1412-sv-admin-card .w1412-sv-extras summary:is(:focus,:focus-visible) {border-color:var(--w-accent);background:transparent}
+.w1412-sv-extras summary:focus::before {border-color:var(--w-accent)}
+.w1412-sv-admin-card .w1412-sv-extras .w1412-sv-actions-row {margin-top:12px}
+.d30 {font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.d30-line {margin-top:8px;color:var(--w-text-secondary,var(--on-surface-variant))}
+.d30-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px}
+.d30-dialog {width:min(390px,90%);max-height:85%;padding:20px;border-radius:14px;border:1px solid var(--w-outline,var(--outline));background:var(--w-bg,var(--surface));color:var(--w-text,var(--on-surface))}
+.d30-dialog strong {font-size:17px}
+.d30-dialog::backdrop {background:#0007}
+.d30-dialog .d30-actions {justify-content:flex-end;margin-top:20px}
+.d30 .d30-primary {background:var(--w-accent,var(--primary));color:var(--on-primary,var(--w-bg))}
+#phone-frame .d30 summary {min-height:48px;line-height:24px;padding:12px 0;cursor:pointer}
+#phone-frame .d30-dialog {max-width:calc(var(--phone-w) - 32px);border-radius:24px}
+
+.w1412-sv-admin-card .w1412-sv-extras[open]:focus-within summary {border-color:var(--w-accent)}
+.w1412-servers-page:has(.w1412-sv-admin-card) {scrollbar-width:auto}
+.w1412-servers-page:has(.w1412-sv-admin-card) {scrollbar-color:auto}
+/* ServerClientsWindow — manual issue, independent of automatic device access. */
+.w1412-inv-frame:has(.w1412-issue) .w1412-back-btn {font-size:13px}
+.w1412-inv-frame .w1412-issue {padding:0}
+.w1412-issue .w1412-editor-identity,.w1412-issue .w1412-editor-error:empty {display:none}
+.w1412-issue .w1412-editor-back {font-size:14px;font-weight:400;min-height:32px;padding:5px 11px;margin-bottom:10px;border-color:var(--w-card-stroke)}
+.w1412-issue .w1412-editor-title {font-size:18px;line-height:24px;margin:0 0 32px}
+.w1412-issue .w1412-editor-grid {display:grid;grid-template-columns:calc(50% - 12px) 50%;gap:12px;margin-bottom:12px}
+.w1412-issue .w1412-field {font-size:14px;line-height:19px;min-width:0}
+.w1412-issue .w1412-field input {height:32px;min-height:32px;padding:4px 12px;background:var(--w-site-card);border:1px solid var(--w-card-stroke);border-bottom-color:#999;border-radius:4px;font-size:14px}
+.w1412-issue .w1412-field input:focus {border-bottom:2px solid var(--w-accent)}
+.w1412-issue-role {grid-column:2;grid-row:2;padding-top:14px}
+.w1412-issue-role .w1412-editor-check {gap:8px;margin:0 0 10px;font-size:14px;height:20px}
+.w1412-issue-role input {width:20px;height:20px;accent-color:var(--w-accent)}
+.w1412-issue-role .w1412-sv-hint {margin:0;font-size:14px;line-height:19px;color:var(--w-text)}
+.w1412-inv-frame .w1412-issue .w1412-editor-actions .w1412-btn {width:100%;min-height:36px;color:var(--w-bg);background:var(--w-accent);border-color:var(--w-card-stroke)}
+.w1412-sv-admin-card .w1412-sv-card-top {position:sticky;top:24px;z-index:3}
+.w1412-sv-admin-card .w1412-sv-card-top::before {content:'';position:absolute;inset:-24px -1px -16px;z-index:-1;background:var(--w-bg)}
+.w1412-full-removal {padding:15px;border-radius:12px;background:var(--w-site-card);border:1px solid var(--w-error);margin-top:20px;font-size:13px;color:var(--w-vps-secondary)}
+.w1412-full-removal h3 {font-size:15px;font-weight:600;line-height:21px;margin:0 0 4px;color:var(--w-error)}
+.w1412-full-removal .w1412-btn {margin-top:9px;width:100%;color:var(--w-error)}
+.w1412-vpn-page .w1412-admin-heading {margin:0}
+.w1412-vpn-page .w1412-back-btn {font-size:13px}
+.w1412-vpn-panels {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:30px 6px 0;gap:12px}
+.w1412-vpn-panels .w1412-vps-card {padding:15px 15px 23px;border-radius:12px;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:18px;color:var(--w-vps-secondary)}
+.w1412-vpn-panels h3 {font-size:18px;font-weight:600;line-height:27px;letter-spacing:-.22px;color:var(--w-text);margin:0}
+.w1412-vpn-panels .w1412-btn {min-height:35px;padding:7px 12px;border-radius:8px;font-weight:600!important}
+.w1412-vpn-panels [data-act=update-miga],.w1412-vpn-panels [data-act=reinstall-miga] {align-self:flex-start}
+.w1412-vpn-panels [data-testid=sv-vpn-service] {margin-right:8px}
+.w1412-servers-body.is-admin:has(.w1412-full-removal) {padding-bottom:22px}
+.w1412-vpn-panels .w1412-sv-actions-row {margin-top:0;gap:8px}
+.w1412-vpn-panels .w1412-sv-actions-row .w1412-btn {flex:none}
+.w1412-vpn-panels .w1412-btn[data-danger] {color:var(--w-error)}

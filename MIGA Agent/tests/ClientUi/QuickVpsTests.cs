@@ -94,6 +94,7 @@ internal static class QuickVpsTests
     internal static async Task RunAsync(string root)
     {
         await CheckIssueAsync(root, loseReply: true);
+        await CheckIssueAsync(root, loseReply: true, legacy: true);
         await CheckIssueAsync(root, loseReply: false);
         await CheckIssueAsync(root, loseReply: false, revokePrior: true);
         await CheckIssueAsync(root, loseReply: true, revokePrior: true);
@@ -109,6 +110,9 @@ internal static class QuickVpsTests
         }
         await CheckResumedImportRemovalAsync(root);
         await CheckHiddenAdministrationProfileAsync(root);
+        await CheckDeviceDestinationAsync(root, false);
+        await CheckDeviceDestinationAsync(root, true);
+        await CheckDeviceRemovalAsync(root);
         await CheckAdministrativeInvitationImportAsync(root);
         await CheckSupersededInstallationAsync(root);
         await CheckRouteVisibilityOnCloseAsync(root);
@@ -189,6 +193,79 @@ internal static class QuickVpsTests
             ProfileId = id, ServerIp = Host, HiddenFromRoutes = true, Enabled = false,
             ControlPorts = new() { Start = first, End = last }
         };
+    }
+
+    private static async Task CheckDeviceRemovalAsync(string root)
+    {
+        var config = new ClientConfigService(Path.Combine(root, "device-removal.json"));
+        string id = new('b', 32);
+        string primary = new('a', 32);
+        await config.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = primary,
+            Servers =
+            [
+                new() { ProfileId = primary, ServerIp = OtherHost },
+                new() { ProfileId = id, ServerIp = Host, Enabled = false, LocalAdminOnly = true }
+            ]
+        });
+        var access = new Profiles();
+        access.Values[id] = MakeInvitation(Host, 4, 5);
+        access.Values[primary] = MakeInvitation(OtherHost, 2, 3);
+        var runtime = new RunningService();
+        MainViewModel Open() => new(runtime, config, DispatchProxy.Create<IDialogService, TestDialogs>(), access);
+        var first = Open();
+        await first.Initialization;
+        Check(await first.RemoveLocalProfileAsync(first.Servers.Single(row => row.ProfileId == id), true) &&
+            first.SavedClientProfiles.Single(row => row.ProfileId == id).HiddenFromRoutes,
+            "MIGA-30 VPN removal dropped the active administration entry");
+        var reopened = Open();
+        await reopened.Initialization;
+        await reopened.RefreshHomeAsync();
+        var grant = (await reopened.ReadAdminCardProfilesAsync()).Single(row => row.Id == id);
+        Check(grant.Profile.HiddenFromRoutes && grant.Profile.LocalAdminOnly &&
+            reopened.RouteClientProfiles.All(row => row.ProfileId != id), "MIGA-30 restart restored a removed VPN");
+        Check(await reopened.SaveDeviceAccessAsync(await reopened.ReadDeviceSnapshotAsync(), null, grant,
+            "ignored", access.Values[id]) && reopened.RouteClientProfiles.Any(row => row.ProfileId == id) &&
+            access.Imports == 0 && runtime.Changes == 0, "MIGA-30 explicit restore changed the running VPN or reissued access");
+        Console.WriteLine("MIGA-30: VPN removal, restart, preserved administrative grant and explicit reuse passed");
+    }
+
+    private static async Task CheckDeviceDestinationAsync(string root, bool admin)
+    {
+        var config = new ClientConfigService(Path.Combine(root, $"device-target-{admin}.json"));
+        var id = new string('f', 32);
+        string shared = Guid.NewGuid().ToString();
+        var initial = new ClientConfig
+        {
+            Servers = [new ServerEntry { ConnectionName = "Vacant", ServerIp = Host, Enabled = false,
+                SharedId = shared, RequiresInvitation = true, RedirectDomains = ["keep.example"] }]
+        };
+        var invitation = MakeInvitation(Host, 4, 5);
+        var access = new Profiles { ImportedId = id };
+        if (admin)
+        {
+            initial.Servers.Add(new ServerEntry { ConnectionName = "Grant", ServerIp = Host, ProfileId = id,
+                HiddenFromRoutes = true, Enabled = false, LocalAdminOnly = true });
+            access.Values[id] = invitation;
+        }
+        await config.SaveAsync(initial);
+        var runtime = new RunningService();
+        var model = new MainViewModel(runtime, config,
+            DispatchProxy.Create<IDialogService, UnifiedServersTests.TestDialogs>(), access);
+        await model.Initialization;
+        var grant = (await model.ReadAdminCardProfilesAsync()).SingleOrDefault();
+        var snapshot = await model.ReadDeviceSnapshotAsync();
+        var fingerprint = ProtocolInvitation.Parse(invitation).ServerKeyFingerprint!;
+        Check(await model.CanAddDeviceAsync(snapshot, fingerprint, grant) &&
+            await model.SaveDeviceAccessAsync(snapshot, snapshot.Config.Servers[0], grant, "ignored", invitation),
+            "MIGA-30 did not save the selected destination");
+        var saved = await model.ReadDeviceSnapshotAsync();
+        var row = saved.Config.Servers.Single();
+        Check(!await model.CanAddDeviceAsync(saved, fingerprint, grant) && row.ProfileId == id &&
+            row.SharedId == shared && row.ConnectionName == "Vacant" && !row.Enabled && !row.HiddenFromRoutes &&
+            row.RedirectDomains.SequenceEqual(["keep.example"]) && access.Imports == (admin ? 0 : 1) && runtime.Changes == 0,
+            "MIGA-30 lost destination rules, activated VPN or reimported the credential");
     }
 
     private static async Task CheckHiddenAdministrationProfileAsync(string root)
@@ -290,7 +367,12 @@ internal static class QuickVpsTests
         Check(model.StageRouteVisibility(normalCard, true) && await model.SaveAndApplyConfigurationAsync() &&
             runtime.GetStatus() == ServiceControllerStatus.Stopped && !model.HomeProfiles.Any(),
             "hiding the last route left the local capture running");
-        Check(model.StageRouteVisibility(admin, false) && await model.SaveAndApplyConfigurationAsync() &&
+        var snapshot = await model.ReadDeviceSnapshotAsync();
+        Check(await model.SaveDeviceAccessAsync(snapshot, null, admin, "ignored", access.Values[adminId]) &&
+            !(await config.LoadAsync()).Servers.Single(row => row.ProfileId == adminId).HiddenFromRoutes,
+            "MIGA-30 did not immediately persist an existing administrator invitation");
+        admin = (await model.ReadAdminCardProfilesAsync()).Single(row => row.Id == adminId);
+        Check(await model.SaveAndApplyConfigurationAsync() &&
             access.Imports == 1 && admin.Profile.StoredCredentialId == adminId &&
             admin.Profile.RedirectDomains.Single().Value == "admin.example", "restoring replaced profile access or rules");
     }
@@ -393,7 +475,7 @@ internal static class QuickVpsTests
         Check(!reopened.HasAppliedLag, "reopening loaded the obsolete applied projection after cache recovery");
     }
 
-    private static async Task CheckIssueAsync(string root, bool loseReply, string? wrongId = null, string? realResponse = null, bool revokePrior = false)
+    private static async Task CheckIssueAsync(string root, bool loseReply, string? wrongId = null, string? realResponse = null, bool revokePrior = false, bool legacy = false)
     {
         var remote = new Remote { LoseNextReply = loseReply, Supports = false, WrongId = wrongId, Response = realResponse };
         string directory = Path.Combine(root, "issue-" + Guid.NewGuid().ToString("N"));
@@ -426,6 +508,13 @@ internal static class QuickVpsTests
         Check(importAttempts == (loseReply || wrongId != null ? 0 : 1), "wrong CLI id reached import or valid response was rejected");
         if (wrongId != null) return;
 
+        if (legacy)
+        {
+            var old = System.Text.Json.Nodes.JsonNode.Parse(stored)!.AsObject();
+            old.Remove("Limit");
+            await File.WriteAllTextAsync(journal, old.ToJsonString());
+            remote.ExpectedLimit = 1;
+        }
         if (revokePrior) remote.RevokedRequest = remote.Requests.Single();
 
         vm = await OpenAsync(invitation =>
@@ -720,6 +809,7 @@ internal static class QuickVpsTests
                 return ProtocolInvitation.Parse(json.RootElement.GetProperty("invitation").GetString()!);
             }
         }
+        public int ExpectedLimit = 5;
         public string Host => ActualInvitation?.Host ?? QuickVpsTests.Host;
         public string Fingerprint => ActualInvitation?.ServerKeyFingerprint ?? Key;
     }
@@ -788,6 +878,8 @@ internal static class QuickVpsTests
                         }
                         else
                         {
+                            Check(command.Contains($"--limit {Remote.ExpectedLimit} --request-id") && !command.Contains("--role"),
+                                "ordinary device issue changed the limit or granted administrative rights");
                             var match = Regex.Match(command, "--request-id ([0-9a-f]{32}) ");
                             if (!Remote.Supports || !match.Success) throw new InvalidOperationException("unsafe creation");
                             request = match.Groups[1].Value;

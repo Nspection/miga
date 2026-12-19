@@ -1195,6 +1195,7 @@ internal static class UnifiedServersTests
         public int InterfaceRequests { get; private set; }
         public string? InvitationPage { get; set; }
         public Func<string, string>? InvitationListReply { get; set; }
+        public string InstalledVersion { get; set; } = "1.3.0.1";
         public string? Capabilities { get; set; }
         public string? StatusReply { get; set; }
         public bool ServerRunning { get; set; } = true;
@@ -1305,7 +1306,7 @@ internal static class UnifiedServersTests
                     return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new
                     {
                         status = "installed", host = "owned.example.org", server_fingerprint = new string('A', 64),
-                        version = "1.3.0.1", active = ServerRunning, ports = new[] { 41000, 41010 }, invitations = 2,
+                        version = InstalledVersion, active = ServerRunning, ports = new[] { 41000, 41010 }, invitations = 2,
                         dns = ManagedDns, log = ManagedLog
                     }));
                 default:

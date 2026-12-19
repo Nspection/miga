@@ -30,7 +30,7 @@
   const dirty = (modal) => JSON.stringify(modal.draft) !== JSON.stringify(modal.baseline);
   const current = (state, modal) => state.serversAdmin.modal === modal && !!find(state, modal);
   const live = (site) => site.configured && !site.legacy;
-  const compatible = (site) => site.moduleVersion === '1.4.4';
+  const compatible = (site) => site.moduleVersion === '3.5.0';
 
   function role(record) {
     const inApp = M.win1412adminconditions;
@@ -44,7 +44,7 @@
   function open(state, record) {
     const site = record.site || (record.site = {});
     const exists = site.https === 'ok' || !!site.release;
-    const defaults = { address: '', enabled: exists, configured: exists, verified: exists, legacy: false, https: 'unknown', moduleVersion: '1.4.4', mode: 'light', source: 'github', channel: 'stable', release: null, sequence: 0, ownerLogin: '', log: [], operation: '' };
+    const defaults = { address: '', enabled: exists, configured: exists, verified: exists, legacy: false, https: 'unknown', moduleVersion: '3.5.0', mode: 'light', source: 'github', channel: 'stable', release: null, sequence: 0, ownerLogin: '', log: [], operation: '' };
     for (const [key, value] of Object.entries(defaults)) if (site[key] === undefined) site[key] = value;
     const baseline = draftOf(site);
     return { type: 'site-manager', cardId: record.id, page: 'summary', tab: 'site', draft: { ...baseline }, baseline, child: null, job: null, error: '', operation: '', releaseOffer: null, folder: null, owner: null, revealed: false };
@@ -180,6 +180,12 @@
       return;
     }
     run(state, modal, 'release-check', 'Проверяем подписи и целостность комплекта…', () => {
+      if (site.source === 'github' && site.release === bundles.signed.release && site.channel === site.publishedChannel) {
+        site.lastCheck = new Date().toLocaleTimeString('ru-RU');
+        modal.releaseOffer = null;
+        modal.operation = 'Обновлений нет';
+        return;
+      }
       modal.releaseOffer = { ...(modal.folder || bundles.signed), source: site.source, channel: site.channel };
       modal.operation = 'Готово.';
     });
@@ -243,7 +249,7 @@
         break;
       case 'module':
         run(state, modal, 'module', 'Обновляем модуль сайта без перезапуска VPN…', (currentSite) => {
-          currentSite.moduleVersion = '1.4.4';
+          currentSite.moduleVersion = '3.5.0';
           writeLog(currentSite, modal, 'Модуль сайта обновлён.');
         });
         break;
@@ -344,7 +350,7 @@
             ask(modal, op, 'Опубликовать релиз ' + modal.releaseOffer.release + (site.source === 'folder' ? ' из папки?' : ' из GitHub?'), siteUrl(site) + ' · ' + site.channel.toUpperCase() + '\nMIGA проверит подпись и целостность файлов. При ошибке текущая публикация сохранится.', 'Опубликовать');
           break;
         case 'module':
-          if (live(site) && !compatible(site) && !dirty(modal)) ask(modal, op, 'Обновить сайт до версии 1.4.4?', 'Настройки, опубликованные MSI и APK останутся без изменений. Служба VPN не перезапускается.', 'Обновить');
+          if (live(site) && !compatible(site) && !dirty(modal)) ask(modal, op, 'Обновить сайт до версии 3.5.0?', 'Настройки, опубликованные MSI и APK останутся без изменений. Служба VPN не перезапускается.', 'Обновить');
           break;
         case 'clear-cache':
           if (!dirty(modal) && live(site) && compatible(site)) run(state, modal, op, 'Очищаем кэш…', (latest) => writeLog(latest, modal, 'Кэш очищен.'));
@@ -405,6 +411,12 @@
   function releasePanel(site, m) {
     if (!live(site) || !site.enabled) return card(heading(site.enabled ? 'Публикация недоступна' : 'Сайт отключён') + hint('Скачивание и автоматические проверки приостановлены.') + (!site.enabled && live(site) ? button('Включить сайт', 'enable', { disabled: !['ok', 'expiring'].includes(site.https), primary: true }) : ''));
     if (!compatible(site) || dirty(m)) return card(hint('Для публикации нужен настроенный сайт с актуальным модулем и сохранёнными параметрами.'));
+    if (!m.releaseOffer && site.source === 'github' && site.release === bundles.signed.release && site.channel === site.publishedChannel) {
+      return card(heading('Обновлений нет') + hint('Опубликован последний релиз ' + site.release + ' · ' + (site.channel === 'qa' ? 'QA' : 'Стабильный')) +
+        (site.lastCheck ? hint('Последняя проверка · ' + site.lastCheck + ' · Обновлений нет') : '') +
+        hint('Сервер проверяет GitHub и публикует новые релизы раз в час. Ручная проверка и публикация не меняют расписание.') +
+        button('Проверить обновления', 'probe-release', { primary: true }));
+    }
     return card(heading(m.releaseOffer ? 'Доступен релиз ' + m.releaseOffer.release : 'Проверка обновлений') +
       hint(site.source === 'folder' ? 'Ручная публикация из папки. Автопубликация отключена.' : 'Сервер публикует новые релизы каждый час.') +
       row(button(site.source === 'folder' ? 'Загрузить MSI и APK' : 'Проверить обновления', 'probe-release'), m.releaseOffer ? button('Опубликовать релиз', 'publish', { primary: true }) : ''));
@@ -416,7 +428,7 @@
         `<div class="ds-packages">${card(heading(site.release ? 'Публикация №' + site.sequence : 'Файлы ещё не опубликованы') + row('Windows · MSI', '<strong>' + esc(site.release || '—') + '</strong>') + row('Android · APK', '<strong>' + esc(site.release || '—') + '</strong>') + hint(site.release ? 'Канал · ' + (site.publishedChannel === 'qa' ? 'QA' : 'Стабильный') : 'Добавьте первый комплект.'))}${canManage(record) ? releasePanel(site, m) : ''}</div>`
       : card(heading(site.legacy ? 'Обнаружен прежний сайт MIGA' : site.verified ? 'Сайт ещё не настроен' : 'Проверка состояния сайта') + hint(site.legacy ? 'Откройте полную настройку для замены сайта.' : site.verified ? 'Укажите адрес, чтобы настроить публикацию релизов.' : ''));
     return `<div class="ds-heading">${button('‹ Назад', 'close', embedded ? { test: 'sv-modal-cancel' } : {})}<div><h2 data-testid="sv-dialog-title">Сайт загрузок</h2>${hint('MIGA · ' + record.displayName + (record.hasSsh ? ' · SSH · владелец' : ' · Администратор'))}</div></div>${details}` +
-      (canManage(record) ? card(row(!compatible(site) && live(site) ? button('Обновить сайт', 'module') : '', button(live(site) ? 'Полная настройка…' : site.verified ? 'Настроить сайт' : 'Проверить снова', 'full', { primary: !live(site) }))) : card(hint('Для изменения настроек подключитесь к серверу с правами владельца.'))) +
+      (canManage(record) ? card(row(!compatible(site) && live(site) ? button('Обновить сайт', 'module') : live(site) ? '<div class="ds-module"><strong>Модуль сайта · ' + esc(site.moduleVersion) + '</strong>' + hint('Установлена актуальная версия') + '</div>' : '', button(live(site) ? 'Полная настройка…' : site.verified ? 'Настроить сайт' : 'Проверить снова', 'full', { primary: !live(site) }))) : card(hint('Для изменения настроек подключитесь к серверу с правами владельца.'))) +
       (live(site) ? '<details><summary>Подробнее</summary>' + hint(httpsStates[site.https] || httpsStates.unknown) + button('Проверить состояние', 'check') + '</details>' : '');
   }
   function advanced(m, site) {

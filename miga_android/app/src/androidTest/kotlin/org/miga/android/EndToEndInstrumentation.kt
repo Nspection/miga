@@ -415,9 +415,12 @@ class EndToEndInstrumentation : Instrumentation() {
             val invitation = model.deviceInvitation(identity, refreshed)
             check(model.deviceInvitation(identity, refreshed).invitation == invitation.invitation)
             val name = "MIGA E2E ${UUID.randomUUID()}"
-            model.importDevice(name, invitation)
+            val owner = Vps(UUID.randomUUID().toString(), name, identity.host, 22, "root", identity, "test")
+            model.addDevice(AdministrationCard(identity.cardId, identity, listOf(owner), emptyList()),
+                model.vpnDirectoryProfiles.value.deviceAccess(identity, true), null, null,
+                AdministrationRoute.Ssh(owner, refreshed, identity)) { refreshed.connected }
             check(model.settings.value?.profiles?.count { it.name == name } == 1)
-            check(model.committedSettings().profiles.none { it.name == name })
+            check(model.committedSettings().profiles.single { it.name == name }.enabled.not())
             model.applyEdits { null }
             val profile = model.committedSettings().profiles.single { it.name == name }
             check(model.pendingDevice(identity) == null)

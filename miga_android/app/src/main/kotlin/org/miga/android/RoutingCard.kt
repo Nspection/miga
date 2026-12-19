@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,10 +87,7 @@ internal fun RoutingCard(row: RoutingRow, labels: Map<String, String>, locked: B
     val title = if (server == null) name else "$name · ${labels.getValue(server.id)}"
     var open by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
-        if (server == null) Modifier else Modifier.toggleable(row.active, enabled = canToggle, role = Role.Switch,
-            onValueChange = toggle).semantics { contentDescription = "Активность · $title" }
-    ).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.titleMedium)
             val origin = when {
@@ -102,7 +98,8 @@ internal fun RoutingCard(row: RoutingRow, labels: Map<String, String>, locked: B
             Text("$origin · Правил ${list.count}", style = MaterialTheme.typography.bodySmall)
             if (server?.enabled == false) Text("Сервер выключен", style = MaterialTheme.typography.bodySmall)
         }
-        if (server != null) Switch(row.active, null, enabled = canToggle)
+        if (server != null) Switch(row.active, onCheckedChange = toggle, enabled = canToggle,
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Активность · $title" })
     }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (row.manual) Text(labels.getValue(requireNotNull(server).id), Modifier.weight(1f))

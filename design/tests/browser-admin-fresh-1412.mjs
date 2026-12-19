@@ -81,7 +81,7 @@ try {
     await click('[data-testid="admin-tab-diagnostics"]');
     assert.equal(await st('s.adminSection'), 'diagnostics');
     assert.equal(await exists('[data-testid="adm-diag-status"]'), true);
-    assert.match(await text('[data-testid="adm-diag-status"]'), /Служба запущена\. Версия 1\.4\.12\. Сеансов 1 из 64\./);
+    assert.match(await text('[data-testid="adm-diag-status"]'), /Служба запущена\. Версия 1\.4\.4\. Сеансов 1 из 64\./);
     assert.equal(await exists('[data-testid="adm-diag-udp-quick"]'), true);
     await shot('03-fresh-diagnostics-dark.png');
   });

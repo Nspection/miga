@@ -158,7 +158,7 @@ try {
     assert.equal(await exists('[data-testid="sv-dialog"]'), false);
     assert.match(await text('[data-testid="sv-notice"]'), /Доступ уже добавлен/);
     await click('[data-testid="sv-add-server-button"]');
-    await click('[data-testid="sv-add-file"]');
+    await click('[data-testid="sv-add-virtual"]');
     assert.match(await text('[data-testid="sv-dialog"]'), /Файл miga-invitation\.miga/);
     assert.equal(await exists('[data-testid="sv-file-vfile-1"]'), true);
     await shot('05c-virtual-file-reimport-dialog.png');
@@ -366,7 +366,9 @@ try {
     await loadScenario('admin-card-dark');
     const bar = await page.eval(`(() => { const p=document.querySelector('[data-testid="servers-screen"]'); const cs=getComputedStyle(p); const track=getComputedStyle(p,'::-webkit-scrollbar-track').backgroundColor; const thumb=getComputedStyle(p,'::-webkit-scrollbar-thumb').backgroundColor; return {track, thumb, color:cs.scrollbarColor, scrollH:p.scrollHeight, clientH:p.clientHeight}; })()`);
     assert.equal(bar.track, 'rgb(32, 32, 32)'); // not the white OS default in dark theme
-    assert.equal(bar.color, 'rgb(154, 154, 154) rgb(32, 32, 32)');
+    assert.equal(bar.thumb, 'rgb(152, 152, 152)');
+    const thin = await page.eval(`(()=>{const p=document.querySelector('[data-testid="servers-screen"]'),thumb=getComputedStyle(p,'::-webkit-scrollbar-thumb');return parseFloat(getComputedStyle(p,'::-webkit-scrollbar').width)-parseFloat(thumb.borderLeftWidth)-parseFloat(thumb.borderRightWidth)})()`);
+    assert.equal(thin, 2);
     await click('[data-testid="admin-extras"] summary');
     const after = await page.eval(`(() => { const p=document.querySelector('[data-testid="servers-screen"]'); return {scrollH:p.scrollHeight, clientH:p.clientHeight}; })()`);
     assert.equal(after.scrollH > after.clientH, true);
@@ -617,7 +619,7 @@ try {
     await click('[data-testid="admin-menu-vps-north"] [data-act="open"]');
     assert.equal(await attr('[data-testid="admin-card"]', 'data-card-id'), 'vps-north');
     assert.equal(await text('[data-testid="admin-card-title"]'), 'Север');
-    assert.equal(await text('[data-testid="admin-card-channel"]'), 'SSH · Ключ проверен · 1.4.12');
+    assert.equal(await text('[data-testid="admin-card-channel"]'), 'По приглашению · Администратор');
     assert.match(await text('[data-testid="admin-owner-summary"]'), /root@203\.0\.113\.10:22 · нет сеанса/);
     assert.equal(await disabled('[data-testid="admin-open-site"]'), true);
     await shot('20-admin-card-dark.png');
@@ -698,15 +700,18 @@ try {
   await test('Карточка: Проверить состояние, Управление VPN, SSH toggle, Реквизиты SSH (ошибка/сохранение)', async () => {
     await loadScenario('admin-card-dark');
     await click('[data-testid="admin-check-status"]');
-    assert.match(await text('[data-testid="sv-notice"]'), /Служба запущена\. Версия 1\.4\.12\. Сеансов 3 из 64\./);
-    await dismissNotice();
+    assert.equal(await exists('[data-testid="sv-notice"]'), false);
+    assert.equal(await text('[data-testid="admin-card-situation"]'), 'VPN работает · версия 1.4.4 · сеансов 3');
     await click('[data-testid="admin-open-vpn"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Управление VPN');
+    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
+    assert.equal(await text('[data-testid="vpn-manager"] h1'), 'Управление VPN');
     await shot('29-admin-vpn-manager.png');
     await click('[data-testid="sv-vpn-pause"]');
+    await click('[data-testid="sv-modal-confirm"]');
     assert.equal(await exists('[data-testid="sv-dialog"]'), false);
     assert.match(await text('[data-testid="sv-notice"]'), /VPN остановлен\./);
     await dismissNotice();
+    await click('[data-testid="vpn-back"]');
     await click('[data-testid="admin-ssh-toggle"]');
     assert.equal(await text('[data-testid="admin-ssh-toggle"]'), 'Отключить SSH');
     await click('[data-testid="admin-ssh-toggle"]');
@@ -818,7 +823,7 @@ try {
     await loadScenario('admin-card-dark');
     await click('[data-testid="open-server-management"]');
     await click('[data-testid="admin-tab-diagnostics"]');
-    assert.match(await text('[data-testid="adm-diag-status"]'), /Служба запущена\. Версия 1\.4\.12\./);
+    assert.match(await text('[data-testid="adm-diag-status"]'), /Служба запущена\. Версия 1\.4\.4\./);
     await click('[data-testid="adm-diag-network-btn"]');
     assert.match(await text('[data-testid="adm-diag-network"]'), /Интерфейс MIGA TUN/);
     await click('[data-testid="adm-diag-time-btn"]');

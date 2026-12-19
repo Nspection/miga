@@ -418,7 +418,11 @@ private fun RuleListDraft.Rows(picker: Boolean, catalog: AppCatalogState, curren
     LaunchedEffect(search, tab) { scroll.scrollToItem(0) }
     BoxWithConstraints(Modifier.fillMaxSize().semantics { paneTitle = if (picker) "Выбор приложений" else categories[tab] }) {
         var controlsHeight by remember { mutableIntStateOf(0) }
-        val compact = !large && constraints.maxHeight >= controlsHeight + with(LocalDensity.current) { 108.dp.roundToPx() }
+        // Moving the focused field between stickyHeader and item destroys its input session.
+        // Keep the current placement during editing, then adapt to the available height again.
+        var pinnedWhileFocused by remember { mutableStateOf<Boolean?>(null) }
+        val fits = !large && constraints.maxHeight >= controlsHeight + with(LocalDensity.current) { 108.dp.roundToPx() }
+        val compact = pinnedWhileFocused ?: fits
         val controls: @Composable () -> Unit = {
             header()
             Tools(current.isEmpty(), clear, picker)
@@ -434,7 +438,9 @@ private fun RuleListDraft.Rows(picker: Boolean, catalog: AppCatalogState, curren
         }
         Column {
             val panel: @Composable () -> Unit = {
-                Column(Modifier.fillMaxWidth().background(colors.panel).onSizeChanged { controlsHeight = it.height }) {
+                Column(Modifier.fillMaxWidth().background(colors.panel)
+                    .onFocusChanged { pinnedWhileFocused = if (it.hasFocus) compact else null }
+                    .focusGroup().onSizeChanged { controlsHeight = it.height }) {
                     controls()
                     selection()
                 }
