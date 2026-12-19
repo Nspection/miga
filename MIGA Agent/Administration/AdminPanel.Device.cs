@@ -117,7 +117,21 @@ public partial class AdminPanel
         return new(target == null ? "new" : UserPackageExchange.ExchangeId(target), Current, async value =>
         {
             if (!await Current()) return false;
-            return await model.SaveDeviceAccessAsync(snapshot, target, grant, name, value);
+            if (grant == null) return await model.SaveDeviceAccessAsync(snapshot, target, null, name, value);
+
+            // A working owner session does not prove the selected invitation is still valid.
+            var channel = await FindChannelAsync(card, candidate => candidate.Ssh != null || candidate.Supports("management"));
+            async Task<System.Text.Json.JsonElement> ReadGrant(Guid id, string scope, string operation,
+                IReadOnlyDictionary<string, object?>? fields)
+            {
+                var response = await channel.Request(id, scope, operation, fields);
+                if (!CurrentCard() || channel.Ssh != null && !channel.Ssh.HasLiveCardBinding(fingerprint))
+                    throw new ServerAdminAccessException("Привязка сервера изменилась.");
+                return response;
+            }
+            if (await model.SaveDeviceAccessAsync(snapshot, target, grant, name, value, ReadGrant)) return true;
+            dialogs.ShowWarning("Сервер не подтвердил действующее приглашение администратора. Проверьте его права и срок действия. VPN-доступ не добавлен.");
+            return false;
         });
     }
 }

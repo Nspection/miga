@@ -154,7 +154,7 @@ public partial class MainViewModel
     }
 
     internal async Task<bool> SaveDeviceAccessAsync(ClientConfigSnapshot snapshot, ServerEntry? target,
-        AdminCardProfile? grant, string name, string value)
+        AdminCardProfile? grant, string name, string value, ServerAdminRequest? readGrant = null)
     {
         var invitation = ProtocolInvitation.Parse(value);
         if (invitation.RequiresClaim || grant == null && invitation.DeviceBound ||
@@ -168,6 +168,8 @@ public partial class MainViewModel
             if (grant.ClientId != invitation.ClientId || grant.Fingerprint != invitation.ServerKeyFingerprint ||
                 !ManagedServerEntry.SameHost(grant.Host, invitation.Host) || _pendingInvitations.ContainsKey(grant.Id) ||
                 _pendingPortUpdates.ContainsKey(grant.Id)) throw new InvalidDataException();
+            if (readGrant == null || !await ServerAdministration.IsAdminClientAsync(readGrant, grant.ClientId,
+                requireActive: true)) return false;
             target ??= source;
         }
         var plan = new InvitationImportPlan(snapshot, invitation, name, true, false,

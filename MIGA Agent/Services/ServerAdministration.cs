@@ -87,7 +87,7 @@ internal static class ServerAdministration
         }
     };
 
-    internal static async Task<bool> IsAdminClientAsync(ServerAdminRequest request, string clientId)
+    internal static async Task<bool> IsAdminClientAsync(ServerAdminRequest request, string clientId, bool requireActive = false)
     {
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
@@ -99,7 +99,14 @@ internal static class ServerAdministration
             var clients = legacy ? reply : reply.GetProperty("clients");
             foreach (var client in clients.EnumerateArray())
                 if (ProtocolInvitation.ParseClientId(client.GetProperty("id").GetString() ?? "") == clientId)
-                    return client.TryGetProperty("role", out var role) && role.GetString() == "admin";
+                {
+                    if (!client.TryGetProperty("role", out var role) || role.GetString() != "admin") return false;
+                    if (!requireActive) return true;
+                    if (client.TryGetProperty("one_time", out var pending) && pending.ValueKind != JsonValueKind.False)
+                        return false;
+                    return !client.TryGetProperty("expires_at", out var expiry) ||
+                        expiry.TryGetInt64(out var until) && (until == 0 || until > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                }
             cursor = legacy ? null : reply.GetProperty("next").GetString();
             if (cursor != null && !cursors.Add(cursor)) throw new InvalidDataException();
         }

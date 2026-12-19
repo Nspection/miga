@@ -480,9 +480,10 @@ public partial class AdminPanel
                 await RefreshQuickProfilesAsync();
                 dialogs.ShowInfo("Доступ сохранён. Изменения работы VPN можно применить отдельно.");
             }
-            catch (Exception error) when (IsChannelUnavailable(error) || error is InvalidOperationException or InvalidDataException)
+            catch (Exception error) when (IsChannelUnavailable(error) || error is InvalidOperationException or
+                SshCommandFailure or TimeoutException or KeyNotFoundException or FormatException)
             {
-                dialogs.ShowWarning("Не удалось подтвердить или сохранить доступ. Проверьте приглашение и повторите проверку.");
+                dialogs.ShowWarning("Не удалось проверить приглашение на сервере или сохранить доступ. Проверьте подключение и повторите попытку.");
             }
         });
     }

@@ -195,6 +195,19 @@ internal static class QuickVpsTests
         };
     }
 
+    private static string GrantList(string clientId, string role = "admin", long expires = 0, bool pending = false)
+    {
+        var id = Convert.ToBase64String(Convert.FromHexString(clientId)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return JsonSerializer.Serialize(new { clients = new[] { new { id, role, expires_at = expires, one_time = pending } },
+            next = (string?)null });
+    }
+
+    private static ServerAdminRequest LiveGrant(AdminCardProfile grant) => ServerAdministration.ViaVpn((_, command) =>
+    {
+        Check(command.GetProperty("operation").GetString() == "list", "unexpected write while validating a grant");
+        return Task.FromResult(JsonSerializer.Deserialize<JsonElement>(GrantList(grant.ClientId)));
+    });
+
     private static async Task CheckDeviceRemovalAsync(string root)
     {
         var config = new ClientConfigService(Path.Combine(root, "device-removal.json"));
@@ -226,7 +239,7 @@ internal static class QuickVpsTests
         Check(grant.Profile.HiddenFromRoutes && grant.Profile.LocalAdminOnly &&
             reopened.RouteClientProfiles.All(row => row.ProfileId != id), "MIGA-30 restart restored a removed VPN");
         Check(await reopened.SaveDeviceAccessAsync(await reopened.ReadDeviceSnapshotAsync(), null, grant,
-            "ignored", access.Values[id]) && reopened.RouteClientProfiles.Any(row => row.ProfileId == id) &&
+            "ignored", access.Values[id], LiveGrant(grant)) && reopened.RouteClientProfiles.Any(row => row.ProfileId == id) &&
             access.Imports == 0 && runtime.Changes == 0, "MIGA-30 explicit restore changed the running VPN or reissued access");
         Console.WriteLine("MIGA-30: VPN removal, restart, preserved administrative grant and explicit reuse passed");
     }
@@ -257,8 +270,26 @@ internal static class QuickVpsTests
         var grant = (await model.ReadAdminCardProfilesAsync()).SingleOrDefault();
         var snapshot = await model.ReadDeviceSnapshotAsync();
         var fingerprint = ProtocolInvitation.Parse(invitation).ServerKeyFingerprint!;
+        if (grant != null)
+        {
+            using var ssh = DispatchProxy.Create<ISshManager, UnifiedServersTests.SimulatedSsh>();
+            var fixture = (UnifiedServersTests.SimulatedSsh)(object)ssh;
+            var read = ServerAdministration.ViaSsh(ssh, () => true);
+            int reads = 0;
+            foreach (var reply in new[] { GrantList(new string('0', 32)), GrantList(grant.ClientId, "user"),
+                GrantList(grant.ClientId, expires: 1), GrantList(grant.ClientId, pending: true) })
+            {
+                fixture.InvitationListReply = _ => { reads++; return reply; };
+                Check(!await model.SaveDeviceAccessAsync(snapshot, snapshot.Config.Servers[0], grant, "ignored", invitation, read)
+                    && (await model.ReadDeviceSnapshotAsync()).Revision == snapshot.Revision &&
+                    grant.Profile.HiddenFromRoutes && access.Imports == 0 && runtime.Changes == 0,
+                    "MIGA-30 invalid administrator invitation changed VPN access");
+            }
+            Check(reads == 4 && fixture.UnexpectedCalls == 0, "missing live SSH check or unexpected issuance");
+            Console.WriteLine("MIGA-30: SSH refused revoked, demoted, expired and pending administrator IDs without writing");
+        }
         Check(await model.CanAddDeviceAsync(snapshot, fingerprint, grant) &&
-            await model.SaveDeviceAccessAsync(snapshot, snapshot.Config.Servers[0], grant, "ignored", invitation),
+            await model.SaveDeviceAccessAsync(snapshot, snapshot.Config.Servers[0], grant, "ignored", invitation, grant == null ? null : LiveGrant(grant)),
             "MIGA-30 did not save the selected destination");
         var saved = await model.ReadDeviceSnapshotAsync();
         var row = saved.Config.Servers.Single();
@@ -368,7 +399,7 @@ internal static class QuickVpsTests
             runtime.GetStatus() == ServiceControllerStatus.Stopped && !model.HomeProfiles.Any(),
             "hiding the last route left the local capture running");
         var snapshot = await model.ReadDeviceSnapshotAsync();
-        Check(await model.SaveDeviceAccessAsync(snapshot, null, admin, "ignored", access.Values[adminId]) &&
+        Check(await model.SaveDeviceAccessAsync(snapshot, null, admin, "ignored", access.Values[adminId], LiveGrant(admin)) &&
             !(await config.LoadAsync()).Servers.Single(row => row.ProfileId == adminId).HiddenFromRoutes,
             "MIGA-30 did not immediately persist an existing administrator invitation");
         admin = (await model.ReadAdminCardProfilesAsync()).Single(row => row.Id == adminId);
