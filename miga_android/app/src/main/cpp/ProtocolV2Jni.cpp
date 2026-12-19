@@ -22,6 +22,7 @@ struct Context {
     std::atomic<bool> incompatible{false};
     std::atomic<bool> transfer{false};
     std::shared_ptr<ProtocolV2Session> session;
+    std::shared_ptr<miga::mirror::Path> mirror;
     Ipv4Reassembler fragments;
     Id probe{};
     Id probeSession{};
@@ -253,7 +254,8 @@ static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint con
             context->session->SetTransportOffer(miga::v3::Revision,
                 [owner = context.get()](uint32_t) { owner->transfer.store(true); }, incompatible);
         }
-        if (path) context->payload = 1300;
+        context->mirror = std::move(path);
+        if (context->mirror) context->payload = 1300;
         context->session->SetMaximumPayload(context->payload);
         const auto controlCopy = dup(control);
 
@@ -344,6 +346,10 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_sen
         context->awaitingProbeReply = false;
         Bytes packet;
         if (!EncryptDataProbe(state->keys.dataC2S, state->keys.prefixC2S, context->probe, false, packet)) return JNI_FALSE;
+        if (context->mirror) {
+            context->awaitingProbeReply = context->mirror->Transmit(true, state->port, packet);
+            return context->awaitingProbeReply ? JNI_TRUE : JNI_FALSE;
+        }
         sockaddr_in endpoint{};
         endpoint.sin_family = AF_INET;
         endpoint.sin_addr.s_addr = htonl(static_cast<uint32_t>(ip));
@@ -490,7 +496,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_s
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_rebind(JNIEnv*, jobject, jlong handle, jint data, jint control, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent) {
     auto* context = Get(handle);
-    if (!context || !context->session) return JNI_FALSE;
+    // Only the outer transport may move to new physical sockets.
+    if (!context || !context->session || context->mirror) return JNI_FALSE;
     const int dataCopy = dup(data);
     const int controlCopy = dup(control);
     if (dataCopy < 0 || controlCopy < 0) {

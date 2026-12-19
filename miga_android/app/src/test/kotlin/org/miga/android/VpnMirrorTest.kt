@@ -87,6 +87,48 @@ class VpnMirrorTest {
             identities = mapOf(mirror.id to VpnIdentity(mirror.address, "same-key")), key = "same-key").isNotEmpty())
     }
 
+    @Test fun retryRequiresOneAvailableSelectedMirror() {
+        val route = MirrorOption("mirror", "Finland", "9.9.9.9")
+        val attempts = mutableListOf<String>()
+        val retry: (String) -> Unit = { attempts.add(it) }
+        for (id in listOf(null, "", "deleted", route.id))
+            assertNull(mirrorRetryAction(emptyList(), id, retry))
+        for (id in listOf(null, "", "deleted"))
+            assertNull(mirrorRetryAction(listOf(route), id, retry))
+        assertNull(mirrorRetryAction(listOf(route, route), route.id, retry))
+        assertNull(mirrorRetryAction(listOf(route), route.id, null))
+        checkNotNull(mirrorRetryAction(listOf(route), route.id, retry)).invoke()
+        assertEquals(listOf(route.id), attempts)
+    }
+
+    @Test fun closeKeepsOuterSessionUntilAcknowledgementAndRetransmitsAfterTimeout() {
+        val events = mutableListOf<String>()
+        var attempts = 0
+        var acknowledged = false
+        finishV3Close(
+            prepare = { events.add("take receiver") },
+            ready = { !acknowledged },
+            request = { events.add("request"); true },
+            transmit = { events.add("send") },
+            receive = {
+                if (++attempts == 1) throw java.net.SocketTimeoutException()
+                events.add("closed")
+                acknowledged = true
+            },
+            release = { events.add("release") },
+        )
+        assertEquals(listOf("take receiver", "request", "send", "send", "closed", "release"), events)
+    }
+
+    @Test fun closeReleasesOuterSessionOnMirrorFailure() {
+        var releases = 0
+        assertThrows(java.net.SocketException::class.java) {
+            finishV3Close({}, { true }, { true }, { throw java.net.SocketException() },
+                { fail("Receive must not run after a failed send") }, { releases++ })
+        }
+        assertEquals(1, releases)
+    }
+
     @Test fun independentPhysicalProbesAreRejectedBeforeSending() {
         fun command(scope: String, operation: String) =
             org.json.JSONObject().put("scope", scope).put("operation", operation)

@@ -92,7 +92,14 @@ internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport,
         if (!ProtocolV2Native.mirrorSend(id, port, bytes)) throw SocketException("Mirror send failed")
     }
 
-    fun receive(packet: DatagramPacket, server: InetAddress) {
+    private var retiring = false
+
+    // The close worker waits out the last receive (at most 80 ms) off the UI thread.
+    // A retiring TUN reader must not consume the Close acknowledgement.
+    @Synchronized fun takeCloseReceiver() { retiring = true }
+
+    @Synchronized fun receive(packet: DatagramPacket, server: InetAddress, closing: Boolean = false) {
+        if (retiring != closing) throw SocketException("Mirror receiver retired")
         channel.checkAlive()
         val frame = ProtocolV2Native.mirrorReceive(id, 80) ?: throw SocketTimeoutException()
         unpackMirrorDatagram(frame, packet, server)

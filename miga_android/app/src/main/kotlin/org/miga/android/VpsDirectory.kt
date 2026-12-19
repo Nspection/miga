@@ -635,14 +635,14 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     if (card.grants.size > 1) VpsHint(profile.name)
                     MirrorPicker(saved.vpnMirrorOptions(profile.id, profile.address, true, directoryProfiles.identities),
                         profile.adminMirrorId, administration = true, enabled = !working && !directConnecting && !vpn.busy && pendingAction == null,
-                        error = failure, retry = { reconnect(profile.adminMirrorId) }, onChange = ::reconnect)
+                        error = failure, retry = ::reconnect, onChange = ::reconnect)
                 } }
                 if (row != null) key(row.id) {
                     MirrorPicker(saved.sshMirrorOptions(row, directoryProfiles.identities), row.adminMirrorId, administration = true,
                         enabled = !directConnecting && opening == null && verifying == null && !vpn.busy && !working &&
                             pendingAction == null && !removingBusy && !savingCredentials,
                         error = rowOutcome?.takeIf { row.adminMirrorId != null && it.startsWith("SSH недоступен") },
-                        retry = { checkService(row) }) { id ->
+                        retry = { id -> if (row.adminMirrorId == id) checkService(row) }) { id ->
                         if (row.adminMirrorId != id) {
                             val next = row.copy(adminMirrorId = id)
                             try {

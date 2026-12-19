@@ -87,7 +87,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         }
         control.close()
         if (mirror == null && service != null && !BIND_TO_NETWORK && !server.isLoopbackAddress) boundNetwork.bindSocket(data)
-        active3 = ProtocolV3Path(profile, data, server, sender = mirror?.let { it::send })
+        active3 = ProtocolV3Path(profile, data, server, mirror = mirror)
         confirmed = false
         health.usePath(0L)
     }
@@ -676,7 +676,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             if (handle != 0L) { confirmedPort(); ProtocolV2Native.close(handle); handle = 0L }
             if (retiring?.socket !== data) data.close()
             control.close()
-            mirror?.close()
+            // A 3.0 path owns the link until its asynchronous Close exchange finishes.
+            if (retiring == null) mirror?.close()
         }
     }
 }

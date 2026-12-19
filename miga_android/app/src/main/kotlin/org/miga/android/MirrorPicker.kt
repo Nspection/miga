@@ -23,10 +23,16 @@ internal data class MirrorOption(val id: String, val name: String, val host: Str
     val label get() = if (name.isBlank()) host else "$name · $host"
 }
 
+internal fun mirrorRetryAction(options: List<MirrorOption>, selectedId: String?,
+                              retry: ((String) -> Unit)?): (() -> Unit)? {
+    if (retry == null || selectedId.isNullOrBlank() || options.singleOrNull { it.id == selectedId } == null) return null
+    return { retry(selectedId) }
+}
+
 // null is direct. An empty draft means the user enabled the toggle but has not chosen a server.
 @Composable
 internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, administration: Boolean = false,
-                          enabled: Boolean = true, error: String? = null, retry: (() -> Unit)? = null,
+                          enabled: Boolean = true, error: String? = null, retry: ((String) -> Unit)? = null,
                           onChange: (String?) -> Unit) {
     var choosing by remember(selectedId) { mutableStateOf(false) }
     val active = selectedId != null || choosing
@@ -95,7 +101,9 @@ internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, admi
         }
         if (problem != null) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(problem, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (retry != null) TextButton(retry, enabled = enabled) { Text("Повторить") }
+            mirrorRetryAction(options, selectedId, retry)?.let { action ->
+                TextButton(action, enabled = enabled) { Text("Повторить") }
+            }
         }
     }
     pending?.let { next ->

@@ -22,7 +22,7 @@ internal object ProtocolV3Native {
 }
 
 internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket, private val server: InetAddress,
-                              previous: ProtocolV3Path? = null, private val sender: ((Int, ByteArray) -> Unit)? = null) {
+                              previous: ProtocolV3Path? = null, private val mirror: MirrorLink? = null) {
     private var handle: Long = ProtocolV3Native.open(profile.invitation, previous?.handle ?: 0L).also { check(it != 0L) }
     val port = ProtocolV3Native.port(handle)
     val generation get() = ProtocolV3Native.generation(handle)
@@ -31,7 +31,7 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
     val awaitingChallenge get() = ProtocolV3Native.phase(handle) == 1
     val committing get() = when (ProtocolV3Native.phase(handle)) { 7, 8, 9, 11 -> true; else -> false }
     fun send(bytes: ByteArray) {
-        if (sender != null) sender.invoke(port, bytes)
+        if (mirror != null) mirror.send(port, bytes)
         else socket.send(DatagramPacket(bytes, bytes.size, server, port))
     }
 
@@ -57,35 +57,55 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
         if (handle == 0L) return
         val closing = handle
         handle = 0L
-        if (!notify || sender != null || ProtocolV3Native.phase(closing) != 9) {
-            ProtocolV3Native.close(closing)
-            socket.close()
-            return
-        }
-        // VpnService stops on the main thread. Transfer exclusive ownership of the socket
-        // and native state so Close can be sent even after the TUN reader has stopped.
-        kotlin.concurrent.thread(name = "miga-close", isDaemon = true) {
-            try {
-                val until = android.os.SystemClock.elapsedRealtime() + 1500
-                val reply = DatagramPacket(ByteArray(2048), 2048)
-                var requested = false
-                socket.soTimeout = 120
-                while (android.os.SystemClock.elapsedRealtime() < until && ProtocolV3Native.phase(closing) == 9) {
-                    if (!requested) requested = ProtocolV3Native.request(closing, 2, 0, 0, null)
-                    ProtocolV3Native.poll(closing)?.let {
-                        socket.send(DatagramPacket(it, it.size, server, port))
-                    }
-                    reply.length = reply.data.size
-                    try { socket.receive(reply) } catch (_: java.net.SocketTimeoutException) { continue }
-                    if (reply.address == server && reply.port == port)
-                        ProtocolV3Native.receive(closing, reply.data.copyOf(reply.length))
-                }
-            } catch (_: java.io.IOException) {
-                android.util.Log.w("MigaUdpBuffer", "3.0 close interrupted by network loss")
-            } finally {
-                ProtocolV3Native.close(closing)
+        fun release() {
+            try { ProtocolV3Native.close(closing) }
+            finally {
                 socket.close()
+                mirror?.close()
             }
         }
+        if (!notify || ProtocolV3Native.phase(closing) != 9) {
+            release()
+            return
+        }
+        // Keep the outer pump running until Closed is received or the close deadline expires.
+        kotlin.concurrent.thread(name = "miga-close", isDaemon = true) {
+            val reply = DatagramPacket(ByteArray(2048), 2048)
+            try {
+                finishV3Close(
+                    prepare = { if (mirror != null) mirror.takeCloseReceiver() else socket.soTimeout = 120 },
+                    ready = { ProtocolV3Native.phase(closing) == 9 },
+                    request = { ProtocolV3Native.request(closing, 2, 0, 0, null) },
+                    transmit = { ProtocolV3Native.poll(closing)?.let(::send) },
+                    receive = {
+                        reply.length = reply.data.size
+                        if (mirror != null) mirror.receive(reply, server, closing = true) else socket.receive(reply)
+                        if (reply.address == server && reply.port == port)
+                            ProtocolV3Native.receive(closing, reply.data.copyOf(reply.length))
+                    },
+                    release = ::release,
+                )
+            } catch (_: java.io.IOException) {
+                android.util.Log.w("MigaUdpBuffer", "3.0 close interrupted by network loss")
+            } catch (_: SshMirrorFailure) {
+                android.util.Log.w("MigaUdpBuffer", "3.0 close interrupted by mirror refusal")
+            }
+        }
+    }
+}
+
+internal fun finishV3Close(prepare: () -> Unit, ready: () -> Boolean, request: () -> Boolean,
+                           transmit: () -> Unit, receive: () -> Unit, release: () -> Unit) {
+    try {
+        prepare()
+        val until = System.nanoTime() + 1_500_000_000L
+        var requested = false
+        while (System.nanoTime() < until && ready()) {
+            if (!requested) requested = request()
+            transmit()
+            try { receive() } catch (_: java.net.SocketTimeoutException) { continue }
+        }
+    } finally {
+        release()
     }
 }
