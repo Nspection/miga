@@ -46,8 +46,19 @@ internal fun ServerProfile.hasLegacyAdministrationProof(cohort: Set<String>, rem
     canRecoverLegacyAdministration(cohort, removed) && response != null &&
         !response.has("error") && response.optInt("management") == 1
 
-internal fun saveSshDirectory(store: VpsDirectoryState, serialized: String, aliases: Map<String, String> = emptyMap()) {
+internal fun saveSshDirectory(store: VpsDirectoryState, serialized: String, aliases: Map<String, String> = emptyMap(),
+                              expected: List<Vps>? = null) {
     check(store.update {
+        if (expected != null) {
+            check(it.sshRows() == expected)
+            val previous = expected.associateBy(Vps::id)
+            val next = readVpsRows(serialized)
+            check(next.map(Vps::id).toSet() == previous.keys && next.size == previous.size && next.all { row ->
+                val old = previous[row.id]
+                old != null && row.credentialRef == old.credentialRef &&
+                    (row.credentialRef == null || row.credentialContext(row.pin) == old.credentialContext(old.pin))
+            })
+        }
         it["servers"] = serialized
         it.putAll(aliases)
     }) { "Не удалось сохранить список серверов. Проверьте хранилище администрирования." }

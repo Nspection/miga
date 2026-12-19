@@ -190,6 +190,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         if (BuildConfig.APPLICATION_ID == org.miga.android.update.UpdateDefaults.PACKAGE_NAME) update.startAutomaticChecks()
+        viewModelScope.launch(Dispatchers.IO) {
+            SshDirectoryCredentials(directory, ProtectedFiles(application, "vps-ssh", "miga_vps_ssh_v1")).recover()
+        }
         viewModelScope.launch {
             try {
                 editLock.withLock {

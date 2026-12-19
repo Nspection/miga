@@ -1,6 +1,8 @@
 package org.miga.android
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.InputSource
@@ -19,6 +21,9 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
 
 internal interface VpsDirectoryState {
@@ -26,7 +31,8 @@ internal interface VpsDirectoryState {
     fun update(change: (MutableMap<String, Any>) -> Unit): Boolean
 }
 
-internal class VpsDirectoryStore(private val primary: Path, private val known: Path) : VpsDirectoryState {
+internal class VpsDirectoryStore(private val primary: Path, private val known: Path,
+                                 private val beforeReplace: (Path) -> Unit = {}) : VpsDirectoryState {
     constructor(context: Context) : this(
         File(context.applicationInfo.dataDir, "shared_prefs/vps_directory.xml").toPath(),
         File(context.filesDir, "vps-directory-known").toPath()
@@ -40,7 +46,7 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         val before = snapshot()
         val removed = checkNotNull(before.values.removedAdministrationIds())
         if (!before.hasPrimary && !before.hasBackup) {
-            write(before.values)
+            writeBytes(primary, encode(before.values))
             writeWitness(removed)
         } else {
             for (parent in setOf(primary.parent, known.parent)) {
@@ -53,24 +59,36 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
 
     override fun update(change: (MutableMap<String, Any>) -> Unit): Boolean = access {
         val before = snapshot()
-        checkNotNull(before.values.removedAdministrationIds())
+        val oldRemoved = checkNotNull(before.values.removedAdministrationIds())
         val after = before.values.toMutableMap()
         change(after)
-        checkNotNull(after.removedAdministrationIds())
+        val newRemoved = checkNotNull(after.removedAdministrationIds())
         if (after != before.values) {
+            if (oldRemoved != newRemoved) after["administration_directory_revision"] = UUID.randomUUID().toString()
+            val previousXml = before.xml ?: encode(before.values)
+            val nextXml = encode(after)
+            if (!before.hasPrimary && !before.hasBackup) writeBytes(primary, previousXml)
+            // Finish recovery before changing either of the images named by a pending transition.
+            writeWitness(oldRemoved)
             if (before.hasBackup) {
-                // Establish the agreed snapshot first, so interruption cannot leave a competing backup.
-                if (!before.hasPrimary) write(before.values)
+                if (!before.hasPrimary) writeBytes(primary, previousXml)
                 Files.delete(backup)
             }
-            write(after)
-            writeWitness(checkNotNull(after.removedAdministrationIds()))
+            if (oldRemoved != newRemoved) {
+                writeTransition(Revision(fingerprint(previousXml), oldRemoved), Revision(fingerprint(nextXml), newRemoved))
+            }
+            writeBytes(primary, nextXml)
+            if (oldRemoved != newRemoved) access { writeWitness(newRemoved) }
         }
         true
     } == true
 
-    private data class Snapshot(val values: Map<String, Any>, val hasPrimary: Boolean, val hasBackup: Boolean)
-    private data class Witness(val removed: Set<String>?)
+    private data class Snapshot(val values: Map<String, Any>, val hasPrimary: Boolean, val hasBackup: Boolean,
+                                val xml: ByteArray? = null)
+    private data class Image(val values: Map<String, Any>, val xml: ByteArray)
+    private data class Revision(val digest: String, val removed: Set<String>)
+    private data class Transition(val previous: Revision, val next: Revision)
+    private data class Witness(val removed: Set<String>?, val transition: Transition? = null)
 
     private fun snapshot(): Snapshot {
         val witness = readWitness()
@@ -94,14 +112,24 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         rememberEstablishedDirectory()
         val current = main?.let { readXml(primary, it) }
         val saved = previous?.let { readXml(backup, it) }
-        check(current == null || saved == null || current == saved)
-        val values = current ?: checkNotNull(saved)
-        val removed = values.removedAdministrationIds()
+        check(current == null || saved == null || current.values == saved.values)
+        val image = current ?: checkNotNull(saved)
+        val removed = image.values.removedAdministrationIds()
+        val transition = witness?.transition
+        if (transition != null) {
+            // An interrupted atomic replacement can have left either exact primary image.
+            checkNotNull(current)
+            val digest = fingerprint(image.xml)
+            val committed = listOf(transition.previous, transition.next).singleOrNull { it.digest == digest }
+            check(committed != null && removed == committed.removed)
+            access { writeWitness(committed.removed) }
+            return Snapshot(image.values, true, previous != null, image.xml)
+        }
         if (current == null && witness != null) check(removed != null && removed == witness.removed)
         // An out-of-date copy must not remove exclusions from a state already witnessed here.
         if (removed != null && witness?.removed != null) check(removed.containsAll(witness.removed))
         if (removed != null && removed != witness?.removed) writeWitness(removed)
-        return Snapshot(values, main != null, previous != null)
+        return Snapshot(image.values, main != null, previous != null, image.xml)
     }
 
     private fun rememberEstablishedDirectory() {
@@ -118,6 +146,14 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         val marker = attributes(known) ?: return null
         val data = readText(known, marker)
         if (data.isEmpty()) return Witness(null)
+        if (data.startsWith("{")) {
+            val record = JSONObject(data)
+            check(record.getInt("version") == 2)
+            val previous = readRevision(record.getJSONObject("previous"))
+            val next = readRevision(record.getJSONObject("next"))
+            check(previous.digest != next.digest && previous.removed != next.removed)
+            return Witness(null, Transition(previous, next))
+        }
         val values = data.lineSequence().toList()
         check(values.firstOrNull() == "1")
         return Witness(checkNotNull(mapOf(removedAdminProfilesKey to values.drop(1).toSet()).removedAdministrationIds()))
@@ -128,6 +164,24 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         val text = (listOf("1") + removed.sorted()).joinToString("\n").encodeToByteArray()
         writeBytes(known, text)
     }
+
+    private fun readRevision(record: JSONObject): Revision {
+        val digest = record.getString("sha256")
+        check(digest.matches(Regex("[A-Za-z0-9_-]{43}")))
+        val items = record.getJSONArray("removed")
+        val removed = (0 until items.length()).map { items.getString(it) }.toSet()
+        checkNotNull(mapOf(removedAdminProfilesKey to removed).removedAdministrationIds())
+        return Revision(digest, removed)
+    }
+
+    private fun writeTransition(previous: Revision, next: Revision) {
+        fun Revision.json() = JSONObject().put("sha256", digest).put("removed", JSONArray(removed.sorted()))
+        val record = JSONObject().put("version", 2).put("previous", previous.json()).put("next", next.json())
+        writeBytes(known, record.toString().encodeToByteArray())
+    }
+
+    private fun fingerprint(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     private fun readText(path: Path, attributes: BasicFileAttributes): String {
         check(attributes.isRegularFile && attributes.size() in 0..MAX_DOCUMENT.toLong())
@@ -140,7 +194,7 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         return Charsets.UTF_8.newDecoder().decode(data).toString()
     }
 
-    private fun readXml(path: Path, attributes: BasicFileAttributes): Map<String, Any> {
+    private fun readXml(path: Path, attributes: BasicFileAttributes): Image {
         val xml = readText(path, attributes)
         check("<!DOCTYPE" !in xml)
         val builder = DocumentBuilderFactory.newInstance().newDocumentBuilder()
@@ -151,7 +205,7 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         })
         val root = builder.parse(InputSource(StringReader(xml))).documentElement
         check(root.tagName == "map")
-        return buildMap {
+        val values = buildMap<String, Any> {
             for (element in root.entries()) {
                 val key = element.getAttribute("name")
                 check(element.hasAttribute("name") && key !in this)
@@ -170,10 +224,11 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
                 put(key, value)
             }
         }
+        return Image(values, xml.encodeToByteArray())
     }
 
-    private fun write(values: Map<String, Any>) {
-        val bytes = buildString {
+    private fun encode(values: Map<String, Any>): ByteArray =
+        buildString {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><map>")
             for ((key, value) in values) {
                 val name = escapeXml(key)
@@ -193,8 +248,6 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
             }
             append("</map>")
         }.encodeToByteArray(throwOnInvalidSequence = true)
-        writeBytes(primary, bytes)
-    }
 
     private fun writeBytes(path: Path, bytes: ByteArray) {
         check(bytes.size <= MAX_DOCUMENT)
@@ -205,8 +258,9 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
                 output.write(bytes)
                 output.fd.sync()
             }
+            beforeReplace(path)
             Files.move(temporary, path, ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally { Files.deleteIfExists(temporary) }
+        } finally { runCatching { Files.deleteIfExists(temporary) } }
     }
 
     private fun attributes(path: Path): BasicFileAttributes? = try {
@@ -251,6 +305,7 @@ internal class VpsDirectoryStore(private val primary: Path, private val known: P
         catch (_: IllegalArgumentException) { null }
         catch (_: IllegalStateException) { null }
         catch (_: SAXException) { null }
+        catch (_: org.json.JSONException) { null }
         catch (_: javax.xml.parsers.ParserConfigurationException) { null }
     }
 

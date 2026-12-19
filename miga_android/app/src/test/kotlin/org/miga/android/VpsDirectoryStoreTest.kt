@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
+import java.io.IOException
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
@@ -95,6 +96,86 @@ class VpsDirectoryStoreTest {
         assertEquals(emptySet<String>(), files.store.read()?.removedAdministrationIds())
     }
 
+    @Test fun restartRecoversAtEveryExclusionWriteAfterClaimWithoutRepeatingIt() = runBlocking {
+        for (boundary in 1..3) {
+            val files = fixture()
+            Files.writeString(files.primary, original)
+            val before = setOf(removedId)
+            assertEquals(before, files.store.read()?.removedAdministrationIds())
+            val oldXml = Files.readString(files.primary)
+            var writes = 0
+            var claims = 0
+            var verified = 0
+            val interrupted = VpsDirectoryStore(files.primary, files.witness) {
+                if (++writes == boundary) throw SimulatedStop()
+            }
+            suspend fun resume(directory: VpsDirectoryStore) {
+                val existing = directory.prepareInvitation(adminInvitation())
+                if (existing == emptySet<String>()) return
+                val bound = claimAdminInvitation(adminInvitation(), claimKey(), canClaim = { false }) { _, command ->
+                    if (command.getString("operation") == "claim") claims++ else verified++
+                    JSONObject().put("management", 1)
+                }
+                assertTrue(bound.deviceBound)
+                check(directory.update {
+                    check(it.removedAdministrationIds() == existing)
+                    it[removedAdminProfilesKey] = emptySet<String>()
+                    it["grant:restored"] = true
+                })
+            }
+            assertTrue(runCatching { resume(interrupted) }.exceptionOrNull() is SimulatedStop)
+            if (boundary == 3) {
+                val actualAfter = Files.readString(files.primary)
+                Files.writeString(files.primary, "<map />")
+                assertNull(VpsDirectoryStore(files.primary, files.witness).read())
+                Files.writeString(files.primary, actualAfter)
+            } else assertEquals(oldXml, Files.readString(files.primary))
+            val restarted = VpsDirectoryStore(files.primary, files.witness)
+            assertEquals(if (boundary == 3) emptySet<String>() else before, restarted.read()?.removedAdministrationIds())
+            resume(restarted)
+            assertEquals(0, claims)
+            assertEquals(if (boundary == 3) 1 else 2, verified)
+            assertEquals(true, restarted.read()?.get("grant:restored"))
+            assertEquals(emptySet<String>(), VpsDirectoryStore(files.primary, files.witness).read()?.removedAdministrationIds())
+            saveSshDirectory(restarted, "[]")
+        }
+    }
+
+    @Test fun replacingOnlyTheCommittedWitnessCanFailWithoutLockingTheNewXml() {
+        val files = fixture()
+        Files.writeString(files.primary, original)
+        assertEquals(setOf(removedId), files.store.read()?.removedAdministrationIds())
+        var witnesses = 0
+        val denied = VpsDirectoryStore(files.primary, files.witness) { path ->
+            if (path == files.witness && ++witnesses > 1) throw IOException("denied final witness")
+        }
+        assertTrue(denied.update { it[removedAdminProfilesKey] = emptySet<String>() })
+        assertEquals(emptySet<String>(), denied.read()?.removedAdministrationIds())
+        assertFalse(denied.update { it["servers"] = "[1]" })
+        val restarted = VpsDirectoryStore(files.primary, files.witness)
+        assertEquals(emptySet<String>(), restarted.read()?.removedAdministrationIds())
+        assertTrue(restarted.update { it["servers"] = "[]" })
+    }
+
+    @Test fun anOlderAuthorizedXmlCannotFinishANewerPendingRestoration() {
+        val files = fixture()
+        Files.writeString(files.primary, original)
+        assertTrue(files.store.update { it[removedAdminProfilesKey] = emptySet<String>() })
+        val outdated = Files.readString(files.primary)
+        assertTrue(files.store.update { it[removedAdminProfilesKey] = setOf(removedId) })
+        val current = Files.readString(files.primary)
+        val interrupted = VpsDirectoryStore(files.primary, files.witness) {
+            if (it == files.primary) throw SimulatedStop()
+        }
+        assertThrows(SimulatedStop::class.java) {
+            interrupted.update { it[removedAdminProfilesKey] = emptySet<String>() }
+        }
+        Files.writeString(files.primary, outdated)
+        assertNull(VpsDirectoryStore(files.primary, files.witness).read())
+        Files.writeString(files.primary, current)
+        assertEquals(setOf(removedId), files.store.read()?.removedAdministrationIds())
+    }
+
     @Test fun cachedSnapshotCannotOverwriteRestoredExclusionsAndBoundProfileStaysExcluded() {
         val files = fixture()
         Files.writeString(files.primary, "<map />")
@@ -178,6 +259,8 @@ class VpsDirectoryStoreTest {
     }
 
     private fun claimKey() = SecretKeySpec(ByteArray(32) { 6 }, "HmacSHA256")
+
+    private class SimulatedStop : Error()
 
     private fun adminInvitation(): ServerQr {
         val encoder = Base64.getUrlEncoder().withoutPadding()

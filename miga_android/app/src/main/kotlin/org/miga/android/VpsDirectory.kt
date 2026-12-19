@@ -39,27 +39,39 @@ private fun MaintenanceHeader() {
 
 private const val removeLocal = "Удалить из администрирования"
 
-internal data class Vps(val id: String, val name: String, val host: String, val port: Int, val user: String, val identity: VpnIdentity? = null, val pin: String = "", val verified: Boolean = true) {
+internal data class Vps(val id: String, val name: String, val host: String, val port: Int, val user: String,
+                        val identity: VpnIdentity? = null, val pin: String = "", val verified: Boolean = true,
+                        val credentialRef: String? = legacySshCredentialRef(id)) {
     val confirmedIdentity get() = identity?.takeIf { verified && pin.isNotBlank() }
     fun observeIdentity(observed: VpnIdentity?, fingerprint: String = pin): Vps {
         val sameHostKey = pin.isNotBlank() && pin.trim().removePrefix("SHA256:") == fingerprint.trim().removePrefix("SHA256:")
         return copy(identity = observed ?: identity?.takeIf { sameHostKey }, pin = fingerprint.trim(),
             verified = observed != null || (sameHostKey && confirmedIdentity != null))
     }
-    val credentialRef get() = UUID.nameUUIDFromBytes(id.toByteArray(Charsets.UTF_8)).toString()
     fun credentialContext(fingerprint: String) =
         JSONArray(listOf(id, host, port, user, fingerprint.trim().removePrefix("SHA256:"))).toString()
     fun uri() = URI("ssh", user.ifBlank { null }, host, port, null, null, null)
     fun json() = JSONObject().put("id", id).put("name", name).put("host", host).put("port", port).put("user", user).put("pin", pin).put("verified", verified).apply {
         identity?.let { put("vpnHost", it.host); put("vpnKey", it.publicKey) }
+        if (credentialRef != legacySshCredentialRef(id)) put("sshCredential", credentialRef ?: JSONObject.NULL)
     }
 }
+
+private fun legacySshCredentialRef(id: String) =
+    UUID.nameUUIDFromBytes(id.toByteArray(Charsets.UTF_8)).toString()
 
 internal fun readVpsRows(encoded: String): List<Vps> {
     val array = JSONArray(encoded)
     return List(array.length()) { index -> array.getJSONObject(index).let {
-        Vps(it.getString("id"), it.getString("name"), it.getString("host"), it.getInt("port"), it.getString("user"),
-            if (it.has("vpnKey")) VpnIdentity(it.getString("vpnHost"), it.getString("vpnKey")) else null, it.optString("pin"), it.optBoolean("verified", true))
+        val id = it.getString("id")
+        val credential = when {
+            !it.has("sshCredential") -> legacySshCredentialRef(id)
+            it.isNull("sshCredential") -> null
+            else -> readSshCredentialReference(it.get("sshCredential"))
+        }
+        Vps(id, it.getString("name"), it.getString("host"), it.getInt("port"), it.getString("user"),
+            if (it.has("vpnKey")) VpnIdentity(it.getString("vpnHost"), it.getString("vpnKey")) else null,
+            it.optString("pin"), it.optBoolean("verified", true), credential)
     } }
 }
 
@@ -129,11 +141,12 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     val context = LocalContext.current
     val store = remember { VpsDirectoryStore(context) }
     val passwords = remember { ProtectedFiles(context.applicationContext, "vps-ssh", "miga_vps_ssh_v1") }
+    val credentialsStore = remember { SshDirectoryCredentials(store, passwords) }
     var rows by remember {
         mutableStateOf(readVpsRows(store.read()?.get("servers") as? String ?: "[]"))
     }
     fun save(next: List<Vps>, names: Map<String, String> = emptyMap()) {
-        saveSshDirectory(store, JSONArray(next.map { it.json() }).toString(), names)
+        saveSshDirectory(store, encodeSshRows(next), names, expected = rows)
         rows = next
     }
     model.removedServer.value?.let { identity ->
@@ -213,7 +226,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 val current = connections[row.id]?.takeIf { it.connected }
                 val session = if (current != null) current.refreshService() else {
                     val credential = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        try { passwords.read(row.credentialRef, row.credentialContext(row.pin)) }
+                        try { row.credentialRef?.let { passwords.read(it, row.credentialContext(row.pin)) } }
                         catch (_: SecretUnavailable) { null }
                     }
                     if (credential == null) {
@@ -1042,8 +1055,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             invitation = form, saving = { savingCredentials = it }, validate = { candidate, identity ->
                 check(selected.identity == draft.identity) { "Сервер изменился" }
                 selected.validateOwnerLogin(candidate, identity, rows)
-            }) { row, session, pin ->
-            save(rows.withNewSshEndpoint(row, session.identity, pin))
+            }) { row, session, pin, change ->
+            val endpoint = rows.withNewSshEndpoint(row, session.identity, pin).last()
+            rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                credentialsStore.replace(null, endpoint, change, clearHostWarning = true)
+            }
             outcomes[row.id] = session.status
             onSelect(row.id)
         }
@@ -1074,17 +1090,19 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         SshLogin(row, replacePassword, model, passwords, adding, dismiss = {
             verifying = null
             pendingAddition = null
-        }) { _, session, pin ->
-            if (adding) {
-                save(rows.withNewSshEndpoint(row, session.identity, pin))
-                outcomes[row.id] = session.status
-                onSelect(row.id)
-            } else showServiceStatus(row, session, pin)
+        }) { _, session, pin, change ->
+            val endpoint = if (adding) rows.withNewSshEndpoint(row, session.identity, pin).last()
+                else row.observeIdentity(session.identity?.takeIf { row.confirmedIdentity == it }, pin)
+            rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                credentialsStore.replace(row.takeUnless { adding }, endpoint, change, clearHostWarning = true)
+            }
+            outcomes[row.id] = session.status
+            if (adding) onSelect(row.id)
         }
     }
     cards.firstOrNull { it.id == removing }?.let { card ->
         val endpoints = card.ssh.associate { it.id to "SSH · ${it.user}@${it.host}:${it.port}" +
-            if (passwords.exists(it.credentialRef)) " и сохранённый пароль" else "" }
+            if (it.credentialRef?.let(passwords::exists) == true) " и сохранённый пароль" else "" }
         val grants = card.grants.associate { it.id to "Приглашение администратора · ${it.name} · ${it.id.take(8)}" +
             if (saved.administrationOnly(it)) "" else " (только управление)" }
         var chosenSsh by remember(card) { mutableStateOf(endpoints.keys.toSet()) }
@@ -1114,16 +1132,17 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         val selectedGrants = card.grants.filter { it.id in chosenGrants }
                         model.removeAdministrationInvitations(selectedGrants)
                         val selectedSsh = card.ssh.filter { it.id in chosenSsh }
+                        if (selectedSsh.isNotEmpty()) rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            credentialsStore.remove(selectedSsh)
+                        }
                         selectedSsh.forEach { endpoint ->
-                            passwords.delete(endpoint.credentialRef)
-                            SshSessionService.markChangedHost(context, endpoint.id, null)
+                            SshSessionService.clearChangedHost(endpoint.id)
                             SshSessionService.disconnect(endpoint.id)
                             outcomes.remove(endpoint.id)
                         }
                         if (model.directAdministration[card.id]?.target?.profileId in chosenGrants)
                             model.disconnectHiddenAdministration(card.id)
                         model.closeAdministration(card.id)
-                        save(rows - selectedSsh.toSet())
                         onSelect(null)
                     } catch (ex: CancellationException) { throw ex }
                     catch (ex: Exception) { model.report(ex) }
@@ -1141,10 +1160,12 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             CredentialsScreen(row, passwords, { edit = null }, { savingCredentials = it }, validate = { updated ->
                 check(rows.none { it.id != row.id && it.uri() == updated.uri() }) { "Такое подключение уже есть" }
                 check(model.lifecycleJournal.atEndpoint(row.id) == null) { "Сначала проверьте исход действия со службой" }
-            }) { updated ->
+            }) { updated, change ->
+                rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    credentialsStore.replace(row, updated, change)
+                }
                 if (row.user != updated.user) SshSessionService.disconnect(row.id)
                 else SshSessionService.forgetReconnect(row.id)
-                save(rows.map { if (it.id == updated.id) updated else it })
                 outcomes[row.id] = if (row.user != updated.user) "Логин изменён. Подключитесь по SSH заново." else "Реквизиты SSH сохранены"
                 edit = null
             }
@@ -1208,8 +1229,8 @@ internal fun validSshEdit(old: Vps, login: String, password: String, saved: Bool
 
 @Composable
 private fun CredentialsScreen(row: Vps, passwords: ProtectedFiles, dismiss: () -> Unit, saving: (Boolean) -> Unit,
-                              validate: (Vps) -> Unit, apply: (Vps) -> Unit) {
-    val saved = remember(row) { passwords.exists(row.credentialRef) }
+                              validate: (Vps) -> Unit, apply: suspend (Vps, SshPasswordChange) -> Unit) {
+    val saved = remember(row) { row.credentialRef?.let(passwords::exists) == true }
     var login by remember(row) { mutableStateOf(row.user) }
     var password by remember(row) { mutableStateOf("") }
     var keep by remember(row) { mutableStateOf(saved) }
@@ -1237,14 +1258,16 @@ private fun CredentialsScreen(row: Vps, passwords: ProtectedFiles, dismiss: () -
                         val updated = row.copy(user = login)
                         validate(updated)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                if (keep) passwords.put(updated.credentialRef, updated.credentialContext(updated.pin), password, replace = true)
-                                else passwords.delete(updated.credentialRef)
+                            val change = when {
+                                !keep -> SshPasswordChange.Forget
+                                password.isEmpty() -> SshPasswordChange.Keep
+                                else -> SshPasswordChange.Remember(password)
                             }
-                            apply(updated)
+                            apply(updated, change)
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { error = "Проверьте логин и доступ к защищённому хранилищу устройства." }
+                    catch (failure: SshDirectoryWriteFailed) { error = failure.message.orEmpty() }
+                    catch (_: Exception) { error = "Проверьте логин и доступ к защищённому хранилищу устройства." }
                     finally { busy = false; saving(false) }
                 }
             }) { Text("Изменить") }
@@ -1261,7 +1284,7 @@ internal fun validFullRemovalPlan(plan: JSONObject) =
 private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles, adding: Boolean,
                      dismiss: () -> Unit, invitation: InvitationSshForm? = null, saving: (Boolean) -> Unit = {},
                      validate: (Vps, VpnIdentity?) -> Unit = { _, _ -> },
-                     connected: (Vps, VpsAccess.Connection, String) -> Unit) {
+                     connected: suspend (Vps, VpsAccess.Connection, String, SshPasswordChange) -> Unit) {
     var login by remember(initial) { mutableStateOf(initial.user) }
     var port by remember(initial) { mutableStateOf(initial.port.toString()) }
     val sshPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
@@ -1275,10 +1298,10 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
     var password by remember(row.id) { mutableStateOf("") }
     var rememberPassword by remember(row.id) { mutableStateOf(replacePassword) }
     var changingPassword by remember(row.id) { mutableStateOf(replacePassword) }
-    val hasPassword by produceState<Boolean?>(null, row.credentialRef, row.pin) {
+    val hasPassword by produceState<Boolean?>(null, row.credentialRef, row.credentialContext(row.pin)) {
         value = null
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try { passwords.read(row.credentialRef, row.credentialContext(row.pin)); true }
+            try { row.credentialRef?.let { passwords.read(it, row.credentialContext(row.pin)) } != null }
             catch (_: SecretUnavailable) { false }
         }
     }
@@ -1297,7 +1320,7 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
             var sshLease: Long? = null
             try {
                 val credential = if (useStored) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    passwords.read(row.credentialRef, row.credentialContext(row.pin))
+                    passwords.read(checkNotNull(row.credentialRef), row.credentialContext(row.pin))
                 } else password
                 sshLease = SshSessionService.begin(context)
                 val session = VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {
@@ -1306,18 +1329,21 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
                 }
                 try {
                     validate(row, session.identity)
-                    if ((changed != null || !useStored) && !session.status.contains("Не удалось")) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            if (rememberPassword || useStored) passwords.put(row.credentialRef, row.credentialContext(connectionPin), credential, replace = true)
-                            else passwords.delete(row.credentialRef)
-                        }
+                    val change = when {
+                        session.status.contains("Не удалось") -> SshPasswordChange.Keep
+                        useStored && row.credentialContext(row.pin) == row.credentialContext(connectionPin) ->
+                            SshPasswordChange.Keep
+                        rememberPassword || useStored -> SshPasswordChange.Remember(credential)
+                        else -> SshPasswordChange.Forget
+                    }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        connected(row, session, connectionPin, change)
                     }
                 } catch (e: Exception) { session.close(); throw e }
                 SshSessionService.replace(row.id, session, checkNotNull(sshLease)) {
                     VpsAccess.connect(row.host, row.port, row.user, connectionPin, credential) {}
                 }
-                SshSessionService.markChangedHost(context, row.id, null)
-                connected(row, session, connectionPin)
+                SshSessionService.clearChangedHost(row.id)
                 dismiss()
             } catch (e: VpsAccess.UnknownHostKey) {
                 firstFingerprint = e.fingerprint

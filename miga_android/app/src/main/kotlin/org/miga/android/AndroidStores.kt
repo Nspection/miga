@@ -150,7 +150,7 @@ private class KeystoreFiles(context: Context) : BlockingSecretStore {
     override fun delete(ref: String) = files.delete(ref)
 }
 
-internal class ProtectedFiles(private val context: Context, private val folder: String, private val alias: String) {
+internal class ProtectedFiles(private val context: Context, private val folder: String, private val alias: String) : SshCredentialFiles {
     private fun directory(): File = File(context.noBackupFilesDir, folder)
         .also { check(it.isDirectory || it.mkdirs()) }
 
@@ -174,7 +174,7 @@ internal class ProtectedFiles(private val context: Context, private val folder: 
         return generator.generateKey()
     }
 
-    fun put(ref: String, contextKey: String, value: String, replace: Boolean) {
+    override fun put(ref: String, contextKey: String, value: String, replace: Boolean) {
         val target = file(ref)
         check(replace || !target.exists()) { "Secret reference already exists" }
         require(value.toByteArray(Charsets.UTF_8).size in 1..4096)
@@ -186,12 +186,15 @@ internal class ProtectedFiles(private val context: Context, private val folder: 
         check(iv.size == 12) { "Unsupported nonce length" }
         val temporary = File.createTempFile("key-", ".tmp", directory())
         try {
-            temporary.writeBytes(byteArrayOf(2) + iv + ciphertext)
+            java.io.FileOutputStream(temporary).use { output ->
+                output.write(byteArrayOf(2) + iv + ciphertext)
+                output.fd.sync()
+            }
             check(temporary.renameTo(target)) { "Could not save keys" }
         } finally { temporary.delete() }
     }
 
-    fun read(ref: String, contextKey: String): String {
+    override fun read(ref: String, contextKey: String): String {
         try {
             val data = file(ref).readBytes()
             if (data.size !in 30..4125 || data[0] != 2.toByte()) throw SecretUnavailable()
@@ -203,9 +206,9 @@ internal class ProtectedFiles(private val context: Context, private val folder: 
         } catch (_: Exception) { throw SecretUnavailable() }
     }
 
-    fun exists(ref: String): Boolean = file(ref).exists()
+    override fun exists(ref: String): Boolean = file(ref).exists()
 
-    fun delete(ref: String) {
+    override fun delete(ref: String) {
         val target = file(ref)
         check(!target.exists() || target.delete()) { "Could not delete old keys" }
     }

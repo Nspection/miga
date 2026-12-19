@@ -151,6 +151,8 @@ internal class SshSessionService : Service() {
 
         private val changedHosts = mutableStateMapOf<String, String>()
 
+        internal fun clearChangedHost(id: String) { changedHosts.remove(id) }
+
         internal fun markChangedHost(context: Context, id: String, fingerprint: String?) {
             val written = VpsDirectoryStore(context).update {
                 if (fingerprint == null) it.remove("changed:$id") else it["changed:$id"] = fingerprint
