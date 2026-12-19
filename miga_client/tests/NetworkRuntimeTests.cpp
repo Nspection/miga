@@ -1462,16 +1462,19 @@ struct NetworkRuntimeTests {
             runtime->outboundDelay.knownPeak.us[PacketStages::Sender] >= 50'000,
             "the outbound delay includes the send queue for each packet of the burst");
 
+        // A delayed sender burst can outlast the interface sample under load.
+        // Attribute the peak only among packets measured in this scenario.
+        runtime->outboundDelay = {};
         const auto routes = runtime->routes;
         runtime->routes.clear();
         send(Clock::now() - std::chrono::milliseconds(80));
-        Check(runtime->routeWaiting.size() == 1 && runtime->outboundDelay.samples == burst + 1,
+        Check(runtime->routeWaiting.size() == 1 && runtime->outboundDelay.samples == 0,
             "waiting for the selected interface does not submit the packet");
         runtime->routeWaiting.front().packet.stages.since -= std::chrono::milliseconds(30);
         runtime->routes = routes;
         runtime->ResumeRoutes();
         Check(runtime->outboundDelay.knownPeak.us[PacketStages::Interface] >= 30'000, "interface delay attributed to peak");
-        Check(runtime->outboundDelay.samples == burst + 2 && runtime->outboundDelay.over50 == firstOver50 + burst + 1,
+        Check(runtime->outboundDelay.samples == 1 && runtime->outboundDelay.over50 == 1,
             "the timestamp survives the interface queue");
 
         auto reply = MakePacket(false, 443, 5000);
