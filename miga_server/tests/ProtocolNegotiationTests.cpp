@@ -474,7 +474,8 @@ struct V2ServerTests
             auto dir = fixture / (std::string(name)+std::to_string(outer3)+std::to_string(inner3)+std::to_string(force20));
             std::filesystem::create_directory(dir);
             auto tun = PrepareServer(server, dir.c_str(), secret, inv);
-            assert(server.store.Add(ClientRecord{inv.clientId,inv.clientSecret,name,1,false,ClientRole::Admin}));
+            assert(server.store.Add(ClientRecord{inv.clientId,inv.clientSecret,name,1,false,ClientRole::User}));
+            assert(!server.store.IsActiveAdmin(inv.clientId));
             return tun;
         };
         const int firstTun = setup(a, "outer", key, outer), lastTun = setup(b, "inner", innerKey, inner);
