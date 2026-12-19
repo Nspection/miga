@@ -1,3 +1,4 @@
+param([switch]$Android)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $net = "miga33-" + [guid]::NewGuid().ToString("N")
@@ -16,8 +17,19 @@ try {
     $b = (docker exec $target cat /tmp/host.pub).Split(" ")[1]
     docker exec $target ssh -V
     dotnet run --project $PSScriptRoot --no-build -- $port $a $b
+    if ($Android) {
+        $env:MIGA33_PORT = $port
+        $env:MIGA33_OUTER = $a
+        $env:MIGA33_INNER = $b
+        $project = Join-Path $PSScriptRoot '../../miga_android'
+        & (Join-Path $project 'gradlew.bat') -p $project --offline --console=plain -x :app:verifyProtocolV2Libraries :app:testDebugUnitTest --tests org.miga.android.SshMirrorTest --rerun
+        if ((docker exec $target stat -c %s /tmp/roundtrip) -ne "131072") {
+            throw "Android did not transfer the expected payload."
+        }
+        Write-Output 'PASS Android JSch SFTP payload verified on the target'
+    }
 } finally {
-    $env:MIGA33_TARGET = $env:MIGA33_JUMP = $null
+    $env:MIGA33_TARGET = $env:MIGA33_JUMP = $env:MIGA33_INNER = $env:MIGA33_OUTER = $env:MIGA33_PORT = $null
     if ($jump) { docker rm -f $jump }
     if ($target) { docker rm -f $target }
     docker network rm $net

@@ -577,7 +577,44 @@ internal object VpsAccess {
         }
     }
 
-    suspend fun connect(host: String, port: Int, user: String, pin: String, password: String, onAuthenticated: suspend () -> Unit): Connection = withContext(Dispatchers.IO) {
+    suspend fun connect(host: String, port: Int, user: String, pin: String, password: String,
+                        mirror: SshMirror? = null, onAuthenticated: suspend () -> Unit): Connection = withContext(Dispatchers.IO) {
+        var opened: Session? = null
+        try {
+            val session = openSession(host, port, user, pin, password, mirror)
+            opened = session
+            withContext(Dispatchers.Main.immediate) { onAuthenticated() }
+            inspectService(session)
+        } catch (error: Throwable) {
+            opened?.disconnect()
+            throw error
+        }
+    }
+
+    internal fun openSession(host: String, port: Int, user: String, pin: String, password: String,
+                             mirror: SshMirror? = null): Session {
+        val proxy = mirror?.let {
+            val server = it.server
+            try {
+                require(server.pin.isNotBlank())
+                SshMirrorProxy(authenticate(server.host, server.port, server.user, server.pin, it.password, null))
+            } catch (failure: Exception) {
+                throw SshMirrorFailure("Проверьте доступ и ключ SSH зеркала ${server.name}.", failure)
+            }
+        }
+        try {
+            return authenticate(host, port, user, pin, password, proxy)
+        } catch (failure: Throwable) {
+            proxy?.close()
+            if (proxy != null && failure is Exception && failure !is UnknownHostKey &&
+                failure !is HostKeyChanged && failure !is AuthenticationRejected)
+                throw SshMirrorFailure("Не удалось открыть SSH к $host через ${mirror.server.name}. Проверьте переадресацию и доступность цели.", failure)
+            throw failure
+        }
+    }
+
+    private fun authenticate(host: String, port: Int, user: String, pin: String, password: String,
+                             proxy: SshMirrorProxy?): Session {
         val digest = pin.trim().removePrefix("SHA256:")
         require(pin.isEmpty() || digest.matches(Regex("[A-Za-z0-9+/]{43}"))) { "Введите отпечаток SSH-хоста в формате SHA256" }
         require(user.isNotBlank() && password.isNotEmpty()) { "Введите пользователя и пароль SSH" }
@@ -606,11 +643,18 @@ internal object VpsAccess {
             session.setConfig("PreferredAuthentications", "password")
             if (digest.isNotEmpty()) session.setPassword(password)
             session.timeout = 8000
-            session.connect(8000)
+            // Stream-backed JSch proxies have no Socket.soTimeout during the handshake.
+            if (proxy != null) session.setProxy(proxy)
+            val deadline = proxy?.let { java.util.Timer(true) }
+            try {
+                deadline?.schedule(object : java.util.TimerTask() {
+                    override fun run() { proxy?.close() }
+                }, 16_000)
+                session.connect(8000)
+            } finally { deadline?.cancel() }
             session.serverAliveInterval = 15_000
             session.serverAliveCountMax = 3
-            withContext(Dispatchers.Main.immediate) { onAuthenticated() }
-            inspectService(session)
+            return session
         } catch (e: com.jcraft.jsch.JSchException) {
             session.disconnect()
             val fingerprint = observedFingerprint
