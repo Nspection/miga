@@ -251,14 +251,15 @@
   function performApply() {
     const t = state().tunnel;
     if (state().routes && R.conflicts(state()).length) { log('Туннель: применение заблокировано — есть конфликты маршрутов'); return; }
-    if (!T.beginApply(t)) { log('Туннель: «Применить изменения» сейчас недоступно'); return; }
+    if (!N.canSidebarApply(state()) || !T.beginApply(t,true)) { log('Туннель: «Применить изменения» сейчас недоступно'); return; }
     log('Туннель: применяем изменения…'); render();
     schedule('apply', 620, function () {
       const current = state().tunnel;
       const result = T.finishApply(current);
       if (!result) return;
-      if (result.ok && state().routes) R.apply(state());
+      if (result.ok && state().routes?.dirty) R.apply(state());
       if (result.ok && state().preferences) P.apply(state());
+      if (result.ok) N.rememberNetwork(state());
       queueAlert(result.alerts);
       log(result.ok ? 'Туннель: изменения применены' : 'Туннель: применение не подтверждено, откат, черновик сохранён');
       render();
@@ -387,7 +388,18 @@
             s.restoreViewport = { ...s.viewport }; s.viewport = { width: 1920, height: 1032 }; s.windowMaximized = true;
             log('Окно: развёрнуто 1920×1032');
           }
+        } else if(el.dataset.caption==='close' && N.hasUnsavedChanges(s) && T.derived(s.tunnel).canInteract) {
+          s.ui.alert={kind:'closing',title:'Закрыть MIGA?',message:'Есть неприменённые изменения работы VPN.\nСохранить их без перезапуска VPN перед закрытием?'};
         } else log('Системная кнопка окна в прототипе декоративная'); break;
+      case '1412-close-save': {
+        const replacement = N.saveWithoutRestartBlock(s);
+        if (replacement) s.ui.alert={kind:'warning',title:'MIGA',message:replacement};
+        else if (N.saveWithoutRestart(s)) s.ui.alert=null;
+        else s.ui.alert={kind:'error',title:'Ошибка сохранения',message:s.preferences?.mssError || 'Сначала разрешите конфликты маршрутов.'};
+        break;
+      }
+      case '1412-close-discard':
+        N.discardNetworkDraft(s); s.ui.alert=null; break;
       case '1412-tunnel-toggle':
         performToggle(); renderNeeded = false; break;
       case '1412-tunnel-add':
@@ -406,8 +418,22 @@
         s.ui.profileMenu = false;
         if (T.selectProfile(s.tunnel, el.dataset.profileId)) log('Туннель: выбран основной профиль (черновик)');
         else log('Туннель: выбор профиля отклонён');
+        if (s.tunnel.activationAlert) { s.ui.alert=s.tunnel.activationAlert; s.tunnel.activationAlert=null; }
         break;
       }
+      case '1412-pending-details': {
+        const info=N.pendingInfo(s);
+        s.ui.alert={kind:'info',title:'Что ожидает применения',message:info.summary+'\n\n'+info.hint};
+        break;
+      }
+      case '1412-discard':
+        if (N.discardNetworkDraft(s)) log('Черновик сетевых изменений отменён');
+        break;
+      case '1412-recover-invitation':
+        S.recoverUnifiedInvitation(s); break;
+      case '1412-external-invitation':
+        if (!s.serversAdmin.modal) S.openUnifiedInvitation(s,{source:'External',value:S.sampleInvitation(el.dataset.kind,s)});
+        break;
       case '1412-apply':
         performApply(); renderNeeded = false; break;
       case '1412-compat':
@@ -430,6 +456,7 @@
     if (!el) return;
     const s = state();
     const kind = el.dataset.change;
+    if (kind==='1412-import-outcome') {s.serversAdmin.nextUnifiedInvitationOutcome=el.value;return;}
     if (kind === '1412-sv-site-field') { M.win1412downloadsite.handleChange(s, el); if (el.tagName === 'SELECT') render(); return; }
     if (R && kind && kind.startsWith('1412-rt-')) { R.handleChange(s, el); render(); return; }
     if (P && kind && kind.startsWith('1412-pref-')) { P.handleChange(s, el); render(); return; }

@@ -73,7 +73,7 @@
       center += '<div class="home-routing stack gap4">' + C.variantPanel(C.variantRow({ label: esc(rl.title), detail: esc(rl.detail), leadingIcon: 'servers', act: canPick ? 'openPrimary' : null, disabled: !editable, data: {} })) +
         '<div class="split-row"><span class="split-label">Раздельное туннелирование</span>' + C.switchHtml(!saved.full.enabled, 'toggleSplit', {}, { disabled: !(editable && primary), aria: 'Раздельное туннелирование' }) + '</div></div>';
     }
-    if (A.dirty()) center += '<div class="divider"></div><button type="button" class="btn filled full" data-act="applyChanges" ' + (A.ui.applying ? 'disabled' : '') + '>' + (A.ui.applying ? 'Применяем…' : 'Применить изменения') + '</button>';
+    if (A.applyAction()) center += '<div class="divider"></div>' + S.applyControls();
     if (A.ui.applyError) center += '<div class="error-text fs14">' + esc(A.ui.applyError) + '</div>';
     if (A.ui.applying) center += '<div class="progress indeterminate"><i></i></div>';
     if (shown && model.enabledVpnProfiles(shown).length > 0 && !shown.full.enabled) center += C.textbtn('Выбрать, что направить через VPN', 'goRoutes');
@@ -121,7 +121,10 @@
     const name = A.ui.nameDraft, blank = name.trim() === '';
     const locked = A.ui.applying, count = model.routeProfiles(s).filter((p) => p.id === profile.id).reduce((n, p) => n + model.activeLists(s, p).reduce((m, l) => m + model.listCount(l), 0), 0);
     const card = A.state.cards.find((c) => c.grantIds.includes(profile.id));
-    let body = C.variantPanel('<div class="pad12 stack gap8">' + C.tf('Название сервера', name, 'ui.nameDraft', { live: true, action: 'serverNameInput', id: 'server-name', error: blank, disabled: locked }) + '<div class="fs12 muted">' + esc(profile.address) + '</div><div class="split-row" style="padding:0"><span class="split-label">Активный</span>' + C.switchHtml(profile.enabled, 'toggleProfileEnabled', { id: profile.id }, { disabled: locked, aria: 'Активный сервер' }) + '</div></div>');
+    let body = C.variantPanel('<div class="pad12 stack gap8">' + C.tf('Название сервера', name, 'ui.nameDraft', { live: true, action: 'serverNameInput', id: 'server-name', error: blank || !!A.ui.nameError, disabled: locked }) +
+      (A.ui.nameError ? '<div class="error-text" role="alert">' + esc(A.ui.nameError) + '</div>' : '') +
+      C.textbtn('Сохранить имя', 'saveServerDetailsName', {}, { disabled: locked || !name.trim() || name.trim().length > 80 || name.trim() === profile.name }) +
+      '<div class="fs12 muted">' + esc(profile.address) + '</div><div class="split-row" style="padding:0"><span class="split-label">Активный</span>' + C.switchHtml(profile.enabled, 'toggleProfileEnabled', { id: profile.id }, { disabled: locked, aria: 'Активный сервер' }) + '</div></div>');
     body += '<div class="variant-panel">' + C.variantRow({ label: 'Правила маршрутизации', detail: 'Правил: ' + count, leadingIcon: 'routes', act: 'openProfileRoutes', data: { id: profile.id } }) + C.divider + C.variantRow({ label: 'Поделиться приглашением', disabled: locked || profile.requiresInvitation, leadingIcon: 'share', act: 'shareProfile', data: { id: profile.id } }) + C.divider + C.variantRow({ label: profile.requiresInvitation ? 'Добавить приглашение' : 'Изменить приглашение', disabled: locked, act: 'editInvitation', data: { id: profile.id } }) + (card ? C.divider + C.variantRow({ label: 'Управление VPS', disabled: locked, act: 'openAdminProfile', data: { id: profile.id } }) : '') + '</div>';
     body += '<div><button type="button" class="textbtn" data-act="openMoreProfileActions" ' + (locked ? 'disabled' : '') + '>Дополнительные действия</button></div>';
     if (A.ui.profileMore) body += '<div class="menu-pop" style="position:relative;left:0;top:0;width:100%"><button type="button" class="menu-item" data-act="openDeleteProfileFromDetails">Удалить подключение с этого устройства</button></div>';
@@ -295,8 +298,10 @@
     A.after(() => {
       if (!A.ui.applying) return;
       if (A.state.flags.applyErrorSim) { A.ui.applying = false; A.ui.applyError = 'Не удалось применить настройки VPN'; A.toast('Не удалось применить настройки VPN'); M.render(); return; }
-      A.state.appliedSettings = model.clone(A.state.settings);
-      A.state.theme.committedChoice = A.state.theme.choice;
+      A.saveBaseline(model.clone(A.state.settings));
+      A.state.appliedSettings = model.clone(A.state.savedSettings);
+      A.state.journal.savedWarmup = model.clone(A.state.journal.warmup);
+      A.state.manualActivation = {};
       A.ui.applying = false; A.ui.applyError = '';
       if (A.ui.page === 'tunnel' && A.state.status.phase !== 'IDLE' && A.state.status.phase !== 'STOPPED' && !A.state.appliedSettings.full.enabled && !model.hasRoutingRules(A.state.appliedSettings, A.state.flags.directAvailable)) { A.setPhase('IDLE', 'Stopped by user', { servers: {}, readyCount: 0 }); }
       if (exit) { A.ui.closed = true; A.ui.exitPrompt = false; }
@@ -305,9 +310,21 @@
   };
   ACT.exitStay = () => { A.ui.exitPrompt = false; };
   ACT.exitDiscard = () => {
-    A.state.settings = model.clone(A.state.appliedSettings);
-    if (A.state.theme.committedChoice != null) A.state.theme.choice = A.state.theme.committedChoice;
+    A.discardDraft();
     A.ui.exitPrompt = false; A.ui.closed = true; A.ui.advanced = false; A.ui.manualOpen = false;
+  };
+  ACT.openPendingChanges = () => A.openModal({ kind: 'pendingChanges' });
+  ACT.discardPendingChanges = () => {
+    const lag = A.hasAppliedLag();
+    A.discardDraft(); A.closeModal();
+    A.toast(lag ? 'Несохранённые изменения отменены' : 'Изменения отменены');
+  };
+  MR.pendingChanges = () => {
+    const items = A.pendingSummary();
+    return C.dialog('Что ожидает применения', items.map((item) => '<div>• ' + esc(item) + '</div>').join('') +
+      (A.hasAppliedLag() ? '<div>Сохранённые настройки ещё не применены к текущему подключению.</div>' : '') +
+      (items.length ? C.textbtn('Отменить изменения', 'discardPendingChanges', {}, { disabled: A.ui.applying }) : ''),
+      C.textbtn('Закрыть', 'closeModal'));
   };
   ACT.reopenApp = () => { A.ui.closed = false; A.ui.page = 'tunnel'; };
   ACT.conflictToList = () => { A.ui.conflictPrompt = false; A.ui.manualOpen = false; A.ui.listsFilter = 'all'; A.enterRoutes(); };
@@ -315,41 +332,102 @@
   ACT.splitEnable = () => { A.ui.splitPrompt = false; A.state.settings.full.enabled = false; };
   ACT.splitCancel = () => { A.ui.splitPrompt = false; };
 
-  ACT.openServerDetails = (d) => { A.ui.page = 'serverDetails'; A.ui.serverDetailsId = d.id; A.ui.nameDraft = null; A.ui.profileMore = false; A.ui.serverMenu = null; };
+  ACT.openServerDetails = (d) => { A.ui.page = 'serverDetails'; A.ui.serverDetailsId = d.id; A.ui.nameDraft = null; A.ui.nameError = ''; A.ui.profileMore = false; A.ui.serverMenu = null; };
   ACT.toggleServerMenu = (d) => { A.ui.serverMenu = A.ui.serverMenu === d.id ? null : d.id; };
-  ACT.toggleServerEnabled = (d) => { const p = A.state.settings.profiles.find((x) => x.id === d.id); if (p) p.enabled = !p.enabled; };
-  ACT.toggleProfileEnabled = (d) => { const p = A.state.settings.profiles.find((x) => x.id === d.id); if (p) p.enabled = !p.enabled; };
-  ACT.serverNameInput = (d, el) => {
-    const p = A.state.settings.profiles.find((x) => x.id === A.ui.serverDetailsId); if (!p) return;
-    const sanitized = (A.ui.nameDraft || '').trim(); if (sanitized) p.name = sanitized;
+  function setServerActivity({ id }) {
+    const state = A.state, s = state.settings, p = model.profileById(s, id);
+    if (!p) return;
+    if (p.enabled) {
+      if (s.full.enabled && s.full.profileId === id) { A.toast('Нельзя отключить основной сервер. Сначала выберите другой основной сервер.'); return; }
+      const rules = [ ...Object.keys(s.assignments).filter((name) => s.assignments[name] === id).map((name) => 'Приложения: ' + name),
+        ...s.ipv4Rules.filter((r) => r.profileId === id).map((r) => 'IP: ' + r.expression),
+        ...s.domainRules.filter((r) => r.profileId === id).map((r) => 'Домен: ' + r.pattern),
+        ...s.library.lists.filter((l) => s.library.assignments[id]?.[l.id]).map((l) => 'Список: ' + l.name) ];
+      if (rules.length) { A.toast('Сервер «' + p.name + '» используется правилами: ' + rules.join('; ') + '. Сначала переназначьте или удалите эти правила.'); return; }
+    }
+    p.enabled = !p.enabled;
+    state.manualActivation[id] = p.enabled;
+  }
+  ACT.toggleServerEnabled = setServerActivity;
+  ACT.toggleProfileEnabled = setServerActivity;
+  ACT.serverNameInput = () => { A.ui.nameDraft = A.ui.nameDraft.slice(0, 80); A.ui.nameError = ''; };
+  function renameSavedProfile(id, name) {
+    if (A.state.flags.metadataSaveFail) { A.state.flags.metadataSaveFail = false; return 'Не удалось сохранить имя сервера.'; }
+    const base = model.clone(A.state.savedSettings), saved = model.profileById(base, id), draft = model.profileById(A.state.settings, id);
+    if (!saved || !draft) return 'Профиль изменился. Откройте его заново.';
+    saved.name = name; draft.name = name; A.saveBaseline(base);
+    return '';
+  }
+  ACT.saveServerDetailsName = () => {
+    const name = (A.ui.nameDraft || '').trim(); if (!name || name.length > 80) return;
+    A.ui.nameError = renameSavedProfile(A.ui.serverDetailsId, name);
   };
   ACT.openRenameProfile = (d) => { A.ui.serverMenu = null; const p = A.state.settings.profiles.find((x) => x.id === d.id); A.openModal({ kind: 'renameProfile', id: d.id, name: p ? p.name : '', error: '' }); };
   ACT.renameProfileSave = () => {
     const m = A.ui.modal; const p = A.state.settings.profiles.find((x) => x.id === m.id); if (!p) return;
     const name = m.name.trim(); if (-1 >= name.length || name.length < 1 || name.length > 80) { m.error = 'Проверьте название'; return; }
-    p.name = name; A.closeModal();
+    m.error = renameSavedProfile(p.id, name); if (!m.error) A.closeModal();
   };
-  ACT.openDeleteProfile = (d) => { A.ui.serverMenu = null; A.ui.profileMore = false; const p = A.state.settings.profiles.find((x) => x.id === d.id); const hide = !!A.state.cards.find((c) => c.grantIds.includes(d.id)); const disconnect = A.state.status.servers[d.id] && A.state.status.servers[d.id].state === 'RUNNING'; A.openModal({ kind: 'deleteProfile', id: d.id, hide, disconnect }); };
+  function removalDependencies(s, id) {
+    const p = model.profileById(s, id);
+    return [p?.enabled && 'Профиль отмечен активным и участвует в следующем подключении.',
+      s.full.profileId === id && 'выбран основным для полного режима.',
+      s.activeProfileId === id && 'выбран активным профилем.',
+      model.primaryProfile(s)?.id === id && 'используется как основной сервер.',
+      s.dnsProfileId === id && 'используется как DNS-профиль.',
+      ...Object.keys(s.assignments).filter((a) => s.assignments[a] === id).map((a) => 'правило приложения «' + a + '».'),
+      ...s.ipv4Rules.filter((r) => r.profileId === id).map((r) => 'IP-правило ' + r.expression + '.'),
+      ...s.domainRules.filter((r) => r.profileId === id).map((r) => 'правило домена ' + r.pattern + '.'),
+      ...s.library.lists.filter((l) => s.library.assignments[id]?.[l.id]).map((l) => 'назначенный список «' + l.name + '».')].filter(Boolean);
+  }
+  function removalPlan(id) {
+    const { settings: draft, savedSettings: saved, appliedSettings: live, status } = A.state;
+    const dependencies = [...removalDependencies(draft, id)];
+    if (!model.same(draft, saved)) dependencies.push(...removalDependencies(saved, id).map((r) => 'Сохранено: ' + r));
+    if (!model.profileById(saved, id)) dependencies.push('Профиль ещё не сохранён.');
+    if (A.vpnRunning()) dependencies.push(...removalDependencies(live, id).map((r) => 'Сейчас: ' + r));
+    if (['PREPARING', 'STARTING'].includes(status.phase) || status.servers[id]?.state === 'RUNNING')
+      dependencies.unshift('Профиль используется действующим VPN-подключением.');
+    return { id, hide: A.state.cards.some((c) => c.grantIds.includes(id)), disconnect: !!dependencies.length,
+      dependencies: [...new Set(dependencies)] };
+  }
+  ACT.openDeleteProfile = ({ id }) => {
+    A.ui.serverMenu = null; A.ui.profileMore = false;
+    A.openModal({ kind: 'deleteProfile', ...removalPlan(id) });
+  };
   ACT.openDeleteProfileFromDetails = () => { A.ui.profileMore = false; ACT.openDeleteProfile({ id: A.ui.serverDetailsId }); };
   ACT.deleteProfileConfirm = () => {
-    const m = A.ui.modal, s = A.state.settings, id = m.id; const p = s.profiles.find((x) => x.id === id); if (!p) { A.closeModal(); return; }
-    const next = model.clone(s);
-    const np = next.profiles.find((x) => x.id === id);
-    if (m.hide) { np.hiddenFromRoutes = true; np.enabled = false; }
-    else {
+    const id = A.ui.modal.id, plan = removalPlan(id), state = A.state, s = state.settings;
+    if (!model.profileById(s, id)) { A.closeModal(); return; }
+    const remove = (settings) => {
+      const next = model.clone(settings);
+      if (plan.hide) {
+        const p = model.profileById(next, id); p.hiddenFromRoutes = true; p.enabled = false;
+        return next;
+      }
+      const strip = (assignments, ipv4, domains) => ({
+        assignments: Object.fromEntries(Object.entries(assignments).filter(([, v]) => v !== id)),
+        ipv4: ipv4.filter((r) => r.profileId !== id), domains: domains.filter((r) => r.profileId !== id) });
       next.profiles = next.profiles.filter((x) => x.id !== id);
-      next.assignments = Object.fromEntries(Object.entries(next.assignments).filter(([, v]) => v !== id));
-      next.ipv4Rules = next.ipv4Rules.filter((r) => r.profileId !== id);
-      next.domainRules = next.domainRules.filter((r) => r.profileId !== id);
-      Object.keys(next.library.assignments).forEach((sid) => { if (sid === id) delete next.library.assignments[sid]; else { const links = next.library.assignments[sid]; Object.keys(links).forEach((lid) => { const l = next.library.lists.find((x) => x.id === lid); if (l && lid === id) delete links[lid]; }); } });
+      const active = strip(next.assignments, next.ipv4Rules, next.domainRules);
+      next.assignments = active.assignments; next.ipv4Rules = active.ipv4; next.domainRules = active.domains;
+      const ordinary = next.library.ordinary;
+      if (ordinary) next.library.ordinary = strip(ordinary.assignments, ordinary.ipv4, ordinary.domains);
+      delete next.library.assignments[id];
       next.library.muted = next.library.muted.filter((x) => x !== id);
       if (next.full.profileId === id) next.full.profileId = null;
-      if (next.activeProfileId === id) next.activeProfileId = (next.profiles.find((x) => !x.requiresInvitation) || next.profiles[0] || {}).id || null;
+      if (next.activeProfileId === id) next.activeProfileId = null;
       if (next.dnsProfileId === id) next.dnsProfileId = null;
+      return next;
+    };
+    if (state.routingFault) { A.closeModal(); A.toast(M.routeMessages.unavailable); return; }
+    const next = remove(s);
+    if (!plan.disconnect) {
+      const storedReferences = model.usedProfileIds(state.savedSettings).includes(id);
+      if (storedReferences && !plan.hide) { A.closeModal(); A.toast('Сервер используется в сохранённых списках или правилах. Удаление отменено.'); return; }
+      A.saveBaseline(remove(state.savedSettings));
     }
-    try { model.checkWrite(s, next, !!A.state.routingFault, A.state.routingPresent !== false); }
-    catch (err) { A.closeModal(); A.toast(String(err && err.message || err)); return; }
-    A.state.settings = next;
+    state.settings = next;
     if (A.ui.serverDetailsId === id) { A.ui.page = 'servers'; A.ui.serverDetailsId = null; }
     A.closeModal();
   };
@@ -358,7 +436,11 @@
   ACT.openAdminProfile = (d) => { A.ui.serverMenu = null; A.ui.profileMore = false; A.ui.sshVpsId = 'profile:' + d.id; A.ui.page = 'vps'; A.enterVpsList(); A.ui.adminScreen = false; };
   ACT.openMoreProfileActions = () => { A.ui.profileMore = !A.ui.profileMore; };
   ACT.shareProfile = (d) => { A.ui.serverMenu = null; A.ui.profileMore = false; ACT.openShareAccess(d.id); };
-  ACT.openShareAccess = (id) => { const p = A.state.settings.profiles.find((x) => x.id === id); if (!p) return; const val = 'miga2:share-' + (p.secretRef || id); A.openModal({ kind: 'shareAccess', id, invitation: val, message: '', issued: false }); };
+  ACT.openShareAccess = (id) => {
+    const p = model.profileById(A.state.settings, id); if (!p) return;
+    const invitation = p.mockInvitation || ['miga2:design', p.id, p.address, p.firstPort, p.lastPort].join('/');
+    A.openModal({ kind: 'shareAccess', id, invitation, message: '', issued: false });
+  };
 
   // journal actions
   ACT.openJournalLevel = () => { A.openModal({ kind: 'journalLevel', chosen: A.state.journal.level }); };
@@ -379,7 +461,14 @@
   MR.vpnPermission = () => C.dialog('Запрос на подключение VPN', '<div class="row gap10"><span class="server-avatar">M</span><div><div class="fs14" style="color:var(--on-surface)">MIGA хочет настроить VPN-подключение</div><div class="fs12 muted">Системное окно Android · имитация. Подключение будет обрабатывать весь трафик по выбранным правилам.</div></div></div>', C.textbtn('Отмена', 'vpnPermissionDeny') + C.btn('Разрешить', 'vpnPermissionAllow', {}, { cls: 'filled' }));
   ACT.vpnPermissionAllow = () => { A.state.prefs.vpnPermission = 'allowed'; A.closeModal(); proceedStart(); };
   ACT.vpnPermissionDeny = () => { A.state.prefs.vpnPermission = 'denied'; A.closeModal(); A.setPhase('IDLE', 'VPN permission was declined'); M.render(); };
-  MR.deleteProfile = () => { const p = A.state.settings.profiles.find((x) => x.id === A.ui.modal.id); const m = A.ui.modal; const text = (m.hide ? 'При применении изменений подключение исчезнет из списка маршрутов. Приглашение и правила сохранятся.' : 'При применении изменений с устройства удалятся сервер и его правила маршрутизации.') + (m.disconnect ? ' Возможно, потребуется переподключение VPN.' : ''); return C.dialog('Удалить подключение «' + (p ? p.name : '') + '»?', '<div>' + esc(text) + '</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Удалить', 'deleteProfileConfirm')); };
+  MR.deleteProfile = () => {
+    const m = A.ui.modal, p = model.profileById(A.state.settings, m.id);
+    const description = m.disconnect
+      ? (m.hide ? 'Подключение используется VPN или правилами. Удаление станет отложенным: при применении оно исчезнет из списка маршрутов. Приглашение, SSH и правила сохранятся. Потребуется переподключение VPN.' : 'Подключение используется VPN или правилами. Удаление и его зависимости станут отложенными и вступят в силу после «Применить изменения». Потребуется переподключение VPN.')
+      : (m.hide ? 'Профиль не используется VPN и маршрутами. Он сразу исчезнет из списка VPN, но административная привязка и SSH сохранятся. Применять изменения не требуется.' : 'Профиль не используется VPN и маршрутами. Он удалится с устройства сразу; данные администрирования и приглашение на VPS не изменятся. Применять изменения не требуется.');
+    const text = (m.dependencies.length ? 'Зависимости: ' + m.dependencies.join(' ') + ' ' : '') + description;
+    return C.dialog('Удалить подключение «' + (p?.name || '') + '»?', '<div>' + esc(text) + '</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Удалить', 'deleteProfileConfirm'));
+  };
   MR.renameProfile = () => { const m = A.ui.modal; return C.dialog('Переименовать', C.tf('Название сервера', m.name, 'ui.modal.name', { live: true, id: 'rename-profile-input' }) + (m.error ? '<div class="error-text fs14">' + esc(m.error) + '</div>' : ''), C.textbtn('Отмена', 'closeModal') + C.textbtn('Сохранить', 'renameProfileSave', {}, { disabled: !(m.name || '').trim() || (m.name || '').trim().length > 80 })); };
   MR.journalLevel = () => { const m = A.ui.modal; const labels = { OFF: 'Выключено', ERRORS: 'Ошибки', EVENTS: 'События' }; return C.dialog('Уровень логирования', ['OFF', 'ERRORS', 'EVENTS'].map((x) => '<button type="button" class="option-row" data-act="setJournalChoice" data-level="' + x + '">' + C.radioHtml(m.chosen === x, 'noop') + '<span>' + labels[x] + '</span></button>').join(''), C.textbtn('Отмена', 'closeModal') + C.textbtn('Сохранить', 'saveJournalLevel')); };
   MR.warmup = () => { const m = A.ui.modal; const body = '<div class="fs14">Пакетов перед BIND</div><div class="row">' + [0, 1, 6].map((v) => '<button type="button" class="option-row" style="flex:1" data-act="setWarmupCount" data-value="' + v + '">' + C.radioHtml(Number(m.count) === v, 'noop') + '<span>' + v + '</span></button>').join('') + '</div>' + C.vpsInput('Размер, байт (1–1400)', m.size, 'ui.modal.size') + C.vpsInput('Заполнение, hex 00–FF', m.fill, 'ui.modal.fill') + '<div class="fs12 ' + (String(m.fill).toLowerCase() === '00' ? 'muted' : 'error-text') + '">Подтверждены только нули 0x00; другое содержимое ломает эффект (6/120).</div>' + (Number(m.count) > 1 ? C.vpsInput('Пауза между пакетами, мс', m.pause, 'ui.modal.pause') : '') + '<div class="fs14">Содержимое</div><div class="row"><button type="button" class="option-row" style="flex:1" data-act="setWarmupContent" data-value="0">' + C.radioHtml(!m.handshake, 'noop') + '<span>Нули 0x00</span></button><button type="button" class="option-row" style="flex:1" data-act="setWarmupContent" data-value="1">' + C.radioHtml(m.handshake, 'noop') + '<span>Handshake</span></button></div>'; return C.dialog('Подготовка UDP-пути (LTE)', '<div class="stack gap8">' + body + '</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Сохранить', 'saveWarmup'), { cls: 'wide' }); };

@@ -59,12 +59,16 @@ test('MSS: пустое/дробное/0/65536 неверны, 1..65535 верн
   change(s, '1412-pref-mss', { value: '1400' }); assert.equal(p.dirty, false); assert.equal(s.tunnel.profileEdits, false);
 });
 
-test('Протокол, DNS и журнал входят в dirty; apply фиксирует saved и снимает dirty', () => {
+test('Протокол и DNS меняют черновик; уровень журнала записывается сразу и сохраняется после отмены', () => {
   const s = state('settings-small-dark'); const p = s.preferences;
+  change(s, '1412-pref-log-level', { value: 'info' });
+  assert.equal(p.saved.logLevel, 'info'); assert.equal(p.dirty, false); assert.deepEqual(N.pendingInfo(s).lines, []);
   change(s, '1412-pref-protocol', { value: '2.1' }); assert.equal(p.dirty, true); assert.equal(s.tunnel.profileEdits, true);
   change(s, '1412-pref-dns', null, false); assert.equal(p.dns, false); assert.equal(p.dirty, true);
-  change(s, '1412-pref-log-level', { value: 'debug' }); assert.equal(p.logLevel, 'debug'); assert.equal(p.dirty, true);
-  change(s, '1412-pref-protocol', { value: 'auto' }); change(s, '1412-pref-dns', null, true); change(s, '1412-pref-log-level', { value: 'none' });
+  change(s, '1412-pref-log-level', { value: 'debug' }); assert.equal(p.saved.logLevel, 'debug'); assert.equal(p.dirty, true);
+  assert.equal(N.discardNetworkDraft(s), true);
+  assert.deepEqual(p.saved, { mss: '1400', protocol: 'auto', dns: true, logLevel: 'debug' });
+  assert.equal(p.logLevel, 'debug'); assert.equal(p.dns, true); assert.equal(p.protocol, 'auto');
   assert.equal(p.dirty, false); assert.equal(s.tunnel.profileEdits, false);
   change(s, '1412-pref-protocol', { value: '3.0' }); P.apply(s); assert.equal(p.saved.protocol, '3.0'); assert.equal(p.dirty, false); assert.equal(p.protocol, '3.0');
 });

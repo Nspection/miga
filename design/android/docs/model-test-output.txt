@@ -2,103 +2,103 @@ TAP version 13
 # Subtest: baseline identity is pinned to the requested source SHA
 ok 1 - baseline identity is pinned to the requested source SHA
   ---
-  duration_ms: 2.3617
+  duration_ms: 1.626
   type: 'test'
   ...
 # Subtest: working scenario is synthetic, non-empty and internally consistent
 ok 2 - working scenario is synthetic, non-empty and internally consistent
   ---
-  duration_ms: 22.4477
+  duration_ms: 5.9106
   type: 'test'
   ...
 # Subtest: all declared scenarios build without exceptions and have distinct state
 ok 3 - all declared scenarios build without exceptions and have distinct state
   ---
-  duration_ms: 12.2926
+  duration_ms: 15.1082
   type: 'test'
   ...
 # Subtest: route conflict scenario reports app overlaps and can be cleared by disabling links
 ok 4 - route conflict scenario reports app overlaps and can be cleared by disabling links
   ---
-  duration_ms: 64.1167
+  duration_ms: 40.5323
   type: 'test'
   ...
 # Subtest: original.ordinary protects inactive refs; LISTS compiles and ORDINARY restores; no-routing skips checkWrite
 ok 5 - original.ordinary protects inactive refs; LISTS compiles and ORDINARY restores; no-routing skips checkWrite
   ---
-  duration_ms: 4.4307
+  duration_ms: 3.7161
   type: 'test'
   ...
 # Subtest: direct rules affect hasRoutingRules only when DIRECT is available
 ok 6 - direct rules affect hasRoutingRules only when DIRECT is available
   ---
-  duration_ms: 0.3019
+  duration_ms: 0.3378
   type: 'test'
   ...
 # Subtest: IPv4 parser, validator, canonicalization and host normalization
 ok 7 - IPv4 parser, validator, canonicalization and host normalization
   ---
-  duration_ms: 0.8212
+  duration_ms: 0.7476
   type: 'test'
   ...
 # Subtest: domain overlap follows base/wildcard semantics
 ok 8 - domain overlap follows base/wildcard semantics
   ---
-  duration_ms: 0.2254
+  duration_ms: 0.3759
   type: 'test'
   ...
 # Subtest: rule transfers and descriptions match the owner map semantics
 ok 9 - rule transfers and descriptions match the owner map semantics
   ---
-  duration_ms: 0.9081
+  duration_ms: 1.1973
   type: 'test'
   ...
 # Subtest: routing rows and manual/named list counts follow the current mode
 ok 10 - routing rows and manual/named list counts follow the current mode
   ---
-  duration_ms: 1.3217
+  duration_ms: 1.3113
   type: 'test'
   ...
 # Subtest: update origin validation covers empty, scheme, userinfo, path, port, local and public origins
 ok 11 - update origin validation covers empty, scheme, userinfo, path, port, local and public origins
   ---
-  duration_ms: 1.3383
+  duration_ms: 1.237
   type: 'test'
   ...
 # Subtest: source validation and warm-up labels
 ok 12 - source validation and warm-up labels
   ---
-  duration_ms: 0.3216
+  duration_ms: 1.047
   type: 'test'
   ...
 # Subtest: phase and connection labels cover every source phase
 ok 13 - phase and connection labels cover every source phase
   ---
-  duration_ms: 0.3169
+  duration_ms: 0.4108
   type: 'test'
   ...
 # Subtest: the only delivered entry is a self-contained index.html with no external or network code
 ok 14 - the only delivered entry is a self-contained index.html with no external or network code
   ---
-  duration_ms: 18.691
+  duration_ms: 19.7739
   type: 'test'
   ...
 # Subtest: the bundle embeds all maintenance modules and no server path
 ok 15 - the bundle embeds all maintenance modules and no server path
   ---
-  duration_ms: 17.757
+  duration_ms: 15.8335
   type: 'test'
   ...
 # Subtest: miga-user selection preserves route-only rows and the same JSON can be reimported
 ok 16 - miga-user selection preserves route-only rows and the same JSON can be reimported
   ---
-  duration_ms: 18.8833
+  duration_ms: 4.9117
   type: 'test'
   ...
 # Subtest: miga-user v2 checks endpoint, versions, route-only invitations and rule ownership
 ok 17 - miga-user v2 checks endpoint, versions, route-only invitations and rule ownership
   ---
-  duration_ms: 1.4067
+  duration_ms: 1.5911
   type: 'test'
   ...
 1..17
@@ -109,4 +109,4 @@ ok 17 - miga-user v2 checks endpoint, versions, route-only invitations and rule 
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 1500.7267
+# duration_ms 1072.9791

@@ -2,7 +2,7 @@ PASS fresh file:// launch has no network requests and renders the tunnel
 PASS every harness scenario renders without uncaught errors
 PASS real bottom-navigation clicks visit all four primary tabs
 PASS tunnel: system VPN permission, confirmation, stop and back handling
-PASS add server via real text input, preview, apply and reload persistence
+PASS MIGA-31: add VPN via text with one confirmation, save neutral access and reload
 PASS server row: rename, toggle and delete a connection
 PASS theme, strict mode, width 360/480 and fontScale are live and persisted
 PASS routes: list view, manual rule add, list editor, catalog preview/save, conflicts
@@ -23,8 +23,8 @@ PASS routing modes, advanced rule editor, reassignment and conflict trim resolut
 PASS rule editor picker/add and conflict-free discard; catalog search and pagination
 PASS package import applies settings, servers, routing and rules from a local file
 PASS export with one access copy requires confirmation and saves the package
-PASS theme-only package stays in the draft until apply, and exit discard restores the saved theme
-PASS server details live rename, sharing QR actions and more-actions deletion dialog
+PASS MIGA-32: theme-only package saves immediately and survives reloading
+PASS server details explicit rename save, sharing QR actions and more-actions deletion dialog
 PASS simple routes: app picker, domain and IP manual rules, server switch and all-servers view
 PASS list update from catalog keeps assignments and bumps version; advanced conflict reset is consistent
 PASS administration: edit/disconnect/revoke invitation, log level, UDP/time and control-port change
@@ -45,16 +45,22 @@ PASS routing.unavailable both themes and several profiles: RuleListsScreen first
 PASS routing.unavailable with 0 and 1 route profile in both themes: RuleListsScreen, saved-rules-only for one profile, back
 PASS routing.unavailable blocked writes: delete, replacement and import refuse, document/draft/data intact after reload
 PASS routing.unavailable RuleListsScreen create opens editor but save fails with LISTS_UNAVAILABLE and reloads intact
-PASS checkWrite valid library: used and unused server deletion; replacement allowed without losing routes
+PASS MIGA-32: dependent deletion stages a draft, undo restores it and neutral deletion is immediate
 PASS ordinary routes save separately: ORDINARY -> LISTS compiles and persists; LISTS -> ORDINARY restores and persists
-PASS checkWrite after LISTS: inactive ordinary app/domain block FIN deletion; genuinely free NL deletes and reloads
-PASS checkWrite after LISTS: an IP rule added through SimpleRoutes survives as inactive ordinary reference and blocks deletion
+PASS MIGA-32: LISTS draft with inactive rules can undo dependent deletion and keep neutral deletion
+PASS MIGA-32: an IP rule added through SimpleRoutes survives as ordinary and drives activation
 PASS routing == null legacy flat state: deleting a server referenced by active rules is allowed, no false checkWrite ban
 PASS IP/domain conflicts: Kotlin RoutePlan messages, conflict dialog, LISTS summary and conflict-resolution cancel
+PASS MIGA-31: 320 dp refuses administrative storage error, saves ordinary VPN and reports duplicate
+PASS MIGA-31: recover an interrupted one-time import without issuing it again
+PASS MIGA-31: confirmed VPN replacement is staged, undo retains old access and apply commits the new access
+PASS MIGA-32: pending protocol and UDP summary, retry state and undo are accessible
+PASS MIGA-32: saved port changes lag a running VPN and cannot be undone as a draft
+PASS MIGA-31: failed SSH credential edit or removal leaves stored login and remembered password intact
 PASS standalone copy works inside an iframe at 480x800 without network
 
 SUMMARY {
-  "total": 54,
-  "passed": 54,
+  "total": 60,
+  "passed": 60,
   "failed": 0
 }

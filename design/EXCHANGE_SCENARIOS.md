@@ -1,5 +1,7 @@
 # Windows 1.4.12 — «Импорт / Экспорт»: соответствие странице и обмену
 
+> Базовое описание до MIGA-31 и MIGA-32. Изменения импорта, сохранения и применения настроек приведены в [текущем отчёте](CHECK_REPORT.md).
+
 Контрольная точка: `a798eaf380bdcc0e55e0cd79db9e68289099a0fa` (прочитано через `git show`, ветка не переключалась). Источники в `design/reference/1.4.12`: `Views/ConfigurationExchangePage.xaml(.cs)`, `Services/UserPackageCodec.cs`, `Services/UserPackageExchange.cs`, `ViewModels/MainViewModel.Exchange.cs`, `MainWindow.xaml.cs` (`StagePackageAsync`).
 
 Всё ниже — **локальная модель в памяти**, не сборка MIGA и не сетевой/файловый обмен. Виртуальные `.miga` имеют структуру пользовательского пакета `miga-user` v1/v2, но приглашения, доступы и идентификаторы — синтетические; подписи, криптографии, реального протокола и системного диалога файлов здесь нет.

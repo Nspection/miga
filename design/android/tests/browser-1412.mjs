@@ -12,6 +12,7 @@ const base = pathToFileUrl(path.join(root, 'index.html'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const matchArgument = process.argv.find((arg) => arg.startsWith('--match='));
 const only = matchArgument ? new RegExp(matchArgument.slice(8), 'i') : null;
+const captureInvitations = process.argv.includes('--capture-invitations');
 const results = [];
 let failed = 0;
 async function test(name, fn) {
@@ -95,17 +96,16 @@ await test('tunnel: system VPN permission, confirmation, stop and back handling'
   await click('[data-act="tunnelButton"]'); await wait('MigaDesign.api.getState().status.phase === "IDLE"', 2500); errorsFresh();
 });
 
-await test('add server via real text input, preview, apply and reload persistence', async () => {
+await test('MIGA-31: add VPN via text with one confirmation, save neutral access and reload', async () => {
   await scenario('work'); await click('[data-act="navPage"][data-page="servers"]');
   const before = (await state()).settings.profiles.length;
   await click('[data-act="addConnection"]'); eq((await ui()).editor, 'ADD'); assert((await text()).includes('Импорт приглашения'));
   await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga2:demo-sweden-2026'); await click('[data-act="importTextContinue"]');
-  eq((await ui()).modal.kind, 'importOptions'); assert((await text()).includes('Предпросмотр импорта')); assert((await text()).includes('Швеция · Стокгольм'));
-  await click('[data-act="importSave"]'); await sleep(180);
+  eq((await ui()).modal.kind, 'personalInvitation'); assert((await text()).includes('Добавить VPN-доступ в «Мои серверы»')); assert((await text()).includes('Швеция · Стокгольм'));
+  await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal');
   let s = await state(); eq(s.settings.profiles.length, before + 1); eq((await ui()).editor, 'NONE'); eq((await ui()).page, 'servers'); assert(s.settings.profiles.some((p) => p.name === 'Швеция · Стокгольм'));
-  await click('[data-act="navPage"][data-page="tunnel"]'); assert((await text()).includes('Применить изменения'));
-  await click('[data-act="applyChanges"]'); await wait('!MigaDesign.api.getUi().applying', 3000); await wait('!MigaDesign.api.getUi().applying', 3000);
-  s = await state(); assert(JSON.stringify(s.settings) === JSON.stringify(s.appliedSettings), 'apply did not commit'); eq(s.appliedSettings.profiles.length, before + 1);
+  await click('[data-act="navPage"][data-page="tunnel"]'); eq(await page.eval('!!document.querySelector("[data-act=applyChanges]")'), false);
+  eq(s.savedSettings.profiles.length, before + 1); assert(!s.savedSettings.profiles.find((p) => p.address === '203.0.113.80').enabled);
   await page.navigate(base); await wait('!!window.MigaDesign && !!window.MigaDesign.api'); await sleep(250);
   s = await state(); assert(s.settings.profiles.some((p) => p.name === 'Швеция · Стокгольм'), 'added profile was not restored after reload'); errorsFresh();
 });
@@ -120,7 +120,7 @@ await test('server row: rename, toggle and delete a connection', async () => {
   const gerId = s.settings.profiles.find((p) => p.name.startsWith('Германия')).id;
   const nlId = s.settings.profiles.find((p) => p.name.startsWith('Нидерланды')).id;
   await click(`[data-act="toggleServerMenu"][data-id="${gerId}"]`); await click(`[data-act="openDeleteProfile"][data-id="${gerId}"]`);
-  assert((await text()).includes('подключение исчезнет из списка маршрутов') || (await text()).includes('Приглашение и правила сохранятся'));
+  assert((await text()).includes('оно исчезнет из списка маршрутов') || (await text()).includes('Приглашение, SSH и правила сохранятся'));
   await click('[data-act="closeModal"]');
   await click(`[data-act="toggleServerMenu"][data-id="${nlId}"]`); await click(`[data-act="openDeleteProfile"][data-id="${nlId}"]`);
   assert((await text()).includes('Удалить подключение')); await click('[data-act="deleteProfileConfirm"]');
@@ -197,11 +197,11 @@ await test('transfer: export, import preview, port update signature dialog and s
 });
 
 await test('clean install offers Add server, adding via QR requires permission, no fake success', async () => {
-  await scenario('clean'); await click('[data-act="addConnection"]'); eq((await ui()).editor, 'ADD'); assert((await text()).includes('Импорт приглашения')); await click('[data-act="scanQrStart"]'); eq((await ui()).modal.kind, 'cameraPermission'); await click('[data-act="cameraAllow"]'); await click('[data-act="qrScanNow"]'); await click('[data-act="qrUseResult"]'); await sleep(160); eq((await ui()).modal.kind, 'importOptions'); await click('[data-act="importSave"]'); await sleep(200); eq((await state()).settings.profiles.length, 1); errorsFresh();
+  await scenario('clean'); await click('[data-act="addConnection"]'); eq((await ui()).editor, 'ADD'); assert((await text()).includes('Импорт приглашения')); await click('[data-act="scanQrStart"]'); eq((await ui()).modal.kind, 'cameraPermission'); await click('[data-act="cameraAllow"]'); await click('[data-act="qrScanNow"]'); await click('[data-act="qrUseResult"]'); eq((await ui()).modal.kind, 'personalInvitation'); await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal'); eq((await state()).savedSettings.profiles.length, 1); errorsFresh();
 });
 
 await test('back with dirty draft opens exit prompt; refuse restores applied draft and closes the app', async () => {
-  await scenario('work'); await click('[data-act="navPage"][data-page="servers"]'); await click('[data-act="toggleServerEnabled"]');
+  await scenario('work'); const idle = (await state()).settings.profiles.find((p) => p.name.startsWith('Нидерланды')); await click('[data-act="navPage"][data-page="servers"]'); await click(`[data-act="toggleServerEnabled"][data-id="${idle.id}"]`);
   await page.eval('MigaDesign.api.back()'); await sleep(150); assert((await ui()).exitPrompt === true, 'exit prompt did not open on dirty root tab'); await click('[data-act="exitDiscard"]'); assert((await ui()).closed === true); assert(JSON.stringify((await state()).settings) === JSON.stringify((await state()).appliedSettings)); await click('[data-act="reopenApp"]'); await scenario('work'); errorsFresh();
 });
 
@@ -256,10 +256,10 @@ await test('VPS owner actions: restore, service/VPN controls, local remove, SSH 
 });
 
 await test('VPS: admin invitation import, replace and direct MIGA administration', async () => {
-  await scenario('clean'); await click('[data-act="addConnection"]'); await click('[data-act="openFilePicker"][data-purpose="invite"]'); await click('[data-act="fileSelected"][data-index="2"]'); eq((await ui()).modal.kind, 'adminImportNotice'); await click('[data-act="adminImportGo"]'); await sleep(140);
+  await scenario('clean'); await go('vps'); await click('[data-act="openAdminInvitation"]'); await click('[data-act="openFilePicker"][data-purpose="invite"]'); await click('[data-act="fileSelected"][data-index="2"]'); eq((await ui()).modal.kind, 'personalInvitation'); await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal');
   let s = await state(); eq(s.cards.length, 1); assert(s.cards[0].grantIds.length === 1); assert(s.settings.profiles.some((p) => p.hiddenFromRoutes === true)); eq((await ui()).page, 'vps');
   await scenario('admin-miga'); assert((await text()).includes('MIGA · администратор')); await click('[data-act="openServerAdmin"]'); assert((await ui()).adminScreen === true); assert((await text()).includes('Управление сервером'));
-  await scenario('admin'); await click('[data-act="replaceAdminInvite"]'); eq((await ui()).editor, 'ADD_ADMIN'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga3:claim-replacement'); await click('[data-act="importTextContinue"]'); assert((await ui()).modal.kind === 'adminImportNotice'); await click('[data-act="adminImportGo"]'); await sleep(160); eq((await ui()).editor, 'NONE'); errorsFresh();
+  await scenario('admin'); await click('[data-act="replaceAdminInvite"]'); eq((await ui()).editor, 'ADD_ADMIN'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga3:claim-replacement'); await click('[data-act="importTextContinue"]'); eq((await ui()).modal.kind, 'personalInvitation'); await page.eval(`(() => { const el = document.querySelector('[data-change=selectInvitationTarget]'); el.value = 'replace-admin'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`); await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal'); eq((await ui()).editor, 'NONE'); errorsFresh();
 });
 
 await test('site publication, upgrade, source toggle and typed confirmation removal', async () => {
@@ -313,7 +313,7 @@ await test('export with one access copy requires confirmation and saves the pack
   assert((await text()).includes(profile.name)); errorsFresh();
 });
 
-await test('theme-only package stays in the draft until apply, and exit discard restores the saved theme', async () => {
+await test('MIGA-32: theme-only package saves immediately and survives reloading', async () => {
   const themeFile = JSON.stringify({ format: 'miga-user', version: 2, platform: 'android', servers: [],
     settings: { theme: 'light', strict_full_mode: false } });
   await scenario('clean');
@@ -326,20 +326,17 @@ await test('theme-only package stays in the draft until apply, and exit discard 
   const initial = (await state()).settings;
   await importTheme();
   eq((await state()).settings, initial);
-  eq((await state()).theme.choice, 'LIGHT'); eq((await state()).theme.committedChoice, 'DARK');
-  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await wait('MigaDesign.api.getUi().exitPrompt === true');
-  await click('[data-act="exitDiscard"]'); eq((await state()).theme.choice, 'DARK');
-  await click('[data-act="reopenApp"]'); await importTheme(); await click('[data-act="applyChanges"]');
-  await wait('MigaDesign.api.getState().theme.committedChoice === "LIGHT"');
+  eq((await state()).theme.choice, 'LIGHT'); eq((await state()).theme.committedChoice, 'LIGHT');
+  eq(await page.eval('!!document.querySelector("[data-act=applyChanges]")'), false);
   await page.navigate(base); await wait('document.readyState === "complete" && !!window.MigaDesign?.api');
   eq((await state()).theme.choice, 'LIGHT'); eq((await state()).theme.committedChoice, 'LIGHT');
   eq((await state()).settings, initial); errorsFresh();
 });
 
-await test('server details live rename, sharing QR actions and more-actions deletion dialog', async () => {
+await test('server details explicit rename save, sharing QR actions and more-actions deletion dialog', async () => {
   await scenario('work'); await go('servers'); const fin = (await state()).settings.profiles.find((p) => p.name.startsWith('Финляндия · Хельсинки')); await click(`[data-act="openServerDetails"][data-id="${fin.id}"]`); eq((await ui()).page, 'serverDetails');
-  await fill('#server-name', 'Финляндия · Север'); let s = await state(); assert(s.settings.profiles.find((p) => p.id === fin.id).name === 'Финляндия · Север');
+  await fill('#server-name', 'Финляндия · Север'); eq((await state()).settings.profiles.find((p) => p.id === fin.id).name, fin.name);
+  await click('[data-act="saveServerDetailsName"]'); let s = await state(); assert(s.savedSettings.profiles.find((p) => p.id === fin.id).name === 'Финляндия · Север');
   await click(`[data-act="shareProfile"][data-id="${fin.id}"]`); eq((await ui()).modal.kind, 'shareAccess'); assert(await page.eval('!!document.querySelector(".qr-box svg")'));
   await click('[data-act="shareSaveFile"]'); assert((await ui()).modal.message === 'Пакет сохранён'); await click('[data-act="closeShareAccess"]'); eq((await ui()).page, 'serverDetails'); await wait('!MigaDesign.api.getUi().snackbar', 5000);
   await click('[data-act="openMoreProfileActions"]'); await click('[data-act="openDeleteProfileFromDetails"]'); eq((await ui()).modal.kind, 'deleteProfile'); await click('[data-act="closeModal"]'); errorsFresh();
@@ -568,14 +565,14 @@ await test('routing from scenario clean with 0 profiles: add server via invitati
   await scenario('clean'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
   let s = await state(); eq(s.settings.profiles.length, 0); eq(s.settings.library.lists.length, 0); eq(s.settings.library.mode, null);
   await click('[data-act="navPage"][data-page="routes"]'); await sleep(250); assert((await text()).includes('Добавьте сервер, чтобы назначить списки.')); eq(await page.eval('!!document.querySelector("[data-act=switchRulesMode]")'), false);
-  await click('[data-act="addConnection"]'); eq((await ui()).editor, 'ADD'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga2:demo-sweden-2026'); await click('[data-act="importTextContinue"]'); eq((await ui()).modal.kind, 'importOptions'); await click('[data-act="importSave"]'); await sleep(240);
+  await click('[data-act="addConnection"]'); eq((await ui()).editor, 'ADD'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga2:demo-sweden-2026'); await click('[data-act="importTextContinue"]'); eq((await ui()).modal.kind, 'personalInvitation'); await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal');
   s = await state(); eq(s.settings.profiles.length, 1); const pid = s.settings.profiles[0].id; assert(s.settings.profiles[0].name.includes('Швеция')); eq((await ui()).editor, 'NONE');
-  eq(s.settings.full.enabled, true);
+  eq(s.settings.full.enabled, false); eq(s.savedSettings.profiles[0].enabled, false);
   await click('[data-act="navPage"][data-page="routes"]'); await sleep(250); assert((await text()).includes('Швеция · Стокгольм')); eq(await page.eval('!!document.querySelector("[data-act=switchRulesMode]")'), false);
   await click('[data-act="openNewList"]'); await sleep(120); await fill('[data-bind="ui.ruleDraft.name"]', 'Чистый старт'); await click('[data-act="ruleTab"][data-index="1"]'); await click('[data-act="ruleOpenBulk"]'); await fill('[data-bind="ui.ruleDraft.raw"]', 'clean-start.example'); await click('[data-act="ruleRawApply"]'); await click('[data-act="ruleSave"]'); await sleep(500);
   s = await state(); const made = s.settings.library.lists.find((l) => l.name === 'Чистый старт'); assert(made, 'list was not created from clean start'); eq(s.settings.library.mode, null);
   await click(`[data-act="openRoutingPicker"][data-key="${made.id}/"]`); await click(`[data-act="pickOption"][data-value="${pid}"]`); await sleep(200); s = await state(); eq(s.settings.library.assignments[pid][made.id], true);
-  eq((await ui()).splitPrompt, true); await click('[data-act="splitEnable"]'); eq((await state()).settings.full.enabled, false);
+  eq((await ui()).splitPrompt, false); eq((await state()).settings.profiles[0].enabled, true);
   await click(`[data-act="editRoutingRow"][data-key="${pid}/${pid}"]`); eq((await ui()).manualOpen, true); let t = await text(); assert(t.includes('Обычные правила') && t.includes('Вернуться к спискам'));
   await click('[data-act="switchRoutingMode"]'); s = await state(); eq(s.settings.library.mode, 'LISTS'); eq(s.appliedSettings.library.mode, null); t = await text(); assert(t.includes('Черновик — Правила из списков')); assert(t.includes('Чистый старт'));
   for (let attempt = 0; attempt < 2 && (await state()).appliedSettings.library.mode !== 'LISTS'; attempt++) { await click('[data-act="applyChanges"]'); await sleep(850); }
@@ -640,7 +637,7 @@ await test('routing.unavailable blocked writes: delete, replacement and import r
   await page.navigate(base); await wait('document.readyState === "complete" && !!window.MigaDesign && !!window.MigaDesign.api'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3)'); await sleep(160); eq(await fingerprint(), before);
   await click('[data-act="navPage"][data-page="transfer"]'); await sleep(160); await click('[data-act="openFilePicker"][data-purpose="import"]'); await click('[data-act="fileSelected"][data-index="0"]'); await sleep(160); eq((await ui()).modal.kind, 'importOptions'); await click('[data-act="importSave"]'); await sleep(180); eq((await ui()).modal.kind, 'importOptions'); assert((await ui()).modal.error === unavailable); assert((await ui()).snackbar.text === unavailable); eq(await fingerprint(), before);
   await page.navigate(base); await wait('document.readyState === "complete" && !!window.MigaDesign && !!window.MigaDesign.api'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3)'); await sleep(160); eq(await fingerprint(), before);
-  await click('[data-act="navPage"][data-page="servers"]'); await sleep(180); await click(`[data-act="toggleServerMenu"][data-id="${finId}"]`); await click(`[data-act="editInvitation"][data-id="${finId}"]`); eq((await ui()).editor, 'SERVER'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga2:demo-sweden-2026'); await click('[data-act="importTextContinue"]'); await sleep(200); assert((await ui()).snackbar.text === unavailable); eq((await ui()).editor, 'SERVER'); eq((await state()).settings.profiles.find((p) => p.id === finId).address, address); eq(await fingerprint(), before);
+  await click('[data-act="navPage"][data-page="servers"]'); await sleep(180); await click(`[data-act="toggleServerMenu"][data-id="${finId}"]`); await click(`[data-act="editInvitation"][data-id="${finId}"]`); eq((await ui()).editor, 'SERVER'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga2:demo-sweden-2026'); await click('[data-act="importTextContinue"]'); await page.eval(`(() => { const el = document.querySelector('[data-change=selectInvitationTarget]'); el.value = 'separate'; el.dispatchEvent(new Event('change',{bubbles:true})); })()`); await click('[data-act="confirmPersonalInvitation"]'); await wait('MigaDesign.api.getUi().modal.error'); eq((await ui()).modal.error, unavailable); eq((await ui()).editor, 'SERVER'); eq((await state()).settings.profiles.find((p) => p.id === finId).address, address); eq(await fingerprint(), before);
   await page.navigate(base); await wait('document.readyState === "complete" && !!window.MigaDesign && !!window.MigaDesign.api'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3)'); await sleep(160); eq(await fingerprint(), before); await click('[data-act="navPage"][data-page="routes"]'); await sleep(200); const t = await text(); assert(t.includes('Название или правило')); assert(!t.includes('Не удалось прочитать или применить списки.'));
   await page.eval('MigaDesign.api.press("setProtocol", { limit: "V30" })'); assert((await ui()).snackbar.text === unavailable); eq(await fingerprint(), before);
   await page.eval('MigaDesign.api.setWidth(412); MigaDesign.api.setFontScale(1); MigaDesign.api.setTheme("SYSTEM")'); errorsFresh();
@@ -654,13 +651,13 @@ await test('routing.unavailable RuleListsScreen create opens editor but save fai
   await page.eval('MigaDesign.api.setWidth(412); MigaDesign.api.setFontScale(1); MigaDesign.api.setTheme("SYSTEM")'); errorsFresh();
 });
 
-await test('checkWrite valid library: used and unused server deletion; replacement allowed without losing routes', async () => {
-  const usedMessage = 'Сервер используется в сохранённых списках или правилах. Удаление отменено.'; await scenario('work'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
+await test('MIGA-32: dependent deletion stages a draft, undo restores it and neutral deletion is immediate', async () => {
+  await scenario('work'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
   let s = await state(); const fin = s.settings.profiles.find((p) => p.name === 'Финляндия · Хельсинки'); const nl = s.settings.profiles.find((p) => p.name === 'Нидерланды · Амстердам'); const original = JSON.stringify(s.settings);
-  await click('[data-act="navPage"][data-page="servers"]'); await sleep(160); await click(`[data-act="toggleServerMenu"][data-id="${fin.id}"]`); await click(`[data-act="openDeleteProfile"][data-id="${fin.id}"]`); await click('[data-act="deleteProfileConfirm"]'); await sleep(160); assert((await ui()).snackbar.text === usedMessage); eq(JSON.stringify((await state()).settings), original);
-  await wait('!MigaDesign.api.getUi().snackbar', 5000); await click(`[data-act="toggleServerMenu"][data-id="${nl.id}"]`); await click(`[data-act="openDeleteProfile"][data-id="${nl.id}"]`); await click('[data-act="deleteProfileConfirm"]'); await sleep(160); s = await state(); assert(!s.settings.profiles.some((p) => p.id === nl.id), 'unused profile must be deletable'); eq(s.settings.assignments, JSON.parse(original).assignments); eq(s.settings.library, JSON.parse(original).library);
-  await scenario('work'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180); s = await state(); const before = s.settings; const id = before.profiles.find((p) => p.name.startsWith('Финляндия')).id;
-  await click('[data-act="navPage"][data-page="servers"]'); await sleep(160); await click(`[data-act="toggleServerMenu"][data-id="${id}"]`); await click(`[data-act="editInvitation"][data-id="${id}"]`); eq((await ui()).editor, 'SERVER'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga2:demo-sweden-2026'); await click('[data-act="importTextContinue"]'); await sleep(200); s = await state(); const replaced = s.settings.profiles.find((p) => p.id === id); assert(replaced, 'used profile id must survive replacement'); eq(replaced.address, '203.0.113.80'); eq(s.settings.assignments, before.assignments); eq(s.settings.library, before.library); eq(s.settings.domainRules, before.domainRules); eq(s.settings.ipv4Rules, before.ipv4Rules); eq((await ui()).editor, 'NONE');
+  await click('[data-act="navPage"][data-page="servers"]'); await sleep(160); await click(`[data-act="toggleServerMenu"][data-id="${fin.id}"]`); await click(`[data-act="openDeleteProfile"][data-id="${fin.id}"]`); assert((await text()).includes('Зависимости:')); await click('[data-act="deleteProfileConfirm"]');
+  s = await state(); assert(!s.settings.profiles.some((p) => p.id === fin.id)); eq(JSON.stringify(s.savedSettings), original);
+  await click('[data-act="openPendingChanges"]'); assert((await text()).includes('Удалить VPN-профиль «Финляндия · Хельсинки» с этого устройства')); await click('[data-act="discardPendingChanges"]'); eq(JSON.stringify((await state()).settings), original);
+  await wait('!MigaDesign.api.getUi().snackbar', 5000); await click(`[data-act="toggleServerMenu"][data-id="${nl.id}"]`); await click(`[data-act="openDeleteProfile"][data-id="${nl.id}"]`); assert((await text()).includes('Применять изменения не требуется')); await click('[data-act="deleteProfileConfirm"]'); s = await state(); assert(!s.savedSettings.profiles.some((p) => p.id === nl.id)); eq(s.settings.assignments, JSON.parse(original).assignments); eq(s.settings.library, JSON.parse(original).library);
   await page.eval('MigaDesign.api.setWidth(412); MigaDesign.api.setFontScale(1); MigaDesign.api.setTheme("SYSTEM")'); errorsFresh();
 });
 
@@ -686,25 +683,25 @@ await test('ordinary routes save separately: ORDINARY -> LISTS compiles and pers
   await page.eval('MigaDesign.api.setWidth(412); MigaDesign.api.setFontScale(1); MigaDesign.api.setTheme("SYSTEM")'); errorsFresh();
 });
 
-await test('checkWrite after LISTS: inactive ordinary app/domain block FIN deletion; genuinely free NL deletes and reloads', async () => {
-  const usedMessage = 'Сервер используется в сохранённых списках или правилах. Удаление отменено.'; await scenario('routing-lists-empty'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
+await test('MIGA-32: LISTS draft with inactive rules can undo dependent deletion and keep neutral deletion', async () => {
+  await scenario('routing-lists-empty'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
   let s = await state(); const fin = s.settings.profiles.find((p) => p.name.startsWith('Финляндия')).id, ger = s.settings.profiles.find((p) => p.name.startsWith('Германия')).id, nl = s.settings.profiles.find((p) => p.name.startsWith('Нидерланды')).id;
   await click(`[data-act="editRoutingRow"][data-key="${fin}/${fin}"]`); await click('[data-act="switchRoutingMode"]'); s = await state(); eq(s.settings.library.mode, 'LISTS'); eq(s.settings.assignments, {}); eq(s.settings.ipv4Rules, []); eq(s.settings.domainRules, []);
   const ordinary = JSON.parse(JSON.stringify(s.settings.library.ordinary)); eq(Object.keys(ordinary.assignments).sort(), ['com.example.mail', 'com.example.maps', 'com.example.notes']); eq(ordinary.ipv4.map((r) => r.expression), ['203.0.113.128/25']); eq(ordinary.domains.map((r) => r.pattern), ['docs.example.test']);
   await click('[data-act="navPage"][data-page="servers"]'); await sleep(160);
-  await click(`[data-act="toggleServerMenu"][data-id="${fin}"]`); await click(`[data-act="openDeleteProfile"][data-id="${fin}"]`); await click('[data-act="deleteProfileConfirm"]'); await sleep(160); assert((await ui()).snackbar.text === usedMessage); s = await state(); assert(s.settings.profiles.some((p) => p.id === fin), 'ordinary app/domain owner survived'); eq(s.settings.library.ordinary, ordinary); eq(s.settings.assignments, {});
-  await wait('!MigaDesign.api.getUi().snackbar', 5000); await click(`[data-act="toggleServerMenu"][data-id="${nl}"]`); await click(`[data-act="openDeleteProfile"][data-id="${nl}"]`); await click('[data-act="deleteProfileConfirm"]'); await sleep(180); s = await state(); assert(!s.settings.profiles.some((p) => p.id === nl), 'the genuinely free server must delete'); assert(s.settings.profiles.some((p) => p.id === fin) && s.settings.profiles.some((p) => p.id === ger)); eq(s.settings.assignments, {}); eq(s.settings.library.ordinary, ordinary); eq((await ui()).modal, null);
-  await page.navigate(base); await wait('document.readyState === "complete" && !!window.MigaDesign && !!window.MigaDesign.api'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3)'); await sleep(180); s = await state(); assert(!s.settings.profiles.some((p) => p.id === nl)); eq(s.settings.library.mode, 'LISTS'); eq(s.settings.assignments, {}); eq(s.settings.library.ordinary, ordinary);
+  await click(`[data-act="toggleServerMenu"][data-id="${fin}"]`); await click(`[data-act="openDeleteProfile"][data-id="${fin}"]`); assert((await text()).includes('Сохранено:')); await click('[data-act="deleteProfileConfirm"]'); s = await state(); assert(!s.settings.profiles.some((p) => p.id === fin)); assert(s.savedSettings.profiles.some((p) => p.id === fin));
+  await click(`[data-act="toggleServerMenu"][data-id="${nl}"]`); await click(`[data-act="openDeleteProfile"][data-id="${nl}"]`); await click('[data-act="deleteProfileConfirm"]'); await click('[data-act="openPendingChanges"]'); await click('[data-act="discardPendingChanges"]'); s = await state(); assert(!s.settings.profiles.some((p) => p.id === nl)); assert(s.settings.profiles.some((p) => p.id === fin) && s.settings.profiles.some((p) => p.id === ger)); eq(s.settings.assignments, ordinary.assignments);
+  await page.navigate(base); await wait('document.readyState === "complete" && !!window.MigaDesign && !!window.MigaDesign.api'); s = await state(); assert(!s.settings.profiles.some((p) => p.id === nl)); eq(s.settings.library.mode, null); eq(s.settings.assignments, ordinary.assignments);
   await page.eval('MigaDesign.api.setWidth(412); MigaDesign.api.setFontScale(1); MigaDesign.api.setTheme("SYSTEM")'); errorsFresh();
 });
 
-await test('checkWrite after LISTS: an IP rule added through SimpleRoutes survives as inactive ordinary reference and blocks deletion', async () => {
-  const usedMessage = 'Сервер используется в сохранённых списках или правилах. Удаление отменено.'; await scenario('routing-lists-empty'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
+await test('MIGA-32: an IP rule added through SimpleRoutes survives as ordinary and drives activation', async () => {
+  await scenario('routing-lists-empty'); await page.eval('MigaDesign.api.setWidth(360); MigaDesign.api.setFontScale(1.3); MigaDesign.api.setTheme("DARK")'); await sleep(180);
   let s = await state(); const nl = s.settings.profiles.find((p) => p.name.startsWith('Нидерланды')).id;
   await click(`[data-act="editRoutingRow"][data-key="${nl}/${nl}"]`); await sleep(120); await click('[data-act="simpleType"][data-type="IP"]'); await click('[data-act="simpleOpenAdd"]'); await fill('#simple-input-field', '198.51.100.77'); await click('[data-act="simpleManualSubmit"]'); await sleep(160);
-  s = await state(); assert(s.settings.ipv4Rules.some((r) => r.profileId === nl && r.expression === '198.51.100.77'), 'IP rule was not added through SimpleRoutes');
+  s = await state(); assert(s.settings.ipv4Rules.some((r) => r.profileId === nl && r.expression === '198.51.100.77'), 'IP rule was not added through SimpleRoutes'); assert(s.settings.profiles.find((p) => p.id === nl).enabled);
   await click('[data-act="switchRoutingMode"]'); s = await state(); eq(s.settings.library.mode, 'LISTS'); eq(s.settings.ipv4Rules, []); eq(s.settings.assignments, {}); eq(s.settings.domainRules, []); assert(s.settings.library.ordinary.ipv4.some((r) => r.profileId === nl && r.expression === '198.51.100.77'), 'IP rule was not saved into ordinary'); eq(s.settings.library.ordinary.assignments, { 'com.example.mail': s.settings.profiles.find((p) => p.name.startsWith('Финляндия')).id, 'com.example.maps': s.settings.profiles.find((p) => p.name.startsWith('Финляндия')).id, 'com.example.notes': s.settings.profiles.find((p) => p.name.startsWith('Германия')).id });
-  await click('[data-act="navPage"][data-page="servers"]'); await sleep(160); await click(`[data-act="toggleServerMenu"][data-id="${nl}"]`); await click(`[data-act="openDeleteProfile"][data-id="${nl}"]`); await click('[data-act="deleteProfileConfirm"]'); await sleep(160); assert((await ui()).snackbar.text === usedMessage); s = await state(); assert(s.settings.profiles.some((p) => p.id === nl), 'ordinary IP owner was deleted'); eq(s.settings.ipv4Rules, []); assert(s.settings.library.ordinary.ipv4.some((r) => r.profileId === nl));
+  await click('[data-act="switchRoutingMode"]'); s = await state(); assert(s.settings.profiles.find((p) => p.id === nl).enabled); assert(s.settings.ipv4Rules.some((r) => r.profileId === nl));
   await page.eval('MigaDesign.api.setWidth(412); MigaDesign.api.setFontScale(1); MigaDesign.api.setTheme("SYSTEM")'); errorsFresh();
 });
 
@@ -728,6 +725,98 @@ await test('IP/domain conflicts: Kotlin RoutePlan messages, conflict dialog, LIS
 });
 
 // Iframe check is done with an auxiliary in-workspace host page and a new isolated profile window.
+await test('MIGA-31: 320 dp refuses administrative storage error, saves ordinary VPN and reports duplicate', async () => {
+  const capture = async (file) => {
+    if (!captureInvitations) return;
+    const output = path.join(root, 'verification', 'miga31');
+    fs.mkdirSync(output, { recursive: true });
+    await page.eval(`(() => { const style = document.createElement('style'); style.textContent = '#phone-frame{width:320px;height:700px;border:0;border-radius:0}.system-bar{height:24px;min-height:24px}'; document.head.append(style); })()`);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 });
+    await page.screenshot(path.join(output, file));
+  };
+  if (captureInvitations) await page.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 760, deviceScaleFactor: 2, mobile: false });
+  await scenario('clean'); await page.eval('MigaDesign.api.setWidth(320); MigaDesign.api.setFontScale(1.15); MigaDesign.api.setTheme("DARK"); MigaDesign.api.setFlag("administrationUnavailable", true)');
+  await click('[data-act="addConnection"]');
+  const enter = async (value) => { await click('[data-act="openImportText"]'); await fill('#paste-input', value); await click('[data-act="importTextContinue"]'); };
+  await enter('miga3:claim-local-error');
+  assert((await text()).includes('Не удалось прочитать исключения администрирования. Восстановите список и повторите импорт.'));
+  await capture('admin-block-dark-320.png');
+  eq((await state()).invitationRecovery, []); eq((await state()).savedSettings.profiles, []);
+  await click('[data-act="closePersonalInvitation"]'); await enter('miga2:demo-sweden-2026');
+  assert(await page.eval(`(() => { const d = document.querySelector('.invitation-confirm'), f = document.querySelector('#phone-frame'); return d.clientWidth <= f.clientWidth && d.scrollWidth <= d.clientWidth && d.querySelector('[data-act=confirmPersonalInvitation]').getBoundingClientRect().height >= 48; })()`));
+  await capture('vpn-confirm-dark-320.png');
+  await click('[data-act="closePersonalInvitation"]'); eq((await state()).savedSettings.profiles, []);
+  await enter('miga2:demo-sweden-2026'); await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal');
+  let s = await state(); eq(s.savedSettings.profiles.length, 1); eq(s.savedSettings.profiles[0].enabled, false); eq(s.cards, []);
+  await click('[data-act="navPage"][data-page="transfer"]'); await click('[data-act="openFilePicker"][data-purpose="import"]');
+  await click('[data-act="fileSelected"][data-index="3"]'); assert((await text()).includes('Доступ уже добавлен'));
+  eq(await page.eval('!!document.querySelector("[data-act=confirmPersonalInvitation]")'), false);
+  await click('[data-act="closePersonalInvitation"]');
+  await page.navigate(base); await wait('!!window.MigaDesign?.api'); s = await state(); eq(s.savedSettings.profiles.length, 1); eq(s.cards, []); errorsFresh();
+});
+
+await test('MIGA-31: recover an interrupted one-time import without issuing it again', async () => {
+  await scenario('clean'); await go('vps'); await page.eval('MigaDesign.api.setFlag("invitationUnknownOnce", true)');
+  await click('[data-act="openAdminInvitation"]'); await click('[data-act="openImportText"]'); await fill('#paste-input', 'miga3:claim-recover-2026'); await click('[data-act="importTextContinue"]'); await click('[data-act="confirmPersonalInvitation"]');
+  await wait('MigaDesign.api.getUi().modal?.error?.includes("Исход активации неизвестен")'); eq((await state()).invitationRecovery.length, 1); eq((await state()).savedSettings.profiles, []);
+  await page.navigate(base); await wait('!!window.MigaDesign?.api'); await click('[data-act="showInvitationRecovery"]'); await click('[data-act="resumeInvitation"]');
+  assert((await text()).includes('Продолжить импорт')); await click('[data-act="confirmPersonalInvitation"]');
+  await wait('MigaDesign.api.getUi().modal?.uncertain'); assert((await text()).includes('Закрыть импорт'));
+  await click('[data-act="closeInvitationOperation"]'); eq((await state()).invitationRecovery, []); eq((await state()).cards, []); errorsFresh();
+});
+
+await test('MIGA-31: confirmed VPN replacement is staged, undo retains old access and apply commits the new access', async () => {
+  await scenario('clean'); await click('[data-act="addConnection"]');
+  const enter = async (value) => { await click('[data-act="openImportText"]'); await fill('#paste-input', value); await click('[data-act="importTextContinue"]'); };
+  const original = 'miga2:demo-sweden-2026', replacement = 'miga2:demo-sweden-new';
+  await enter(original); await click('[data-act="confirmPersonalInvitation"]'); await wait('!MigaDesign.api.getUi().modal');
+  const { id } = (await state()).settings.profiles[0];
+  const replace = async () => {
+    await click(`[data-act="toggleServerMenu"][data-id="${id}"]`); await click(`[data-act="editInvitation"][data-id="${id}"]`); await enter(replacement);
+    eq(await page.eval('document.querySelector("[data-act=confirmPersonalInvitation]").disabled'), true);
+    await page.eval(`(() => { const el = document.querySelector('[data-change=selectInvitationTarget]'); el.value = ${JSON.stringify(id)}; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    assert((await text()).includes('Подготовить замену VPN-доступа')); await click('[data-act="confirmPersonalInvitation"]');
+  };
+  await replace(); let s = await state(); eq(s.savedSettings.profiles[0].mockInvitation, original); eq(s.settings.profiles[0].mockInvitation, replacement);
+  await click('[data-act="openPendingChanges"]'); await click('[data-act="discardPendingChanges"]'); eq((await state()).settings.profiles[0].mockInvitation, original);
+  await wait('!MigaDesign.api.getUi().snackbar', 5000); await replace(); await click('[data-act="applyChanges"]');
+  await wait(`MigaDesign.api.getState().savedSettings.profiles[0].mockInvitation === ${JSON.stringify(replacement)}`);
+  eq((await state()).settings.profiles.length, 1); errorsFresh();
+});
+
+await test('MIGA-32: pending protocol and UDP summary, retry state and undo are accessible', async () => {
+  await scenario('work'); await go('settings'); await click('[data-act="toggleConnectionDetails"]'); await click('[data-act="toggleLimitMenu"]'); await click('[data-act="setProtocol"][data-limit="V30"]');
+  await go('diagnostics'); await click('[data-act="openWarmup"]'); await click('[data-act="setWarmupCount"][data-value="6"]'); await click('[data-act="saveWarmup"]');
+  eq((await state()).journal.savedWarmup.count, 1); eq((await state()).journal.warmup.count, 6);
+  await click('[data-act="openPendingChanges"]'); assert((await text()).includes('Протокол VPN: auto → 3.0')); assert((await text()).includes('Подготовка UDP-пути (LTE): изменение вступит в силу при следующем подключении'));
+  await click('[data-act="closeModal"]'); await page.eval('MigaDesign.api.setFlag("applyErrorSim", true)'); await click('[data-act="applyChanges"]');
+  await wait('MigaDesign.api.getUi().applyError'); assert(await page.eval('document.querySelector("[data-act=applyChanges]").innerText === "Повторить"'));
+  await click('[data-act="openPendingChanges"]'); await click('[data-act="discardPendingChanges"]'); eq((await ui()).applyError, ''); eq((await state()).settings.protocolLimit, 'Automatic'); eq((await state()).journal.warmup.count, 1); errorsFresh();
+});
+
+await test('MIGA-32: saved port changes lag a running VPN and cannot be undone as a draft', async () => {
+  await scenario('tunnel'); await click('[data-act="navPage"][data-page="transfer"]');
+  const before = (await state()).appliedSettings.profiles.find((p) => p.address === '198.51.100.10' && !p.hiddenFromRoutes);
+  await click('[data-act="openFilePicker"][data-purpose="ports"]'); await click('[data-act="fileSelected"][data-index="0"]');
+  await click(`[data-act="portUpdateApply"][data-id="${before.id}"]`);
+  let s = await state(); eq(s.savedSettings.profiles.find((p) => p.id === before.id).firstPort, 20100); eq(s.appliedSettings.profiles.find((p) => p.id === before.id).firstPort, before.firstPort);
+  assert(await page.eval('document.querySelector("[data-act=applyChanges]").innerText === "Применить сохранённое"'));
+  await click('[data-act="openPendingChanges"]'); assert((await text()).includes('Сохранённые настройки ещё не применены к текущему подключению.'));
+  eq(await page.eval('!!document.querySelector("[data-act=discardPendingChanges]")'), false);
+  await click('[data-act="closeModal"]'); await click('[data-act="applyChanges"]');
+  await wait(`MigaDesign.api.getState().appliedSettings.profiles.find(p => p.id === ${JSON.stringify(before.id)}).firstPort === 20100`);
+  s = await state(); eq(s.settings.profiles, s.appliedSettings.profiles); errorsFresh();
+});
+
+await test('MIGA-31: failed SSH credential edit or removal leaves stored login and remembered password intact', async () => {
+  await scenario('admin'); const endpoint = () => state().then((s) => s.cards.find((c) => c.id === 'card-fin').ssh[0]);
+  await click('[data-act="vpsCredentialsOpen"]'); await fill('[data-bind="ui.modal.password"]', 'demo-only'); await click('[data-act="vpsCredKeepToggle"]'); await click('[data-act="vpsCredentialsSave"]');
+  const before = await endpoint(); assert(before.passwordSaved); eq((await ui()).modal, null);
+  await click('[data-act="vpsCredentialsOpen"]'); await fill('[data-bind="ui.modal.login"]', 'another-user'); await click('[data-act="vpsCredKeepToggle"]');
+  await page.eval('MigaDesign.api.setFlag("administrationWriteFail", true)'); await click('[data-act="vpsCredentialsSave"]'); assert((await text()).includes('Не удалось сохранить данные SSH.')); eq(await endpoint(), before); await click('[data-act="closeModal"]');
+  await click('[data-act="vpsCredentialsOpen"]'); eq((await ui()).modal.login, before.user); eq((await ui()).modal.keep, true); assert(await page.eval('document.querySelector("[data-bind=\\"ui.modal.password\\"]").placeholder === "••••••••"')); errorsFresh();
+});
+
 await test('standalone copy works inside an iframe at 480x800 without network', async () => {
   const host = path.join(here, 'iframe-host.html');
   const html = [

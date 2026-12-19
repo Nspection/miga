@@ -14,6 +14,7 @@ require('../src/win1412/model.js');
 const N = globalThis.MigaDesign.win1412model;
 const R = globalThis.MigaDesign.win1412routing;
 const S = globalThis.MigaDesign.win1412servers;
+const T = globalThis.MigaDesign.win1412tunnel;
 const results = [];
 function test(name, fn) { try { fn(); results.push({ name, status: 'PASS' }); } catch (e) { results.push({ name, status: 'FAIL', error: e.stack || String(e) }); } }
 function finish() {
@@ -293,28 +294,56 @@ test('После снятия конфликта оставшуюся правк
   assert.equal(N.tunnelDerived(s).canApply, true);
 });
 
-test('Выключенный сервер хранит активное назначение рядом с включённым, а попытка включить его блокируется', () => {
+test('MIGA-32: основной сервер и сервер с правилами защищены. Явное ручное отключение запрещает новые назначения', () => {
   const s = state('routes-dark'), [stockholm, helsinki] = s.tunnel.profiles;
-  const list = s.routes.lists[0];
-  change(s, '1412-rt-target', { id: list.id, value: helsinki.id });
-  act(s, '1412-rt-assignment-confirm');
-  const setVpn = (p, checked) => S.handleChange(s, { dataset: { change: '1412-sv-vpn-enabled', id: p.id }, checked });
-  setVpn(stockholm, false);
-  change(s, '1412-rt-enabled', { id: list.id, owner: stockholm.id }, true);
-  assert.deepEqual([...R.listAssignments(list)].sort(), [[helsinki.id, true], [stockholm.id, true]].sort());
-  assert.equal(stockholm.listBindings[list.id], true);
-  assert.equal(helsinki.listBindings[list.id], true);
-  assert.equal(S.rulePlanForCandidate(s).error, '');
-  assert.equal(R.visibleLists(s).filter((row) => row.id === list.id && row.enabled).length, 2);
-  R.apply(s); assert.deepEqual(s.routes.applied[0], list);
-  setVpn(stockholm, true);
-  assert.equal(stockholm.enabled, false);
-  assert.match(s.ui.alert.message, /Список может быть активен только на одном включённом сервере/);
-  change(s, '1412-rt-enabled', { id: list.id, owner: stockholm.id }, false);
-  setVpn(stockholm, true);
-  assert.equal(stockholm.enabled, true);
-  assert.equal(stockholm.listBindings[list.id], false);
-  assert.equal(helsinki.listBindings[list.id], true);
+  const list = s.routes.lists.find((l) => l.id === 'route-openai');
+  assert.match(T.vpnActivationChange(s.tunnel, stockholm, false).message, /Нельзя отключить основной/);
+  assert.match(T.vpnActivationChange(s.tunnel, helsinki, false).message, /используется правилами/);
+  for (const id of ['route-openai', 'route-googleai']) change(s, '1412-rt-enabled', { id }, false);
+  assert.equal(T.vpnActivationChange(s.tunnel, helsinki, false), null);
+  change(s, '1412-rt-enabled', { id: list.id, owner: helsinki.id }, true);
+  assert.match(s.routes.notice.text, /отключён вручную/);
+  assert.equal(helsinki.enabled, false);
+  assert.equal(list.enabled, false);
+  assert.equal(T.vpnActivationChange(s.tunnel, helsinki, true), null);
+  change(s, '1412-rt-enabled', { id: list.id, owner: helsinki.id }, true);
+  assert.equal(list.enabled, true);
+});
+
+test('MIGA-32: RULE includes a reserve until its last rule is removed. PRIMARY or manual-on keeps it enabled', () => {
+  const s = state('routes-manual-dark'), [first, reserve] = s.tunnel.profiles;
+  s.routes.lists = [];
+  reserve.enabled = false; reserve.manualRules = { apps: [], domains: [], ips: [] }; reserve.manualRuleCount = 0;
+  R.syncToTunnel(s); R.apply(s); s.tunnel.profileEdits = false; N.rememberNetwork(s, true);
+  change(s, '1412-rt-m-profile', { value: reserve.id }); act(s, '1412-rt-m-tab', { tab: 'domains' });
+  const add = (value) => { change(s, '1412-rt-m-input', { value }); act(s, '1412-rt-m-add'); };
+  const removeAll = () => { act(s, '1412-rt-m-delete-all'); act(s, '1412-rt-m-confirm-delete-all'); };
+  add('one.example'); add('two.example'); assert.equal(reserve.enabled, true);
+  change(s, '1412-rt-m-select', { value: 'one.example' }, true);
+  act(s, '1412-rt-m-delete-selected'); act(s, '1412-rt-m-confirm-delete-all');
+  assert.equal(reserve.enabled, true); assert.deepEqual(reserve.manualRules.domains, ['two.example']);
+  removeAll(); assert.equal(reserve.enabled, false); assert.equal(s.tunnel.profileEdits, false);
+  add('primary.example'); assert.equal(T.selectProfile(s.tunnel, reserve.id), true);
+  removeAll(); assert.equal(reserve.enabled, true);
+  assert.equal(T.selectProfile(s.tunnel, first.id), true); assert.equal(reserve.enabled, false);
+  assert.equal(T.vpnActivationChange(s.tunnel, reserve, true), null);
+  add('manual.example'); removeAll(); assert.equal(reserve.enabled, true);
+});
+
+test('MIGA-32: имя сохранённого списка записывается отдельно и переживает отмену состава', () => {
+  const s = state('routes-dark'), saved = s.routes.applied[0];
+  const before = [...saved.domains];
+  act(s, '1412-rt-edit', { id: 'route-telegram' });
+  s.routes.editor.name = 'Переименованный список';
+  s.routes.editor.domains.push('new.example');
+  act(s, '1412-rt-editor-save');
+  assert.equal(saved.name, 'Переименованный список');
+  assert.deepEqual(saved.domains, before);
+  assert.equal(s.routes.dirty, true);
+  assert.equal(N.discardNetworkDraft(s), true);
+  assert.equal(s.routes.lists[0].name, 'Переименованный список');
+  assert.deepEqual(s.routes.lists[0].domains, before);
+  assert.equal(s.routes.dirty, false);
 });
 
 test('Связанная цепочка конфликтов проверяется целиком. Отмена второго шага возвращает исходные назначения и правила', () => {

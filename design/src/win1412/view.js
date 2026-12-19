@@ -54,6 +54,7 @@
       return `<button type="button" class="${cls}" data-action="1412-nav" data-nav="${key}" data-testid="nav-${key}"
         ${selected ? 'aria-current="page"' : ''}>${navGlyph(key)}<span class="w1412-nav-label">${esc(label)}</span></button>`;
     }).join('');
+    const info = N.pendingInfo(state);
     const canApply = N.canSidebarApply(state);
     const error = td.applyError
       ? `<div class="w1412-side-error" role="alert" data-testid="side-apply-error">${esc(td.applyError)}</div>` : '';
@@ -62,9 +63,17 @@
       <div class="w1412-side-footer">
         <div class="w1412-version" data-testid="shell-version">Версия 1.4.12</div>
         <button type="button" class="w1412-github-link" data-action="1412-github" data-testid="shell-github">GitHub</button>
-        <button type="button" class="w1412-side-apply" data-action="1412-apply" data-testid="sidebar-apply"
-          ${canApply ? '' : 'disabled'}>Применить изменения</button>
-        ${error}
+        ${state.serversAdmin?.invitationRecovery ? '<button type="button" class="w1412-btn" data-action="1412-recover-invitation" data-testid="sidebar-recover">Продолжить импорт</button>' : ''}
+        <div class="w1412-side-pending" ${info.lines.length || td.applyingConfiguration ? 'data-testid="sidebar-pending"' : 'hidden'}>
+          <button type="button" class="w1412-side-apply" data-action="1412-apply" data-testid="sidebar-apply"
+            title="${esc(info.hint)}" aria-description="${esc(info.hint)}" ${canApply ? '' : 'disabled'}>${esc(info.label)}</button>
+          <div class="w1412-pending-preview">
+            <div title="${esc(info.summary)}">${info.lines.slice(0,2).map((line,i)=>'<div>'+esc(line)+(i===1 && info.lines.length>2?'…':'')+'</div>').join('')}</div>
+            <button type="button" class="w1412-btn" data-action="1412-pending-details" data-testid="sidebar-details" aria-label="Что ожидает применения" aria-description="${esc(info.summary)}" title="${esc(info.summary)}"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.2" cy="6.2" r="5"/><path d="M10 10L15 15"/></svg></button>
+          </div>
+          ${info.draft.length ? '<button class="w1412-btn w1412-discard" data-action="1412-discard" data-testid="sidebar-discard" '+(!td.canInteract || state.tunnel.serviceTransitionInProgress?'disabled':'')+'>Отменить изменения</button>' : ''}
+          ${error}
+        </div>
       </div>
     </aside>`;
   }
@@ -109,16 +118,6 @@
       ${td.toggleDisabled ? 'disabled' : ''}><span class="w1412-split-track" aria-hidden="true"><span class="w1412-split-thumb"></span></span>
       <span class="w1412-split-label">Раздельное туннелирование</span></button>` : '';
 
-    const pending = td.hasUnsavedChanges || td.applyError;
-    const routingBlocked = !!(M.win1412routing && M.win1412routing.conflicts && M.win1412routing.conflicts(state).length);
-    const applyBlock = pending ? `<div class="w1412-tunnel-pending" data-testid="tunnel-pending">
-      <div class="w1412-tunnel-separator" aria-hidden="true"></div>
-      <button type="button" class="w1412-btn ${td.canApply && !routingBlocked ? 'is-primary-action' : ''} w1412-tunnel-apply" data-action="1412-apply"
-        data-testid="tunnel-apply" ${td.canApply && !routingBlocked ? '' : 'disabled'}>Применить изменения</button>
-      ${routingBlocked ? '<div class="w1412-tunnel-error" role="alert" data-testid="tunnel-apply-conflicts">Сначала разрешите конфликты маршрутов.</div>' : ''}
-      ${td.applyError ? `<div class="w1412-tunnel-error" role="alert" data-testid="tunnel-apply-error">${esc(td.applyError)}</div>` : ''}
-    </div>` : '';
-
     return `<div class="w1412-home-page" data-testid="tunnel-screen">
       <div class="w1412-page-header">
         <h1 class="w1412-page-title">Туннель</h1>
@@ -137,7 +136,7 @@
           ${opened ? `<div class="w1412-opened" data-testid="tunnel-opened">${esc(opened.text)}</div>` : ''}
           ${profileBlock}
           ${toggle}
-          ${applyBlock}
+
         </div>
       </div>
     </div>`;
@@ -307,7 +306,8 @@
         <div class="w1412-boundary-kicker">${isError ? 'Ошибка' : alert.kind === 'warning' ? 'Предупреждение' : 'Сообщение'} MIGA</div>
         <h2 id="w1412-alert-title" data-testid="tunnel-alert-title">${esc(alert.title || 'MIGA')}</h2>
         <p data-testid="tunnel-alert-message">${esc(alert.message)}</p>
-        <button type="button" class="w1412-btn" data-action="1412-alert-close" data-testid="tunnel-alert-close">ОК</button>
+        ${alert.kind==='closing' ? '<button class="w1412-btn" data-action="1412-close-save" data-testid="close-save">Сохранить</button> <button class="w1412-btn" data-action="1412-close-discard" data-testid="close-discard">Не сохранять</button>' : ''}
+        <button type="button" class="w1412-btn" data-action="1412-alert-close" data-testid="tunnel-alert-close">${alert.kind==='closing'?'Отмена':'ОК'}</button>
       </div>
     </div>`;
   }

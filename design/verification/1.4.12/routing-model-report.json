@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-18T20:45:29.141Z",
-  "passed": 19,
-  "total": 19,
+  "generatedAt": "2026-12-19T12:34:53.883Z",
+  "passed": 21,
+  "total": 21,
   "results": [
     {
       "name": "Каталог: routes-dark и routes-light; 5 списков, 3 активных, счётчики из данных",
@@ -72,7 +72,15 @@
       "status": "PASS"
     },
     {
-      "name": "Выключенный сервер хранит активное назначение рядом с включённым, а попытка включить его блокируется",
+      "name": "MIGA-32: основной сервер и сервер с правилами защищены. Явное ручное отключение запрещает новые назначения",
+      "status": "PASS"
+    },
+    {
+      "name": "MIGA-32: RULE includes a reserve until its last rule is removed. PRIMARY or manual-on keeps it enabled",
+      "status": "PASS"
+    },
+    {
+      "name": "MIGA-32: имя сохранённого списка записывается отдельно и переживает отмену состава",
       "status": "PASS"
     },
     {

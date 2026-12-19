@@ -6,6 +6,7 @@
 (function (root) {
   'use strict';
   const M = root.MigaDesign = root.MigaDesign || {};
+  const T = M.win1412tunnel;
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const tabs = ['apps', 'domains', 'ips'];
   const labels = { apps: 'Приложения', domains: 'Домены', ips: 'IP' };
@@ -58,8 +59,16 @@
     return q ? list.filter((v) => v.toLowerCase().includes(q)) : list.slice();
   }
   function manualChanged(state, profile) {
-    state.tunnel.profileEdits = true;
+    const t = state.tunnel;
     if (profile) state.routes.conflictItemId = profile.id;
+    T.reconcileActivation(t);
+    if (!Array.isArray(t.persistedProfiles)) { t.profileEdits = true; return; }
+    const fields = ['id', 'profileId', 'serverIp', 'enabled', 'requiresInvitation', 'hiddenFromRoutes', 'controlPortsStart',
+      'controlPortsEnd', 'manualMode', 'manualRules', 'listBindings', 'fingerprint', 'clientId'];
+    const snapshot = (profiles) => JSON.stringify(profiles.map((p) => fields.map((field) => p[field])));
+    t.profileEdits = !!(state.routes?.dirty || state.preferences?.dirty || T.homeSelectionPending(t)
+      || t.usingRoutingLibrary !== t.persistedLibrary?.usingRoutingLibrary || Object.keys(t.pendingInvitations || {}).length
+      || Object.keys(t.pendingPortUpdates || {}).length || snapshot(t.persistedProfiles) !== snapshot(t.profiles));
   }
   function count(list) { return tabs.reduce((n, k) => n + (list[k] || []).length, 0); }
   function listAssignments(list) {
@@ -127,7 +136,7 @@
   }
   function routingSnapshot(state) {
     const t = state.tunnel;
-    return JSON.stringify([t.usingRoutingLibrary, t.routingMode, state.routes.lists, t.profiles.map((p) => [
+    return JSON.stringify([t.usingRoutingLibrary, t.routingMode, t.manualOverrides, state.routes.lists, t.profiles.map((p) => [
       p.id, p.enabled, p.hiddenFromRoutes, p.requiresInvitation, p.manualMode, p.manualRules, p.listBindings
     ])]);
   }
@@ -149,6 +158,10 @@
       flash(state, 'Правила изменились. Повторите действие.', 'error');
       return false;
     }
+    if (edit.metadata && !persistRuleListName(state, ...edit.metadata)) {
+      clearConflictDialog(r);
+      return false;
+    }
     const known = new Map(r.lists.map((list) => [list.id, list]));
     r.lists = edit.work.routes.lists.map((list) => {
       const original = known.get(list.id);
@@ -160,23 +173,27 @@
     let manual = false;
     for (const p of state.tunnel.profiles) {
       const changed = edit.work.tunnel.profiles.find((x) => x.id === p.id);
-      if (!changed || JSON.stringify(p.manualRules) === JSON.stringify(changed.manualRules)) continue;
+      if (!changed) continue;
+      if (p.enabled !== changed.enabled) p.enabled = changed.enabled;
+      if (JSON.stringify(p.manualRules) === JSON.stringify(changed.manualRules)) continue;
       p.manualRules = changed.manualRules;
       p.manualRuleCount = count(p.manualRules);
       manual = true;
     }
     if (manual) manualChanged(state);
     markDirty(state);
+    T.reconcileActivation(state.tunnel);
     clearConflictDialog(r);
     edit.done?.();
     return true;
   }
-  function stageRoutingEdit(state, id, mutate, done, ownerId = null) {
+  function stageRoutingEdit(state, id, mutate, done, ownerId = null, metadata = null) {
     const r = state.routes;
-    if (r.pendingRoutingEdit) return false;
-    const edit = { work: createRoutingCandidate(state, id, ownerId), before: routingSnapshot(state), done };
+    if (r.pendingRoutingEdit || !T.canInteractWithConfiguration(state.tunnel)) return false;
+    const edit = { work: createRoutingCandidate(state, id, ownerId), before: routingSnapshot(state), done, metadata };
     mutate(edit.work);
     syncToTunnel(edit.work);
+    T.reconcileActivation(edit.work.tunnel);
     const plan = M.win1412servers.rulePlanForCandidate(edit.work);
     if (plan.error) { flash(state, plan.error, 'error'); return false; }
     if (plan.warnings.length) {
@@ -190,6 +207,9 @@
     return acceptRoutingEdit(state, edit);
   }
   function assignList(state, assignment) {
+    const target = state.tunnel.profiles.find((p) => p.id === assignment.to);
+    const veto = assignment.enabled && T.disabledByUser(state.tunnel, target, 'rule');
+    if (veto) { flash(state, veto.message, 'error'); return false; }
     return stageRoutingEdit(state, assignment.id, (work) => {
       const list = work.routes.lists.find((item) => item.id === assignment.id);
       changeListAssignment(list, assignment);
@@ -291,6 +311,7 @@
       manualChanged(state);
     }
     syncToTunnel(state);
+    T.reconcileActivation(state.tunnel);
     recomputeDirty(state);
     return destination ? plan.affected.length : plan.removed.length;
   }
@@ -315,7 +336,7 @@
       list = { id: 'route-new-' + r.nextList++, name: 'Новый список', enabled: false, targetProfileId: null, apps: [], domains: [], ips: [] };
     }
     r.editor = {
-      id: id || null, isNew: !id, name: list.name, enabled: list.enabled, targetProfileId: list.targetProfileId,
+      id: id || null, isNew: !id, name: list.name, originalName: list.name, enabled: list.enabled, targetProfileId: list.targetProfileId,
       apps: [...(list.apps || [])], domains: [...(list.domains || [])], ips: [...(list.ips || [])],
       tab: 'apps', search: '', inputMode: false, bulkMode: 'append', bulkText: '', error: '', selected: [], confirm: null
     };
@@ -450,6 +471,23 @@
     }
     e.error = ''; return true;
   }
+  function persistRuleListName(state, id, expected, name) {
+    const r = state.routes;
+    const baseline = r.applied.find((list) => list.id === id);
+    if (!baseline) return true;
+    if (baseline.name !== expected) {
+      const error = 'Название списка изменили в другом окне. Введённый текст сохранён — повторите.';
+      if (r.editor) r.editor.error = error;
+      flash(state, error, 'error');
+      return false;
+    }
+    baseline.name = name;
+    const savedList = state.tunnel.saved?.ruleLists?.find((list) => list.id === id);
+    if (savedList) savedList.name = name;
+    const persistedList = state.tunnel.persistedLibrary?.ruleLists?.find((list) => list.id === id);
+    if (persistedList) persistedList.name = name;
+    return true;
+  }
   function handleChange(state, el) {
     const r = state.routes; const kind = el.dataset.change; if (!r || !kind) return false;
     const id = el.dataset.id;
@@ -582,12 +620,15 @@
         return true;
       }
       if (action === '1412-rt-m-add') {
+        const veto = T.disabledByUser(state.tunnel, p, 'rule');
+        if (veto && !m.editList) { m.error = veto.message; return true; }
         if (m.editList) {
           const plan = previewRules(p.manualRules[m.tab], m.tab, m.input, true);
           if (plan.issue) { m.error = plan.issue; return true; }
           const previous = p.manualRules[m.tab];
           const added = plan.next.filter((v) => !previous.includes(v));
           const removed = previous.filter((v) => !plan.next.includes(v));
+          if (veto && added.length) { m.error = veto.message; return true; }
           if (!added.length && !removed.length) { m.editList = false; m.input = ''; return true; }
           m.replacement = { next: plan.next, added, removed };
           return true;
@@ -606,19 +647,22 @@
       }
       if (action === '1412-rt-m-processes') { if (m.tab !== 'apps') return true; m.picker = { selected: [] }; return true; }
       if (action === '1412-rt-m-pick-cancel') { m.picker = null; return true; }
-      if (action === '1412-rt-m-pick-add') {
-        const a = m.picker; let n = 0; const arr = p.manualRules.apps;
-        if (a) for (const v of a.selected) { const nv = normalizeRule('apps', v); if (nv && !arr.some((x) => x.toLowerCase() === nv.toLowerCase())) { arr.push(nv); n++; } }
-        p.manualRuleCount = ['apps', 'domains', 'ips'].reduce((k, key) => k + p.manualRules[key].length, 0);
-        m.picker = null; if (n) manualChanged(state); return true;
-      }
       if (action === '1412-rt-m-file-open') { m.fileDialog = { files: ['game-client.exe', 'custom-tool.exe'] }; return true; }
       if (action === '1412-rt-m-file-cancel') { m.fileDialog = null; return true; }
-      if (action === '1412-rt-m-file-add') {
-        const nv = normalizeRule('apps', el.dataset.file || ''); if (nv) {
-          const arr = p.manualRules.apps; if (!arr.some((x) => x.toLowerCase() === nv.toLowerCase())) { arr.push(nv); p.manualRuleCount++; manualChanged(state); }
+      if (action === '1412-rt-m-pick-add' || action === '1412-rt-m-file-add') {
+        const selected = action === '1412-rt-m-pick-add' ? m.picker?.selected || [] : [el.dataset.file];
+        m.picker = null;
+        m.fileDialog = null;
+        const veto = T.disabledByUser(state.tunnel, p, 'rule');
+        if (veto) { m.error = veto.message; return true; }
+        const current = p.manualRules.apps;
+        const next = [...new Set([...current, ...selected.map((value) => normalizeRule('apps', value)).filter(Boolean)])];
+        if (next.length !== current.length) {
+          stageRoutingEdit(state, p.id, (work) => {
+            work.tunnel.profiles.find((profile) => profile.id === p.id).manualRules.apps = next;
+          }, () => { m.error = ''; });
         }
-        m.fileDialog = null; return true;
+        return true;
       }
       if (action === '1412-rt-m-menu') { m.menuOpen = !m.menuOpen; return true; }
       if (action === '1412-rt-m-edit-list') { m.editList = true; m.menuOpen = false; m.input = p.manualRules[m.tab].join('\n'); m.error = ''; return true; }
@@ -657,6 +701,8 @@
         return true;
       }
       if (action === '1412-rt-m-transfer-confirm') {
+        const veto = T.disabledByUser(state.tunnel, p, 'rule');
+        if (veto) { m.transfer = null; m.error = veto.message; return true; }
         const a = m.transfer;
         if (!a || !a.confirm || !a.selected.length) return true;
         const moved = new Set(a.selected.map((v) => normalizeRule(m.tab, v)).filter(Boolean));
@@ -739,18 +785,28 @@
       return true;
     }
     if (action === '1412-rt-editor-save') {
-      if (e.inputMode || e.confirm) return true;
+      if (e.inputMode || e.confirm || !T.canInteractWithConfiguration(state.tunnel)) return true;
       if (!validateEditor(state)) return true;
       const id = e.isNew ? 'route-new-' + r.nextList : e.id;
+      const name = e.name.trim();
+      const previous = r.lists.find((list) => list.id === id);
+      const metadata = previous && previous.name !== name ? [id, e.originalName, name] : null;
+      if (previous && tabs.every((key) => JSON.stringify(previous[key]) === JSON.stringify(e[key]))) {
+        if (metadata && !persistRuleListName(state, ...metadata)) return true;
+        previous.name = name;
+        markDirty(state);
+        closeEditor(state);
+        return true;
+      }
       stageRoutingEdit(state, id, (work) => {
         let list = work.routes.lists.find((item) => item.id === id);
         if (!list) { list = { id, enabled: !!e.enabled, targetProfileId: e.targetProfileId || null }; work.routes.lists.push(list); }
-        Object.assign(list, { name: e.name.trim(), apps: [...e.apps], domains: [...e.domains], ips: [...e.ips] });
+        Object.assign(list, { name, apps: [...e.apps], domains: [...e.domains], ips: [...e.ips] });
       }, () => {
         if (e.isNew) r.nextList++;
         closeEditor(state);
         flash(state, 'Список сохранён в черновике.');
-      });
+      }, null, metadata);
       return true;
     }
     if (action === '1412-rt-editor-cancel' || action === '1412-rt-editor-close') { requestEditorClose(state, action === '1412-rt-editor-close'); return true; }

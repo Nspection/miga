@@ -23,8 +23,83 @@
     filePicker: null, camera: null, drafts: {}, editRulesDraft: null, routeMove: null, routeRemove: null, routeAdd: null, manualInput: null,
     picker: null
   }, overrides || {});
-  A.dirty = () => !M.model.same(A.state.settings, A.state.appliedSettings) ||
-    (A.state.theme.committedChoice != null && A.state.theme.committedChoice !== A.state.theme.choice);
+  const networkProfile = ({ name, ...profile }) => profile;
+  const draftProjection = (settings) => ({ ...settings, profiles: settings.profiles.map(networkProfile),
+    library: { ...settings.library, lists: settings.library.lists.map(({ name, ...list }) => list) } });
+  A.initAccessState = () => {
+    A.state.savedSettings ??= clone(A.state.appliedSettings);
+    A.state.invitationRecovery ??= [];
+    A.state.manualActivation ??= {};
+    A.state.theme.committedChoice ??= A.state.theme.choice;
+    A.state.journal.savedWarmup ??= clone(A.state.journal.warmup);
+  };
+  A.dirty = () => !M.model.same(draftProjection(A.state.settings), draftProjection(A.state.savedSettings)) ||
+    !M.model.same(A.state.journal.warmup, A.state.journal.savedWarmup);
+  A.vpnRunning = () => M.model.tunnelOn(A.state.status.phase);
+  function ruleUsers(settings) {
+    return new Set([...Object.values(settings.assignments), ...settings.ipv4Rules.map((r) => r.profileId),
+      ...settings.domainRules.map((r) => r.profileId), ...Object.entries(settings.library.assignments)
+        .filter(([, links]) => Object.values(links).some(Boolean)).map(([id]) => id)]);
+  }
+  function routeState(settings) {
+    const { profiles, schemaVersion, ...fields } = draftProjection(settings);
+    return fields;
+  }
+  function effectiveNetwork(settings) {
+    const ids = new Set([...ruleUsers(settings), settings.full.profileId, settings.activeProfileId, settings.dnsProfileId,
+      ...M.model.enabledVpnProfiles(settings).map((p) => p.id)]);
+    return { ...routeState(settings), profiles: settings.profiles.filter((p) => ids.has(p.id))
+      .map(networkProfile).sort((a, b) => a.id.localeCompare(b.id)) };
+  }
+  A.hasAppliedLag = () => A.vpnRunning() && !M.model.same(effectiveNetwork(A.state.savedSettings), effectiveNetwork(A.state.appliedSettings));
+  A.saveBaseline = (settings) => {
+    A.state.savedSettings = settings;
+    if (!A.vpnRunning()) A.state.appliedSettings = clone(settings);
+  };
+  A.discardDraft = () => {
+    A.state.settings = clone(A.state.savedSettings);
+    A.state.manualActivation = {};
+    A.state.journal.warmup = clone(A.state.journal.savedWarmup);
+    A.ui.applyError = '';
+  };
+  A.reconcileActivation = () => {
+    const next = A.state.settings, base = A.state.savedSettings, users = ruleUsers(next);
+    for (const p of next.profiles) {
+      if (p.hiddenFromRoutes || p.requiresInvitation) continue;
+      const old = base.profiles.find(({ id }) => id === p.id);
+      if (!old) continue;
+      const required = next.full.profileId === p.id || next.activeProfileId === p.id || users.has(p.id);
+      const manual = A.state.manualActivation[p.id];
+      if (manual === false && required) throw Error('Сервер «' + p.name + '» отключён вручную. Включите его явно, чтобы использовать в правиле или выбрать основным.');
+      p.enabled = manual ?? (old.enabled || required);
+    }
+  };
+  A.pendingSummary = () => {
+    const { savedSettings: before, settings: after, journal } = A.state, same = M.model.same, items = [];
+    const protocol = { Automatic: 'auto', V30: '3.0', V21: '2.1', V20: '2.0' };
+    if (before.protocolLimit !== after.protocolLimit) items.push('Протокол VPN: ' + protocol[before.protocolLimit] + ' → ' + protocol[after.protocolLimit]);
+    if (!same(before.full, after.full)) items.push('Основной сервер или режим туннеля изменён');
+    if (['assignments', 'ipv4Rules', 'domainRules', 'library'].some((key) => !same(before[key], after[key]))) items.push('Правила и списки маршрутизации изменены');
+    if (before.activeProfileId !== after.activeProfileId) items.push('Активный профиль изменён');
+    if (before.dnsProfileId !== after.dnsProfileId) items.push('DNS-профиль изменён');
+    if (before.captureMode !== after.captureMode) items.push('Режим перехвата изменён');
+    for (const p of after.profiles) {
+      const old = before.profiles.find(({ id }) => id === p.id);
+      if (!old && (p.requiresInvitation || p.enabled && !p.hiddenFromRoutes)) items.push((p.requiresInvitation ? 'Добавить VPN-профиль «' : 'Обработать новый профиль «') + p.name + '»');
+      else if (old && !same(networkProfile(old), networkProfile(p))) items.push('Профиль «' + p.name + '» изменён');
+    }
+    for (const p of before.profiles) if (!after.profiles.some(({ id }) => id === p.id)) items.push('Удалить VPN-профиль «' + p.name + '» с этого устройства');
+    if (!same(journal.warmup, journal.savedWarmup)) items.push('Подготовка UDP-пути (LTE): изменение вступит в силу при следующем подключении');
+    return [...new Set(items)];
+  };
+  A.applyAction = () => {
+    if (A.ui.applying) return { label: 'Применяем…', status: 'Идёт применение — настройки временно заблокированы.', enabled: false };
+    if (A.dirty()) return A.ui.applyError
+      ? { label: 'Повторить', status: 'Изменения не применены. Черновик сохранён. VPN продолжает работать с прежними параметрами.', enabled: true }
+      : { label: 'Применить изменения', status: 'Есть изменения работы VPN, ожидающие применения.', enabled: true };
+    if (A.hasAppliedLag()) return { label: 'Применить сохранённое', status: 'Сохранённые настройки ещё не применены к текущему подключению.', enabled: true };
+    return null;
+  };
   A.isDark = () => { const th = A.state.theme; return th.choice === 'DARK' ? true : th.choice === 'LIGHT' ? false : !!th.systemDark; };
   A.toast = (text) => {
     A.ui.snackbar = { text, seq: ++A.ui.snackSeq };

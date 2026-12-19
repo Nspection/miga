@@ -17,7 +17,7 @@ const css = fontCss + '\n' + fs.readFileSync(path.join(src, 'app.css'), 'utf8') 
   (fs.existsSync(nested) ? '\n' + fs.readFileSync(nested, 'utf8') : '');
 const notice = fs.readFileSync(path.join(fonts, 'NOTICE.txt'), 'utf8');
 const files = [
-  '../../src/win1412/invitation-qr.js', 'model.js', 'package-exchange.js', 'components.js', 'context.js', 'screens-core.js',
+  '../../src/win1412/invitation-qr.js', 'model.js', 'package-exchange.js', 'components.js', 'context.js', 'invitations.js', 'screens-core.js',
   'screens-transfer-updates.js', 'screens-routes.js', 'screens-admin.js', 'main.js'
 ];
 const js = files.map((name) => '\n/* ===== ' + name + ' ===== */\n' + fs.readFileSync(path.join(src, name), 'utf8')).join('\n');

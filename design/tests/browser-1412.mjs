@@ -400,15 +400,15 @@ try {
     await loadScenario('tunnel-draft-dark');
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
     assert.equal(await page.eval(`document.querySelector('[data-testid="sidebar-apply"]').disabled`), false);
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     await shot('10-tunnel-draft.png');
-    await click('[data-testid="tunnel-apply"]');
+    await click('[data-testid="sidebar-apply"]');
     assert.equal((await state()).tunnel.applyingConfiguration, true);
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.applyingConfiguration === false && MigaDesign.win1412.getState().tunnel.saved.routingMode === 'full'`, 3000);
     await sleep(50);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
     assert.equal(await page.eval(`document.querySelector('[data-testid="sidebar-apply"]').disabled`), true);
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), false);
   });
 
   await test('Тема переключается через «Настройки» макета (реальный change select)', async () => {
@@ -507,7 +507,7 @@ try {
   });
 } finally {
   const passed = checks.filter((c) => c.status === 'PASS').length;
-  const report = { generatedAt: new Date().toISOString(), version: '1.4.12', commit: 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa', file: 'browser-1412.mjs', passed, total: checks.length, checks, networkRequestUrls: page.requestUrls, jsErrors: page.errors };
+  const report = { generatedAt: new Date().toISOString(), version: '1.4.12', commit: '123449bf484955bc2822dc11f1d0885632a1b7a5', file: 'browser-1412.mjs', passed, total: checks.length, checks, networkRequestUrls: page.requestUrls, jsErrors: page.errors };
   fs.writeFileSync(path.join(outDir, 'browser-report.json'), JSON.stringify(report, null, 2));
   console.log(`\nИтого браузер 1.4.12: ${passed}/${checks.length} PASS`);
   await page.close();

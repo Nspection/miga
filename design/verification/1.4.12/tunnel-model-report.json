@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-18T20:45:30.161Z",
+  "generatedAt": "2026-12-19T12:34:54.102Z",
   "version": "1.4.12",
-  "commit": "a798eaf380bdcc0e55e0cd79db9e68289099a0fa",
+  "commit": "123449bf484955bc2822dc11f1d0885632a1b7a5",
   "file": "tunnel-1412.test.mjs",
-  "passed": 37,
-  "total": 37,
+  "passed": 40,
+  "total": 40,
   "results": [
     {
       "name": "Пустые профили: HomeNeedsProfile, Add server, HomeToggle недоступен, HomePrimary null",
@@ -152,6 +152,18 @@
     },
     {
       "name": "Переходы разделов сохраняют объект Tunnel как есть (кроме сброса opened при уходе)",
+      "status": "PASS"
+    },
+    {
+      "name": "MIGA-32: выбор основного временно включает резерв. Отмена выбора не затрагивает исходное подключение",
+      "status": "PASS"
+    },
+    {
+      "name": "MIGA-32: явное выключение запрещает выбор основного до явного включения",
+      "status": "PASS"
+    },
+    {
+      "name": "MIGA-32: единый снимок pending управляет доступностью и началом применения",
       "status": "PASS"
     }
   ]

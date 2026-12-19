@@ -57,7 +57,7 @@
     const otherDirty = !!state.tunnel.profileEdits && !p.dirty && !(state.routes && state.routes.dirty);
     if (otherDirty) p.externalDirty = true;
     else if (!state.tunnel.profileEdits) p.externalDirty = false;
-    p.dirty = p.mss !== p.saved.mss || p.protocol !== p.saved.protocol || !!p.dns !== !!p.saved.dns || p.logLevel !== p.saved.logLevel;
+    p.dirty = p.mss !== p.saved.mss || p.protocol !== p.saved.protocol || !!p.dns !== !!p.saved.dns;
     state.tunnel.profileEdits = p.dirty || !!(state.routes && state.routes.dirty) || !!p.externalDirty;
   }
   function apply(state) {
@@ -200,7 +200,12 @@
     if (kind === '1412-pref-mss') { p.mss = el.value; p.mssError = validateMss(el.value); recomputeDirty(state); return true; }
     if (kind === '1412-pref-protocol') { p.protocol = el.value; recomputeDirty(state); return true; }
     if (kind === '1412-pref-dns') { p.dns = !!el.checked; recomputeDirty(state); return true; }
-    if (kind === '1412-pref-log-level') { p.logLevel = el.value; recomputeDirty(state); return true; }
+    if (kind === '1412-pref-log-level') {
+      if (!T.canInteractWithConfiguration(state.tunnel)) return true;
+      p.logLevel = el.value;
+      p.saved.logLevel = el.value;
+      return true;
+    }
     if (kind === '1412-pref-update-source-input') { if (p.updates.sourceEditing && p.updates.check?.status !== 'checking' && p.updates.sourceDraft !== el.value) editSource(p.updates,el.value); return true; }
     if (kind === '1412-pref-library') {
       const next = !!el.checked;

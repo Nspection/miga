@@ -1,5 +1,5 @@
 {
-  "when": "2026-12-18T20:50:47.007Z",
+  "when": "2026-12-19T12:38:00.040Z",
   "browser": "Chrome headless, isolated profile",
   "results": [
     {
@@ -19,7 +19,7 @@
       "ok": true
     },
     {
-      "name": "add server via real text input, preview, apply and reload persistence",
+      "name": "MIGA-31: add VPN via text with one confirmation, save neutral access and reload",
       "ok": true
     },
     {
@@ -103,11 +103,11 @@
       "ok": true
     },
     {
-      "name": "theme-only package stays in the draft until apply, and exit discard restores the saved theme",
+      "name": "MIGA-32: theme-only package saves immediately and survives reloading",
       "ok": true
     },
     {
-      "name": "server details live rename, sharing QR actions and more-actions deletion dialog",
+      "name": "server details explicit rename save, sharing QR actions and more-actions deletion dialog",
       "ok": true
     },
     {
@@ -191,7 +191,7 @@
       "ok": true
     },
     {
-      "name": "checkWrite valid library: used and unused server deletion; replacement allowed without losing routes",
+      "name": "MIGA-32: dependent deletion stages a draft, undo restores it and neutral deletion is immediate",
       "ok": true
     },
     {
@@ -199,11 +199,11 @@
       "ok": true
     },
     {
-      "name": "checkWrite after LISTS: inactive ordinary app/domain block FIN deletion; genuinely free NL deletes and reloads",
+      "name": "MIGA-32: LISTS draft with inactive rules can undo dependent deletion and keep neutral deletion",
       "ok": true
     },
     {
-      "name": "checkWrite after LISTS: an IP rule added through SimpleRoutes survives as inactive ordinary reference and blocks deletion",
+      "name": "MIGA-32: an IP rule added through SimpleRoutes survives as ordinary and drives activation",
       "ok": true
     },
     {
@@ -212,6 +212,30 @@
     },
     {
       "name": "IP/domain conflicts: Kotlin RoutePlan messages, conflict dialog, LISTS summary and conflict-resolution cancel",
+      "ok": true
+    },
+    {
+      "name": "MIGA-31: 320 dp refuses administrative storage error, saves ordinary VPN and reports duplicate",
+      "ok": true
+    },
+    {
+      "name": "MIGA-31: recover an interrupted one-time import without issuing it again",
+      "ok": true
+    },
+    {
+      "name": "MIGA-31: confirmed VPN replacement is staged, undo retains old access and apply commits the new access",
+      "ok": true
+    },
+    {
+      "name": "MIGA-32: pending protocol and UDP summary, retry state and undo are accessible",
+      "ok": true
+    },
+    {
+      "name": "MIGA-32: saved port changes lag a running VPN and cannot be undone as a draft",
+      "ok": true
+    },
+    {
+      "name": "MIGA-31: failed SSH credential edit or removal leaves stored login and remembered password intact",
       "ok": true
     },
     {

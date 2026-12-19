@@ -505,4 +505,51 @@ test('Переходы разделов сохраняют объект Tunnel �
   assert.equal(JSON.stringify(o.tunnel), JSON.stringify(expected));
 });
 
+test('MIGA-32: выбор основного временно включает резерв. Отмена выбора не затрагивает исходное подключение', () => {
+  const s = S('tunnel-dark'); const t = s.tunnel;
+  const first = T.homePrimary(t);
+  const reserve = t.profiles.find((p) => p !== first && p.profileId);
+  reserve.manualRuleCount = 0;
+  reserve.manualRules = { apps: [], domains: [], ips: [] };
+  reserve.listBindings = {};
+  reserve.enabled = false;
+  N.rememberNetwork(s, true);
+  assert.equal(T.homeProfiles(t).includes(reserve), false);
+  assert.equal(T.selectProfile(t, reserve.id), true);
+  assert.equal(reserve.enabled, true);
+  assert.equal(T.homePrimary(t), reserve);
+  assert.equal(T.selectProfile(t, first.id), true);
+  assert.equal(reserve.enabled, false);
+  assert.equal(T.homePrimary(t), first);
+  assert.equal(T.homeSelectionPending(t), false);
+  assert.equal(t.persistedProfiles.find((p) => p.id === reserve.id).enabled, false);
+});
+
+test('MIGA-32: явное выключение запрещает выбор основного до явного включения', () => {
+  const s = S('tunnel-dark'); const t = s.tunnel;
+  const first = T.homePrimary(t);
+  const reserve = t.profiles.find((p) => p !== first && p.profileId);
+  reserve.manualRuleCount = 0;
+  reserve.manualRules = { apps: [], domains: [], ips: [] };
+  reserve.listBindings = {};
+  reserve.enabled = true;
+  N.rememberNetwork(s, true);
+  assert.equal(T.vpnActivationChange(t, reserve, false), null);
+  assert.equal(T.selectProfile(t, reserve.id), false);
+  assert.match(t.activationAlert.message, /отключён вручную.*выбрать его основным/);
+  assert.equal(T.homePrimary(t), first);
+  assert.equal(reserve.enabled, false);
+  assert.equal(T.vpnActivationChange(t, reserve, true), null);
+  assert.equal(T.selectProfile(t, reserve.id), true);
+  assert.equal(T.homePrimary(t), reserve);
+});
+
+test('MIGA-32: единый снимок pending управляет доступностью и началом применения', () => {
+  const t = S('tunnel-dark').tunnel;
+  assert.equal(T.beginApply(t, false), false);
+  assert.equal(T.canApplyConfiguration(t, true), true);
+  assert.equal(T.beginApply(t, true), true);
+  assert.equal(T.canApplyConfiguration(t, true), false);
+});
+
 finish();

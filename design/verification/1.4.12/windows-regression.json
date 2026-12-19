@@ -1,291 +1,298 @@
 {
-  "testedAt": "2026-12-18T20:45:42.228Z",
+  "testedAt": "2026-12-19T12:35:08.100Z",
   "results": [
     {
       "path": "tests/admin-access-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 271,
+      "ms": 406,
       "summary": "Итого администрирование: роли и сеансы 1.4.12: 16/16 PASS"
     },
     {
       "path": "tests/admin-conditions-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 129,
+      "ms": 277,
       "summary": "Итого G-10 условные команды 1.4.12 (частично): 2/2 PASS"
     },
     {
       "path": "tests/admin-diagnostics-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 147,
+      "ms": 483,
       "summary": "Итого современная диагностика 1.4.12: 9/9 PASS"
     },
     {
       "path": "tests/admin-direct-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 156,
+      "ms": 258,
       "summary": "Итого G-10 прямой сеанс/NextAction 1.4.12: 5/5 PASS"
     },
     {
       "path": "tests/admin-g10-acceptance-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 269,
+      "ms": 236,
       "summary": "Итого G-10 acceptance NextAction/pending 1.4.12: 8/8 PASS"
     },
     {
       "path": "tests/admin-g10-issued-import-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 220,
+      "ms": 316,
       "summary": "Итого G-10 issued invitation import 1.4.12: 9/9 PASS"
     },
     {
       "path": "tests/admin-legacy-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 130,
+      "ms": 263,
       "summary": "Итого G-10 legacy SSH-настройки 1.4.12: 2/2 PASS"
     },
     {
       "path": "tests/admin-maintenance-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 183,
+      "ms": 198,
       "summary": "Итого G-07 обслуживание службы VPS 1.4.12: 7/7 PASS"
     },
     {
       "path": "tests/admin-owners-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 133,
+      "ms": 137,
       "summary": "Итого G-08 SSH-владельцы 1.4.12: 4/4 PASS"
     },
     {
       "path": "tests/admin-removal-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 147,
+      "ms": 167,
       "summary": "Итого G-09 полное удаление MIGA 1.4.12: 10/10 PASS"
     },
     {
       "path": "tests/browser-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 6951,
+      "ms": 8680,
       "summary": "Итого браузер 1.4.12: 29/29 PASS"
     },
     {
       "path": "tests/browser-admin-access-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 17971,
+      "ms": 19767,
       "summary": "Итого браузер администрирования (роли и сеансы) 1.4.12: 15/15 PASS"
     },
     {
       "path": "tests/browser-admin-conditions-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 7185,
+      "ms": 6955,
       "summary": "Итого браузер G-10 условные команды 1.4.12 (частично): 3/3 PASS"
     },
     {
       "path": "tests/browser-admin-diagnostics-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 11088,
+      "ms": 12738,
       "summary": "Итого браузер современной диагностики 1.4.12: 8/8 PASS"
     },
     {
       "path": "tests/browser-admin-direct-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 4669,
+      "ms": 4452,
       "summary": "Итого браузер G-10 direct-session/NextAction 1.4.12: 3/3 PASS"
     },
     {
       "path": "tests/browser-admin-fresh-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 4894,
+      "ms": 5038,
       "summary": "Итого браузер администрирования «свежий file://» 1.4.12: 6/6 PASS"
     },
     {
       "path": "tests/browser-admin-legacy-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 9321,
+      "ms": 3792,
       "summary": "Итого браузер G-10 legacy SSH-настройки 1.4.12: 3/3 PASS"
     },
     {
       "path": "tests/browser-admin-maintenance-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 10566,
+      "ms": 18972,
       "summary": "Итого браузер G-07 обслуживания службы VPS 1.4.12: 5/5 PASS"
     },
     {
       "path": "tests/browser-admin-nextactions-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 13380,
+      "ms": 14946,
       "summary": "Итого браузер G-10 acceptance NextAction/pending 1.4.12: 10/10 PASS"
     },
     {
       "path": "tests/browser-admin-owners-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 7258,
+      "ms": 14465,
       "summary": "Итого браузер G-08 SSH-владельцы 1.4.12: 5/5 PASS"
     },
     {
       "path": "tests/browser-admin-removal-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 23176,
+      "ms": 23708,
       "summary": "Итого браузер G-09 полное удаление MIGA 1.4.12: 8/8 PASS"
     },
     {
       "path": "tests/browser-all-scenarios-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 4654,
+      "ms": 6837,
       "summary": "PASS  Все сценарии 1.4.12 загружаются без JS-ошибок: 59/59"
     },
     {
       "path": "tests/browser-download-site-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 33366,
+      "ms": 15147,
       "summary": "Итого браузер G-06 1.4.12: 5/5 PASS"
     },
     {
       "path": "tests/browser-exchange-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 10953,
-      "summary": "Итого браузер Импорта/Экспорта 1.4.12: 13/13 PASS"
+      "ms": 13017,
+      "summary": "Итого браузер Импорта/Экспорта 1.4.12: 14/14 PASS"
+    },
+    {
+      "path": "tests/browser-master-pending.mjs",
+      "exit": 0,
+      "pass": true,
+      "ms": 24353,
+      "summary": ""
     },
     {
       "path": "tests/browser-routing-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 23049,
-      "summary": "Итого браузер Маршрутизации 1.4.12: 16/16 PASS"
+      "ms": 21650,
+      "summary": "Итого браузер Маршрутизации 1.4.12: 17/17 PASS"
     },
     {
       "path": "tests/browser-servers-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 117765,
+      "ms": 79791,
       "summary": "Итого браузер Серверов 1.4.12: 35/35 PASS"
     },
     {
       "path": "tests/browser-settings-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 22957,
+      "ms": 40428,
       "summary": "Итого браузер Настроек 1.4.12: 13/13 PASS"
     },
     {
       "path": "tests/browser-tunnel-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 55712,
+      "ms": 55874,
       "summary": "Итого браузер Туннеля 1.4.12: 21/21 PASS"
     },
     {
       "path": "tests/browser-update-flow-1412.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 104103,
+      "ms": 22076,
       "summary": "Итого браузер обновления приложения 1.4.12: 5/5 PASS"
     },
     {
       "path": "tests/cross-dirty-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 1093,
-      "summary": "Итого межэкранный черновик 1.4.12: 7/7 PASS"
+      "ms": 177,
+      "summary": "Итого межэкранный черновик 1.4.12: 11/11 PASS"
     },
     {
       "path": "tests/download-site-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 173,
+      "ms": 471,
       "summary": "# pass 6"
     },
     {
       "path": "tests/exchange-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 208,
-      "summary": "Итого Импорт/Экспорт 1.4.12: 19/19 PASS"
+      "ms": 462,
+      "summary": "Итого Импорт/Экспорт 1.4.12: 20/20 PASS"
     },
     {
       "path": "tests/invitation-qr-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 2404,
+      "ms": 3207,
       "summary": "# pass 3"
     },
     {
       "path": "tests/model-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 340,
+      "ms": 405,
       "summary": "Итого 1.4.12: 22/22 PASS"
     },
     {
       "path": "tests/routing-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 238,
-      "summary": "Итого Маршрутизация 1.4.12: 19/19 PASS"
+      "ms": 479,
+      "summary": "Итого Маршрутизация 1.4.12: 21/21 PASS"
     },
     {
       "path": "tests/servers-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 292,
+      "ms": 299,
       "summary": "Итого Серверы 1.4.12: 49/49 PASS"
     },
     {
       "path": "tests/settings-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 285,
+      "ms": 207,
       "summary": "Итого Настройки 1.4.12: 11/11 PASS"
     },
     {
       "path": "tests/tunnel-1412.test.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 434,
-      "summary": "Итого Туннель 1.4.12: 37/37 PASS"
+      "ms": 180,
+      "summary": "Итого Туннель 1.4.12: 40/40 PASS"
     },
     {
       "path": "review/draft.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 203,
+      "ms": 261,
       "summary": ""
     },
     {
       "path": "review/acceptance.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 11402,
+      "ms": 12290,
       "summary": ""
     },
     {
       "path": "tests/check-doc-links.mjs",
       "exit": 0,
       "pass": true,
-      "ms": 432,
+      "ms": 197,
       "summary": ""
     }
   ]

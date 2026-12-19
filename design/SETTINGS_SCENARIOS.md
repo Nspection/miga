@@ -1,5 +1,7 @@
 # Windows 1.4.12 — этап «Настройки»: результаты и пробелы
 
+> Базовое описание до MIGA-31 и MIGA-32. Изменения импорта, сохранения и применения настроек приведены в [текущем отчёте](CHECK_REPORT.md).
+
 Источники: `MainWindow.xaml:642–764` (PreferencesPanel), `MainWindow.xaml.cs:119–207` (service/source/theme), `MainViewModel.cs` (свойства и IsDirty), `RuleCatalog.cs`, `Updater/UpdateTexts.cs`, `UpdateNoticeController.cs`. Окно эталона 1920×1032; адреса/имена в макете заменены вымышленными (`rules.example.test`).
 
 ## Реализовано

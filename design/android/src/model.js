@@ -1,10 +1,11 @@
 /* MIGA Android 1.4.12 (43) — synthetic state, seeded only with documentation/example data.
-   Source baseline: Git SHA a798eaf380bdcc0e55e0cd79db9e68289099a0fa (tag 1.4.12-qa).
+   Source revision: Git SHA 123449bf484955bc2822dc11f1d0885632a1b7a5 (MIGA-31 and MIGA-32).
    No code here performs network, VPN, SSH, filesystem or Android operations. */
 (function (global) {
   'use strict';
   const M = global.Miga = global.Miga || {};
-  const SHA = 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa';
+  const SHA = '123449bf484955bc2822dc11f1d0885632a1b7a5';
+  const PREVIOUS_SHA = 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa';
   const VERSION = '1.4.12';
   const VERSION_CODE = 43;
   const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -38,7 +39,8 @@
     import: [
       { name: 'miga-user-friend.miga', subtitle: 'Пакет пользователя · 3 КБ', kind: 'package', valid: true },
       { name: 'miga-user-windows.miga', subtitle: 'Пакет Windows · тема и маршруты', kind: 'package-windows', valid: true },
-      { name: 'damaged.miga', subtitle: 'Повреждённый файл · 1 КБ', kind: 'bad', valid: false }
+      { name: 'damaged.miga', subtitle: 'Повреждённый файл · 1 КБ', kind: 'bad', valid: false },
+      { name: 'miga-invite-new.miga', subtitle: 'Приглашение · Швеция', kind: 'invite-new', valid: true, value: 'miga2:demo-sweden-2026' }
     ],
     invite: [
       { name: 'miga-invite-finland.miga', subtitle: 'Приглашение VPN · Финляндия', kind: 'invite', valid: true, value: 'miga2:demo-finland-2026' },
@@ -217,6 +219,8 @@
       prefs: { vpnPermission: null, hideDisabled: false },
       flags: {
         directAvailable: true, applyErrorSim: false, externalOpenFail: false, systemDark: false,
+        administrationUnavailable: false, administrationWriteFail: false, invitationUnknownOnce: false,
+        invitationProofConfirmed: false, invitationRecordUnavailable: false, invitationSaveFail: false, metadataSaveFail: false,
         updateCheckFail: false, updateNeedPermission: false, updateVerifyFail: false, updateSignerFail: false, updateInstallFail: false, allowLocalSource: false, ruleSaveFail: false, cameraUnavailable: false,
         siteOwnerFailOnce: false, siteOwnerTaken: false, siteOwnerDenyOnce: false,
         siteSyncUnknownOnce: false, siteSyncBusyOnce: false, siteSyncFailOnce: false, siteSyncNotStartedOnce: false,
@@ -744,5 +748,5 @@
     iso: (now) => new Date((now || Date.now()) * 1000).toISOString()
   };
 
-  M.model = { SHA, VERSION, VERSION_CODE, P, L, APP_CATALOG, FILE_SAMPLES, DEFAULT_RULE_SOURCE, OFFICIAL_UPDATE_ORIGIN, DEMO_PACKAGE, catalogItems, clone, same, esc, nowSec, uuid, rand, stripTrail, baseSettings, emptySettings, idleStatus, activeStatus, releaseA, freshAdmins, freshSite, makeBase, scenario, routeProfiles, enabledVpnProfiles, primaryProfile, profileById, manualList, activeLists, listCount, routingCounter, routingLabel, hasRoutingRules, parseIPv4, ipnum, ipv4IntToText, validIpRule, canonicalIp, validDomainPattern, normDomain, domainOverlap, serverLabels, routePlan, listConflictSummary, usedProfileIds, sameRoutes, checkWrite, ordinaryRoutes, compileRoutes, switchRoutes, ruleTransfers, transferDescription, routingRows, statusPhaseLabel, connectionLabel, busyDescription, warmupLabel, themeLabel, protocolLabel, activePhase, tunnelOn, editsLocked, normalizeUpdateOrigin, updateOriginError, validRuleSource, formatters };
+  M.model = { SHA, PREVIOUS_SHA, VERSION, VERSION_CODE, P, L, APP_CATALOG, FILE_SAMPLES, DEFAULT_RULE_SOURCE, OFFICIAL_UPDATE_ORIGIN, DEMO_PACKAGE, catalogItems, clone, same, esc, nowSec, uuid, rand, stripTrail, baseSettings, emptySettings, idleStatus, activeStatus, releaseA, freshAdmins, freshSite, makeBase, scenario, routeProfiles, enabledVpnProfiles, primaryProfile, profileById, manualList, activeLists, listCount, routingCounter, routingLabel, hasRoutingRules, parseIPv4, ipnum, ipv4IntToText, validIpRule, canonicalIp, validDomainPattern, normDomain, domainOverlap, serverLabels, routePlan, listConflictSummary, usedProfileIds, sameRoutes, checkWrite, ordinaryRoutes, compileRoutes, switchRoutes, ruleTransfers, transferDescription, routingRows, statusPhaseLabel, connectionLabel, busyDescription, warmupLabel, themeLabel, protocolLabel, activePhase, tunnelOn, editsLocked, normalizeUpdateOrigin, updateOriginError, validRuleSource, formatters };
 })(window);

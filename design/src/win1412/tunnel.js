@@ -323,6 +323,53 @@
   function canUseForFullRouting(p) {
     return !!p.enabled && !p.hiddenFromRoutes && !p.requiresInvitation && !!p.profileId;
   }
+  function activationKey(p) { return p.profileId || p.id; }
+  function isSelectedPrimary(t, p) {
+    return !!p.profileId && p.id === (t.routingMode === 'full' ? t.fullRoutingServerId : t.splitPrimaryServerId);
+  }
+  function hasRuleReasons(p) {
+    return (p.manualRules ? ['apps', 'domains', 'ips'].some((key) => (p.manualRules[key] || []).length > 0) : (p.manualRuleCount || 0) > 0)
+      || Object.values(p.listBindings || {}).some(Boolean);
+  }
+  function manualActivation(t, p) {
+    return t.manualOverrides?.[activationKey(p)];
+  }
+  function disabledByUser(t, p, purpose) {
+    if (!p || manualActivation(t, p) !== false) return null;
+    const action = purpose === 'primary' ? 'выбрать его основным' : 'использовать в правиле';
+    return { kind: 'warning', title: 'Сервер отключён вручную',
+      message: `Сервер «${displayName(p)}» отключён вручную. Включите его явно, чтобы ${action}.` };
+  }
+  function reconcileActivation(t) {
+    if (!Array.isArray(t.persistedProfiles)) return false;
+    const baseline = new Map(t.persistedProfiles.map((p) => [activationKey(p), !!p.enabled && !p.hiddenFromRoutes]));
+    let changed = false;
+    for (const p of t.profiles) {
+      const key = activationKey(p);
+      if (!p.profileId || p.hiddenFromRoutes || p.requiresInvitation || !baseline.has(key)) continue;
+      const needed = isSelectedPrimary(t, p) || hasRuleReasons(p);
+      const desired = manualActivation(t, p) ?? (needed || baseline.get(key));
+      if (desired === p.enabled || (!desired && needed)) continue;
+      p.enabled = desired;
+      changed = true;
+    }
+    return changed;
+  }
+  function vpnActivationChange(t, p, enabled) {
+    if (p.enabled && !enabled && !p.hiddenFromRoutes && (isSelectedPrimary(t, p) || hasRuleReasons(p))) {
+      const rules = ['apps', 'domains', 'ips'].flatMap((key) => p.manualRules?.[key] || []);
+      const message = isSelectedPrimary(t, p)
+        ? 'Нельзя отключить основной сервер. Сначала выберите другой основной сервер.'
+        : `Сервер «${displayName(p)}» используется правилами: ${rules.join(', ')}. Сначала переназначьте или удалите эти правила.`;
+      return { kind: 'warning', title: 'Сервер используется VPN', message };
+    }
+    if (p.enabled !== enabled) {
+      if (p.profileId && !p.hiddenFromRoutes) (t.manualOverrides ||= {})[activationKey(p)] = enabled;
+      p.enabled = enabled;
+      t.profileEdits = true;
+    }
+    return null;
+  }
   function homeProfiles(t) { return t.profiles.filter(canUseForFullRouting); }
   function savedClientProfiles(t) {
     return t.profiles.filter((p) => p.requiresInvitation || !!(p.profileId && String(p.profileId).trim() !== ''));
@@ -369,10 +416,10 @@
   function canInteractWithConfiguration(t) { return !t.homeBusy && !t.exchangeBusy && !t.applyingConfiguration; }
   function anyProfileBusy(t) { return t.profiles.some((p) => p.isBusy); }
   function hasPreparedChanges(t) { return hasUnsavedChanges(t) || t.exchangeNeedsReload || reconnectRequired(t); }
-  function canApplyConfiguration(t) {
+  function canApplyConfiguration(t, hasPending = hasPreparedChanges(t)) {
     const stateAllows = !(hasClientEdits(t) || t.exchangeNeedsReload || reconnectRequired(t)) ||
       t.windowsServiceMatchesFalse || t.localState === 'Running' || t.localState === 'Stopped';
-    return canInteractWithConfiguration(t) && !t.serviceTransitionInProgress && stateAllows && !anyProfileBusy(t) && hasPreparedChanges(t);
+    return canInteractWithConfiguration(t) && !t.serviceTransitionInProgress && stateAllows && !anyProfileBusy(t) && hasPending;
   }
   function canToggleHome(t) {
     return canInteractWithConfiguration(t) && !t.serviceTransitionInProgress && !t.applyingConfiguration && !anyProfileBusy(t) &&
@@ -469,15 +516,20 @@
   }
 
   function editHomeRouting(t, profileOrNull, full) {
+    t.activationAlert = null;
     if (!canInteractWithConfiguration(t) || t.serviceTransitionInProgress || t.applyingConfiguration ||
-        anyProfileBusy(t) || !profileOrNull || !canUseForFullRouting(profileOrNull) || !t.profiles.includes(profileOrNull)) return false;
+        anyProfileBusy(t) || !profileOrNull || profileOrNull.hiddenFromRoutes || profileOrNull.requiresInvitation ||
+        !profileOrNull.profileId || !t.profiles.includes(profileOrNull)) return false;
+    t.activationAlert = disabledByUser(t, profileOrNull, 'primary');
+    if (t.activationAlert) return false;
     t.fullRoutingServerId = full ? profileOrNull.id : null;
     t.splitPrimaryServerId = profileOrNull.id;
     t.routingMode = full ? 'full' : 'split';
+    reconcileActivation(t);
     return true;
   }
   function selectProfile(t, id) {
-    if (!homeHasMultipleProfiles(t)) return false;
+    t.activationAlert = null;
     const p = t.profiles.find((x) => x.id === id);
     const primary = homePrimary(t);
     if (!p || (primary && primary.id === p.id)) return false;
@@ -504,6 +556,7 @@
     }
     t.usingRoutingLibrary = enabled;
     t.profileEdits = true;
+    reconcileActivation(t);
     return true;
   }
 
@@ -555,8 +608,8 @@
     t.runningRoutingMode = t.saved.routingMode; // snapshot.Config.RoutingMode after a successful start
     return { kind, ok: true, alerts: [{ kind: 'info', title: 'Туннель', message: 'Туннель запущен' }], needPoll: true };
   }
-  function beginApply(t) {
-    if (!canApplyConfiguration(t)) return false;
+  function beginApply(t, hasPending) {
+    if (!canApplyConfiguration(t, hasPending)) return false;
     t.applyingConfiguration = true; t.applyPreparedError = '';
     t.applyAttempt = {
       previousSaved: clone(t.saved), previousRunningRoutingMode: t.runningRoutingMode,
@@ -572,6 +625,7 @@
       t.saved = snapshotBaseline(t);
       t.profileEdits = false; t.profiles.forEach((p) => { p.isDirty = false; });
       t.pendingInvitations = {};
+      t.manualOverrides = {};
       t.exchangeNeedsReload = false; t.applyPreparedError = '';
       t.applyingConfiguration = false;
       t.runningRoutingMode = t.localState === 'Running' ? t.routingMode : null;
@@ -656,10 +710,11 @@
   M.win1412tunnel = {
     PROTOCOL_MISMATCH, APPLY_FAILED,
     create, derived, displayName, selectionLabel, ruleKey, canUseForFullRouting,
+    isSelectedPrimary, hasRuleReasons, manualActivation, disabledByUser, reconcileActivation, vpnActivationChange,
     homeProfiles, savedClientProfiles, routeClientProfiles, homePrimary,
     primaryProfileId, fullRoutingProfileId, hasRoutingRules, homeHasMultipleProfiles, homeNeedsProfile,
     homeSplitEnabled, homeRoutingLabel, homeSelectionPending, reconnectRequired,
-    hasClientEdits, hasUnsavedChanges, canApplyConfiguration, canToggleHome, canToggleHomeSplit,
+    hasClientEdits, hasUnsavedChanges, canInteractWithConfiguration, canApplyConfiguration, canToggleHome, canToggleHomeSplit,
     homeSessionConfirmed, homeShowCompatibility, canRequestCompatibility,
     homeActionText, homeSessionText, homeDisplaySessionText, openedProfileInfo, busyStatusText,
     selectProfile, setHomeSplit, setOpenedProfile, switchRoutingLibrary,

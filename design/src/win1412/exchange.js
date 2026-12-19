@@ -366,6 +366,7 @@
       M.win1412routing.syncToTunnel(state);
       M.win1412routing.recomputeDirty(state);
     }
+    M.win1412tunnel?.reconcileActivation(t);
     if (p && M.win1412settings) M.win1412settings.recomputeDirty(state);
     return true;
   }
@@ -936,6 +937,14 @@
     try {
       if (!name || !has(e.documents, name)) throw new Error('Файл недоступен.');
       const pkg = decodePackage(e.documents[name]);
+      const person = pkg.servers.length === 1 && !pkg.settings && !pkg.routing ? pkg.servers[0] : null;
+      if (person && person.invitation && !person.routes_only && !person.apps.length && !person.ipv4.length &&
+          !person.domains.length && M.win1412servers?.openUnifiedInvitation) {
+        e.source = null; e.loaded = false; e.selected = emptySelection();
+        return M.win1412servers.openUnifiedInvitation(state, {
+          value: person.invitation, source: 'Exchange', name: pkg.legacy ? undefined : person.name
+        });
+      }
       e.source = pkg; e.loaded = true; e.selected = selectionForPackage(pkg);
       refreshImportPreview(state);
       return true;
@@ -1024,6 +1033,8 @@
       servers: [{ id: stableGuid('fixture/invited-server'), name: inviteProfile.name, host: inviteProfile.serverIp, ports: [11000, 12000], apps: ['oslo.exe'], ipv4: ['203.0.113.60'], domains: ['oslo.example'], invitation: makeInvitation(inviteProfile) }]
     };
     add('miga-invite-пример.miga', encodePackage(invited).text);
+    const personal = { ...invited, servers: [{ ...invited.servers[0], name: 'Осло · личное приглашение', apps: [], ipv4: [], domains: [] }] };
+    add('miga-personal-invite-пример.miga', encodePackage(personal).text);
     add('miga-damaged.miga', '{ "format": "miga-user", "version": 2, ');
     return { documents, files };
   }

@@ -102,7 +102,11 @@
   function commitLibrary(lib, after) {
     if (routingBlocked()) return;
     const s = A.state.settings; const beforeHas = model.hasRoutingRules(s, A.state.flags.directAvailable);
-    s.library = lib; A.persist();
+    const previous = model.clone(s);
+    s.library = lib;
+    try { A.reconcileActivation(); }
+    catch (err) { A.state.settings = previous; A.toast(err.message); return; }
+    A.persist();
     if (!beforeHas && model.hasRoutingRules(s, A.state.flags.directAvailable) && s.full.enabled) A.ui.splitPrompt = true;
     if (after) after();
   }
@@ -113,7 +117,10 @@
     if (mode === 'LISTS') { const summary = model.listConflictSummary(s, candidate); if (summary) { A.toast(summary); return false; } }
     let next;
     try { next = model.switchRoutes(s, mode); } catch (err) { A.toast(String(err && err.message || err)); return false; }
-    A.state.settings = next; A.persist();
+    A.state.settings = next;
+    try { A.reconcileActivation(); }
+    catch (err) { A.state.settings = s; A.toast(err.message); return false; }
+    A.persist();
     if (!beforeHas && model.hasRoutingRules(next, A.state.flags.directAvailable) && next.full.enabled) A.ui.splitPrompt = true;
     return true;
   }
@@ -243,8 +250,13 @@
     A.after(() => {
       if (A.ui.ruleDraft !== draftRef) return;
       const st = A.state.settings; const beforeHas = model.hasRoutingRules(st, A.state.flags.directAvailable); const lib = model.clone(st.library);
+      const saved = model.clone(A.state.savedSettings), savedList = saved.library.lists.find((l) => l.id === list.id);
+      if (savedList && savedList.name !== name) { savedList.name = name; A.saveBaseline(saved); }
       if (lib.lists.some((l) => l.id === list.id)) lib.lists = lib.lists.map((l) => l.id === list.id ? list : l); else lib.lists.push(list);
-      st.library = lib; A.ui.ruleDraft = null; A.ui.catalog = null; if (!d.originalId) { A.ui.routeQuery = ''; A.ui.listsFilter = 'all'; }
+      const previous = model.clone(st); st.library = lib;
+      try { A.reconcileActivation(); }
+      catch (err) { A.state.settings = previous; d.saving = false; d.error = err.message; M.render(); return; }
+      A.ui.ruleDraft = null; A.ui.catalog = null; if (!d.originalId) { A.ui.routeQuery = ''; A.ui.listsFilter = 'all'; }
       if (!beforeHas && model.hasRoutingRules(st, A.state.flags.directAvailable) && st.full.enabled) A.ui.splitPrompt = true;
       A.persist(); M.render();
     }, 260);

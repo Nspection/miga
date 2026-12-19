@@ -1,5 +1,7 @@
 # Маршрутизация Windows 1.4.12
 
+> Базовое описание до MIGA-31 и MIGA-32. Изменения импорта, сохранения и применения настроек приведены в [текущем отчёте](CHECK_REPORT.md).
+
 Макет сверялся с `a798eaf`. Поведение описано в `RoutingEditor.xaml(.cs)`, `RoutingEditor.Conflicts.cs`, `RoutingAssignmentsWindow.xaml(.cs)`, `RuleCompositionWindow.xaml(.cs)`, `RoutingRuleInput.cs` и `RulePlan.cs`.
 
 | Сценарий | Что проверено |

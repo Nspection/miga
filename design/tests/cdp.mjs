@@ -74,6 +74,11 @@ export class CdpPage {
       this.ws.addEventListener('open', resolve, { once: true });
       this.ws.addEventListener('error', reject, { once: true });
     });
+    // Chromium can exit before replying to Browser.close. Settle in-flight calls on disconnect.
+    this.ws.addEventListener('close', () => {
+      for (const { method, reject } of this.pending.values()) reject(new Error('CDP disconnected during ' + method));
+      this.pending.clear();
+    }, { once: true });
     this.ws.addEventListener('message', (event) => {
       const message = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8'));
       if (message.id) {
@@ -98,6 +103,7 @@ export class CdpPage {
     });
   }
   send(method, params = {}) {
+    if (this.ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('CDP disconnected before ' + method));
     const id = ++this.id;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method });

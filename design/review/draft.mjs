@@ -6,7 +6,8 @@ const profile=state.tunnel.profiles[0];
 S.handleAction(state,'1412-sv-vpn-action',{dataset:{id:profile.id,act:'rename'}});
 state.serversAdmin.modal.value='Другой сервер';
 S.handleAction(state,'1412-sv-modal-submit',{dataset:{}});
-assert.equal(N.windowTitle(state),'MIGA (изменено)');
+assert.equal(N.windowTitle(state),'MIGA');
+assert.equal(state.tunnel.persistedProfiles[0].name,'Другой сервер');
 const list=state.routes.lists[0];
 const initial=list.enabled;
 for(const checked of [!initial,initial]){
@@ -14,4 +15,4 @@ for(const checked of [!initial,initial]){
   assert.equal(list.enabled,checked);
 }
 assert.equal(profile.name,'Другой сервер');
-assert.equal(N.windowTitle(state),'MIGA (изменено)','Возврат флажка маршрута не должен отменять переименование');
+assert.equal(N.windowTitle(state),'MIGA','Возврат флажка маршрута не должен отменять переименование');

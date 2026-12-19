@@ -15,7 +15,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 
 test('baseline identity is pinned to the requested source SHA', () => {
-  assert.equal(model.SHA, 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa');
+  assert.equal(model.SHA, '123449bf484955bc2822dc11f1d0885632a1b7a5');
   assert.equal(model.VERSION, '1.4.12');
   assert.equal(model.VERSION_CODE, 43);
 });

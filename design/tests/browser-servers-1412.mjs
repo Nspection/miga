@@ -53,10 +53,8 @@ const packageToken = (rules) => 'MIGA-PACKAGE:' + JSON.stringify({
   version: 1, platform: 'windows', packageId: 'pkg-browser-test',
   servers: [Object.assign({ id: 'pkg-row', name: 'Пакет правил', host: '203.0.113.120', firstPort: 10000, lastPort: 15000 }, rules || {})]
 });
-async function completeImportPreview(target = 1000) {
-  assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
-  if (await exists('[data-testid="sv-import-target"]')) await setSelect('[data-testid="sv-import-target"]', String(target));
-  await click('[data-testid="sv-import-review"]');
+async function completeImportPreview() {
+  assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт приглашения');
   assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), false);
   await click('[data-testid="sv-modal-confirm"]');
   await sleep(30);
@@ -142,64 +140,52 @@ try {
     assert.match(await text('[data-testid="sv-notice"]'), /Экспорт \.miga.*Приглашение сохранено\./);
   });
 
-  await test('Share → внутренний тестовый буфер и виртуальный файл: повторный импорт из «Добавить сервер»', async () => {
+  await test('Share → один доступ из буфера и виртуального файла не дублируется', async () => {
     await loadScenario('servers-same-name-dark');
     await click('[data-testid="vpn-row-share-profile-same-2"]');
     await click('[data-testid="sv-share-copy"]');
-    const copied = await page.eval(`MigaDesign.win1412.getState().serversAdmin.clipboard`);
+    const copied = await page.eval('MigaDesign.win1412.getState().serversAdmin.clipboard');
     assert.match(copied, /^MIGA-INVITE:\{/);
     assert.match(await text('[data-testid="sv-dialog-notice"]'), /VPN-приглашение скопировано\./);
     await shot('05b-share-copied-to-test-buffer.png');
     await click('[data-testid="sv-share-save"]');
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().serversAdmin.files.length`), 1);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().serversAdmin.files[0].name`), 'miga-invitation.miga');
-    // Re-import the copied invitation from the internal test buffer via «Добавить сервер → Ввести текст».
+    assert.equal(await page.eval('MigaDesign.win1412.getState().serversAdmin.files[0].name'), 'miga-invitation.miga');
     await click('[data-testid="sv-add-server-button"]');
     await click('[data-testid="sv-add-text"]');
-    assert.equal(await exists('[data-testid="sv-paste-buffer"]'), true);
     await click('[data-testid="sv-paste-buffer"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="sv-invite-text"]').value`), copied);
+    assert.equal(await page.eval('document.querySelector("[data-testid=sv-invite-text]").value'), copied);
     await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
-    await completeImportPreview();
-    assert.match((await snapshot()).serversAdmin.notice.text, /Настройки импортированы/);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), 3);
-    // Re-import the saved virtual .miga through the file branch.
+    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
+    assert.match(await text('[data-testid="sv-notice"]'), /Доступ уже добавлен/);
     await click('[data-testid="sv-add-server-button"]');
     await click('[data-testid="sv-add-file"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Открыть файл с данными MIGA или QR-кодом');
     assert.match(await text('[data-testid="sv-dialog"]'), /Файл miga-invitation\.miga/);
-    assert.equal(await exists('[data-testid="sv-virtual-files"]'), true);
     assert.equal(await exists('[data-testid="sv-file-vfile-1"]'), true);
     await shot('05c-virtual-file-reimport-dialog.png');
-    const before = await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`);
     await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
-    assert.equal(await exists('[data-testid="sv-import-target"]'), false, 'auto matching hides the target picker');
-    await completeImportPreview();
-    assert.match(await text('[data-testid="sv-notice"]'), /Конфигурация уже совпадает с файлом/);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), before); // the same access does not duplicate the profile
+    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
+    assert.match(await text('[data-testid="sv-notice"]'), /Доступ уже добавлен/);
+    assert.equal((await snapshot()).tunnel.profiles.length, 2);
   });
 
-  await test('Переименовать…: реальный ввод, отмена, пустое имя и успех с заголовком «изменено»', async () => {
+  await test('Переименовать VPN-профиль: ввод, отмена, пустое имя и сохранение без общего применения', async () => {
     await loadScenario('servers-dark');
-    await click('[data-testid="vpn-row-profile-stockholm"] .w1412-sv-vpn-main');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Переименовать сервер');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="sv-dialog-input"]').value`), 'Стокгольм · тест');
+    const profile = '[data-testid="vpn-row-profile-stockholm"] .w1412-sv-vpn-main';
+    await click(profile);
+    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Переименовать VPN-профиль');
     await shot('08-rename-vpn-dialog.png');
     await setInput('[data-testid="sv-dialog-input"]', 'Новое имя');
     await click('[data-testid="sv-modal-cancel"]');
-    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
     assert.equal(await text('[data-testid="vpn-row-name-profile-stockholm"]'), 'Стокгольм · тест');
-    await click('[data-testid="vpn-row-profile-stockholm"] .w1412-sv-vpn-main');
+    await click(profile);
+    await setInput('[data-testid="sv-dialog-input"]', '');
     await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
-    assert.equal(await text('[data-testid="vpn-row-name-profile-stockholm"]'), 'Стокгольм · тест');
-    await click('[data-testid="vpn-row-profile-stockholm"] .w1412-sv-vpn-main');
+    assert.match(await text('[data-testid="sv-dialog-error"]'), /от 1 до 80 символов/);
     await setInput('[data-testid="sv-dialog-input"]', 'Новый узел');
     await click('[data-testid="sv-modal-confirm"]');
     assert.equal(await text('[data-testid="vpn-row-name-profile-stockholm"]'), 'Новый узел');
-    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
+    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
+    assert.match(await text('[data-testid="sv-notice"]'), /Применять изменения не требуется/);
     await shot('09-vpn-renamed.png');
   });
 
@@ -220,20 +206,23 @@ try {
     assert.equal(await text('[data-testid="sv-dialog-error"]'), 'Проверьте текст приглашения. Вставьте его целиком (до 1 МиБ).');
     await setInput('[data-testid="sv-invite-text"]', token({}));
     await click('[data-testid="sv-modal-confirm"]');
-    assert.match(await text('[data-testid="sv-dialog-notice"]'), /Приглашение сохранено, правила сохранены/);
+    assert.match(await text('[data-testid="sv-unified-conflict"]'), /другому VPS/);
+    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
+    await setSelect('[data-testid="sv-unified-choice"]', 'separate');
+    await completeImportPreview();
     await shot('12-invitation-applied.png');
-    await click('[data-testid="sv-modal-cancel"]');
-    assert.equal((await snapshot()).tunnel.profiles[0].serverIp, '203.0.113.87');
-    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
+    assert.equal((await snapshot()).tunnel.profiles[0].serverIp, '203.0.113.10');
+    assert.equal((await snapshot()).tunnel.profiles.at(-1).serverIp, '203.0.113.87');
+    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
   });
 
-  await test('Удалить подключение: confirm, отмена и подтверждение; без управления — удаляет без диалога', async () => {
+  await test('Удалить подключение: confirm, отмена и подтверждение; повторное открытие и подтверждение другой строки', async () => {
     await loadScenario('servers-dark');
     await click('[data-testid="vpn-row-menu-profile-stockholm"]');
     await click('[data-testid="vpn-menu-profile-stockholm"] [data-act="remove"]');
     assert.equal(await exists('[data-testid="sv-dialog"]'), true);
     assert.match(await text('[data-testid="sv-confirm-message"]'), /Удалить подключение «Стокгольм · тест» с этого устройства\?/);
-    assert.match(await text('[data-testid="sv-confirm-message"]'), /Текущий туннель изменится при применении конфигурации\./);
+    assert.match(await text('[data-testid="sv-confirm-message"]'), /Удаление будет отложенным/);
     await shot('13-remove-vpn-confirm.png');
     await click('[data-testid="sv-modal-cancel"]');
     assert.equal(await exists('[data-testid="vpn-row-profile-stockholm"]'), true);
@@ -244,7 +233,8 @@ try {
     await loadScenario('servers-dark');
     await click('[data-testid="vpn-row-menu-profile-helsinki"]');
     await click('[data-testid="vpn-menu-profile-helsinki"] [data-act="remove"]');
-    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
+    assert.equal(await exists('[data-testid="sv-dialog"]'), true);
+    await click('[data-testid="sv-modal-confirm"]');
     assert.equal(await exists('[data-testid="vpn-row-profile-helsinki"]'), false);
   });
 
@@ -393,7 +383,7 @@ try {
     await shot('68-light-scrollbar-and-card.png');
   });
 
-  await test('Добавить сервер → Ввести текст: disabled Продолжить, Назад, ошибка, preview .miga, успех', async () => {
+  await test('Добавить сервер → Ввести текст: disabled Продолжить, Назад, ошибка, подтверждение и сохранение', async () => {
     await loadScenario('servers-dark');
     await click('[data-testid="sv-add-server-button"]');
     await click('[data-testid="sv-add-text"]');
@@ -412,89 +402,52 @@ try {
     const unique = token({ name: 'Сервер из текста', host: '203.0.113.88', profileId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
     await setInput('[data-testid="sv-invite-text"]', unique);
     await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
-    assert.equal(await exists('[data-testid="sv-import-preview"]'), true);
-    assert.match(await text('[data-testid="sv-import-summary"]'), /Серверов: 1 · пакет windows/);
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
+    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт приглашения');
+    assert.match(await text('[data-testid="sv-unified-server"]'), /Сервер из текста/);
+    assert.match(await text('[data-testid="sv-unified-consequences"]'), /Добавить VPN-доступ/);
+    assert.equal(await exists('[data-testid="sv-import-preview"]'), false);
     await shot('54-add-server-preview.png');
-    await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-warning"]'), /Выберите цели для оставшихся строк и снова откройте предпросмотр\./);
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), 2);
-    await setSelect('[data-testid="sv-import-target"]', '1000');
-    await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-details"]'), /Добавить сервер «Сервер из текста»/);
-    await shot('55-import-preview-ready.png');
-    await click('[data-testid="sv-modal-confirm"]');
-    assert.match(await text('[data-testid="sv-notice"]'), /Настройки импортированы\. Чтобы записать их, нажмите «Применить изменения»\./);
-    assert.equal(await exists('[data-testid="vpn-row-profile-import-1"]'), true);
+    assert.equal((await snapshot()).tunnel.profiles.length, 2);
+    await completeImportPreview();
+    assert.match(await text('[data-testid="sv-notice"]'), /Доступ сохранён/);
     assert.equal(await text('[data-testid="vpn-row-name-profile-import-1"]'), 'Сервер из текста');
-    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
-    // The same imported profile is visible in the Tunnel selector on the other screen.
+    assert.equal(await page.eval('document.querySelector("[data-testid=vpn-row-enabled-profile-import-1]").checked'), false);
+    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
+    await shot('55-import-preview-ready.png');
     await click('[data-testid="nav-tunnel"]');
     await click('[data-testid="tunnel-profile-card"]');
-    assert.equal(await exists('[data-testid="tunnel-profile-option-profile-import-1"]'), true);
-    assert.match(await text('[data-testid="tunnel-profile-option-profile-import-1"]'), /Сервер из текста/);
+    assert.equal(await exists('[data-testid="tunnel-profile-option-profile-import-1"]'), false);
     await pressEscape();
   });
 
-  await test('PreviewImport: цель, повторный предпросмотр после смены режима/сопоставления, отмена, тёмное окно', async () => {
+  await test('Одно подтверждение: выбор отдельного профиля, отмена и повтор без дубликата', async () => {
     await loadScenario('servers-dark');
-    const importToken = token({ name: 'Цель тёмного preview', host: '203.0.113.55', profileId: 'cccccccccccccccccccccccccccccccc' });
-    await click('[data-testid="sv-add-server-button"]');
-    await click('[data-testid="sv-add-text"]');
-    await setInput('[data-testid="sv-invite-text"]', importToken);
-    await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
-    const dark = await page.eval(`(() => { const d=document.querySelector('[data-testid="sv-dialog"]'); const s=document.querySelector('[data-testid="sv-import-mode"]'); const t=document.querySelector('[data-testid="sv-import-target"]'); const cs=getComputedStyle(d); return {bg:cs.backgroundColor,color:cs.color,selectBg:getComputedStyle(s).backgroundColor, target:!!t}; })()`);
-    assert.equal(dark.bg, 'rgb(32, 32, 32)'); assert.equal(dark.color, 'rgb(242, 242, 242)'); assert.equal(dark.selectBg, 'rgb(45, 45, 45)'); assert.equal(dark.target, true);
+    const raw = token({ name: 'Другой доступ', host: '203.0.113.10', firstPort: 13100, lastPort: 15000 });
+    const open = async () => {
+      await click('[data-testid="sv-add-server-button"]');
+      await click('[data-testid="sv-add-text"]');
+      await setInput('[data-testid="sv-invite-text"]', raw);
+      await click('[data-testid="sv-modal-confirm"]');
+    };
+    const before = (await snapshot()).tunnel.profiles;
+    await open();
+    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт приглашения');
+    assert.equal(await exists('[data-testid="sv-import-review"]'), false);
+    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
     await shot('79-import-preview-dark.png');
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
-    await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-warning"]'), /Выберите цели для оставшихся строк и снова откройте предпросмотр\./);
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), 2);
-    await setSelect('[data-testid="sv-import-target"]', '1000');
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true); // выбор цели инвалидирует preview
-    await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-details"]'), /Добавить сервер «Цель тёмного preview»/);
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), false);
-    await setSelect('[data-testid="sv-import-mode"]', '1');
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
-    await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-details"]'), /Добавить VPN-доступ «Цель тёмного preview»/);
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), false);
-    await setSelect('[data-testid="sv-import-mode"]', '0');
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
-    await setSelect('[data-testid="sv-import-matching"]', '1');
-    await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-details"]'), /Добавить VPN-доступ «Цель тёмного preview»/);
-    await setSelect('[data-testid="sv-import-matching"]', '0');
-    assert.equal(await disabled('[data-testid="sv-modal-confirm"]'), true);
-    await click('[data-testid="sv-import-review"]');
-    await shot('80-import-preview-reviewed.png');
-    await click('[data-testid="sv-modal-confirm"]');
-    assert.match(await text('[data-testid="sv-notice"]'), /Настройки импортированы/);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), 3);
-    // Cancel with an explicitly chosen local target changes nothing.
-    await loadScenario('servers-dark');
-    const originalProfileId = await page.eval(`MigaDesign.win1412.getState().tunnel.profiles[0].profileId`);
-    await click('[data-testid="sv-add-server-button"]'); await click('[data-testid="sv-add-text"]');
-    await setInput('[data-testid="sv-invite-text"]', importToken); await click('[data-testid="sv-modal-confirm"]');
-    await setSelect('[data-testid="sv-import-target"]', '0'); await click('[data-testid="sv-import-review"]');
-    assert.match(await text('[data-testid="sv-import-details"]'), /Приглашение для «Стокгольм · тест»: сохраняется текущий доступ\./);
+    await setSelect('[data-testid="sv-unified-choice"]', 'separate');
+    assert.match(await text('[data-testid="sv-unified-consequences"]'), /Добавить VPN-доступ/);
     await click('[data-testid="sv-modal-cancel"]');
+    assert.deepEqual((await snapshot()).tunnel.profiles, before);
+    await open();
+    await setSelect('[data-testid="sv-unified-choice"]', 'separate');
+    await shot('80-import-preview-reviewed.png');
+    await completeImportPreview();
+    assert.equal((await snapshot()).tunnel.profiles.length, before.length + 1);
+    assert.deepEqual((await snapshot()).tunnel.profiles[0], before[0]);
+    await open();
     assert.equal(await exists('[data-testid="sv-dialog"]'), false);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), 2);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles[0].profileId`), originalProfileId);
-    // Choosing the existing local target with different credentials preserves the saved access (PlanAsync skip).
-    await click('[data-testid="sv-add-server-button"]'); await click('[data-testid="sv-add-text"]');
-    await setInput('[data-testid="sv-invite-text"]', importToken); await click('[data-testid="sv-modal-confirm"]');
-    await setSelect('[data-testid="sv-import-target"]', '0'); await click('[data-testid="sv-import-review"]');
-    await click('[data-testid="sv-modal-confirm"]');
-    assert.match(await text('[data-testid="sv-notice"]'), /Конфигурация уже совпадает с файлом/);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles.length`), 2);
-    assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profiles[0].profileId`), originalProfileId);
+    assert.match(await text('[data-testid="sv-notice"]'), /Доступ уже добавлен/);
   });
 
   await test('Пакет правил: «Дополнить» и «Заменить» дают разные правила, реквизиты профиля сохраняются', async () => {
@@ -543,36 +496,27 @@ try {
     assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Открыть изображение QR-кода');
     await shot('57-qr-image-preview.png');
     await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
     await completeImportPreview();
-    assert.match((await snapshot()).serversAdmin.notice.text, /Настройки импортированы/);
+    assert.match((await snapshot()).serversAdmin.notice.text, /Доступ сохранён/);
     assert.equal(await page.eval(`Array.from(document.querySelectorAll('.w1412-sv-vpn-main .w1412-vpn-name')).some(e=>e.textContent.trim()==='Сервер из QR')`), true);
   });
 
-  await test('Флажок «Активен»: отражение в Туннеле; оба выключены → «Добавить сервер»; возврат', async () => {
+  await test('Флажок «Активен»: основной защищён, отключение свободного профиля видно в Туннеле', async () => {
     await loadScenario('servers-dark');
     await click('[data-testid="vpn-row-enabled-profile-stockholm"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), false);
-    assert.equal((await snapshot()).tunnel.profiles[0].enabled, false);
+    assert.equal((await snapshot()).tunnel.profiles[0].enabled, true);
+    assert.match((await snapshot()).ui.alert.message, /Нельзя отключить основной сервер/);
+    await pressEscape();
+    await page.eval('(() => { const p=MigaDesign.win1412.getState().tunnel.profiles[1]; p.manualRuleCount=0; p.manualRules={apps:[],domains:[],ips:[]}; p.listBindings={}; })()');
+    await click('[data-testid="vpn-row-enabled-profile-helsinki"]');
+    assert.equal((await snapshot()).tunnel.profiles[1].enabled, false);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
     await shot('58-vpn-checkbox-off.png');
     await click('[data-testid="nav-tunnel"]');
-    assert.equal(await text('[data-testid="tunnel-status"]'), 'Настройки туннелирования ожидают применения');
-    assert.equal(await text('[data-testid="tunnel-profile-name"]'), 'Хельсинки · тест');
+    assert.equal(await text('[data-testid="tunnel-profile-name"]'), 'Стокгольм · тест');
     await shot('59-tunnel-after-disable-primary.png');
     await click('[data-testid="nav-servers"]');
     await click('[data-testid="vpn-row-enabled-profile-helsinki"]');
-    await click('[data-testid="nav-tunnel"]');
-    assert.equal(await exists('[data-testid="tunnel-add"]'), true);
-    assert.equal(await exists('[data-testid="tunnel-circle"]'), false);
-    assert.equal(await text('[data-testid="tunnel-status"]'), 'Добавьте сервер для подключения');
-    await shot('60-tunnel-no-active-servers.png');
-    await click('[data-testid="nav-servers"]');
-    await click('[data-testid="vpn-row-enabled-profile-helsinki"]');
-    await click('[data-testid="vpn-row-enabled-profile-stockholm"]');
-    await click('[data-testid="nav-tunnel"]');
-    assert.equal(await text('[data-testid="tunnel-status"]'), 'Подключено · Трафик по правилам');
-    assert.equal(await text('[data-testid="tunnel-profile-name"]'), 'Стокгольм · тест');
     assert.equal((await snapshot()).tunnel.profiles.every((p) => p.enabled), true);
   });
 
@@ -641,14 +585,13 @@ try {
     await click('[data-testid="sv-add-text"]');
     await setInput('[data-testid="sv-invite-text"]', token({ name: 'Профиль из Туннеля', host: '203.0.113.99', profileId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }));
     await click('[data-testid="sv-modal-confirm"]');
-    assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт .miga');
     await completeImportPreview();
-    assert.match((await snapshot()).serversAdmin.notice.text, /Настройки импортированы/);
+    assert.match((await snapshot()).serversAdmin.notice.text, /Доступ сохранён/);
     assert.equal((await snapshot()).tunnel.profiles.length, before + 1);
     assert.equal((await snapshot()).section, 'tunnel');
-    assert.equal(await exists('[data-testid="tunnel-circle"]'), true);
-    assert.equal(await text('[data-testid="tunnel-profile-name"]'), 'Профиль из Туннеля');
-    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
+    assert.equal(await exists('[data-testid="tunnel-circle"]'), false);
+    assert.equal((await snapshot()).tunnel.profiles.at(-1).enabled, false);
+    assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
     await shot('63-tunnel-after-add-server.png');
     await click('[data-testid="nav-servers"]');
     assert.equal(await exists('[data-testid="vpn-row-profile-import-1"]'), true);
@@ -743,11 +686,11 @@ try {
     await setInput('[data-testid="sv-invite-text"]', token({ admin: true, deviceBound: true, claim: true, name: 'Админ из текста', host: '203.0.113.94', profileId: 'abcdef1234567890abcdef1234567890' }));
     await click('[data-testid="sv-modal-confirm"]');
     assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт приглашения');
-    assert.match(await text('[data-testid="sv-confirm-message"]'), /Добавить «Админ из текста» \(203\.0\.113\.94\) в администрирование\? VPN и маршруты не изменятся\. Одноразовый доступ администратора привяжется к этому устройству\./);
+    assert.match(await text('[data-testid="sv-unified-consequences"]'), /Добавить управление тем же VPS в «Администрирование»/);
     await shot('27-admin-import-confirm.png');
     await click('[data-testid="sv-modal-confirm"]');
     assert.equal(await exists('[data-testid="sv-dialog"]'), false);
-    assert.match(await text('[data-testid="sv-notice"]'), /Приглашение сохранено в администрировании\./);
+    assert.match(await text('[data-testid="sv-notice"]'), /Доступ сохранён\./);
     assert.equal(await page.eval(`document.querySelectorAll('.w1412-sv-admin-row').length`), 4);
     await shot('28-admin-imported.png');
   });
@@ -1036,7 +979,7 @@ try {
   });
 } finally {
   const passed = checks.filter((c) => c.status === 'PASS').length;
-  const report = { generatedAt: new Date().toISOString(), version: '1.4.12', commit: 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa', file: 'browser-servers-1412.mjs', passed, total: checks.length, checks, networkRequestUrls: page.requestUrls, jsErrors: page.errors };
+  const report = { generatedAt: new Date().toISOString(), version: '1.4.12', commit: '123449bf484955bc2822dc11f1d0885632a1b7a5', file: 'browser-servers-1412.mjs', passed, total: checks.length, checks, networkRequestUrls: page.requestUrls, jsErrors: page.errors };
   fs.writeFileSync(path.join(outDir, 'browser-servers-report.json'), JSON.stringify(report, null, 2));
   console.log(`\nИтого браузер Серверов 1.4.12: ${passed}/${checks.length} PASS`);
   // Chrome can close the debugging socket before acknowledging Browser.close.

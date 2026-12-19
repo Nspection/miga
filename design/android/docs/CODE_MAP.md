@@ -2,6 +2,8 @@
 
 Контрольная точка: **`a798eaf380bdcc0e55e0cd79db9e68289099a0fa`** (`1.4.12-qa`), Android `versionName 1.4.12`, `versionCode 43`.
 Снимок исходников: [`reference/source_sha/miga_android`](../reference/source_sha/miga_android) (архив SHA-256 `BA7E3ADB75C28016ABEA7856EB05A784C6E375398C6FF58288ADA18E5DB7CB08`).
+
+Изменения MIGA-31 и MIGA-32 после этой базы сверены по `123449bf484955bc2822dc11f1d0885632a1b7a5` и описаны отдельно. [Карта изменений](MIGA31_MIGA32.md).
 Все номера строк ниже — строки файлов **из этого снимка**, не из рабочей ветки. Реализация — в [index.html](../index.html) и сопровождающих [`src/`](../src).
 
 ## 1. Точка входа, сборка, ресурсы, темы

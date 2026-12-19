@@ -314,7 +314,8 @@
     const noSubmit = ['share', 'invitation-source', 'vpn-manager', 'qr-scan', 'site-manager', 'removal-plan', 'issued-invitation'].includes(m.type) || (m.type === 'add-server' && m.step !== 'text');
     const isConfirm = m.type === 'confirm' && m.options && m.options.length;
     const removalIncomplete = !!(m.removalFlow && m.removalStage !== 'yesno' && (!m.removalAck || String(m.removalHost || '').trim() !== String(m.removeHost || '')));
-    const cannotConfirm = (isConfirm && !m.options.some((o) => o.checked)) || removalIncomplete || ((m.type === 'invitation-import' || (m.type === 'add-server' && m.step === 'text')) && !done && !String(m.value || '').trim()) || (m.type === 'import-preview' && !m.preview) || (m.type === 'package-import-preview' && !(m.previewChanges > 0));
+    const cannotConfirm = (isConfirm && !m.options.some((o) => o.checked)) || removalIncomplete || ((m.type === 'invitation-import' || (m.type === 'add-server' && m.step === 'text')) && !done && !String(m.value || '').trim()) || (m.type === 'import-preview' && !m.preview) || (m.type === 'package-import-preview' && !(m.previewChanges > 0)) ||
+      (m.type === 'invitation-confirm' && (!m.plan || m.plan.choices.length > 0 && !m.choice));
     const confirm = (done || noSubmit) ? '' : `<button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-modal-submit" data-testid="sv-modal-confirm" ${cannotConfirm ? 'disabled' : ''}>${esc(confirmLabel || m.confirmLabel || 'Продолжить')}</button>`;
     const cancelLabel = done ? 'Закрыть' : (m.cancelLabel || 'Отмена');
     return `<div class="w1412-sv-dialog-actions">${extra || ''}${confirm}<button type="button" class="w1412-btn" data-action="1412-sv-modal-cancel" data-testid="sv-modal-cancel">${esc(cancelLabel)}</button></div>`;
@@ -405,6 +406,19 @@
           <ol class="w1412-sv-import-details" data-testid="sv-import-details">${details.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
         </div>`;
       footer = modalButtons(m, 'Импортировать', '<button type="button" class="w1412-btn" data-action="1412-sv-import-review" data-testid="sv-import-review">Предпросмотр</button>');
+    } else if (m.type === 'invitation-confirm') {
+      const plan = m.plan;
+      body = `<div class="w1412-sv-dialog-subline" data-testid="sv-unified-server" style="white-space:pre-line">${esc(plan?.serverLabel || '')}</div>
+        ${plan?.conflict ? `<p class="w1412-sv-confirm-message" data-testid="sv-unified-conflict">${esc(plan.conflict)}</p>` : ''}
+        ${plan?.choices?.length ? `<label class="w1412-sv-field"><select aria-label="Куда добавить доступ" data-change="1412-sv-unified-choice" data-testid="sv-unified-choice">
+          <option value="">Выберите профиль</option>${plan.choices.map((choice) => `<option value="${esc(choice.key)}"${m.choice === choice.key ? ' selected' : ''}>${esc(choice.caption)}</option>`).join('')}</select></label>` : ''}
+        ${plan && (!plan.choices.length || m.choice) ? `<p class="w1412-sv-confirm-message" style="white-space:pre-line" data-testid="sv-unified-consequences">${esc(plan.empty ? 'Доступ уже добавлен.' : plan.consequences)}</p>` : ''}
+        ${m.error ? `<div class="w1412-sv-error" role="alert" data-testid="sv-dialog-error">${esc(m.error)}</div>` : ''}`;
+      footer = modalButtons(m, 'Импортировать');
+    } else if (m.type === 'invitation-recovery') {
+      body = `<p class="w1412-sv-confirm-message" style="white-space:pre-line" data-testid="sv-invitation-recovery">${esc(m.message)}</p>
+        ${m.error ? `<div class="w1412-sv-error" role="alert">${esc(m.error)}</div>` : ''}`;
+      footer = modalButtons(m, m.confirmLabel);
     } else if (m.type === 'confirm') {
       const record = m.cardId ? S.findRecord(state, m.cardId) : null;
       body = `${record ? `<div class="w1412-sv-confirm-card"><strong>${esc(record.displayName)}</strong><span>${esc(record.host)}</span></div>` : ''}

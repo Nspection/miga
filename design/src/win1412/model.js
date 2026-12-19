@@ -1,6 +1,6 @@
 /*
  * MIGA 1.4.12 Windows reference slice.
- * Source basis: Git commit a798eaf380bdcc0e55e0cd79db9e68289099a0fa.
+ * Source basis: Git commit 123449bf484955bc2822dc11f1d0885632a1b7a5.
  * The full files used for reading are kept in design/reference/1.4.12/.
  *
  * Tunnel state is the 1.4.12 model from win1412/tunnel.js. The 1.3 engine is
@@ -13,7 +13,7 @@
   const S = M.win1412servers;
 
   const VERSION = '1.4.12';
-  const COMMIT = 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa';
+  const COMMIT = '123449bf484955bc2822dc11f1d0885632a1b7a5';
   const WINDOW = { width: 984, height: 562, titlebar: 30, sidebar: 170 };
   const MIN_VISIBLE = { width: 839, height: 522 }; // 855×530 WPF minimum minus measured 16/8 px non-client.
   const ADMIN_TABS = [
@@ -90,6 +90,7 @@
     if (M.win1412routing) state.routes = M.win1412routing.create(state);
     if (M.win1412settings) state.preferences = M.win1412settings.create(state);
     if (M.win1412exchange) state.exchange = M.win1412exchange.create(state);
+    rememberNetwork(state,true);
     return state;
   }
 
@@ -171,6 +172,7 @@
       if (!['tunnel', 'servers', 'invitations', 'routes', 'exchange', 'preferences'].includes(state.section)) state.section = 'tunnel';
       if (!['dark', 'light', 'system'].includes(state.themePreference)) state.themePreference = 'dark';
       if (S && !state.serversAdmin) S.create(state);
+      if (!state.tunnel.persistedProfiles) rememberNetwork(state,true);
       return state;
     } catch (_) { return null; }
   }
@@ -179,13 +181,145 @@
     return state.themePreference === 'dark' || (state.themePreference === 'system' && state.systemDark) ? 'dark' : 'light';
   }
   function tunnelDerived(state) { return T.derived(state.tunnel); }
-  function windowTitle(state) {
-    return T.hasUnsavedChanges(state.tunnel) ? 'MIGA (изменено)' : 'MIGA';
+  // Three snapshots: the editor, the saved document and the network last applied.
+  function rememberNetwork(state, initial = false) {
+    const t = state.tunnel;
+    if (!initial) S?.commitStagedProfiles?.(state);
+    t.persistedManualMode = !!state.routes?.manual;
+    t.persistedProfiles = clone(t.profiles);
+    t.appliedProfiles = clone(t.profiles);
+    t.persistedLibrary = { usingRoutingLibrary:t.usingRoutingLibrary, hasRoutingLibrary:t.hasRoutingLibrary, ruleLists:clone(t.ruleLists) };
+    t.appliedSettings=clone(state.preferences?.saved);
+    t.appliedSelection=clone(t.saved);
+    t.appliedRoutingLibrary=t.usingRoutingLibrary;
+    t.appliedLists=clone(state.routes?.applied);
+    if (!initial) {
+      t.manualOverrides = {};
+      t.pendingPortUpdates = [];
+    }
   }
-  function hasUnsavedChanges(state) { return T.hasUnsavedChanges(state.tunnel); }
+
+  function pendingInfo(state) {
+    const t = state.tunnel, before = t.saved || {}, prefs = state.preferences;
+    const draft = [], saved = [];
+    const on = v => v ? 'включён' : 'выключен';
+    const mode = v => v === 'full' ? 'Полный' : 'Раздельный';
+    const name = (profiles,id) => profiles?.find(p=>p.id===id)?.name || 'не выбран';
+    const diff = (label,a,b,format=String) => {
+      if (a !== b) draft.push(label + ': ' + format(a) + ' → ' + format(b));
+    };
+    diff('Режим туннеля',before.routingMode,t.routingMode,mode);
+    if (before.splitPrimaryServerId !== t.splitPrimaryServerId)
+      draft.push('Основной сервер: ' + name(t.persistedProfiles,before.splitPrimaryServerId) + ' → ' + name(t.profiles,t.splitPrimaryServerId));
+    if (before.fullRoutingServerId !== t.fullRoutingServerId)
+      draft.push('Сервер полного режима: ' + name(t.persistedProfiles,before.fullRoutingServerId) + ' → ' + name(t.profiles,t.fullRoutingServerId));
+    if (prefs?.saved) {
+      diff('Встроенный DNS',prefs.saved.dns,prefs.dns,on);
+      diff('TCP MSS',String(prefs.saved.mss),String(prefs.mss));
+      diff('Версия протокола',prefs.saved.protocol,prefs.protocol);
+    }
+    if (t.persistedLibrary && t.persistedLibrary.usingRoutingLibrary !== t.usingRoutingLibrary) draft.push('Режим правил маршрутизации ожидает применения');
+    if (state.routes?.dirty) draft.push('Состав правил маршрутизации изменён');
+    function compareProfiles(from,to,rows) {
+      if (!from || !to) return;
+      const old = new Map(from.map(p=>[p.id,p]));
+      const label = p => p.name ? '«' + p.name + '»' : 'VPN-профиль';
+      const active = p => p.enabled && !p.requiresInvitation && !p.hiddenFromRoutes;
+      for (const p of to) {
+        const prev = old.get(p.id);
+        if (!prev) {
+          if (active(p)) rows.push('Добавить VPN-профиль ' + label(p) + ' в следующее подключение');
+          continue;
+        }
+        old.delete(p.id);
+        if (prev.enabled !== p.enabled) rows.push('Профиль ' + label(p) + ': ' + on(prev.enabled) + ' → ' + on(p.enabled));
+        if (!!prev.hiddenFromRoutes !== !!p.hiddenFromRoutes) rows.push('Профиль ' + label(p) + ': видимость в маршрутах изменена');
+        if (prev.serverIp !== p.serverIp) rows.push('Адрес VPN-сервера: ' + prev.serverIp + ' → ' + p.serverIp);
+        const ports = x => x.controlPortsStart + '–' + x.controlPortsEnd;
+        if (ports(prev) !== ports(p)) rows.push('Порты VPN: ' + ports(prev) + ' → ' + ports(p));
+        if (prev.invitationAccessId !== p.invitationAccessId || prev.profileId !== p.profileId || prev.requiresInvitation !== p.requiresInvitation || prev.fingerprint !== p.fingerprint || prev.clientId !== p.clientId)
+          rows.push('Профиль ' + label(p) + ': доступ подключения ожидает применения');
+        if (JSON.stringify(prev.manualRules) !== JSON.stringify(p.manualRules) || (!state.routes && JSON.stringify(prev.listBindings) !== JSON.stringify(p.listBindings)))
+          rows.push('Правила маршрутизации профиля ' + label(p) + ' изменены');
+      }
+      for (const p of old.values()) rows.push('Удалить VPN-профиль ' + label(p) + (active(p) ? ' — он активен и влияет на следующее подключение' : ' с этого устройства'));
+    }
+    compareProfiles(t.persistedProfiles,t.profiles,draft);
+    if (!draft.length && (Object.keys(t.pendingInvitations || {}).length || Object.keys(t.pendingPortUpdates || {}).length)) draft.push('Изменения доступа ожидают применения');
+    if (!draft.length && t.profiles.some(p=>!p.profileId && !p.sharedId && !t.persistedProfiles?.some(x=>x.id===p.id) && (p.serverIp || p.manualRuleCount))) draft.push('Новое подключение ожидает сохранения');
+    if (t.appliedSettings && prefs?.saved) {
+      for (const [key,label] of [['dns','Встроенный DNS'],['mss','TCP MSS'],['protocol','Версия протокола']]) {
+        const format = key==='dns' ? on : String;
+        if (prefs.saved[key]!==t.appliedSettings[key]) saved.push(label+': '+format(t.appliedSettings[key])+' → '+format(prefs.saved[key]));
+      }
+    }
+    if(t.appliedSelection) {
+      const a=t.appliedSelection;
+      if (a.routingMode!==before.routingMode) saved.push('Режим туннеля: '+mode(a.routingMode)+' → '+mode(before.routingMode));
+      for(const [key,label] of [['splitPrimaryServerId','Основной сервер'],['fullRoutingServerId','Сервер полного режима']])
+        if (a[key]!==before[key]) saved.push(label+': '+name(t.appliedProfiles,a[key])+' → '+name(t.persistedProfiles,before[key]));
+    }
+    if (typeof t.appliedRoutingLibrary === 'boolean' && t.persistedLibrary
+      && t.appliedRoutingLibrary !== t.persistedLibrary.usingRoutingLibrary)
+      saved.push('Режим правил маршрутизации ожидает применения');
+    const networkLists = lists => (lists||[]).map(({name,...rest})=>rest);
+    if(t.appliedLists && JSON.stringify(networkLists(t.appliedLists))!==JSON.stringify(networkLists(state.routes?.applied))) saved.push('Состав правил маршрутизации изменён');
+    compareProfiles(t.appliedProfiles,t.persistedProfiles,saved);
+    if (!saved.length && t.exchangeNeedsReload) saved.push('Сохранённые сетевые настройки ожидают применения к текущему подключению');
+    const lines = [...draft,...saved];
+    return {draft,saved,lines,
+      summary:[...draft.map(x=>'Ожидает применения: '+x),...saved.map(x=>'Сохранено, ждёт применения: '+x)].join('\n'),
+      hint:t.localState==='Running' ? 'Потребуется переподключение VPN' : 'VPN выключен — применится при следующем подключении',
+      label:t.applyingConfiguration ? 'Применяем изменения…' : t.applyPreparedError ? 'Повторить применение' : (!draft.length && saved.length ? 'Применить сохранённое' : 'Применить изменения')};
+  }
+  function discardNetworkDraft(state) {
+    const t=state.tunnel, p=state.preferences, r=state.routes;
+    if (!pendingInfo(state).draft.length || t.applyingConfiguration || t.homeBusy || t.exchangeBusy || t.serviceTransitionInProgress) return false;
+    S?.discardStagedProfiles?.(state);
+    Object.assign(t,clone(t.saved),clone(t.persistedLibrary),{profiles:clone(t.persistedProfiles), manualOverrides:{}, pendingInvitations:{}, pendingPortUpdates:[], profileEdits:false,applyPreparedError:''});
+    if (p) Object.assign(p,p.saved,{dirty:false,externalDirty:false,mssError:''});
+    if (r) {
+      Object.assign(r,{lists:clone(r.applied),dirty:false,externalDirty:false,conflictItemId:null,editor:null,conflictDialog:false});
+      if (!t.persistedManualMode || !t.profiles.length) r.manual=null;
+      else if (!r.manual || !t.profiles.some(x=>x.id===r.manual.profileId)) r.manual={
+        profileId:(t.profiles.find(x=>x.id===t.splitPrimaryServerId)||t.profiles[0]).id,
+        tab:'apps',search:'',selected:[],input:'',error:'',picker:null,fileDialog:null,menuOpen:false,confirmDeleteAll:false,transfer:null
+      };
+    }
+    if (state.exchange) state.exchange.revision++;
+    state.ui.profileMenu=false;
+    return true;
+  }
+  function saveWithoutRestartBlock(state) {
+    const replacements = Object.values(state.tunnel.pendingInvitations || {});
+    // Issued-package entries contain only identity. A replacement prepared by the
+    // invitation dialog also contains the endpoint and access to apply.
+    return replacements.some((entry) => entry?.serverIp && Object.hasOwn(entry, 'invitationAccessId'))
+      ? 'Для замены VPN-доступа нажмите «Применить изменения» или отмените замену.' : '';
+  }
+  function saveWithoutRestart(state) {
+    if (saveWithoutRestartBlock(state) || !canSidebarApply(state) || !hasUnsavedChanges(state)) return false;
+    const t=state.tunnel;
+    const live={appliedSelection:t.appliedSelection,appliedSettings:t.appliedSettings,appliedProfiles:t.appliedProfiles,
+      appliedLists:t.appliedLists,appliedRoutingLibrary:t.appliedRoutingLibrary};
+    if (state.routes?.dirty) M.win1412routing.apply(state);
+    if (state.preferences) M.win1412settings.apply(state);
+    const {routingMode,splitPrimaryServerId,fullRoutingServerId,usingRoutingLibrary,ruleLists}=t;
+    t.saved=clone({routingMode,splitPrimaryServerId,fullRoutingServerId,usingRoutingLibrary,ruleLists});
+    t.profiles.forEach(p=>p.isDirty=false);
+    Object.assign(t,{profileEdits:false,pendingInvitations:{},applyPreparedError:''});
+    rememberNetwork(state);
+    Object.assign(t,live,{exchangeNeedsReload:false});
+    t.exchangeNeedsReload = pendingInfo(state).saved.length > 0;
+    return true;
+  }
+  function windowTitle(state) {
+    return hasUnsavedChanges(state) ? 'MIGA (изменено)' : 'MIGA';
+  }
+  function hasUnsavedChanges(state) { return pendingInfo(state).draft.length>0; }
   function canSidebarApply(state) {
     if (M.win1412routing && M.win1412routing.conflicts && M.win1412routing.conflicts(state).length) return false;
-    return T.canApplyConfiguration(state.tunnel);
+    return !state.preferences?.mssError && T.canApplyConfiguration(state.tunnel,pendingInfo(state).lines.length>0);
   }
   function serviceStatusText(state) { return state.tunnel.windowsServiceText; }
   function initialOf(name) {
@@ -336,7 +470,7 @@
 
   M.win1412model = {
     VERSION, COMMIT, WINDOW, ADMIN_TABS, NAV_ITEMS, SCENARIOS, clone, DEMO_EXPIRES_AT,
-    createState, normalizeState, resolveTheme, tunnelDerived, windowTitle, hasUnsavedChanges, canSidebarApply,
+    createState, normalizeState, pendingInfo, rememberNetwork, discardNetworkDraft, saveWithoutRestart, saveWithoutRestartBlock, resolveTheme, tunnelDerived, windowTitle, hasUnsavedChanges, canSidebarApply,
     serviceStatusText, initialOf, invitationAccess, invitationCount, invitationDisplay, formatInvitationExpiry,
     makeInvitationId, routeProfiles, openedProfileInfo,
     navigate, setServersTab, openInvitations, adminBack, setAdminSection, toggleSettings,

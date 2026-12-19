@@ -32,13 +32,17 @@ function finish() {
 }
 const state = (id) => N.createState(id);
 const act = (s, action, data) => S.handleAction(s, action, { dataset: data || {} });
-const change = (s, kind, data, checked) => S.handleChange(s, { dataset: Object.assign({ change: kind }, data || {}), checked: !!checked });
+const change = (s, kind, data, checked) => S.handleChange(s, { dataset: Object.assign({ change: kind }, data || {}), checked: !!checked, value: data?.value });
 const modal = (s) => s.serversAdmin.modal;
 const token = (extra) => 'MIGA-INVITE:' + JSON.stringify(Object.assign({
   name: 'Импортированный узел', host: '203.0.113.91', firstPort: 10000, lastPort: 15000,
   profileId: S.makeHex('server-test-' + Math.random()), admin: false, deviceBound: false
 }, extra || {}));
 function previewImport(s, target = 1000) {
+  if (modal(s).type === 'invitation-confirm') {
+    if (modal(s).plan.choices.length) change(s, '1412-sv-unified-choice', { value: 'separate' });
+    return modal(s);
+  }
   assert.equal(modal(s).type, 'import-preview');
   if (target != null) S.handleChange(s, { dataset: { change: '1412-sv-import-target' }, value: String(target) });
   act(s, '1412-sv-import-review');
@@ -98,17 +102,17 @@ test('Строка «Мои серверы»: меню открывается/з
   assert.equal(S.closeMenusOnOutsideClick(s, { closest: () => ({}) }), false); assert.equal(s.serversAdmin.rowMenu !== null, true);
 });
 
-test('Переименовать…: input-диалог, отмена, пустое значение, успех и заголовок «изменено»', () => {
+test('Переименовать VPN-профиль: отмена, пустое имя и немедленное сохранение', () => {
   const s = state('servers-dark'); const p = s.tunnel.profiles[0];
   const before = p.name;
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'rename' });
-  assert.equal(modal(s).type, 'input'); assert.equal(modal(s).title, 'Переименовать сервер'); assert.equal(modal(s).label, 'Новое название'); assert.equal(modal(s).value, before);
+  assert.equal(modal(s).type, 'input'); assert.equal(modal(s).title, 'Переименовать VPN-профиль'); assert.equal(modal(s).label, 'Новое название'); assert.equal(modal(s).value, before);
   change(s, '1412-sv-input', { field: 'value' }, false); modal(s).value = 'Другое имя';
   act(s, '1412-sv-modal-cancel'); assert.equal(modal(s), null); assert.equal(p.name, before);
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'rename' }); modal(s).value = '   ';
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s), null); assert.equal(p.name, before); assert.equal(s.tunnel.profileEdits, false);
+  act(s, '1412-sv-modal-submit'); assert.match(modal(s).error, /1 до 80/); assert.equal(p.name, before); assert.equal(s.tunnel.profileEdits, false);
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'rename' }); modal(s).value = '  Новый узел  ';
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s), null); assert.equal(p.name, 'Новый узел'); assert.equal(s.tunnel.profileEdits, true); assert.equal(N.windowTitle(s), 'MIGA (изменено)');
+  act(s, '1412-sv-modal-submit'); assert.equal(modal(s), null); assert.equal(p.name, 'Новый узел'); assert.equal(s.tunnel.profileEdits, false); assert.equal(N.windowTitle(s), 'MIGA');
   assert.equal(s.tunnel.saved.routingMode, 'split'); // rename is a client edit, not a routing-mode change
 });
 
@@ -128,7 +132,7 @@ test('Поделиться из строки: диалог; копировать
   act(s, '1412-sv-modal-cancel'); assert.equal(modal(s), null);
 });
 
-test('Приглашение…: меню источников; пустой/битый текст — ошибка; валидный меняет черновик', () => {
+test('Приглашение…: пустой и битый текст, другой VPS только в отдельный профиль', () => {
   const s = state('servers-dark'); const p = s.tunnel.profiles[0];
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'invitation' });
   assert.equal(modal(s).type, 'invitation-source'); assert.equal(modal(s).title, 'Изменить приглашение');
@@ -137,21 +141,25 @@ test('Приглашение…: меню источников; пустой/б�
   act(s, '1412-sv-modal-submit'); assert.equal(modal(s).error, S.INVITATION_SIZE_ERROR);
   modal(s).value = 'not-an-invitation'; act(s, '1412-sv-modal-submit'); assert.equal(modal(s).error, S.INVALID_INVITATION);
   modal(s).value = token({ name: 'Другой', host: '203.0.113.55', deviceBound: false });
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).done, true); assert.match(modal(s).notice.text, /Приглашение сохранено/);
-  assert.equal(p.serverIp, '203.0.113.55'); assert.equal(p.requiresInvitation, false); assert.equal(s.tunnel.profileEdits, true); assert.equal(s.tunnel.saved.routingMode, 'split');
-  act(s, '1412-sv-modal-cancel');
+  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'invitation-confirm');
+  assert.match(modal(s).plan.conflict, /другому VPS/);
+  previewImport(s); act(s, '1412-sv-modal-submit');
+  assert.equal(p.serverIp, '203.0.113.10');
+  assert.equal(s.tunnel.profiles.at(-1).serverIp, '203.0.113.55'); assert.equal(s.tunnel.profileEdits, false);
 });
 
 test('Приглашение…: «Добавить приглашение» для RequiresInvitation и новый профиль', () => {
   const s = state('servers-dark');
   s.tunnel.profiles.push({ id: 'profile-newbie', profileId: null, name: 'Новый сервер', serverIp: '', enabled: true, hiddenFromRoutes: false, requiresInvitation: true, sharedId: null, manualRuleCount: 0, manualMode: true, listBindings: {}, isBusy: false, isDirty: false, localAdminOnly: false, hasAdministrativeAccess: false, controlPortsStart: 10000, controlPortsEnd: 15000, connectionStatus: '' });
   const p = s.tunnel.profiles.at(-1);
+  s.tunnel.persistedProfiles.push(structuredClone(p));
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'invitation' });
   assert.equal(modal(s).title, 'Добавить приглашение');
   act(s, '1412-sv-invite-source', { kind: 'qr' });
   assert.equal(modal(s).type, 'invitation-import'); assert.match(modal(s).value, /^MIGA-INVITE:/);
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).done, true); assert.equal(p.requiresInvitation, false); assert.equal(p.serverIp, '203.0.113.61');
-  act(s, '1412-sv-modal-cancel');
+  act(s, '1412-sv-modal-submit');
+  change(s, '1412-sv-unified-choice', { value: 'update-profile' });
+  act(s, '1412-sv-modal-submit'); assert.equal(p.requiresInvitation, false); assert.equal(p.serverIp, '203.0.113.61');
 });
 
 test('Меню сервера: Посмотреть правила → Маршрутизация; выбранный профиль и возврат', () => {
@@ -171,20 +179,34 @@ test('Открыть управление сервером: выбирает к�
   assert.equal(e.section, 'servers'); assert.equal(e.serversAdmin.selectedId, null); assert.equal(e.ui.alert.message, 'Карточка сервера недоступна в «Администрировании».');
 });
 
-test('Удалить подключение: без управления — сразу; с управлением — подтверждение, отмена, успех', () => {
-  let s = state('servers-dark');
-  const helsinki = s.tunnel.profiles[1];
-  act(s, '1412-sv-vpn-action', { id: helsinki.id, act: 'remove' });
-  assert.equal(modal(s), null); assert.equal(s.tunnel.profiles.length, 1); assert.equal(s.tunnel.profileEdits, true);
-  s = state('servers-dark'); const p = s.tunnel.profiles[0]; const before = T.routeClientProfiles(s.tunnel).length;
+test('Удалить подключение: подтверждение, отмена, защита административного доступа', () => {
+  const s = state('servers-dark'); const p = s.tunnel.profiles[0];
+  p.hasAdministrativeAccess = true;
+  const before = T.routeClientProfiles(s.tunnel).length;
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'remove' });
-  assert.equal(modal(s).type, 'confirm'); assert.equal(modal(s).title, 'Удалить подключение с этого устройства');
-  assert.match(modal(s).message, /Удалить подключение «Стокгольм · тест»/);
-  assert.match(modal(s).message, /Подключение будет скрыто из списка маршрутов/);
-  assert.match(modal(s).message, /Текущий туннель изменится/); // Running + primary in use
-  act(s, '1412-sv-modal-cancel'); assert.equal(p.hiddenFromRoutes, false); assert.equal(T.routeClientProfiles(s.tunnel).length, before);
+  assert.equal(modal(s).title, 'Удалить подключение с этого устройства');
+  assert.match(modal(s).message, /Удаление будет отложенным/);
+  assert.match(modal(s).message, /Приглашение, SSH и администрирование не изменятся/);
+  act(s, '1412-sv-modal-cancel');
+  assert.equal(p.hiddenFromRoutes, false);
+  assert.equal(T.routeClientProfiles(s.tunnel).length, before);
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'remove' }); act(s, '1412-sv-modal-submit');
-  assert.equal(modal(s), null); assert.equal(p.hiddenFromRoutes, true); assert.equal(T.routeClientProfiles(s.tunnel).length, before - 1); assert.equal(s.tunnel.profileEdits, true);
+  assert.equal(modal(s), null);
+  assert.equal(p.hiddenFromRoutes, true);
+  assert.equal(p.hasAdministrativeAccess, true);
+  assert.equal(T.routeClientProfiles(s.tunnel).length, before - 1);
+  assert.equal(s.tunnel.profileEdits, true);
+  const clear = state('servers-empty-vpn-dark');
+  assert.equal(S.openUnifiedInvitation(clear, { value: token(), source: 'MyServers' }), true);
+  act(clear, '1412-sv-modal-submit');
+  const unused = clear.tunnel.profiles.at(-1);
+  assert.equal(unused.enabled, false);
+  act(clear, '1412-sv-vpn-action', { id: unused.id, act: 'remove' });
+  assert.equal(modal(clear).immediate, true);
+  act(clear, '1412-sv-modal-submit');
+  assert.equal(clear.tunnel.profiles.some((row) => row.id === unused.id), false);
+  assert.equal(clear.tunnel.persistedProfiles.some((row) => row.id === unused.id), false);
+  assert.equal(clear.tunnel.profileEdits, false);
 });
 
 test('Одноимённые в «Моих серверах»: управление и различное право share по id', () => {
@@ -261,20 +283,21 @@ test('Добавить сервер (Мои серверы): меню спосо
   s = state('servers-dark'); act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'file' });
   assert.equal(modal(s).type, 'invitation-import'); assert.equal(modal(s).newServer, true); assert.equal(modal(s).confirmLabel, 'Добавить сервер'); assert.match(modal(s).value, /^MIGA-INVITE:/);
   const count = s.tunnel.profiles.length; act(s, '1412-sv-modal-submit');
-  assert.equal(modal(s).type, 'import-preview'); previewImport(s); act(s, '1412-sv-modal-submit');
-  assert.equal(s.tunnel.profiles.length, count + 1); assert.equal(modal(s), null); assert.match(s.serversAdmin.notice.text, /Настройки импортированы/);
+  assert.equal(modal(s).type, 'invitation-confirm'); act(s, '1412-sv-modal-submit');
+  assert.equal(s.tunnel.profiles.length, count + 1); assert.equal(modal(s), null); assert.match(s.serversAdmin.notice.text, /Доступ сохранён/);
 });
 
 test('Импорт административного приглашения: не-админское отклоняется; админское — confirm и новая карточка', () => {
   const s = state('servers-admin-list-dark');
   act(s, '1412-sv-import-admin'); assert.equal(modal(s).type, 'add-server'); assert.equal(modal(s).administrative, true); assert.equal(modal(s).title, 'Импорт административного приглашения');
   act(s, '1412-sv-add-method', { method: 'text' }); assert.equal(modal(s).type, 'add-server'); assert.equal(modal(s).step, 'text'); assert.equal(modal(s).administrative, true);
-  modal(s).value = token({ admin: false }); act(s, '1412-sv-modal-submit'); assert.equal(modal(s).error, 'Сервер не подтвердил права администратора. Для обычного VPN используйте «Мои серверы».');
+  modal(s).value = token({ admin: false }); act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'invitation-confirm'); assert.equal(modal(s).plan.addVpn, true); assert.equal(modal(s).plan.addAdministration, false);
+  act(s, '1412-sv-modal-cancel'); act(s, '1412-sv-import-admin'); act(s, '1412-sv-add-method', { method: 'text' });
   const good = token({ admin: true, name: 'Административный узел', host: '203.0.113.93', claim: true, deviceBound: true });
-  modal(s).value = good; act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'confirm'); assert.equal(modal(s).purpose, 'admin-import');
-  assert.match(modal(s).message, /Добавить «Административный узел» \(203\.0\.113\.93\) в администрирование\? VPN и маршруты не изменятся\. Одноразовый доступ администратора привяжется к этому устройству\./);
+  modal(s).value = good; act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'invitation-confirm');
+  assert.match(modal(s).plan.consequences, /Добавить управление тем же VPS/);
   const count = s.serversAdmin.records.length; act(s, '1412-sv-modal-submit');
-  assert.equal(modal(s), null); assert.equal(s.serversAdmin.records.length, count + 1); assert.equal(s.serversAdmin.notice.text, 'Приглашение сохранено в администрировании.');
+  assert.equal(modal(s), null); assert.equal(s.serversAdmin.records.length, count + 1); assert.equal(s.serversAdmin.notice.text, 'Доступ сохранён.');
   const rec = s.serversAdmin.records.at(-1); assert.equal(rec.kind, 'vpn'); assert.equal(rec.hasSsh, false); assert.equal(S.findProfile(s, rec.profileInternalId).localAdminOnly, true);
 });
 
@@ -392,10 +415,19 @@ test('Импорт обновления портов из карточки/сп�
   assert.equal(S.findProfile(s, r.profileInternalId).controlPortsStart, 14000); assert.equal(s.serversAdmin.notice.text, 'Диапазон из подписанного пакета применён к профилю.');
 });
 
-test('Включение сервера меняет Enabled; профиль без invite и скрытый не показываются в RouteClientProfiles', () => {
+test('Включение сервера меняет Enabled; выбранный основной отключить нельзя', () => {
   const s = state('servers-dark'); const p = s.tunnel.profiles[0];
-  change(s, '1412-sv-vpn-enabled', { id: p.id }, false); assert.equal(p.enabled, false); assert.equal(s.tunnel.profileEdits, true);
-  assert.equal(S.profileRow(s, p).canShare, false); change(s, '1412-sv-vpn-enabled', { id: p.id }, true); assert.equal(p.enabled, true);
+  change(s, '1412-sv-vpn-enabled', { id: p.id }, false);
+  assert.equal(p.enabled, true);
+  assert.match(s.ui.alert.message, /Нельзя отключить основной сервер/);
+  s.tunnel.splitPrimaryServerId = s.tunnel.profiles[1].id;
+  p.manualRuleCount = 0; p.manualRules = { apps: [], domains: [], ips: [] }; p.listBindings = {};
+  change(s, '1412-sv-vpn-enabled', { id: p.id }, false);
+  assert.equal(p.enabled, false);
+  assert.equal(s.tunnel.profileEdits, true);
+  assert.equal(S.profileRow(s, p).canShare, false);
+  change(s, '1412-sv-vpn-enabled', { id: p.id }, true);
+  assert.equal(p.enabled, true);
 });
 
 test('Скрытие/возвращение скрытого профиля: canConnectDevice и share-hidden', () => {
@@ -405,12 +437,28 @@ test('Скрытие/возвращение скрытого профиля: can
   act(s, '1412-sv-admin-action', { id: r.id, act: 'connect-device' }); assert.equal(p.hiddenFromRoutes, false); assert.equal(s.serversAdmin.notice.text, 'Устройство подключено к профилю.');
 });
 
-test('Заменить приглашение администратора: требует admin-токен, сохраняет VPN/маршруты, обновляет localAdminOnly', () => {
+test('Замена приглашения из администрирования: план различает VPN и административный доступ', () => {
   const s = state('admin-card-dark'); const r = s.serversAdmin.records[0]; const p = S.findProfile(s, r.profileInternalId);
-  act(s, '1412-sv-admin-action', { id: r.id, act: 'replace-invite' }); assert.equal(modal(s).type, 'invitation-import'); assert.equal(modal(s).replaceAdmin, true);
-  modal(s).value = token({ admin: false }); act(s, '1412-sv-modal-submit'); assert.match(modal(s).error, /не подтвердил права администратора/);
-  modal(s).value = token({ admin: true, deviceBound: true, name: 'Север' }); act(s, '1412-sv-modal-submit'); assert.equal(modal(s).done, true);
-  assert.equal(p.localAdminOnly, true); assert.equal(p.requiresInvitation, false); assert.equal(s.tunnel.saved.routingMode, 'split');
+  const before = structuredClone(s.tunnel);
+  act(s, '1412-sv-admin-action', { id: r.id, act: 'replace-invite' });
+  assert.equal(modal(s).type, 'invitation-import'); assert.equal(modal(s).replaceAdmin, true);
+  modal(s).value = token({ admin: false });
+  act(s, '1412-sv-modal-submit');
+  assert.equal(modal(s).type, 'invitation-confirm');
+  assert.equal(modal(s).plan.addVpn, true);
+  assert.equal(modal(s).plan.addAdministration, false);
+  act(s, '1412-sv-modal-cancel');
+  assert.deepEqual(s.tunnel, before);
+  act(s, '1412-sv-admin-action', { id: r.id, act: 'replace-invite' });
+  modal(s).value = token({ admin: true, deviceBound: true, claim: true, name: 'Север' });
+  act(s, '1412-sv-modal-submit');
+  assert.equal(modal(s).plan.addVpn, false);
+  assert.equal(modal(s).plan.addAdministration, true);
+  previewImport(s); act(s, '1412-sv-modal-submit');
+  assert.equal(modal(s), null);
+  assert.deepEqual(s.tunnel, before);
+  assert.equal(S.findProfile(s, p.id).serverIp, p.serverIp);
+  assert.equal(s.serversAdmin.hiddenProfiles.at(-1).hasAdministrativeAccess, true);
 });
 
 test('Escape: сначала закрывает диалог, затем меню; ошибка не ломает выбор', () => {
@@ -420,19 +468,20 @@ test('Escape: сначала закрывает диалог, затем мен�
   assert.equal(S.handleKey(s, 'Escape'), true); assert.equal(modal(s), null);
 });
 
-test('Правка сервера — черновик; применение сохраняет имя и выбранный основной профиль по id', () => {
+test('Переименование сохраняется отдельно от смены основного профиля по id', () => {
   const s = state('servers-same-name-dark'); const t = s.tunnel;
   assert.equal(T.selectProfile(t, 'profile-same-2'), true);
   const p = t.profiles.find((x) => x.id === 'profile-same-2');
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'rename' });
   modal(s).value = 'Основной узел после правки'; act(s, '1412-sv-modal-submit');
-  assert.equal(t.profileEdits, true); assert.equal(T.hasUnsavedChanges(t), true);
+  assert.equal(t.profileEdits, false);
+  assert.equal(t.persistedProfiles.find((row) => row.id === p.id).name, 'Основной узел после правки');
   assert.equal(t.splitPrimaryServerId, 'profile-same-2');
-  assert.equal(T.beginApply(t), true); const done = T.finishApply(t);
-  assert.equal(done.ok, true); assert.equal(done.needPoll, true);
-  assert.equal(t.profileEdits, false); assert.equal(T.hasUnsavedChanges(t), false);
-  assert.equal(t.profiles.find((x) => x.id === 'profile-same-2').name, 'Основной узел после правки');
-  assert.equal(t.splitPrimaryServerId, 'profile-same-2');
+  assert.equal(T.beginApply(t), true);
+  const done = T.finishApply(t);
+  assert.equal(done.ok, true);
+  assert.equal(done.needPoll, true);
+  assert.equal(T.hasUnsavedChanges(t), false);
   assert.equal(T.homePrimary(t).id, 'profile-same-2');
 });
 
@@ -443,12 +492,12 @@ test('Добавить сервер → Ввести текст: пустой/б
   act(s, '1412-sv-modal-submit'); assert.equal(modal(s).error, S.INVITATION_SIZE_ERROR); assert.equal(modal(s).notice.title, 'Приглашение');
   modal(s).value = 'битый'; act(s, '1412-sv-modal-submit'); assert.equal(modal(s).error, S.INVALID_INVITATION);
   modal(s).value = token({ name: 'Из текста', host: '203.0.113.96' }); act(s, '1412-sv-modal-submit');
-  assert.equal(modal(s).type, 'import-preview'); assert.equal(modal(s).title, 'Импорт .miga');
-  previewImport(s); assert.equal(modal(s).preview.target, 1000);
+  assert.equal(modal(s).type, 'invitation-confirm'); assert.equal(modal(s).title, 'Импорт приглашения');
+  assert.equal(modal(s).plan.addVpn, true);
   act(s, '1412-sv-modal-submit'); assert.equal(modal(s), null);
-  assert.equal(s.serversAdmin.notice.title, 'Импорт .miga');
-  assert.equal(s.serversAdmin.notice.text, 'Настройки импортированы. Чтобы записать их, нажмите «Применить изменения».');
-  assert.equal(s.tunnel.profiles.length, before + 1); assert.equal(s.tunnel.profiles.at(-1).name, 'Из текста'); assert.equal(s.tunnel.profileEdits, true);
+  assert.equal(s.serversAdmin.notice.title, 'Импорт приглашения');
+  assert.equal(s.serversAdmin.notice.text, 'Доступ сохранён.');
+  assert.equal(s.tunnel.profiles.length, before + 1); assert.equal(s.tunnel.profiles.at(-1).name, 'Из текста'); assert.equal(s.tunnel.profiles.at(-1).enabled, false); assert.equal(s.tunnel.profileEdits, false);
   act(s, '1412-sv-modal-cancel');
 });
 
@@ -460,7 +509,7 @@ test('Добавить по QR: MigaQrScanWindow — камера недосту
   assert.equal(modal(s).type, 'qr-scan');
   act(s, '1412-sv-qr-open'); assert.equal(modal(s).type, 'invitation-import'); assert.equal(modal(s).source, 'qr'); assert.equal(modal(s).newServer, true);
   assert.equal(modal(s).title, 'Открыть изображение QR-кода'); assert.match(modal(s).value, /^MIGA-INVITE:/);
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'import-preview');
+  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'invitation-confirm');
   previewImport(s); act(s, '1412-sv-modal-submit'); assert.equal(s.tunnel.profiles.length, before + 1);
 });
 
@@ -474,21 +523,20 @@ test('Добавить сервер → Из файла: невалидный ф
   assert.equal(s.tunnel.profiles.at(-1).name, 'Из файла');
 });
 
-test('Флажок «Активен»: выключение отражается в HomeProfiles / текстах Туннеля; возврат и черновик', () => {
+test('Флажок «Активен»: черновик меняет HomeProfiles, не затрагивая основной сервер', () => {
   const s = state('servers-dark'); const [swe, fin] = s.tunnel.profiles;
-  change(s, '1412-sv-vpn-enabled', { id: swe.id }, false);
-  assert.equal(swe.enabled, false); assert.equal(s.tunnel.profileEdits, true); assert.equal(N.windowTitle(s), 'MIGA (изменено)');
-  assert.deepEqual(T.homeProfiles(s.tunnel).map((p) => p.id), ['profile-helsinki']);
-  assert.equal(T.homePrimary(s.tunnel).id, 'profile-helsinki');
-  assert.equal(T.homeSessionText(s.tunnel), 'Настройки туннелирования ожидают применения');
-  assert.equal(T.derived(s.tunnel).hasMultiple, false);
+  fin.manualRuleCount = 0; fin.manualRules = { apps: [], domains: [], ips: [] }; fin.listBindings = {};
   change(s, '1412-sv-vpn-enabled', { id: fin.id }, false);
-  assert.equal(T.homeProfiles(s.tunnel).length, 0); assert.equal(T.homeNeedsProfile(s.tunnel), true);
-  assert.equal(T.homeSessionText(s.tunnel), 'Добавьте сервер для подключения');
+  assert.equal(fin.enabled, false);
+  assert.equal(s.tunnel.profileEdits, true);
+  assert.equal(N.windowTitle(s), 'MIGA (изменено)');
+  assert.deepEqual(T.homeProfiles(s.tunnel).map((p) => p.id), [swe.id]);
+  assert.equal(T.homePrimary(s.tunnel).id, swe.id);
+  assert.equal(T.derived(s.tunnel).hasMultiple, false);
+  change(s, '1412-sv-vpn-enabled', { id: swe.id }, false);
+  assert.match(s.ui.alert.message, /Нельзя отключить основной сервер/);
   change(s, '1412-sv-vpn-enabled', { id: fin.id }, true);
-  assert.deepEqual(T.homeProfiles(s.tunnel).map((p) => p.id), ['profile-helsinki']); assert.equal(swe.enabled, false);
-  change(s, '1412-sv-vpn-enabled', { id: swe.id }, true);
-  assert.equal(T.homeProfiles(s.tunnel).length, 2); assert.equal(T.homeSessionConfirmed(s.tunnel), true);
+  assert.equal(T.homeProfiles(s.tunnel).length, 2);
 });
 
 test('Активен в режиме списков: конфликт одного списка на двух серверах — предупреждение и остаётся выключенным', () => {
@@ -560,52 +608,56 @@ test('Условные команды: установка MIGA, обновлен
   assert.match(s.serversAdmin.notice.text, /MIGA полностью удалена с VPS/);
 });
 
-test('Виртуальные файлы и тестовый буфер: копирование/сохранение дают payload, повторный импорт из файла и буфера', () => {
+test('Виртуальные файлы и тестовый буфер: один доступ можно снова открыть без дубликата', () => {
   const s = state('servers-same-name-dark'); const p = s.tunnel.profiles[1];
   act(s, '1412-sv-vpn-action', { id: p.id, act: 'share' });
   assert.match(modal(s).payload, /^MIGA-INVITE:/);
   act(s, '1412-sv-share-copy'); assert.equal(s.serversAdmin.clipboard, modal(s).payload);
-  act(s, '1412-sv-share-save'); assert.equal(s.serversAdmin.files.length, 1); assert.equal(s.serversAdmin.files[0].name, 'miga-invitation.miga'); assert.equal(s.serversAdmin.files[0].content, s.serversAdmin.clipboard);
+  act(s, '1412-sv-share-save');
+  assert.equal(s.serversAdmin.files.length, 1);
+  assert.equal(s.serversAdmin.files[0].name, 'miga-invitation.miga');
+  assert.equal(s.serversAdmin.files[0].content, s.serversAdmin.clipboard);
   const count = s.tunnel.profiles.length;
   act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'file' });
-  assert.equal(modal(s).type, 'invitation-import'); assert.equal(modal(s).value, s.serversAdmin.clipboard); assert.equal(modal(s).fileName, 'miga-invitation.miga');
-  act(s, '1412-sv-modal-submit'); previewImport(s); act(s, '1412-sv-modal-submit'); assert.equal(s.tunnel.profiles.length, count + 1);
-  assert.equal(s.tunnel.profiles.at(-1).profileId, JSON.parse(s.serversAdmin.clipboard.slice('MIGA-INVITE:'.length)).profileId);
-  // Повторный импорт того же profileId автоматически сопоставляется с уже созданным профилем.
-  act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'file' });
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'import-preview');
-  previewImport(s, null); assert.equal(modal(s).preview.target, 2);
-  act(s, '1412-sv-modal-submit'); assert.equal(s.tunnel.profiles.length, count + 1);
+  assert.equal(modal(s).type, 'invitation-import');
+  assert.equal(modal(s).value, s.serversAdmin.clipboard);
+  assert.equal(modal(s).fileName, 'miga-invitation.miga');
+  act(s, '1412-sv-modal-submit');
+  assert.equal(modal(s), null);
+  assert.equal(s.serversAdmin.notice.text, 'Доступ уже добавлен.');
   act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'text' });
-  assert.equal(modal(s).step, 'text');
   act(s, '1412-sv-paste-buffer'); assert.equal(modal(s).value, s.serversAdmin.clipboard);
+  act(s, '1412-sv-modal-submit');
+  assert.equal(modal(s), null);
+  assert.equal(s.tunnel.profiles.length, count);
+  const fresh = state('servers-empty-vpn-dark'); const before = fresh.tunnel.profiles.length;
+  S.openUnifiedInvitation(fresh, { value: s.serversAdmin.clipboard, source: 'External' });
+  act(fresh, '1412-sv-modal-submit');
+  assert.equal(fresh.tunnel.profiles.length, before + 1);
 });
 
-test('PreviewImport: цель, невалидный/повторный предпросмотр, отмена, авто-сопоставление и применение', () => {
+test('Один план импорта: обязательный выбор, отмена, сохранение и повтор без дубля', () => {
   const s = state('servers-dark'); const before = s.tunnel.profiles.length;
-  const raw = token({ name: 'Цель импорта', host: '203.0.113.102' });
-  act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'text' }); modal(s).value = raw;
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s).type, 'import-preview'); assert.equal(modal(s).title, 'Импорт .miga');
-  assert.equal(modal(s).preview, null); assert.equal(s.tunnel.profiles.length, before);
-  act(s, '1412-sv-modal-submit'); assert.equal(s.tunnel.profiles.length, before, 'подтверждение без preview не применяется');
-  act(s, '1412-sv-import-review'); assert.equal(modal(s).preview, null); assert.match(modal(s).warning, /Выберите цели для оставшихся строк/); assert.equal(s.tunnel.profiles.length, before);
-  S.handleChange(s, { dataset: { change: '1412-sv-import-target' }, value: '1000' });
-  act(s, '1412-sv-import-review'); assert.equal(modal(s).preview.target, 1000); assert.ok(modal(s).messages.some((x) => x.includes('Добавить сервер «Цель импорта»'))); assert.ok(modal(s).messages.some((x) => x.includes('Добавить VPN-доступ')));
-  S.handleChange(s, { dataset: { change: '1412-sv-import-option', field: 'mode' }, value: '1' });
-  assert.equal(modal(s).preview, null, 'смена режима инвалидирует preview'); assert.equal(s.tunnel.profiles.length, before);
-  act(s, '1412-sv-import-review'); assert.equal(modal(s).preview.target, 1000); assert.ok(modal(s).messages.some((x) => x.includes('Добавить VPN-доступ')));
-  act(s, '1412-sv-modal-submit'); assert.equal(modal(s), null); assert.equal(s.tunnel.profiles.length, before + 1); assert.match(s.serversAdmin.notice.text, /Настройки импортированы/);
-  const importedId = s.tunnel.profiles.at(-1).id;
-  // Cancel after a ready preview leaves the profile list and clipboard untouched.
-  const raw2 = token({ name: 'Отмена импорта', host: '203.0.113.103' });
-  act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'text' }); modal(s).value = raw2;
-  act(s, '1412-sv-modal-submit'); previewImport(s); act(s, '1412-sv-modal-cancel');
-  assert.equal(modal(s), null); assert.equal(s.tunnel.profiles.length, before + 1);
-  // Re-import of a profile with the same profileId matches automatically and does not duplicate it.
-  act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'text' }); modal(s).value = raw;
-  act(s, '1412-sv-modal-submit'); act(s, '1412-sv-import-review');
-  assert.equal(modal(s).preview.target, s.tunnel.profiles.findIndex((p) => p.id === importedId));
-  act(s, '1412-sv-modal-submit'); assert.equal(s.tunnel.profiles.length, before + 1);
+  const p = s.tunnel.profiles[0];
+  const raw = token({ name: 'Цель импорта', host: p.serverIp, firstPort: 14000, lastPort: 15001 });
+  const open = () => S.openUnifiedInvitation(s, { value: raw, source: 'MyServers' });
+  open();
+  assert.equal(modal(s).type, 'invitation-confirm');
+  assert.match(modal(s).plan.conflict, /Выберите, куда добавить доступ/);
+  act(s, '1412-sv-modal-submit');
+  assert.equal(s.tunnel.profiles.length, before);
+  change(s, '1412-sv-unified-choice', { value: 'separate' });
+  act(s, '1412-sv-modal-cancel');
+  assert.equal(s.tunnel.profiles.length, before);
+  open(); change(s, '1412-sv-unified-choice', { value: 'separate' });
+  assert.match(modal(s).plan.consequences, /Добавить VPN-доступ/);
+  act(s, '1412-sv-modal-submit');
+  assert.equal(modal(s), null);
+  assert.equal(s.tunnel.profiles.length, before + 1);
+  open();
+  assert.equal(modal(s), null);
+  assert.equal(s.serversAdmin.notice.text, 'Доступ уже добавлен.');
+  assert.equal(s.tunnel.profiles.length, before + 1);
 });
 
 test('ClientFileActivation 55–74: лимит до trim/UTF-8, BOM и пробелы, кириллица на границе, недопустимые символы', () => {
@@ -651,17 +703,20 @@ test('RulePlan.Validate/Create/EnsureUnambiguous при активации: пр
   assert.notEqual(JSON.stringify(s.tunnel), before);
 });
 
-test('Импорт приглашения на существующую цель с другими реквизитами: доступ сохраняется, план и применение ничего не меняют', () => {
-  const s = state('servers-dark'); const before = JSON.stringify(s.tunnel); const p = s.tunnel.profiles[0];
-  act(s, '1412-sv-open-add-server'); act(s, '1412-sv-add-method', { method: 'text' });
-  modal(s).value = token({ name: 'Другая запись', host: '203.0.113.111', firstPort: 12000, lastPort: 12500, profileId: 'dddddddddddddddddddddddddddddddd' });
-  act(s, '1412-sv-modal-submit'); previewImport(s, 0);
-  assert.equal(modal(s).preview.kind, 'invitation'); assert.equal(modal(s).preview.action, 'skip-access');
-  assert.ok(modal(s).messages.some((x) => x === `Приглашение для «${p.name}»: сохраняется текущий доступ.`));
-  assert.ok(modal(s).messages.some((x) => x.includes('Имя и адрес сохранённого сервера останутся прежними')));
+test('Импорт приглашения другого VPS не перезаписывает выбранный доступ', () => {
+  const s = state('servers-dark'); const p = s.tunnel.profiles[0];
+  const before = structuredClone(p);
+  const raw = token({ name: 'Другая запись', host: '203.0.113.111', firstPort: 12000, lastPort: 12500 });
+  S.openUnifiedInvitation(s, { value: raw, source: 'Replacement', replacementId: p.id });
+  assert.match(modal(s).plan.conflict, /другому VPS/);
+  assert.deepEqual(modal(s).plan.choices.map((x) => x.key), ['separate']);
   act(s, '1412-sv-modal-submit');
-  assert.equal(modal(s), null); assert.equal(JSON.stringify(s.tunnel), before);
-  assert.equal(p.profileId, 'a1b2c3d4e5f60718293a4b5c6d7e8f90'); assert.equal(p.serverIp, '203.0.113.10'); assert.equal(p.enabled, true); assert.equal(p.controlPortsStart, 10000);
+  assert.deepEqual(p, before);
+  change(s, '1412-sv-unified-choice', { value: 'separate' });
+  act(s, '1412-sv-modal-submit');
+  assert.deepEqual(p, before);
+  assert.equal(s.tunnel.profiles.at(-1).serverIp, '203.0.113.111');
+  assert.equal(s.tunnel.profileEdits, false);
 });
 
 test('Пакет правил: «Дополнить» сохраняет старые правила и добавляет новые; «Заменить» удаляет старые; реквизиты не меняются', () => {

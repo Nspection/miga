@@ -1,4 +1,3 @@
-// Windows 1.4.12 — G-10: два разных пути импорта одного MIGA-INVITE: InvitationWindow → «Импорт .miga» preview, и Администрирование → скрытый профиль по ревизии.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -18,50 +17,123 @@ function openIssuedWithText(s, text) {
   s.serversAdmin.modal.issued.value = text;
   return s.serversAdmin.modal;
 }
-function adminImportText(s, text) {
-  act(s, '1412-sv-import-admin'); assert.equal(s.serversAdmin.modal.type, 'add-server'); act(s, '1412-sv-add-method', { method: 'text' }); s.serversAdmin.modal.value = text; act(s, '1412-sv-modal-submit'); assert.equal(s.serversAdmin.modal.purpose, 'admin-import'); act(s, '1412-sv-modal-submit');
+function adminImportText(s, text, confirm = true) {
+  act(s, '1412-sv-import-admin'); assert.equal(s.serversAdmin.modal.type, 'add-server');
+  act(s, '1412-sv-add-method', { method: 'text' }); s.serversAdmin.modal.value = text;
+  act(s, '1412-sv-modal-submit');
+  if (s.serversAdmin.modal?.type === 'invitation-confirm' && confirm) act(s, '1412-sv-modal-submit');
 }
-test('InvitationWindow «Добавить сервер» → штатный Импорт .miga: preview, отмена без изменений, подтверждение → enabled/visible профиль в общем черновике, revision, без admin record; повтор → 0 изменений', () => {
-  const s = state(), outer = openIssuedWithText(s, TEXT); const beforeProfiles = JSON.stringify(s.tunnel.profiles), beforeRecords = s.serversAdmin.records.length, beforeRoutes = JSON.stringify(s.routes && s.routes.lists), beforeEdits = s.tunnel.profileEdits, beforeRev = s.exchange.revision;
-  act(s, '1412-sv-issued-op', { op: 'add' }); const m = s.serversAdmin.modal; assert.equal(m.type, 'package-import-preview'); assert.equal(m.purpose, 'issued-package-import'); assert.equal(m.title, 'Импорт .miga'); assert.ok(m.previewChanges > 0); assert.equal(m.previewGroups.some((g) => g.key === 'changes' && g.entries.some((e) => /Добавить сервер|Добавить VPN-доступ/.test(e))), true); assert.equal(s.tunnel.profiles.length, JSON.parse(beforeProfiles).length); assert.equal(s.tunnel.profileEdits, beforeEdits); assert.equal(s.exchange.revision, beforeRev); assert.equal(s.serversAdmin.records.length, beforeRecords); assert.ok(s.serversAdmin.issuedPackageImport && s.serversAdmin.issuedPackageImport.outer === outer);
-  act(s, '1412-sv-modal-cancel'); assert.equal(s.serversAdmin.modal, outer); assert.equal(s.serversAdmin.issuedPackageImport, null); assert.equal(JSON.stringify(s.tunnel.profiles), beforeProfiles); assert.equal(JSON.stringify(s.routes && s.routes.lists), beforeRoutes);
-  act(s, '1412-sv-issued-op', { op: 'add' }); act(s, '1412-sv-modal-submit'); assert.equal(s.serversAdmin.modal, outer); assert.equal(s.serversAdmin.notice.title, 'Импорт .miga'); assert.equal(s.serversAdmin.notice.text, 'Настройки импортированы. Чтобы записать их, нажмите «Применить изменения».'); assert.equal(s.tunnel.profiles.length, JSON.parse(beforeProfiles).length + 1); assert.equal(s.tunnel.profileEdits, true); assert.equal(s.exchange.revision, beforeRev + 1); assert.equal(s.serversAdmin.records.length, beforeRecords, 'общий .miga импорт не создаёт admin record');
-  const np = s.tunnel.profiles[s.tunnel.profiles.length - 1]; assert.equal(np.profileId, '1234567890abcdef1234567890abcdef'); assert.equal(np.enabled, true); assert.equal(np.hiddenFromRoutes, false); assert.equal(np.hasAdministrativeAccess, true); assert.equal(np.localAdminOnly, true); assert.equal(np.requiresInvitation, false); assert.deepEqual(s.tunnel.profiles.slice(0, JSON.parse(beforeProfiles).length), JSON.parse(beforeProfiles)); assert.equal(JSON.stringify(s.routes && s.routes.lists), beforeRoutes, 'существующие списки маршрутов не перезаписаны'); assert.equal(T.homeProfiles(s.tunnel).includes(np), true); assert.equal(T.routeClientProfiles(s.tunnel).includes(np), true);
-  act(s, '1412-sv-issued-op', { op: 'add' }); assert.equal(s.serversAdmin.modal.type, 'package-import-preview'); assert.equal(s.serversAdmin.modal.previewChanges, 0, 'повторный импорт — без изменений'); const count = s.tunnel.profiles.length; act(s, '1412-sv-modal-submit'); assert.equal(s.tunnel.profiles.length, count); assert.equal(s.serversAdmin.modal.type, 'package-import-preview'); act(s, '1412-sv-modal-cancel'); assert.equal(s.serversAdmin.modal, outer);
+function variant(patch = {}) {
+  return 'MIGA-INVITE:' + JSON.stringify({ ...JSON.parse(TEXT.slice('MIGA-INVITE:'.length)), ...patch });
+}
+test('InvitationWindow: один диалог, отмена, сохранение скрытого доступа и повтор без дубля', () => {
+  const s = state(), outer = openIssuedWithText(s, TEXT), before = structuredClone(s.tunnel);
+  const count = s.serversAdmin.records.length, revision = s.configRevision || 1;
+  act(s, '1412-sv-issued-op', { op: 'add' });
+  const m = s.serversAdmin.modal;
+  assert.equal(m.type, 'invitation-confirm'); assert.equal(m.outer, outer);
+  assert.deepEqual([m.plan.addAdministration, m.plan.addVpn], [true, false]);
+  act(s, '1412-sv-modal-cancel');
+  assert.equal(s.serversAdmin.modal, outer); assert.deepEqual(s.tunnel, before);
+  assert.equal(s.serversAdmin.records.length, count);
+  act(s, '1412-sv-issued-op', { op: 'add' }); act(s, '1412-sv-modal-submit');
+  assert.equal(s.serversAdmin.modal, outer); assert.equal(s.serversAdmin.notice.text, 'Доступ сохранён.');
+  assert.equal(s.configRevision, revision + 1); assert.equal(s.serversAdmin.records.length, count + 1);
+  assert.equal(s.serversAdmin.hiddenProfiles[0].hasAdministrativeAccess, true); assert.deepEqual(s.tunnel, before);
+  act(s, '1412-sv-issued-op', { op: 'add' });
+  assert.equal(s.serversAdmin.modal, outer); assert.equal(s.serversAdmin.notice.text, 'Доступ уже добавлен.');
+  assert.equal(s.serversAdmin.records.length, count + 1);
 });
-test('Администрирование → Импорт приглашения: скрытый enabled=false/hidden=true профиль + admin record; черновик/exchange.revision/маршруты не тронуты; configRevision++, администрирование видит профиль, VPN/маршруты/основной — нет', () => {
-  const s = state(); s.configRevision = 7; s.tunnel.profileEdits = true; s.exchange.revision = 5; const beforeProfiles = JSON.stringify(s.tunnel.profiles), beforeRoutes = JSON.stringify(s.routes && s.routes.lists), beforeRecords = s.serversAdmin.records.length, beforePrimary = s.tunnel.splitPrimaryServerId, beforeFull = s.tunnel.fullRoutingServerId;
-  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.title, 'Импорт приглашения'); assert.equal(s.serversAdmin.notice.text, 'Приглашение сохранено в администрировании.'); assert.equal(s.serversAdmin.notice.kind, 'success'); assert.equal(s.serversAdmin.records.length, beforeRecords + 1); assert.equal(s.serversAdmin.hiddenProfiles.length, 1); assert.equal(s.configRevision, 8); assert.equal(JSON.stringify(s.tunnel.profiles), beforeProfiles, 'общий черновик не изменён'); assert.equal(s.tunnel.profileEdits, true); assert.equal(s.exchange.revision, 5); assert.equal(JSON.stringify(s.routes && s.routes.lists), beforeRoutes); assert.equal(s.tunnel.splitPrimaryServerId, beforePrimary); assert.equal(s.tunnel.fullRoutingServerId, beforeFull);
-  const hp = s.serversAdmin.hiddenProfiles[0], rec = s.serversAdmin.records[s.serversAdmin.records.length - 1]; assert.equal(hp.profileId, '1234567890abcdef1234567890abcdef'); assert.equal(hp.enabled, false); assert.equal(hp.hiddenFromRoutes, true); assert.equal(hp.hasAdministrativeAccess, true); assert.equal(hp.localAdminOnly, true); assert.equal(hp.requiresInvitation, false); assert.equal(hp.name, 'Один и тот же текст'); assert.equal(rec.profileInternalId, hp.id); assert.equal(rec.displayName, hp.name); assert.equal(rec.host, hp.serverIp); assert.equal(S.findProfile(s, hp.id), hp, 'скрытый профиль находится для администрирования'); assert.equal(s.serversAdmin.selectedId, rec.id); assert.equal(T.homeProfiles(s.tunnel).some((p) => p.id === hp.id), false, 'не в VPN/основном'); assert.equal(T.routeClientProfiles(s.tunnel).some((p) => p.id === hp.id), false, 'не в маршрутах'); assert.equal(T.homePrimary(s.tunnel).id, beforePrimary); assert.equal(s.serversAdmin.hiddenProfiles.includes(hp), true);
-  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.text, 'Приглашение сохранено в администрировании.'); assert.equal(s.serversAdmin.records.length, beforeRecords + 1, 'повтор без дубля'); assert.equal(s.serversAdmin.hiddenProfiles.length, 1); assert.equal(s.configRevision, 8, 'повтор existing не сохраняет новую ревизию');
+test('Администрирование: скрытый профиль сразу сохранён, существующий VPN и черновик не изменены', () => {
+  const s = state(); s.configRevision = 7; s.tunnel.profileEdits = true;
+  s.tunnel.profiles[0].name = 'Посторонний черновик';
+  const before = structuredClone(s.tunnel), rev = s.exchange.revision, count = s.serversAdmin.records.length;
+  adminImportText(s, TEXT);
+  assert.equal(s.serversAdmin.notice.text, 'Доступ сохранён.'); assert.equal(s.configRevision, 8);
+  assert.deepEqual(s.tunnel, before); assert.equal(s.exchange.revision, rev);
+  const rec = s.serversAdmin.records.at(-1), hp = S.findProfile(s, rec.profileInternalId);
+  assert.equal(s.serversAdmin.records.length, count + 1); assert.equal(s.serversAdmin.selectedId, rec.id);
+  assert.equal(hp.hiddenFromRoutes, true); assert.equal(hp.enabled, false);
+  assert.equal(hp.profileId, S.parseInvitation(TEXT).profileId);
+  assert.equal(T.homeProfiles(s.tunnel).includes(hp), false);
+  assert.equal(T.routeClientProfiles(s.tunnel).includes(hp), false);
+  adminImportText(s, TEXT);
+  assert.equal(s.serversAdmin.notice.text, 'Доступ уже добавлен.'); assert.equal(s.configRevision, 8);
 });
-test('Ошибки и отмена админ-импорта: несохранённый дубль, конфликт ревизии, не-admin/битый текст; отмена подтверждения - данные/ревизия целы; повтор после ошибки', () => {
-  const s = state(); s.configRevision = 7; const beforeRecords = s.serversAdmin.records.length, beforeHidden = (s.serversAdmin.hiddenProfiles || []).length, beforeDraft = JSON.stringify(s.tunnel.profiles);
-  act(s, '1412-sv-import-admin'); act(s, '1412-sv-add-method', { method: 'text' }); s.serversAdmin.modal.value = TEXT; act(s, '1412-sv-modal-submit'); assert.equal(s.serversAdmin.modal.purpose, 'admin-import'); act(s, '1412-sv-modal-cancel'); assert.equal(s.configRevision, 7); assert.equal(s.serversAdmin.records.length, beforeRecords); assert.equal((s.serversAdmin.hiddenProfiles || []).length, beforeHidden); assert.equal(JSON.stringify(s.tunnel.profiles), beforeDraft);
-  s.configSaveConflict = true; adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'error'); assert.equal(s.serversAdmin.notice.text, 'Конфигурация изменилась во время сохранения.'); assert.equal(s.configRevision, 7); assert.equal(s.serversAdmin.records.length, beforeRecords); assert.equal((s.serversAdmin.hiddenProfiles || []).length, beforeHidden); assert.equal(s.configSaveConflict, false);
-  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'success'); assert.equal(s.configRevision, 8); assert.equal(s.serversAdmin.hiddenProfiles.length, beforeHidden + 1); assert.equal(s.serversAdmin.records.length, beforeRecords + 1);
-  // несохранённый дубль в общем черновике (тот же profileId) → ошибка без роста
-  s.tunnel.profileEdits = true; s.tunnel.pendingInvitations = { 'profile-pending-dup': { fingerprint: 'feedfacefeedfacefeedfacefeedface', clientId: 'client-imported-text' } }; s.tunnel.profiles.push({ id: 'profile-pending-dup', profileId: 'profile-pending-dup', name: 'Черновик', serverIp: '203.0.113.91', enabled: true, hiddenFromRoutes: false, requiresInvitation: false, fingerprint: 'feedfacefeedfacefeedfacefeedface', clientId: 'client-imported-text', manualRules: { apps: [], domains: [], ips: [] }, manualMode: true, listBindings: {}, manualRuleCount: 0 }); adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'error'); assert.match(s.serversAdmin.notice.text, /несохранённые изменения/); const revAfter = s.configRevision; assert.equal(s.configRevision, revAfter); assert.equal(s.serversAdmin.hiddenProfiles.length, beforeHidden + 1);
-  const nonAdmin = 'MIGA-INVITE:' + JSON.stringify({ name: 'Не админ', host: '203.0.113.92', firstPort: 10000, lastPort: 15000, profileId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', admin: false, deviceBound: false, claim: false }); act(s, '1412-sv-import-admin'); act(s, '1412-sv-add-method', { method: 'text' }); s.serversAdmin.modal.value = nonAdmin; act(s, '1412-sv-modal-submit'); assert.match(s.serversAdmin.modal.error, /не подтвердил права администратора/); assert.equal(s.serversAdmin.modal.purpose, undefined);
+test('Отмена, битый текст, чужая привязка и конфликт ревизии не меняют доступы; повтор сохраняет один раз', () => {
+  const s = state(); s.configRevision = 7;
+  const before = structuredClone(s.tunnel), count = s.serversAdmin.records.length;
+  adminImportText(s, TEXT, false);
+  assert.equal(s.serversAdmin.modal.type, 'invitation-confirm');
+  act(s, '1412-sv-modal-cancel'); assert.deepEqual(s.tunnel, before);
+  adminImportText(s, 'not an invitation'); assert.ok(s.serversAdmin.modal.error);
+  adminImportText(s, variant({ claim: false }));
+  assert.match(s.serversAdmin.modal.error, /не подтверждён на данном устройстве/);
+  s.configSaveConflict = true; adminImportText(s, TEXT);
+  assert.equal(s.serversAdmin.modal.type, 'invitation-recovery');
+  assert.match(s.serversAdmin.modal.message, /Настройки изменились/);
+  assert.deepEqual(s.tunnel, before); assert.equal(s.serversAdmin.records.length, count); assert.equal(s.configRevision, 7);
+  act(s, '1412-sv-modal-submit');
+  assert.equal(s.serversAdmin.notice.text, 'Доступ сохранён.');
+  assert.equal(s.serversAdmin.records.length, count + 1); assert.equal(s.configRevision, 8);
 });
-test('Один и тот же TEXT через два входа даёт разные результаты: .miga → enabled/visible в черновике (без admin record), Администрирование → скрытый профиль + admin record (без изменений черновика)', () => {
-  const a = state(), b = state(); openIssuedWithText(a, TEXT); act(a, '1412-sv-issued-op', { op: 'add' }); act(a, '1412-sv-modal-submit'); const gp = a.tunnel.profiles.find((p) => p.profileId === '1234567890abcdef1234567890abcdef'); assert.ok(gp); assert.equal(gp.enabled, true); assert.equal(gp.hiddenFromRoutes, false);
-  const beforeB = JSON.stringify(b.tunnel.profiles); adminImportText(b, TEXT); const hp = b.serversAdmin.hiddenProfiles.find((p) => p.profileId === '1234567890abcdef1234567890abcdef'); assert.ok(hp); assert.equal(hp.enabled, false); assert.equal(hp.hiddenFromRoutes, true); assert.equal(JSON.stringify(b.tunnel.profiles), beforeB); assert.equal(a.serversAdmin.records.length, state().serversAdmin.records.length); assert.equal(b.serversAdmin.records.length, state().serversAdmin.records.length + 1); assert.equal(a.serversAdmin.hiddenProfiles, undefined);
+test('Из Администрирования одноразовое приглашение даёт управление, из Моих серверов — обе роли', () => {
+  const a = state(), b = state(); adminImportText(a, TEXT);
+  S.openUnifiedInvitation(b, { value: TEXT, source: 'MyServers' });
+  assert.deepEqual([b.serversAdmin.modal.plan.addVpn, b.serversAdmin.modal.plan.addAdministration], [true, true]);
+  act(b, '1412-sv-modal-submit');
+  const visible = b.tunnel.profiles.at(-1);
+  assert.equal(visible.hiddenFromRoutes, false); assert.equal(visible.enabled, false);
+  assert.equal(visible.hasAdministrativeAccess, true);
+  assert.equal(b.tunnel.persistedProfiles.some((p) => p.id === visible.id), true);
+  assert.equal(b.serversAdmin.records.at(-1).profileInternalId, visible.id);
+  assert.equal(a.serversAdmin.hiddenProfiles[0].hiddenFromRoutes, true);
+  assert.equal(a.tunnel.profiles.some((p) => p.id === a.serversAdmin.hiddenProfiles[0].id), false);
 });
-test('Импортированный hiddenProfile — реальный кандидат D: fingerprint/clientId/storedCredentialId, hasConfirmedVpn не по kind; открытие direct-сеанса с его правами, управление, закрытие и повтор без дублей', () => {
-  const s = state(); adminImportText(s, TEXT); const rec = s.serversAdmin.records[s.serversAdmin.records.length - 1], hp = s.serversAdmin.hiddenProfiles[0]; if (M.win1412adminaccess) M.win1412adminaccess.attach(rec); assert.equal(rec.kind, 'vpn'); assert.equal(rec.hasConfirmedVpn, false, 'kind=vpn не подтверждает VPN'); assert.equal(rec.fingerprint, 'feedfacefeedfacefeedfacefeedface');
-  const c = D.candidates(rec); assert.equal(c.length, 1); assert.equal(c[0].id, hp.profileId); assert.equal(c[0].clientId, 'client-imported-text'); assert.equal(c[0].storedCredentialId, hp.storedCredentialId); assert.equal(c[0].hiddenFromRoutes, true); assert.equal(c[0].enabled, false); assert.equal(D.canStartDirectSession(rec), true); assert.equal(D.showDirectSession(rec), true); assert.equal(D.directSessionAction(rec), 'Подключиться по MIGA');
-  act(s, '1412-sv-admin-action', { id: rec.id, act: 'direct-session' }); assert.equal(D.isDirectConnected(rec), true); assert.equal(rec.directSession.profileId, hp.profileId); assert.equal(rec.directSession.clientId, 'client-imported-text'); assert.equal(rec.directSession.initiator, 'vpn:client-imported-text'); assert.equal(rec.directSession.storedCredentialId, hp.storedCredentialId); assert.equal(rec.directSession.capabilities.management, true); assert.equal(M.win1412adminconditions.activeChannel(rec).kind, 'direct'); assert.equal(M.win1412adminconditions.supports(rec, 'server_restart'), true); assert.equal(rec.showDashboard, true); assert.equal(s.serversAdmin.notice.text, 'Сеанс MIGA открыт. Управление доступно по приглашению.'); assert.equal(D.directSessionAction(rec), 'Отключить MIGA');
-  const restarts = rec.service.restarts || 0; act(s, '1412-sv-admin-action', { id: rec.id, act: 'restart-server' }); assert.equal(rec.service.restarts, restarts + 1); assert.equal(s.serversAdmin.notice.text, 'Служба MIGA перезапущена.'); assert.equal(s.serversAdmin.records.length, state().serversAdmin.records.length + 1, 'управление не создаёт новых записей'); assert.equal(D.candidates(rec).length, 1);
-  act(s, '1412-sv-admin-action', { id: rec.id, act: 'direct-session' }); assert.equal(D.isDirectConnected(rec), false); assert.equal(s.serversAdmin.notice.text, 'Прямой сеанс MIGA завершён.'); assert.equal(D.canStartDirectSession(rec), true); assert.equal(rec.directSession.alive, false);
-  act(s, '1412-sv-admin-action', { id: rec.id, act: 'direct-session' }); assert.equal(D.isDirectConnected(rec), true); assert.equal(rec.directUi.attempts, 2); assert.equal(D.candidates(rec).length, 1); assert.equal(s.serversAdmin.records.length, state().serversAdmin.records.length + 1, 'повтор direct не дублирует запись/кандидата'); assert.equal(rec.directSession.profileId, hp.profileId); act(s, '1412-sv-admin-action', { id: rec.id, act: 'direct-session' });
-  const hpId = hp.id, profBefore = s.tunnel.profiles.length; act(s, '1412-sv-admin-action', { id: rec.id, act: 'connect-device' }); assert.equal(s.serversAdmin.hiddenProfiles.length, 0); assert.equal(s.serversAdmin.hiddenProfiles.includes(hp), false); assert.equal(s.tunnel.profiles.includes(hp), true); assert.equal(s.tunnel.profiles.length, profBefore + 1); assert.equal(hp.hiddenFromRoutes, false); assert.equal(hp.enabled, true); assert.equal(hpId, rec.profileInternalId); assert.equal(rec.directProfiles[0].hiddenFromRoutes, false); assert.equal(D.candidates(rec).length, 0); assert.equal(M.win1412tunnel.routeClientProfiles(s.tunnel).includes(hp), true); assert.equal(M.win1412tunnel.homeProfiles(s.tunnel).includes(hp), true); assert.equal(s.tunnel.profileEdits, true); assert.equal(s.serversAdmin.notice.text, 'Чтобы изменить маршрутизацию, нажмите «Применить изменения».'); assert.equal(S.findProfile(s, hp.id), hp);
+test('Скрытый доступ: прямой сеанс, управление, завершение, повтор и отмена включения VPN', () => {
+  const s = state(); adminImportText(s, TEXT);
+  const r = s.serversAdmin.records.at(-1), hp = s.serversAdmin.hiddenProfiles[0]; M.win1412adminaccess.attach(r);
+  assert.equal(r.hasConfirmedVpn, false); assert.equal(r.fingerprint, hp.fingerprint);
+  const candidate = D.candidates(r)[0];
+  assert.equal(candidate.id, hp.profileId); assert.equal(candidate.clientId, hp.clientId);
+  assert.equal(candidate.storedCredentialId, hp.storedCredentialId);
+  const action = (verb) => act(s, '1412-sv-admin-action', { id: r.id, act: verb });
+  action('direct-session'); assert.equal(D.isDirectConnected(r), true);
+  assert.equal(r.directSession.initiator, 'vpn:client-imported-text');
+  assert.equal(M.win1412adminconditions.supports(r, 'server_restart'), true);
+  const restarts = r.service.restarts || 0;
+  action('restart-server'); assert.equal(r.service.restarts, restarts + 1);
+  action('direct-session'); assert.equal(D.isDirectConnected(r), false);
+  action('direct-session'); assert.equal(D.isDirectConnected(r), true); assert.equal(r.directUi.attempts, 2);
+  action('connect-device');
+  assert.equal(s.serversAdmin.hiddenProfiles.includes(hp), true); assert.equal(hp.hiddenFromRoutes, true);
+  assert.equal(D.candidates(r).length, 0); assert.equal(T.homeProfiles(s.tunnel).some((row) => row.id === hp.id), true);
+  assert.equal(N.discardNetworkDraft(s), true); assert.equal(S.findProfile(s, hp.id), hp);
+  assert.equal(D.candidates(r).length, 1);
 });
-test('Существующий профиль после apply отдельно от несохранённого: до apply admin-import → ошибка несохранённого дубля; после успешного apply тот же TEXT переиспользует visible profile (без hidden/дубля), admin record связан с existing', () => {
-  const s = state(); s.configRevision = 7; openIssuedWithText(s, TEXT); act(s, '1412-sv-issued-op', { op: 'add' }); act(s, '1412-sv-modal-submit'); const vp = s.tunnel.profiles.find((p) => p.profileId === '1234567890abcdef1234567890abcdef'); assert.ok(vp); assert.equal(s.tunnel.profileEdits, true); const recordsAfterGeneric = s.serversAdmin.records.length, profilesAfterGeneric = s.tunnel.profiles.length;
-  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'error'); assert.match(s.serversAdmin.notice.text, /несохранённые изменения/); assert.equal(s.serversAdmin.records.length, recordsAfterGeneric); assert.equal((s.serversAdmin.hiddenProfiles || []).length, 0); assert.equal(s.configRevision, 7);
-  s.tunnel.profileEdits = false; s.tunnel.pendingInvitations = {}; // эквивалент успешного «Применить изменения»; browser-тест проходит реальный клик apply
-  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'success'); assert.equal(s.serversAdmin.notice.text, 'Приглашение сохранено в администрировании.'); assert.equal(s.serversAdmin.hiddenProfiles.length, 0, 'existing visible profile не превращён в hidden'); assert.equal(s.tunnel.profiles.length, profilesAfterGeneric); assert.equal(s.tunnel.profiles.find((p) => p.profileId === '1234567890abcdef1234567890abcdef'), vp); assert.equal(vp.enabled, true); assert.equal(vp.hiddenFromRoutes, false); assert.equal(s.serversAdmin.records.length, recordsAfterGeneric + 1); const rec = s.serversAdmin.records[s.serversAdmin.records.length - 1]; assert.equal(rec.profileInternalId, vp.id); assert.equal(rec.fingerprint, 'feedfacefeedfacefeedfacefeedface'); assert.equal(rec.hasConfirmedVpn, false); assert.equal(D.candidates(rec).length, 0, 'visible профиль не hidden-кандидат'); assert.equal(s.configRevision, 7);
+test('Применение включает сохранённый доступ в маршрутизацию, тот же текст не дублирует профиль', () => {
+  const s = state(); adminImportText(s, TEXT);
+  const r = s.serversAdmin.records.at(-1), hp = s.serversAdmin.hiddenProfiles[0];
+  const count = s.serversAdmin.records.length, rev = s.configRevision;
+  act(s, '1412-sv-admin-action', { id: r.id, act: 'connect-device' });
+  assert.equal(s.tunnel.profileEdits, true);
+  assert.equal(s.tunnel.persistedProfiles.some((row) => row.id === hp.id), false);
+  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.text, 'Доступ уже добавлен.');
+  assert.equal(T.beginApply(s.tunnel), true); assert.equal(T.finishApply(s.tunnel).ok, true);
+  N.rememberNetwork(s);
+  assert.equal(s.serversAdmin.hiddenProfiles.length, 0);
+  assert.equal(s.tunnel.persistedProfiles.find((row) => row.id === hp.id).enabled, true);
+  adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.text, 'Доступ уже добавлен.');
+  assert.equal(s.serversAdmin.records.length, count); assert.equal(s.configRevision, rev);
+});
+test('Посторонний черновик и подготовленная замена другого VPN сохранены при новом административном доступе', () => {
+  const s = state(), p = s.tunnel.profiles[0];
+  p.manualRuleCount = 1; s.tunnel.profileEdits = true;
+  s.tunnel.pendingInvitations = { [p.id]: { fingerprint: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', clientId: 'client-other' } };
+  const before = structuredClone(s.tunnel);
+  adminImportText(s, TEXT);
+  assert.equal(s.serversAdmin.notice.text, 'Доступ сохранён.');
+  assert.equal(s.serversAdmin.hiddenProfiles.length, 1); assert.deepEqual(s.tunnel, before);
 });
 test('Разные fingerprint/clientId с тем же profileId не переиспользуют запись; одинаковые host+fingerprint+clientId с другим profileId переиспользуют existing; карточка/hidden/кандидат согласованы', () => {
   const variant = (fields) => 'MIGA-INVITE:' + JSON.stringify(Object.assign({ name: 'Вариант', host: '203.0.113.91', firstPort: 10000, lastPort: 15000, profileId: '1234567890abcdef1234567890abcdef', fingerprint: 'feedfacefeedfacefeedfacefeedface', clientId: 'client-imported-text', admin: true, deviceBound: true, claim: true }, fields || {}));
@@ -69,12 +141,6 @@ test('Разные fingerprint/clientId с тем же profileId не переи
   adminImportText(s, variant({ fingerprint: newFp, name: 'Новый ключ' })); assert.equal(s.serversAdmin.hiddenProfiles.length, 2); assert.equal(s.serversAdmin.records.length, state().serversAdmin.records.length + 2); const newHp = s.serversAdmin.hiddenProfiles[1], newRec = s.serversAdmin.records[s.serversAdmin.records.length - 1]; assert.notEqual(newHp.id, oldHp.id); assert.notEqual(newHp.profileId, oldHp.profileId, 'коллизия profileId с другим ключом получает отдельный локальный профиль'); assert.equal(newHp.fingerprint, newFp); assert.equal(newHp.clientId, 'client-imported-text'); assert.equal(newRec.fingerprint, newFp); assert.equal(newRec.profileInternalId, newHp.id); assert.equal(newRec.directProfiles.length, 1); assert.equal(newRec.directProfiles[0].id, newHp.profileId); assert.equal(newRec.directProfiles[0].fingerprint, newFp); assert.equal(oldRec.fingerprint, 'feedfacefeedfacefeedfacefeedface'); assert.equal(oldHp.fingerprint, 'feedfacefeedfacefeedfacefeedface'); assert.equal(oldRec.profileInternalId, oldHp.id); assert.equal(oldRec.directProfiles[0].id, oldHp.profileId); assert.equal(s.configRevision, rev1 + 1);
   const s2 = state(); adminImportText(s2, TEXT); adminImportText(s2, variant({ clientId: 'client-other', name: 'Другой клиент' })); assert.equal(s2.serversAdmin.hiddenProfiles.length, 2); const otherHp = s2.serversAdmin.hiddenProfiles[1], otherRec = s2.serversAdmin.records[s2.serversAdmin.records.length - 1]; assert.equal(otherHp.clientId, 'client-other'); assert.notEqual(otherHp.profileId, s2.serversAdmin.hiddenProfiles[0].profileId); assert.equal(otherRec.directProfiles[0].clientId, 'client-other'); assert.equal(s2.serversAdmin.records[s2.serversAdmin.records.length - 2].directProfiles[0].clientId, 'client-imported-text');
   const s3 = state(); adminImportText(s3, TEXT); const rev3 = s3.configRevision; adminImportText(s3, variant({ profileId: 'ffffffffffffffffffffffffffffffff' })); assert.equal(s3.serversAdmin.hiddenProfiles.length, 1, 'same host+fingerprint+clientId reuses existing независимо от incoming profileId'); assert.equal(s3.serversAdmin.records.length, state().serversAdmin.records.length + 1); assert.equal(s3.serversAdmin.hiddenProfiles[0].profileId, '1234567890abcdef1234567890abcdef'); assert.equal(s3.serversAdmin.records[s3.serversAdmin.records.length - 1].directProfiles[0].id, '1234567890abcdef1234567890abcdef'); assert.equal(s3.serversAdmin.records[s3.serversAdmin.records.length - 1].fingerprint, 'feedfacefeedfacefeedfacefeedface'); assert.equal(s3.configRevision, rev3);
-});
-test('Посторонний черновик не блокирует admin-import; pending дубль по fingerprint+clientId (даже с другим profileId) блокирует; тот же profileId с другим fingerprint не блокирует', () => {
-  const s = state(); s.tunnel.pendingInvitations = { [s.tunnel.profiles[0].profileId]: { fingerprint: 'feedfacefeedfacefeedfacefeedface', clientId: 'client-imported-text' } }; adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'error'); assert.match(s.serversAdmin.notice.text, /несохранённые изменения/); assert.equal((s.serversAdmin.hiddenProfiles || []).length, 0); assert.equal(s.serversAdmin.records.length, state().serversAdmin.records.length);
-  s.tunnel.pendingInvitations = {}; s.tunnel.profileEdits = true; s.tunnel.profiles[0].name = 'Посторонний черновик'; s.tunnel.profiles[0].manualRuleCount = 3; adminImportText(s, TEXT); assert.equal(s.serversAdmin.notice.kind, 'success'); assert.equal(s.serversAdmin.hiddenProfiles.length, 1); assert.equal(s.tunnel.profileEdits, true); assert.equal(s.tunnel.profiles[0].name, 'Посторонний черновик');
-  const s2 = state(); s2.tunnel.pendingInvitations = { [s2.tunnel.profiles[0].profileId]: { fingerprint: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', clientId: 'client-other' } }; adminImportText(s2, TEXT); assert.equal(s2.serversAdmin.notice.kind, 'success'); assert.equal(s2.serversAdmin.hiddenProfiles.length, 1); assert.equal(s2.serversAdmin.hiddenProfiles[0].fingerprint, 'feedfacefeedfacefeedfacefeedface');
-  const s3 = state(); s3.tunnel.pendingInvitations = { [s3.tunnel.profiles[0].profileId]: { fingerprint: 'feedfacefeedfacefeedfacefeedface', clientId: 'client-imported-text' } }; s3.tunnel.profiles.push({ id: 'profile-pending-other', profileId: 'profile-pending-other', name: 'Другой pid', serverIp: '203.0.113.91', fingerprint: 'feedfacefeedfacefeedfacefeedface', clientId: 'client-imported-text', manualRules: { apps: [], ips: [], domains: [] }, manualMode: true, listBindings: {}, manualRuleCount: 0 }); adminImportText(s3, TEXT); assert.equal(s3.serversAdmin.notice.kind, 'error'); assert.match(s3.serversAdmin.notice.text, /несохранённые изменения/);
 });
 test('replaceObsolete: удаляет только AdministrationOnly-профиль с тем же host и другим fingerprint, совпадающими портами, без pending/active/rules; защищённые профили не удаляются', () => {
   const pbase = S.parseInvitation(TEXT), pnew = S.parseInvitation('MIGA-INVITE:' + JSON.stringify({ name: 'Новый ключ', host: pbase.host, firstPort: 10000, lastPort: 15000, profileId: pbase.profileId, fingerprint: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', clientId: pbase.clientId, admin: true, deviceBound: true, claim: true }));

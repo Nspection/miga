@@ -65,7 +65,7 @@ try {
     assert.equal(await disabled('[data-testid="ex-import-save"]'), true);
     await shot('01-exchange-import-empty-dark.png');
     await click('[data-testid="ex-file-choose"]'); assert.equal(await exists('[data-testid="ex-file-dialog"]'), true);
-    assert.equal(await page.eval(`document.querySelectorAll('[data-testid^="ex-file-option-"]').length`), 6);
+    assert.equal(await page.eval(`document.querySelectorAll('[data-testid^="ex-file-option-"]').length`), 7);
     await shot('02-exchange-file-dialog-dark.png');
     await click('[data-testid="ex-file-dialog-cancel"]'); assert.equal(await exists('[data-testid="ex-file-dialog"]'), false);
     assert.equal(await state('s.exchange.loaded'), false);
@@ -122,12 +122,11 @@ try {
     assert.equal(await draft(), before);
   });
 
-  await test('Перенос между экранами: изменение «Моих серверов» устаревает предпросмотр → ошибка → повтор → импорт', async () => {
+  await test('Перенос между экранами: изменение DNS устаревает предпросмотр → ошибка → повтор → импорт', async () => {
     await load('exchange-import-loaded-dark');
-    await click('[data-testid="nav-servers"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), true);
-    await click('[data-testid="vpn-row-enabled-profile-stockholm"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), false);
+    await click('[data-testid="nav-preferences"]');
+    await click('[data-testid="pref-dns"]');
+    assert.equal(await state('s.preferences.dns'), false);
     await click('[data-testid="nav-exchange"]');
     assert.equal(await state('!!s.exchange.preview'), true);
     await click('[data-testid="ex-import-save"]');
@@ -149,10 +148,10 @@ try {
     await shot('08-exchange-import-retried-dark.png');
     await click('[data-testid="ex-import-save"]');
     assert.equal(await state('s.preferences.mss'), '1380');
-    assert.equal(await state('s.tunnel.profiles[0].enabled'), false);
+    assert.equal(await state('s.tunnel.profiles[0].enabled'), true);
     assert.equal(await disabled('[data-testid="ex-import-settings"]'), true);
     await click('[data-testid="nav-servers"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), false);
+    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), true);
   });
 
   await test('Неразрешённые цели: предпросмотр закрыт до ручного выбора, затем два сервера и новый узел применяются', async () => {
@@ -216,8 +215,32 @@ try {
     assert.equal(await state(`(() => { const p=s.tunnel.profiles.find(x=>x.name==='Осло · приглашение'); return !!p && p.enabled && !p.requiresInvitation && p.profileId.length===32; })()`), true);
   });
 
+  await test('Личный файл без правил открывает общий импорт приглашения и сохраняет неактивный профиль', async () => {
+    await load('exchange-import-dark');
+    const before = await draft();
+    const choose = async () => {
+      await click('[data-testid="ex-file-choose"]');
+      await click('[data-testid="ex-file-option-miga-personal-invite-пример.miga"]');
+      assert.equal(await text('[data-testid="sv-dialog-title"]'), 'Импорт приглашения');
+      assert.match(await text('[data-testid="sv-unified-server"]'), /Осло · личное приглашение/);
+      assert.equal(await exists('[data-testid="ex-import-content"]'), false);
+    };
+    await choose();
+    await click('[data-testid="sv-modal-cancel"]');
+    assert.equal(await draft(), before);
+    await choose();
+    await click('[data-testid="sv-modal-confirm"]');
+    assert.equal(await exists('[data-testid="sv-dialog"]'), false);
+    assert.equal(await state(`(() => {
+      const server = s.tunnel.profiles.find((p) => p.name === 'Осло · личное приглашение');
+      return !!server && !server.enabled && !server.requiresInvitation &&
+        s.tunnel.persistedProfiles.some((p) => p.id === server.id && !p.enabled);
+    })()`), true);
+  });
+
   await test('Экспорт: сводка, снятие всех опций, подтверждение/отмена, диалог имени и виртуальный файл', async () => {
     await load('exchange-export-dark');
+    const initialFiles = await state('s.exchange.files');
     assert.match(await text('[data-testid="ex-export-summary"]'), /miga-user v2 ·/);
     assert.match(await text('[data-testid="ex-export-summary"]'), /Из списков передаются только выбранные правила/);
     assert.equal(await disabled('[data-testid="ex-export-save"]'), false);
@@ -237,7 +260,7 @@ try {
     await click('[data-testid="ex-export-confirm-cancel"]');
     assert.equal(await exists('[data-testid="ex-export-confirm-dialog"]'), false);
     assert.equal(await state('s.exchange.lastExport'), null);
-    assert.equal(await state('s.exchange.files.length'), 6);
+    assert.deepEqual(await state('s.exchange.files'), initialFiles);
     await click('[data-testid="ex-export-save"]'); await click('[data-testid="ex-export-confirm"]');
     assert.equal(await exists('[data-testid="ex-export-save-dialog"]'), true);
     assert.equal(await page.eval(`document.querySelector('[data-testid="ex-export-filename"]').value`), 'miga-settings.miga');

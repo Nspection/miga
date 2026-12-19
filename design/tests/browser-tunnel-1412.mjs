@@ -54,7 +54,7 @@ try {
     assert.equal(await text('[data-testid="tunnel-profile-name"]'), 'Стокгольм · тест');
     assert.equal(await attr('[data-testid="tunnel-split"]', 'aria-checked'), 'true');
     assert.equal(await disabled('[data-testid="tunnel-split"]'), false);
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), false);
     assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
     assert.equal(await exists('[data-testid="tunnel-compatibility"]'), false);
     assert.equal(await exists('[data-testid="tunnel-open-settings"]'), false);
@@ -77,7 +77,7 @@ try {
     assert.equal(await disabled('[data-testid="tunnel-circle"]'), false);
     assert.equal(await attr('[data-testid="tunnel-split"]', 'aria-checked'), 'true');
     assert.equal(await disabled('[data-testid="tunnel-split"]'), false);
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), false);
   });
 
   await test('Туннель: пусто — только «Добавить сервер», нет карточки профиля и split', async () => {
@@ -164,16 +164,16 @@ try {
     await loadScenario('tunnel-draft-dark');
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Переподключение после применения изменений');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
-    assert.equal(await disabled('[data-testid="tunnel-apply"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     assert.equal(await disabled('[data-testid="sidebar-apply"]'), false);
-    await click('[data-testid="tunnel-apply"]');
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), false);
+    await click('[data-testid="sidebar-apply"]');
     assert.equal((await state()).tunnel.applyingConfiguration, true);
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Применяем изменения…');
-    assert.equal(await disabled('[data-testid="tunnel-apply"]'), true);
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.applyingConfiguration === false && MigaDesign.win1412.getState().tunnel.saved.routingMode === 'full'`, 3000);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), false);
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.sessionState === 'ready' && !MigaDesign.win1412.getState().tunnel.homeBusy`, 3000);
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Подключено · Стокгольм · тест');
     assert.equal(await attr('[data-testid="tunnel-split"]', 'aria-checked'), 'false');
@@ -182,23 +182,23 @@ try {
   await test('Туннель: ошибка применения/откат, alert, повтор того же черновика', async () => {
     await loadScenario('tunnel-draft-dark');
     await setSelect('[data-testid="harness-apply-outcome"]', 'error');
-    await click('[data-testid="tunnel-apply"]');
+    await click('[data-testid="sidebar-apply"]');
     await page.waitFor(`!!document.querySelector('[data-testid="tunnel-alert"]')`, 3000);
     assert.equal((await state()).tunnel.saved.routingMode, 'split');
     assert.equal((await state()).tunnel.routingMode, 'full');
     assert.equal((await state()).tunnel.applyPreparedError, 'Локальная служба не подтвердила применение. Правки остались в открытом окне.');
     assert.equal(await text('[data-testid="tunnel-alert-message"]'), (await state()).tunnel.applyPreparedError);
-    assert.equal(await text('[data-testid="tunnel-apply-error"]'), (await state()).tunnel.applyPreparedError);
+    assert.equal(await text('[data-testid="side-apply-error"]'), (await state()).tunnel.applyPreparedError);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
-    assert.equal(await disabled('[data-testid="tunnel-apply"]'), false);
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), false);
     await shot('04-apply-error-alert.png');
     await dismissAlert();
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Переподключение после применения изменений');
     await setSelect('[data-testid="harness-apply-outcome"]', 'success');
-    await click('[data-testid="tunnel-apply"]');
+    await click('[data-testid="sidebar-apply"]');
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.applyingConfiguration === false && MigaDesign.win1412.getState().tunnel.saved.routingMode === 'full'`, 3000);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
-    assert.equal(await exists('[data-testid="tunnel-apply-error"]'), false);
+    assert.equal(await exists('[data-testid="side-apply-error"]'), false);
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.sessionState === 'ready'`, 3000);
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Подключено · Стокгольм · тест');
   });
@@ -209,13 +209,13 @@ try {
     assert.equal(await attr('[data-testid="tunnel-split"]', 'aria-checked'), 'false');
     assert.equal((await state()).tunnel.routingMode, 'full');
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Переподключение после применения изменений');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     await click('[data-testid="tunnel-split"]');
     assert.equal(await attr('[data-testid="tunnel-split"]', 'aria-checked'), 'true');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), false);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
     await click('[data-testid="tunnel-split"]');
-    await click('[data-testid="tunnel-apply"]');
+    await click('[data-testid="sidebar-apply"]');
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.saved.routingMode === 'full' && MigaDesign.win1412.getState().tunnel.applyingConfiguration === false`, 3000);
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.sessionState === 'ready'`, 3000);
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Подключено · Стокгольм · тест');
@@ -243,10 +243,10 @@ try {
     assert.equal((await state()).tunnel.splitPrimaryServerId, 'profile-helsinki');
     assert.equal(await text('[data-testid="tunnel-profile-name"]'), 'Хельсинки · тест');
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Настройки туннелирования ожидают применения');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     await click('[data-testid="tunnel-profile-card"]');
     await click('[data-testid="tunnel-profile-option-profile-stockholm"]');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), false);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), false);
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Подключено · Трафик по правилам');
 
     await loadScenario('tunnel-same-name-dark');
@@ -255,9 +255,9 @@ try {
     await shot('05-same-name-menu.png');
     await click('[data-testid="tunnel-profile-option-profile-same-2"]');
     assert.equal((await state()).tunnel.splitPrimaryServerId, 'profile-same-2');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     assert.equal(await text('[data-testid="tunnel-status"]'), 'Настройки туннелирования ожидают применения');
-    await click('[data-testid="tunnel-apply"]');
+    await click('[data-testid="sidebar-apply"]');
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.applyingConfiguration === false && MigaDesign.win1412.getState().tunnel.saved.routingMode === 'split' && MigaDesign.win1412.getState().tunnel.saved.splitPrimaryServerId === 'profile-same-2'`, 3000);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA');
     await page.waitFor(`MigaDesign.win1412.getState().tunnel.sessionState === 'ready'`, 3000);
@@ -308,7 +308,7 @@ try {
   await test('Туннель: запуск при черновике — предупреждение и отсутствие перехода', async () => {
     await loadScenario('tunnel-stopped-dark');
     await click('[data-testid="tunnel-split"]');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     const before = await page.eval(`JSON.stringify(MigaDesign.win1412.getState().tunnel)`);
     await click('[data-testid="tunnel-circle"]');
     assert.equal(await text('[data-testid="tunnel-alert-message"]'), 'Перед подключением нажмите «Применить изменения».');
@@ -337,7 +337,7 @@ try {
     await click('[data-testid="nav-tunnel"]');
     assert.equal(await page.eval(`JSON.stringify(MigaDesign.win1412.getState().tunnel)`), before);
     assert.equal(await text('[data-testid="win1412-window-title"]'), 'MIGA (изменено)');
-    assert.equal(await exists('[data-testid="tunnel-pending"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-pending"]'), true);
     assert.equal(await attr('[data-testid="tunnel-split"]', 'aria-checked'), 'false');
   });
 
@@ -374,7 +374,7 @@ try {
   });
 } finally {
   const passed = checks.filter((c) => c.status === 'PASS').length;
-  const report = { generatedAt: new Date().toISOString(), version: '1.4.12', commit: 'a798eaf380bdcc0e55e0cd79db9e68289099a0fa', file: 'browser-tunnel-1412.mjs', passed, total: checks.length, checks, networkRequestUrls: page.requestUrls, jsErrors: page.errors };
+  const report = { generatedAt: new Date().toISOString(), version: '1.4.12', commit: '123449bf484955bc2822dc11f1d0885632a1b7a5', file: 'browser-tunnel-1412.mjs', passed, total: checks.length, checks, networkRequestUrls: page.requestUrls, jsErrors: page.errors };
   fs.writeFileSync(path.join(outDir, 'browser-tunnel-report.json'), JSON.stringify(report, null, 2));
   console.log(`\nИтого браузер Туннеля 1.4.12: ${passed}/${checks.length} PASS`);
   await page.close();

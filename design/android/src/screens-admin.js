@@ -254,7 +254,31 @@
   ACT.vpsRenameSave = () => { const m = A.ui.modal, c = A.card(m.id); const name = String(m.name || '').trim(); if (!name || name.length > 80) { m.error = 'Проверьте название'; return; } c.name = name; A.closeModal(); };
   ACT.vpsRemoveOpen = (d) => { A.ui.vpsMenu = null; const card = A.card(d.id); if (!card) return; A.openModal({ kind: 'vpsRemoveLocal', id: card.id, ssh: card.ssh.map((e) => e.id), grants: card.grantIds.slice() }); };
   ACT.vpsRemoveToggle = (d) => { const m = A.ui.modal, arr = d.kind === 'ssh' ? m.ssh : m.grants; const i = arr.indexOf(d.id); if (i > -1) arr.splice(i, 1); else arr.push(d.id); };
-  ACT.vpsRemoveConfirm = () => { const m = A.ui.modal, c = A.card(m.id); if (!c || (!m.ssh.length && !m.grants.length)) return; c.ssh = c.ssh.filter((e) => !m.ssh.includes(e.id)); c.grantIds = c.grantIds.filter((g) => !m.grants.includes(g)); c.profileIds = c.profileIds.filter((p) => !m.grants.includes(p)); if (!c.grantIds.length && !c.ssh.length) A.state.cards = A.state.cards.filter((x) => x.id !== c.id); A.closeModal(); A.ui.sshVpsId = null; A.ui.adminScreen = false; };
+  ACT.vpsRemoveConfirm = () => {
+    const m = A.ui.modal, c = A.card(m.id), state = A.state;
+    if (!c || (!m.ssh.length && !m.grants.length)) return;
+    if (state.flags.administrationWriteFail || m.grants.length && state.flags.administrationUnavailable) {
+      A.toast('Не удалось сохранить исключения администрирования. Проверьте список и повторите действие.'); return;
+    }
+    const saved = model.clone(state.savedSettings), draft = state.settings;
+    const removable = m.grants.filter((id) => {
+      const row = model.profileById(draft, id), base = model.profileById(saved, id);
+      const unused = (s) => ![s.activeProfileId, s.full.profileId, s.dnsProfileId, ...model.usedProfileIds(s)].includes(id);
+      return row?.hiddenFromRoutes && base?.hiddenFromRoutes && !row.enabled && !base.enabled &&
+        !row.requiresInvitation && row.secretRef === base.secretRef && unused(draft) && unused(saved) &&
+        (!A.vpnRunning() || unused(state.appliedSettings) && !state.status.servers[id]);
+    });
+    c.ssh = c.ssh.filter((e) => !m.ssh.includes(e.id));
+    c.grantIds = c.grantIds.filter((g) => !m.grants.includes(g));
+    c.profileIds = c.profileIds.filter((p) => !m.grants.includes(p));
+    if (removable.length) {
+      saved.profiles = saved.profiles.filter((p) => !removable.includes(p.id));
+      draft.profiles = draft.profiles.filter((p) => !removable.includes(p.id));
+      A.saveBaseline(saved);
+    }
+    if (!c.grantIds.length && !c.ssh.length) state.cards = state.cards.filter((x) => x.id !== c.id);
+    A.closeModal(); A.ui.sshVpsId = null; A.ui.adminScreen = false;
+  };
   ACT.vpsConnectMiga = () => { const c = selectedCard(); if (!c) return; c.route = 'miga'; c.connected = true; c.serviceStopped = false; A.ui.vpsConnecting = false; A.persist(); A.toast('MIGA · администратор'); };
   ACT.vpsDisconnectMiga = () => { const c = selectedCard(); if (!c) return; c.route = null; c.connected = false; c.serviceStopped = true; A.persist(); };
   ACT.vpsCheckState = () => { const c = selectedCard(); if (!c) return; A.ui.vpsConnecting = true; M.render(); A.after(() => { A.ui.vpsConnecting = false; if (A.ui.sshVpsId === c.id) { if (c.route === 'miga') c.connected = true; A.toast(c.route === 'ssh' ? 'SSH · ключ проверен' : 'MIGA · администратор'); M.render(); } }, 420); };
@@ -611,27 +635,42 @@
   };
   ACT.vpsSshLoginOpen = (d) => {
     const c = A.card(d.id); if (!c) return; const ep = activeEndpoint(c), adding = !!d.adding;
-    A.openModal({ kind: 'sshLogin', cardId: c.id, login: adding ? 'ops' : (ep && ep.user) || 'root', port: adding ? '2222' : String((ep && ep.port) || 22), password: '', error: '', fingerprint: null, remember: false, endpointNew: adding, endpointId: adding ? null : (ep && ep.id) || null });
+    A.openModal({ kind: 'sshLogin', cardId: c.id, login: adding ? 'ops' : (ep && ep.user) || 'root', port: adding ? '2222' : String((ep && ep.port) || 22), password: '', error: '', fingerprint: null, remember: !adding && !!ep?.passwordSaved, endpointNew: adding, endpointId: adding ? null : (ep && ep.id) || null });
   };
   ACT.vpsAddSshEndpointOpen = () => { const c = selectedCard(); if (!c) return; ACT.vpsSshLoginOpen({ id: c.id, adding: 1 }); };
   ACT.sshLoginSubmit = () => {
     const m = A.ui.modal, c = A.card(m.cardId); if (!c) return;
     const login = String(m.login || '').trim(), port = Number(m.port);
-    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(login) || !Number.isInteger(port) || port < 1 || port > 65535 || !String(m.password || '').trim()) { m.error = 'Проверьте логин, порт и пароль SSH'; return; }
+    const saved = c.ssh.find((e) => e.id === m.endpointId && e.user === login && e.port === port && e.passwordSaved);
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(login) || !Number.isInteger(port) || port < 1 || port > 65535 || !m.password && !saved) { m.error = 'Проверьте логин, порт и пароль SSH'; return; }
     if (!m.fingerprint) { m.fingerprint = 'SHA256:demo-' + Math.abs((login + m.port + c.id).split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0) | 0, 7)).toString(16) + 'a9e1'; return; }
     if (c.ssh.some((e) => e.id !== m.endpointId && e.user === login && e.port === port)) { m.error = 'Такое подключение уже есть'; return; }
+    if (A.state.flags.administrationWriteFail) { m.error = 'Не удалось сохранить данные SSH. Проверьте хранилище администрирования.'; return; }
     let ep = m.endpointId ? c.ssh.find((e) => e.id === m.endpointId) : null;
     if (!ep) { ep = { id: 'ssh-' + model.rand('new'), name: c.name + ' · ' + (m.endpointNew ? 'SSH ' + (c.ssh.length + 1) : 'SSH'), user: login, host: c.address, port, pin: m.fingerprint, verified: true, connected: true, passwordSaved: !!m.remember }; c.ssh.push(ep); }
     else { ep.user = login; ep.port = port; ep.pin = ep.pin || m.fingerprint; ep.verified = true; ep.passwordSaved = !!m.remember; }
     c.ssh.forEach((x) => { x.connected = x === ep; }); c.activeEndpointId = ep.id; c.route = 'ssh'; c.connected = true; if (!c.serviceVersion) c.serviceActive = false; A.closeModal(); A.persist();
   };
-  ACT.vpsCredentialsOpen = (d) => { const c = A.card(d.id); if (!c) return; const ep = activeEndpoint(c); A.openModal({ kind: 'vpsCredentials', cardId: c.id, endpointId: ep && ep.id || null, login: ep ? ep.user : 'root', port: String(ep ? ep.port : 22), password: '', keep: !!(ep && ep.passwordSaved), error: '' }); };
+  ACT.vpsCredentialsOpen = (d) => {
+    const c = A.card(d.id); if (!c) return;
+    const ep = activeEndpoint(c);
+    A.openModal({ kind: 'vpsCredentials', cardId: c.id, endpointId: ep?.id || null, before: ep ? model.clone(ep) : null,
+      login: ep?.user || 'root', port: String(ep?.port || 22), password: '', keep: !!ep?.passwordSaved, error: '' });
+  };
   ACT.vpsCredentialsSave = () => {
     const m = A.ui.modal, c = A.card(m.cardId); if (!c) return; const login = String(m.login || '').trim(); const ep = m.endpointId ? c.ssh.find((e) => e.id === m.endpointId) : null;
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(login) || !Number.isInteger(Number(m.port)) || Number(m.port) < 1 || Number(m.port) > 65535) { m.error = 'Проверьте логин, порт и доступ к защищённому хранилищу устройства.'; return; }
-    const old = ep && ep.user !== login; if (ep) { ep.user = login; ep.port = Number(m.port); ep.passwordSaved = !!m.keep && !!m.password; if (old) ep.connected = false; }
-    else { c.ssh.push({ id: 'ssh-' + model.rand('new'), name: c.name + ' · SSH', user: login, host: c.address, port: Number(m.port), pin: '', verified: true, connected: false, passwordSaved: !!m.keep && !!m.password }); }
-    A.closeModal();
+    if (A.state.flags.administrationWriteFail || !model.same(m.before, ep)) {
+      m.error = 'Не удалось сохранить данные SSH. Проверьте хранилище администрирования.'; return;
+    }
+    const changed = !!ep && ep.user !== login;
+    const keepPassword = !!m.keep && (!!m.password || !!ep?.passwordSaved && !changed);
+    const updated = { ...(ep || { id: 'ssh-' + model.rand('new'), name: c.name + ' · SSH', host: c.address, pin: '', verified: false, connected: false }),
+      user: login, port: Number(m.port), passwordSaved: keepPassword };
+    if (changed) updated.connected = false;
+    c.ssh = ep ? c.ssh.map((row) => row.id === ep.id ? updated : row) : [...c.ssh, updated];
+    if (changed && c.route === 'ssh' && !c.ssh.some((row) => row.connected)) { c.route = null; c.connected = false; }
+    A.closeModal(); A.toast(changed ? 'Логин изменён. Подключитесь по SSH заново.' : 'Реквизиты SSH сохранены');
   };
 
   function lifecycleStateLabel(state) { return ({ UNKNOWN: 'результат неизвестен', BUSY: 'сервер занят', FAILED: 'сервер подтвердил ошибку', NOT_STARTED: 'действие не запускалось' }[state] || 'ожидает подтверждения'); }

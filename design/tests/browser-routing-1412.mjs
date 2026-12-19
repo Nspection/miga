@@ -347,27 +347,32 @@ try {
     assert.equal(await page.eval(`(() => {const layout=document.querySelector('.w1412-rt-manual-layout'); return layout.scrollWidth <= layout.clientWidth + 1; })()`), true);
     await shot('16-routes-manual-light-min.png');
   });
-  await test('Активная привязка выключенного сервера видна и сохраняется. Включение отклоняется до снятия второй привязки', async () => {
+  await test('MIGA-32: основной сервер и сервер с правилами нельзя выключить. Ручное отключение запрещает новое назначение', async () => {
     await loadScenario('routes-dark');
-    await setSelect('[data-testid="rt-target-route-telegram"]', 'profile-helsinki'); await click('[data-testid="rt-assignment-confirm"]');
-    await click('[data-testid="nav-servers"]'); await click('[data-testid="vpn-row-enabled-profile-stockholm"]');
-    await click('[data-testid="nav-routes"]'); await click('[data-testid="rt-hide-disabled"]');
-    await click('[data-testid="rt-enabled-route-telegram-on-profile-stockholm"]');
-    const flags = () => page.eval(`Array.from(document.querySelectorAll('[data-testid^="rt-enabled-route-telegram"]')).map(e => e.checked)`);
-    assert.deepEqual(await flags(), [true, true]);
-    assert.match(await text('[data-testid="rt-row-route-telegram"]'), /Сервер выключен/);
-    await shot('17-routes-active-disabled-server.png');
-    await click('[data-testid="sidebar-apply"]'); await sleep(900);
-    const saved = await page.eval(`MigaDesign.win1412.getState().routes.applied.find(l => l.id === 'route-telegram')`);
-    assert.deepEqual(saved.additionalActiveProfileIds, ['profile-helsinki']);
-    await click('[data-testid="nav-servers"]'); await click('[data-testid="vpn-row-enabled-profile-stockholm"]');
-    assert.match(await text('[data-testid="tunnel-alert-message"]'), /активен только на одном включённом сервере/);
+    const checked = (id) => page.eval(`document.querySelector('[data-testid="' + ${js(id)} + '"]').checked`);
+    const main = 'vpn-row-enabled-profile-stockholm', reserve = 'vpn-row-enabled-profile-helsinki';
+    await click('[data-testid="nav-servers"]'); await click(`[data-testid="${main}"]`);
+    assert.match(await text('[data-testid="tunnel-alert-message"]'), /Нельзя отключить основной сервер/);
+    assert.equal(await checked(main), true);
     await click('[data-testid="tunnel-alert-close"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), false);
-    await click('[data-testid="nav-routes"]'); await click('[data-testid="rt-enabled-route-telegram"]');
-    assert.deepEqual(await flags(), [true, false]);
-    await click('[data-testid="nav-servers"]'); await click('[data-testid="vpn-row-enabled-profile-stockholm"]');
-    assert.equal(await page.eval(`document.querySelector('[data-testid="vpn-row-enabled-profile-stockholm"]').checked`), true);
+    await click(`[data-testid="${reserve}"]`);
+    assert.match(await text('[data-testid="tunnel-alert-message"]'), /используется правилами/);
+    assert.equal(await checked(reserve), true);
+    await click('[data-testid="tunnel-alert-close"]');
+    await click('[data-testid="nav-routes"]');
+    await click('[data-testid="rt-enabled-route-openai"]');
+    await click('[data-testid="rt-enabled-route-googleai"]');
+    await click('[data-testid="rt-hide-disabled"]');
+    await click('[data-testid="nav-servers"]'); await click(`[data-testid="${reserve}"]`);
+    assert.equal(await checked(reserve), false);
+    await click('[data-testid="nav-routes"]');
+    await click('[data-testid="rt-enabled-route-openai"]');
+    assert.match(await text('[data-testid="rt-notice"]'), /отключён вручную.*Включите его явно/);
+    assert.equal(await checked('rt-enabled-route-openai'), false);
+    await shot('19-routes-manual-activation-veto.png');
+    await click('[data-testid="nav-servers"]'); await click(`[data-testid="${reserve}"]`);
+    await click('[data-testid="nav-routes"]'); await click('[data-testid="rt-enabled-route-openai"]');
+    assert.equal(await checked('rt-enabled-route-openai'), true);
   });
   await test('Перенос раскрывает следующий связанный конфликт. Отмена второго шага не записывает первый', async () => {
     await loadScenario('routes-dark');
@@ -399,6 +404,24 @@ try {
     assert.equal(telegram.domains.includes('t.me'), false);
     assert.equal(openai.domains.includes('telegram.org'), true);
     assert.equal(googleai.domains.includes('t.me'), true);
+  });
+  await test('MIGA-32: название списка сохраняется отдельно, отмена возвращает только состав', async () => {
+    await loadScenario('routes-dark');
+    await click('[data-testid="rt-edit-route-telegram"]');
+    await setInput('[data-testid="rt-editor-name"]', 'Telegram · сохранённое имя');
+    await click('[data-testid="rt-editor-save"]');
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
+    assert.equal(await exists('[data-testid="sidebar-discard"]'), false);
+    await click('[data-testid="rt-edit-route-telegram"]');
+    await setInput('[data-testid="rt-editor-name"]', 'Telegram · новое имя');
+    await click('[data-testid="rt-etab-domains"]'); await click('[data-testid="rt-input"]');
+    await setInput('[data-testid="rt-bulk-text"]', 'extra.example'); await click('[data-testid="rt-bulk-apply"]');
+    await click('[data-testid="rt-editor-save"]');
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), false);
+    await click('[data-testid="sidebar-discard"]');
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
+    assert.equal(await text('[data-testid="rt-row-route-telegram"] .w1412-rt-row-name'), 'Telegram · новое имя');
+    assert.equal(await text('[data-testid="rt-row-route-telegram"] .w1412-rt-row-count'), 'Правил · 36');
   });
 } finally {
   const failed = checks.filter((c) => c.status === 'FAIL');

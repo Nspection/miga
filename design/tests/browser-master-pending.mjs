@@ -1,0 +1,57 @@
+import {launchBrowser} from './cdp.mjs';
+import assert from 'node:assert/strict';
+import {mkdirSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+const {page,child}=await launchBrowser();
+const out=fileURLToPath(new URL('../verification/master-123449b/',import.meta.url));
+mkdirSync(out,{recursive:true});
+const click=id=>page.click('[data-testid="'+id+'"]',{wait:85});
+const value=code=>page.eval('MigaDesign.win1412.getState().'+code);
+const count=sel=>page.eval('document.querySelectorAll('+JSON.stringify(sel)+').length');
+const shot=name=>page.screenshot(out+name+'.png');
+try{
+  await page.navigate(new URL('../index.html',import.meta.url).href);
+  assert.equal(await count('[data-testid=sidebar-pending]'),0);
+  await click('nav-preferences');
+  await click('pref-dns');
+  assert.equal(await count('[data-testid=sidebar-discard]'),1);
+  await click('sidebar-details');
+  assert.match(await value('ui.alert.message'),/Встроенный DNS: включён → выключен/);
+  await shot('changes');
+  await click('tunnel-alert-close');
+  await click('caption-close');await click('tunnel-alert-close');
+  assert.equal(await value('preferences.dns'),false);
+  await click('caption-close');await click('close-save');
+  assert.equal(await value('preferences.saved.dns'),false);
+  assert.equal(await count('[data-testid=sidebar-discard]'),0);
+  assert.equal(await count('[data-testid=sidebar-pending]'),1);
+  await click('nav-tunnel');await click('tunnel-split');await click('sidebar-details');
+  const msg=await value('ui.alert.message');
+  assert.match(msg,/Ожидает применения: Режим туннеля/);
+  assert.match(msg,/Сохранено, ждёт применения: Встроенный DNS/);
+  await shot('mixed');await click('tunnel-alert-close');
+  await click('sidebar-discard');
+  assert.equal(await value('tunnel.routingMode'),'split');
+  assert.equal(await value('preferences.dns'),false);
+  await click('sidebar-apply');await page.waitFor('!MigaDesign.win1412.getState().tunnel.applyingConfiguration');
+  assert.equal(await count('[data-testid=sidebar-pending]'),0);
+  for (const kind of ['vpn','admin']){
+    await click('external-'+kind);
+    assert.equal(await count('[data-dialog-type="invitation-confirm"]'),1);
+    await shot('external-'+kind);await click('sv-modal-cancel');
+    assert.equal(await count('[data-testid="sv-dialog"]'),0);
+  }
+  const n=await value('tunnel.profiles.length');
+  await page.eval(`(()=>{const el=document.querySelector('[data-testid=harness-import-outcome]');el.value='conflict';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await click('external-vpn');await click('sv-modal-confirm');
+  assert.equal(await count('[data-dialog-type="invitation-recovery"]'),1);
+  assert.equal(await value('tunnel.profiles.length'),n);
+  await click('sv-modal-cancel');await click('sidebar-recover');await shot('recover');await click('sv-modal-confirm');
+  assert.equal(await value('tunnel.profiles.length'),n+1);
+  assert.equal(await value('tunnel.profiles.at(-1).enabled'),false);
+  assert.equal(await count('[data-testid=sidebar-pending]'),0);
+  assert.equal(await count('[data-testid=sidebar-recover]'),0);
+  assert.deepEqual(page.errors,[]);
+  assert.equal(page.requestUrls.filter(u=>/^https?:/.test(u)).length,0);
+  console.log('PASS master: save without reconnect, mixed pending, discard, apply, external VPN and admin');
+}finally{page.ws.close(); child.kill()}

@@ -1217,3 +1217,41 @@
 .w1412-rt-editor-footer .w1412-rt-btn-save { min-width:116px; min-height:32px; background:#008dff; border-radius:8px; }
 .w1412-rt-editor-footer .w1412-rt-btn { border-color:transparent; font-weight:600; }
 @media(max-width:920px) { .w1412-rt-active {min-width:auto} }
+
+/* MIGA-32 • MainWindow, network draft and saved changes */
+.w1412-sidebar { overflow-y:auto; }
+.w1412-side-pending:not([hidden]) { display:flex; flex-direction:column;align-items:center; }
+.w1412-pending-preview { display:grid; grid-template-columns:minmax(0,1fr) 28px; align-items:center; gap:4px; margin-top:4px; width:144px; }
+.w1412-pending-preview > div {min-width:0;font-size:11px;line-height:14px;color:var(--w-text-secondary,inherit)}
+.w1412-pending-preview > div > div {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.w1412-pending-preview .w1412-btn {padding:4px;min-width:28px;min-height:28px;height:28px;width:28px}
+.w1412-side-pending .w1412-discard {width:144px;margin-top:4px;min-height:28px;height:auto;padding:3px;font-size:12px}
+.w1412-alert-dialog p {white-space:pre-line;max-height:260px;overflow-y:auto;overflow-wrap:anywhere}
+
+/* MessageDialog (MIGA-31), 400/480 DIP outer window with an 8 DIP frame. */
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] {
+  width:min(384px,100%);border:0;padding:20px;box-sizing:border-box;
+  background:#f3f3f3;color:#1a1a1a;font:12px/16px "Segoe UI",sans-serif;
+}
+.w1412-app[data-theme="dark"] .w1412-sv-dialog[data-dialog-type="invitation-confirm"] {background:#202020;color:#fff}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"]:has(select) {width:min(464px,100%)}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] h2 {
+  font-size:12px;line-height:30px;font-weight:400;margin:-20px -20px 20px;padding:0 12px;color:inherit;
+}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] :is(.w1412-sv-dialog-subline,.w1412-sv-confirm-message) {font:inherit;color:inherit;margin:0 0 16px;white-space:pre-line}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] .w1412-sv-field {display:block;margin:-8px 0 8px}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] select {height:34px;width:100%;font:inherit}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] .w1412-sv-dialog-actions {margin-top:20px;justify-content:flex-end;gap:10px}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] .w1412-sv-dialog-actions button {font-size:14px;font-weight:400;min-width:75px;height:36px;padding:5px 10px;border-radius:7px;background:white;color:inherit;border:1px solid #d1e1ff}
+.w1412-app[data-theme="dark"] .w1412-sv-dialog[data-dialog-type="invitation-confirm"] .w1412-sv-dialog-actions button {background:#393939;color:white;border-color:#445064}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] .w1412-sv-dialog-actions button:hover:not(:disabled) {filter:brightness(.92)}
+.w1412-app .w1412-sv-dialog[data-dialog-type="invitation-confirm"] [data-testid="sv-modal-confirm"] {min-width:125px}
+
+.w1412-app .w1412-alert-dialog {background:#f3f3f3;color:#1a1a1a;width:min(384px,100%);padding:20px;border:0;border-radius:8px;text-align:right}
+.w1412-app[data-theme="dark"] .w1412-alert-dialog {background:#202020;color:white}
+.w1412-alert-dialog .w1412-boundary-kicker {display:none}
+.w1412-app .w1412-alert-dialog h2 {text-align:left;margin:-20px -20px 20px;padding:0 12px;font:12px/30px "Segoe UI",sans-serif;color:inherit}
+.w1412-app .w1412-alert-dialog p {text-align:left;font:12px/16px "Segoe UI",sans-serif;margin-bottom:20px;color:inherit}
+.w1412-app .w1412-alert-dialog button.w1412-btn {min-width:75px;font-weight:400;color:inherit;background:white;border:1px solid #d1e1ff}
+.w1412-app[data-theme="dark"] .w1412-alert-dialog button.w1412-btn {background:#393939;border-color:#445064}
+.w1412-app .w1412-alert-dialog button.w1412-btn:hover {filter:brightness(.93)}

@@ -94,6 +94,15 @@
         ${adminRec ? `<label>Сбой admin-операции (внешняя панель)
           <select data-change="1412-admin-outcome" data-testid="harness-admin-outcome"><option value="none" ${adminOutcome === 'none' ? 'selected' : ''}>обычный исход</option><option value="restart-unknown" ${adminOutcome === 'restart-unknown' ? 'selected' : ''}>перезапуск: исход неизвестен</option><option value="invitation-unknown">выдача приглашения: исход неизвестен</option><option value="invitation-issued">выдача приглашения: повтор успешен</option></select>
         </label>` : ''}
+        <label>Следующий импорт приглашения
+          <select data-change="1412-import-outcome" data-testid="harness-import-outcome">
+            <option value="">Обычный исход</option>
+            <option value="conflict" ${state.serversAdmin?.nextUnifiedInvitationOutcome==='conflict'?'selected':''}>Конфликт при сохранении</option>
+            <option value="unknown" ${state.serversAdmin?.nextUnifiedInvitationOutcome==='unknown'?'selected':''}>Неизвестный исход активации</option>
+          </select>
+        </label>
+        <button type="button" class="harness-reset" data-action="1412-external-invitation" data-kind="vpn" data-testid="external-vpn">Открыть VPN.miga</button>
+        <button type="button" class="harness-reset" data-action="1412-external-invitation" data-kind="admin" data-testid="external-admin">Открыть Admin.miga</button>
         <button type="button" class="harness-reset" data-action="1412-reset" data-testid="harness-reset">Сбросить сценарий</button>
       </div>
       ${state.section === 'tunnel' ? tunnelStand(state, td) : ''}

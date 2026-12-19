@@ -107,17 +107,21 @@ try {
     assert.match(await text('[data-testid="pref-source-status"]'), /^Выбран источник по умолчанию: https:\/\/rules\.example\.test\//);
   });
 
-  await test('MSS/протокол/DNS/журнал: ошибки, dirty, возврат и применение', async () => {
+  await test('MSS/протокол/DNS: черновик и применение; уровень журнала сохраняется сразу', async () => {
     await loadScenario('settings-small-dark');
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
+    await setSelect('[data-testid="pref-log-level"]', 'info');
+    assert.equal(await page.eval(`MigaDesign.win1412.getState().preferences.saved.logLevel`), 'info');
     assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
     await setInput('[data-testid="pref-mss"]', 'abc');
     assert.match(await text('[data-testid="pref-mss-error"]'), /MSS/);
-    assert.equal(await disabled('[data-testid="sidebar-apply"]'), false);
+    assert.equal(await disabled('[data-testid="sidebar-apply"]'), true);
     await setInput('[data-testid="pref-mss"]', '1400'); assert.equal(await exists('[data-testid="pref-mss-error"]'), false);
     await setSelect('[data-testid="pref-protocol"]', '2.1');
     assert.equal(await page.eval(`MigaDesign.win1412.getState().preferences.protocol`), '2.1');
     await click('[data-testid="pref-dns"]'); assert.equal(await page.eval(`MigaDesign.win1412.getState().preferences.dns`), false);
     await setSelect('[data-testid="pref-log-level"]', 'debug');
+    assert.equal(await page.eval(`MigaDesign.win1412.getState().preferences.saved.logLevel`), 'debug');
     assert.equal(await disabled('[data-testid="sidebar-apply"]'), false);
     await click('[data-testid="sidebar-apply"]'); await sleep(900);
     assert.equal(await page.eval(`MigaDesign.win1412.getState().tunnel.profileEdits`), false);

@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-18T20:55:26.508Z",
+  "generatedAt": "2026-12-19T12:38:38.742Z",
   "scope": "design/README.md, COVERAGE.md, CHECK_REPORT.md, TUNNEL_SCENARIOS.md, SERVERS_SCENARIOS.md, SERVERS_GAPS.md, index.html relative links; docs only; no network",
-  "checked": 515,
+  "checked": 542,
   "errors": [],
   "links": [
     {
@@ -23,6 +23,11 @@
       "source": "README.md",
       "target": "CHECK_REPORT.md",
       "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "README.md",
+      "target": "AGENTS.md",
+      "resolved": "AGENTS.md"
     },
     {
       "source": "README.md",
@@ -56,8 +61,8 @@
     },
     {
       "source": "README.md",
-      "target": "android/docs/TEST_REPORT.md",
-      "resolved": "android/docs/TEST_REPORT.md"
+      "target": "android/docs/MIGA31_MIGA32.md",
+      "resolved": "android/docs/MIGA31_MIGA32.md"
     },
     {
       "source": "README.md",
@@ -443,6 +448,11 @@
       "source": "README.md",
       "target": "android/docs/CODE_MAP.md",
       "resolved": "android/docs/CODE_MAP.md"
+    },
+    {
+      "source": "COVERAGE.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
     },
     {
       "source": "COVERAGE.md",
@@ -903,6 +913,106 @@
       "source": "COVERAGE.md",
       "target": "SERVERS_GAPS.md",
       "resolved": "SERVERS_GAPS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "MIGA-1.4.12.html",
+      "resolved": "MIGA-1.4.12.html"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "AGENTS.md",
+      "resolved": "AGENTS.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/external-vpn.png",
+      "resolved": "verification/master-123449b/external-vpn.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/external-admin.png",
+      "resolved": "verification/master-123449b/external-admin.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/recover.png",
+      "resolved": "verification/master-123449b/recover.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/changes.png",
+      "resolved": "verification/master-123449b/changes.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/mixed.png",
+      "resolved": "verification/master-123449b/mixed.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/windows-regression.json",
+      "resolved": "verification/1.4.12/windows-regression.json"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "tests/browser-master-pending.mjs",
+      "resolved": "tests/browser-master-pending.mjs"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/docs/TEST_REPORT.md",
+      "resolved": "android/docs/TEST_REPORT.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "README.md",
+      "resolved": "README.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/native/win-vpn-file-96.png",
+      "resolved": "verification/master-123449b/native/win-vpn-file-96.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/native/win-admin-external-96.png",
+      "resolved": "verification/master-123449b/native/win-admin-external-96.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/native/win-conflict-dark-96.png",
+      "resolved": "verification/master-123449b/native/win-conflict-dark-96.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/native/android-regression-vpn-confirm-320.png",
+      "resolved": "verification/master-123449b/native/android-regression-vpn-confirm-320.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/master-123449b/native/android-regression-admin-block-320.png",
+      "resolved": "verification/master-123449b/native/android-regression-admin-block-320.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/verification/miga31/vpn-confirm-dark-320.png",
+      "resolved": "android/verification/miga31/vpn-confirm-dark-320.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/verification/miga31/admin-block-dark-320.png",
+      "resolved": "android/verification/miga31/admin-block-dark-320.png"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "android/docs/MIGA31_MIGA32.md",
+      "resolved": "android/docs/MIGA31_MIGA32.md"
+    },
+    {
+      "source": "CHECK_REPORT.md",
+      "target": "verification/1.4.12/android-widths.json",
+      "resolved": "verification/1.4.12/android-widths.json"
     },
     {
       "source": "CHECK_REPORT.md",
@@ -1563,6 +1673,11 @@
       "source": "CHECK_REPORT.md",
       "target": "EXCHANGE_SCENARIOS.md",
       "resolved": "EXCHANGE_SCENARIOS.md"
+    },
+    {
+      "source": "TUNNEL_SCENARIOS.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
     },
     {
       "source": "TUNNEL_SCENARIOS.md",
@@ -2241,6 +2356,11 @@
     },
     {
       "source": "SERVERS_GAPS.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "SERVERS_GAPS.md",
       "target": "SERVERS_SCENARIOS.md",
       "resolved": "SERVERS_SCENARIOS.md"
     },
@@ -2356,8 +2476,18 @@
     },
     {
       "source": "ROUTING_SCENARIOS.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
+    },
+    {
+      "source": "ROUTING_SCENARIOS.md",
       "target": "verification/1.4.12/routes",
       "resolved": "verification/1.4.12/routes"
+    },
+    {
+      "source": "SETTINGS_SCENARIOS.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
     },
     {
       "source": "SETTINGS_SCENARIOS.md",
@@ -2393,6 +2523,11 @@
       "source": "SETTINGS_SCENARIOS.md",
       "target": "verification/1.4.12/settings/update-flow",
       "resolved": "verification/1.4.12/settings/update-flow"
+    },
+    {
+      "source": "EXCHANGE_SCENARIOS.md",
+      "target": "CHECK_REPORT.md",
+      "resolved": "CHECK_REPORT.md"
     },
     {
       "source": "EXCHANGE_SCENARIOS.md",

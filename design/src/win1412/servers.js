@@ -84,7 +84,9 @@
         clientId: typeof data.clientId === 'string' && data.clientId.trim() ? data.clientId.trim() : 'legacy-client-' + data.profileId.slice(0, 16),
         admin: !!data.admin,
         deviceBound: !!data.deviceBound,
-        claim: !!data.claim
+        claim: !!data.claim,
+        protocol: typeof data.protocol === 'string' ? data.protocol : 'auto',
+        accessId: typeof data.accessId === 'string' ? data.accessId : ''
       };
     }
     if (text.startsWith('MIGA-PACKAGE:')) {
@@ -523,7 +525,7 @@
   }
   function openRenameVpn(state, p) {
     if (!p || p.isBusy) return;
-    openInputModal(state, 'rename-vpn', 'Переименовать сервер', 'Новое название', p.name, 'Переименовать', p.id);
+    openInputModal(state, 'rename-vpn', 'Переименовать VPN-профиль', 'Новое название', p.name, 'Переименовать', p.id);
   }
   function openRenameAdmin(state, record) {
     if (!record || record.busy) return;
@@ -531,9 +533,11 @@
   }
   function openShare(state, p) {
     if (!p) return;
+    const identity = vpnIdentity(p);
     const payload = 'MIGA-INVITE:' + JSON.stringify({
       name: p.name, host: p.serverIp, firstPort: p.controlPortsStart, lastPort: p.controlPortsEnd,
-      profileId: makeHex('share:' + p.profileId + ':' + (state.serversAdmin.shareSeq++)),
+      profileId: p.profileId, fingerprint: identity?.fingerprint, clientId: identity?.clientId,
+      protocol: p.invitationProtocol || 'auto', accessId: p.invitationAccessId || '',
       admin: false, deviceBound: false
     });
     openModal(state, { type: 'share', profileId: p.id, title: 'Поделиться текущим доступом', showQr: false, notice: null, error: '',
@@ -957,17 +961,350 @@
     const list = (record.directProfiles || []).filter((item) => item && item.id !== candidate.id);
     list.push(candidate); record.directProfiles = list;
   }
-  function doRemoveVpn(state, p, hasManagement) {
+  function commitStagedProfiles(state) {
+    const visible = new Set(state.tunnel.profiles.filter((profile) => !profile.hiddenFromRoutes).map((profile) => profile.id));
+    const a = state.serversAdmin;
+    if (a.hiddenProfiles) a.hiddenProfiles = a.hiddenProfiles.filter((profile) => !visible.has(profile.id));
+  }
+  function discardStagedProfiles(state) {
+    const saved = savedInvitationRows(state);
+    for (const record of state.serversAdmin.records) {
+      const profile = saved.find((row) => row.id === record.profileInternalId);
+      if (!profile) continue;
+      for (const candidate of record.directProfiles || []) {
+        if (candidate.id !== profile.profileId) continue;
+        candidate.hiddenFromRoutes = profile.hiddenFromRoutes;
+        candidate.enabled = profile.enabled;
+      }
+    }
+  }
+  function neutralVpnRemoval(state, p) {
+    const t = state.tunnel, options = t.saved || {};
+    if (!p.profileId || p.profileId.length !== 32 || t.pendingPackageRouting || Object.keys(t.pendingInvitations || {}).length ||
+        t.pendingPortUpdates?.[p.id] || t.pendingPortUpdates?.[p.profileId]) return false;
+    const saved = savedVpnRows(state), persisted = saved.find((row) => row.id === p.id);
+    if (!persisted) return false;
+    const projection = (row) => JSON.stringify([row.enabled, row.serverIp, row.controlPortsStart, row.controlPortsEnd,
+      row.invitationProtocol, row.hiddenFromRoutes, row.requiresInvitation, row.storedCredentialId, row.manualRules]);
+    if (projection(persisted) !== projection(p)) return false;
+    const ids = [p.id, p.profileId];
+    if ([t.splitPrimaryServerId, t.fullRoutingServerId, options.splitPrimaryServerId, options.fullRoutingServerId].some((id) => ids.includes(id))) return false;
+    if (state.routes?.lists?.some((list) => ids.includes(list.targetProfileId))) return false;
+    function referenced(row) {
+      return row && (row.enabled || row.hiddenFromRoutes || row.requiresInvitation || row.manualRuleCount > 0 ||
+        Object.values(row.manualRules || {}).some((list) => list?.length) || Object.keys(row.listBindings || {}).length > 0);
+    }
+    return ![p, persisted, t.appliedProfiles?.find((row) => row.id === p.id)].some(referenced) &&
+      ![saved, t.profiles, t.appliedProfiles || []].some((rows) => rows.filter((row) => row.profileId === p.profileId).length > 1);
+  }
+  function doRemoveVpn(state, p, hasManagement, immediate) {
     if (!p) return;
+    const t = state.tunnel;
+    if (immediate) {
+      if (hasManagement) {
+        const hidden = Object.assign(structuredClone(p), { hiddenFromRoutes: true, enabled: false, localAdminOnly: true });
+        (state.serversAdmin.hiddenProfiles || (state.serversAdmin.hiddenProfiles = [])).push(hidden);
+        const record = recordForProfile(state, p);
+        if (record && hidden.fingerprint && hidden.clientId)
+          syncImportedHiddenCandidate(record, hidden, { host: hidden.serverIp, fingerprint: hidden.fingerprint, clientId: hidden.clientId });
+      }
+      t.profiles = t.profiles.filter((row) => row.id !== p.id);
+      if (t.persistedProfiles) t.persistedProfiles = t.persistedProfiles.filter((row) => row.id !== p.id);
+      if (t.appliedProfiles) t.appliedProfiles = t.appliedProfiles.filter((row) => row.id !== p.id);
+      state.configRevision = (state.configRevision || 1) + 1;
+      setNotice(state, 'Удалить подключение с этого устройства', 'VPN-профиль удалён. Применять изменения не требуется.', 'success');
+      return;
+    }
     if (hasManagement) {
       p.hiddenFromRoutes = true;
-      markEdited(state);
+      p.enabled = false;
     } else {
-      state.tunnel.profiles = state.tunnel.profiles.filter((x) => x.id !== p.id);
-      if (state.tunnel.openedProfileKey === T.ruleKey(p)) T.setOpenedProfile(state.tunnel, null);
-      markEdited(state);
+      t.profiles = t.profiles.filter((x) => x.id !== p.id);
+      if (t.pendingInvitations) delete t.pendingInvitations[p.id];
     }
+    if (t.openedProfileKey === T.ruleKey(p)) T.setOpenedProfile(t, null);
+    const first = T.homeProfiles(t)[0];
+    if (t.splitPrimaryServerId === p.id) t.splitPrimaryServerId = first?.id || null;
+    if (t.fullRoutingServerId === p.id) {
+      t.fullRoutingServerId = first?.id || null;
+      if (!first) t.routingMode = 'split';
+    }
+    markEdited(state);
     state.serversAdmin.rowMenu = null;
+  }
+
+  // Windows invitation import from 123449b. Access persistence and validation
+  // use stand values only. The current network draft and its applied projection are separate.
+  function savedVpnRows(state) {
+    return state.tunnel.persistedProfiles || state.tunnel.profiles;
+  }
+  function savedInvitationRows(state) {
+    const rows = [...savedVpnRows(state), ...(state.serversAdmin.hiddenProfiles || [])];
+    return rows.filter((row, i) => rows.findIndex((item) => item.id === row.id) === i);
+  }
+  function vpnIdentity(row) {
+    if (!row.profileId || row.requiresInvitation) return null;
+    return {
+      fingerprint: row.fingerprint || makeHex('legacy-fp:' + row.profileId),
+      clientId: row.clientId || 'legacy-client-' + row.profileId.slice(0, 16)
+    };
+  }
+  function sameGrant(row, parsed) {
+    const identity = vpnIdentity(row);
+    return !!identity && identity.fingerprint === parsed.fingerprint && identity.clientId === parsed.clientId;
+  }
+  function sameVpnGrant(row, parsed) {
+    return sameGrant(row, parsed) && String(row.serverIp).toLowerCase() === parsed.host.toLowerCase() &&
+      Number(row.controlPortsStart) === parsed.firstPort && Number(row.controlPortsEnd) === parsed.lastPort &&
+      (row.invitationProtocol || 'auto') === parsed.protocol && (row.invitationAccessId || '') === parsed.accessId;
+  }
+  function unifiedInvitationPlan(state, parsed, source, replacementId, choice) {
+    const admin = parsed.claim || parsed.deviceBound;
+    const wantsVpn = !admin || source === 'MyServers';
+    const rows = savedInvitationRows(state);
+    const administrative = (row) => !!(row.localAdminOnly || row.hasAdministrativeAccess) &&
+      !(state.serversAdmin.removedProfileIds || []).includes(row.profileId);
+    const exact = rows.filter((row) => admin ? sameGrant(row, parsed) : sameVpnGrant(row, parsed));
+    if (parsed.deviceBound && !parsed.claim && !exact.some((row) => row.deviceBound && (row.invitationAccessId || '') === parsed.accessId))
+      throw new Error('Этот доступ не подтверждён на данном устройстве. Запросите новое одноразовое приглашение.');
+    const vpn = exact.find((row) => !row.hiddenFromRoutes);
+    const management = exact.find(administrative);
+    const selected = replacementId == null ? null : rows.find((row) => [row.id, row.profileId, row.sharedId].includes(replacementId));
+    const vacant = (row) => row.requiresInvitation || !vpnIdentity(row);
+    const sameServer = (row) => vpnIdentity(row)?.fingerprint === parsed.fingerprint ||
+      (!vpnIdentity(row) && String(row.serverIp).toLowerCase() === parsed.host.toLowerCase());
+    const matchingReplacement = !replacementId || !!selected && sameServer(selected);
+    const plan = {
+      admin, addVpn: wantsVpn && !vpn, addAdministration: admin && !management, target: vpn || management || exact[0] || null,
+      replace: false, replaceAdministrationId: null, choices: [], conflict: '',
+      serverLabel: parsed.name + '\n' + parsed.host + ':' + parsed.firstPort + '–' + parsed.lastPort
+    };
+    const option = (key, caption) => ({ key, caption });
+    if (!admin && selected && vacant(selected) && !plan.target) {
+      if (matchingReplacement) plan.target = selected;
+      else {
+        plan.target = choice === 'update-profile' ? selected : null;
+        plan.choices = [option('update-profile', 'Добавить доступ в «' + selected.name + '» и обновить адрес'), option('separate', 'Добавить приглашение отдельно')];
+        plan.conflict = 'Адрес приглашения отличается от прежнего адреса выбранного профиля.';
+      }
+    } else if (admin && selected && sameServer(selected) && (vacant(selected) || administrative(selected)) &&
+        (plan.target !== selected || plan.addAdministration)) {
+      plan.addVpn = false;
+      plan.addAdministration = plan.addAdministration || choice !== 'separate';
+      plan.choices = [option('replace-admin', 'Заменить доступ администратора · ' + selected.name),
+        option('separate', 'Сохранить текущий доступ и добавить приглашение отдельно')];
+      plan.conflict = 'Выберите, что сделать с существующим административным доступом.';
+      if (choice === 'replace-admin') {
+        if (selected.hiddenFromRoutes && !plan.target) { plan.target = selected; plan.replace = true; }
+        else plan.replaceAdministrationId = selected.profileId;
+      }
+    } else if (!matchingReplacement && (plan.addVpn || plan.addAdministration)) {
+      plan.choices = [option('separate', 'Добавить приглашение отдельно')];
+      plan.conflict = 'Это приглашение относится к другому VPS.';
+    } else if (!plan.target && plan.addVpn) {
+      const related = rows.filter((row) => !row.hiddenFromRoutes &&
+        (sameServer(row) || String(row.serverIp).toLowerCase() === parsed.host.toLowerCase()));
+      if (related.length === 1 && vacant(related[0]) && Number(related[0].controlPortsStart) === parsed.firstPort &&
+          Number(related[0].controlPortsEnd) === parsed.lastPort) plan.target = related[0];
+      else if (related.length) {
+        plan.choices = [option('separate', 'Сохранить текущие данные и добавить отдельный профиль')];
+        related.forEach((row, index) => {
+          if ((admin || administrative(row)) && !vacant(row)) return;
+          plan.choices.push(option(row.id, (vacant(row) ? 'Добавить доступ в' : 'Заменить доступ в') + ' «' + row.name + '» · ' + row.serverIp + ' · №' + (index + 1)));
+        });
+        plan.target = related.find((row) => row.id === choice && plan.choices.some((item) => item.key === choice)) || null;
+        plan.replace = !!plan.target && !vacant(plan.target);
+        plan.conflict = related.some((row) => sameGrant(row, parsed))
+          ? 'Приглашение меняет адрес, порты или реквизиты сохранённого доступа. Выберите, куда его добавить.'
+          : 'У этого VPS уже есть профили. Выберите, куда добавить доступ.';
+      }
+    }
+    plan.deferred = plan.addVpn && plan.replace;
+    plan.empty = !plan.addVpn && !plan.addAdministration;
+    const consequence = [];
+    if (plan.addVpn) consequence.push(plan.deferred
+      ? 'Подготовить замену VPN-доступа. Новый доступ вступит в силу после команды «Применить изменения».'
+      : 'Добавить VPN-доступ в «Мои серверы».');
+    if (plan.addAdministration) consequence.push(plan.replaceAdministrationId || plan.replace
+      ? 'Заменить выбранный доступ администратора. Действующий VPN сохранится.'
+      : 'Добавить управление тем же VPS в «Администрирование».');
+    if (parsed.claim) consequence.push('\nОдноразовый доступ привяжется к этому устройству.');
+    plan.consequences = consequence.join('\n');
+    plan.effects = JSON.stringify([plan.addVpn, plan.addAdministration, plan.replace, plan.replaceAdministrationId,
+      plan.target?.id, plan.target?.storedCredentialId, plan.target?.name]);
+    return plan;
+  }
+  function openUnifiedInvitation(state, options) {
+    const a = state.serversAdmin;
+    const outer = options.outer || null;
+    let parsed;
+    try { parsed = options.parsed ? { ...options.parsed } : parseInvitation(options.value); }
+    catch (error) {
+      if (a.modal) a.modal.error = error.message;
+      else state.ui.alert = { kind: 'error', title: 'Импорт приглашения', message: error.message };
+      return true;
+    }
+    if (parsed.kind !== 'invitation') return false;
+    if (options.name) parsed.name = options.name;
+    const source = options.source || 'External';
+    const replacementId = options.replacementId || null;
+    const choice = options.choice || '';
+    let plan;
+    try { plan = unifiedInvitationPlan(state, parsed, source, replacementId, choice); }
+    catch (error) {
+      if (a.modal) a.modal.error = error.message;
+      else state.ui.alert = { kind: 'error', title: 'Импорт приглашения', message: error.message };
+      return true;
+    }
+    if (plan.empty) {
+      a.modal = outer;
+      if (a.invitationRecovery?.id === options.id) a.invitationRecovery = null;
+      setNotice(state, 'Импорт приглашения', 'Доступ уже добавлен.', 'info');
+      return true;
+    }
+    openModal(state, { type: 'invitation-confirm', title: 'Импорт приглашения', parsed, source, replacementId, outer, plan,
+      choice, options: [], confirmLabel: 'Импортировать', cancelLabel: 'Отмена', error: '' });
+    return true;
+  }
+  function attachmentFields(parsed) {
+    return { serverIp: parsed.host, controlPortsStart: parsed.firstPort, controlPortsEnd: parsed.lastPort,
+      fingerprint: parsed.fingerprint, clientId: parsed.clientId, invitationProtocol: parsed.protocol,
+      invitationAccessId: parsed.accessId, deviceBound: parsed.claim || parsed.deviceBound, requiresInvitation: false };
+  }
+  function saveAccessImmediately(state, modal, plan) {
+    const t = state.tunnel, a = state.serversAdmin, parsed = modal.parsed;
+    if (plan.deferred) {
+      const tab = t.profiles.find((row) => row.id === plan.target.id);
+      if (!tab) throw new Error('Профиль изменился. Откройте приглашение заново.');
+      const pending = t.pendingInvitations || (t.pendingInvitations = {});
+      const staged = pending[tab.id];
+      if (staged && (staged.fingerprint !== parsed.fingerprint || staged.clientId !== parsed.clientId ||
+          staged.serverIp !== parsed.host || staged.controlPortsStart !== parsed.firstPort || staged.controlPortsEnd !== parsed.lastPort ||
+          staged.invitationAccessId !== parsed.accessId))
+        throw new Error('Сначала примените или отмените подготовленную замену доступа.');
+      const patch = attachmentFields(parsed);
+      pending[tab.id] = { ...patch };
+      if (t.pendingPortUpdates) {
+        delete t.pendingPortUpdates[tab.id];
+        delete t.pendingPortUpdates[tab.profileId];
+      }
+      Object.assign(tab, patch, { connectionStatus: 'Замена приглашения ожидает применения.' });
+      markEdited(state);
+      return;
+    }
+    const saved = savedVpnRows(state);
+    const hidden = a.hiddenProfiles || (a.hiddenProfiles = []);
+    const previous = plan.target;
+    const id = previous?.id || 'profile-import-' + a.nextImport++;
+    const usedIds = savedInvitationRows(state).map((row) => row.profileId);
+    const profileId = previous?.profileId || (usedIds.includes(parsed.profileId) ? makeHex('unified-access/' + parsed.profileId + '/' + parsed.clientId + '/' + a.nextImport) : parsed.profileId);
+    const retainedCredential = !!previous?.profileId && !previous.requiresInvitation && !plan.replace;
+    const storedCredentialId = retainedCredential && previous.storedCredentialId || 'cred-local-' + profileId + (plan.replace ? '-' + a.nextImport++ : '');
+    const fields = retainedCredential ? { requiresInvitation: false } : attachmentFields(parsed);
+    const row = Object.assign(previous ? { ...previous } : { id, name: parsed.name, enabled: false, manualRuleCount: 0, manualMode: true,
+      manualRules: { apps: [], domains: [], ips: [] }, listBindings: {}, isBusy: false, isDirty: false,
+      hiddenFromRoutes: !plan.addVpn, connectionStatus: 'Подключение не проверено' }, fields, {
+      profileId, storedCredentialId,
+      localAdminOnly: !!previous?.localAdminOnly || plan.addAdministration,
+      hasAdministrativeAccess: !!previous?.hasAdministrativeAccess || plan.addAdministration,
+      hiddenFromRoutes: plan.addVpn ? false : previous ? previous.hiddenFromRoutes : true
+    });
+    function project(list, include) {
+      const index = list.findIndex((item) => item.id === id);
+      if (index < 0 && include) list.push(structuredClone(row));
+      else if (index >= 0 && !include) list.splice(index, 1);
+      else if (index >= 0) Object.assign(list[index], fields, { profileId, storedCredentialId,
+        localAdminOnly: row.localAdminOnly, hasAdministrativeAccess: row.hasAdministrativeAccess, hiddenFromRoutes: row.hiddenFromRoutes });
+    }
+    project(saved, !row.hiddenFromRoutes);
+    if (t.profiles !== saved) project(t.profiles, !row.hiddenFromRoutes);
+    project(hidden, row.hiddenFromRoutes);
+    if (plan.addAdministration) {
+      let record = recordForProfile(state, row);
+      if (!record) {
+        record = adminRecord('vps-import-' + a.nextImport++, row.name, row.serverIp,
+          { hasSsh: false, profileInternalId: id, kind: 'vpn', sessions: [] });
+        a.records.push(record);
+      }
+      record.fingerprint = row.fingerprint || parsed.fingerprint;
+      record.hasConfirmedVpn = false;
+      if (row.hiddenFromRoutes) syncImportedHiddenCandidate(record, row, { ...parsed, fingerprint: record.fingerprint, clientId: row.clientId || parsed.clientId });
+      if (plan.replaceAdministrationId) {
+        const former = savedInvitationRows(state).find((item) => item.profileId === plan.replaceAdministrationId);
+        if (former) {
+          former.localAdminOnly = false; former.hasAdministrativeAccess = false;
+          const draft = t.profiles.find((item) => item.id === former.id);
+          if (draft) { draft.localAdminOnly = false; draft.hasAdministrativeAccess = false; }
+          a.records = a.records.filter((item) => item === record || item.profileInternalId !== former.id);
+        }
+      }
+      if (modal.source === 'Administration') a.selectedId = record.id;
+    }
+    state.configRevision = (state.configRevision || 1) + 1;
+  }
+  function updateUnifiedChoice(state, modal, choice) {
+    modal.choice = choice;
+    modal.error = '';
+    try { modal.plan = unifiedInvitationPlan(state, modal.parsed, modal.source, modal.replacementId, choice); }
+    catch (error) { modal.error = error.message; modal.plan = null; }
+  }
+  function confirmUnifiedInvitation(state, modal) {
+    const a = state.serversAdmin, t = state.tunnel;
+    let plan;
+    try { plan = unifiedInvitationPlan(state, modal.parsed, modal.source, modal.replacementId, modal.choice); }
+    catch (error) { modal.error = error.message; return; }
+    if (plan.choices.length && !plan.choices.some((item) => item.key === modal.choice)) return;
+    if (plan.empty) {
+      a.modal = modal.outer;
+      a.invitationRecovery = null;
+      setNotice(state, 'Импорт приглашения', 'Доступ уже добавлен.', 'info');
+      return;
+    }
+    if (plan.effects !== modal.plan?.effects) {
+      modal.plan = plan;
+      modal.error = 'Настройки изменились. Продолжите импорт, чтобы проверить действия.';
+      return;
+    }
+    try {
+      if (t.applyingConfiguration || t.serviceTransitionInProgress || t.exchangeBusy)
+        throw new Error('Дождитесь завершения текущей операции.');
+      const failure = a.nextUnifiedInvitationOutcome || (state.configSaveConflict ? 'conflict' : '');
+      a.nextUnifiedInvitationOutcome = ''; state.configSaveConflict = false;
+      a.invitationRecovery = { ...modal, plan };
+      if (failure === 'unknown') {
+        openModal(state, { type: 'invitation-recovery', title: 'Исход активации неизвестен',
+          message: 'Исход активации приглашения неизвестен. Проверьте состояние перед повтором.',
+          confirmLabel: 'Закрыть импорт', cancelLabel: 'Позже', unknown: true, outer: modal.outer });
+        return;
+      }
+      if (failure === 'conflict') throw new Error('Настройки изменились. Продолжите импорт, чтобы проверить действия.');
+      saveAccessImmediately(state, modal, plan);
+      a.invitationRecovery = null; a.modal = modal.outer;
+      setNotice(state, 'Импорт приглашения', plan.deferred ? 'Замена VPN ожидает применения.' : 'Доступ сохранён.', 'success');
+    } catch (error) {
+      if (!a.invitationRecovery) { modal.error = error.message; return; }
+      openModal(state, { type: 'invitation-recovery', title: 'Незавершённый импорт',
+        message: 'Импорт не завершён.\n\n' + error.message, confirmLabel: 'Повторить', cancelLabel: 'Позже', outer: modal.outer });
+    }
+  }
+  function recoverUnifiedInvitation(state, immediate = false) {
+    const recovery = state.serversAdmin.invitationRecovery;
+    if (!recovery) return false;
+    if (!immediate) {
+      openModal(state, { type: 'invitation-recovery', title: 'Незавершённый импорт',
+        message: 'Импорт «' + recovery.parsed.name + '» не завершён. Продолжить сохранение доступа?', confirmLabel: 'Продолжить',
+        cancelLabel: 'Позже', outer: recovery.outer });
+      return true;
+    }
+    const choice = recovery.choice;
+    let next;
+    try { next = unifiedInvitationPlan(state, recovery.parsed, recovery.source, recovery.replacementId, choice); }
+    catch { return openUnifiedInvitation(state, recovery); }
+    if (next.effects === recovery.plan.effects) {
+      confirmUnifiedInvitation(state, recovery);
+      return true;
+    }
+    return openUnifiedInvitation(state, recovery);
   }
   function currentAdminRecordId(state, el) { return el.dataset.cardId || state.serversAdmin.selectedId; }
 
@@ -981,6 +1318,10 @@
     const kind = el.dataset.change;
     const a = state.serversAdmin;
     const m = a.modal;
+    if (kind === '1412-sv-unified-choice' && m?.type === 'invitation-confirm') {
+      updateUnifiedChoice(state, m, el.value);
+      return true;
+    }
     if (M.win1412adminaccess && kind && kind.startsWith('1412-adm-') && M.win1412adminaccess.handleChange(state, el)) return true;
     if (M.win1412admindiagnostics && kind && kind.startsWith('1412-dg-') && M.win1412admindiagnostics.handleChange(state, el)) return true;
     if (M.win1412adminowners && kind && (kind === '1412-sv-owner' || kind.startsWith('1412-sv-own-'))) return M.win1412adminowners.handleChange(state, el);
@@ -988,7 +1329,10 @@
       const p = findProfile(state, el.dataset.id);
       if (p) {
         const want = !!el.checked;
-        if (!want) {
+        if (!want && T.vpnActivationChange) {
+          const warning = T.vpnActivationChange(state.tunnel, p, false);
+          if (warning) state.ui.alert = { kind: 'warning', ...warning };
+        } else if (!want) {
           if (p.enabled) { p.enabled = false; markEdited(state); }
         } else if (!p.enabled) {
           // CanEnableRoutes: RulePlan.Validate(candidate), then Create(candidate).EnsureUnambiguous().
@@ -1000,7 +1344,10 @@
             };
             return true;
           }
-          p.enabled = true; markEdited(state);
+          if (T.vpnActivationChange) {
+            const warning = T.vpnActivationChange(state.tunnel, p, true);
+            if (warning) state.ui.alert = { kind: 'warning', ...warning };
+          } else { p.enabled = true; markEdited(state); }
         }
       }
       return true;
@@ -1055,7 +1402,23 @@
   function submitInput(state, m) {
     if (m.purpose === 'rename-vpn') {
       const p = findProfile(state, m.targetId);
-      if (p) { const v = String(m.value || '').trim(); if (v) { p.name = v; markEdited(state); } }
+      const v = String(m.value || '').trim();
+      if (!v || v.length > 80) { m.error = 'Введите имя от 1 до 80 символов.'; return; }
+      const saved = p && savedVpnRows(state).find((row) => row.id === p.id && (row.profileId || row.sharedId));
+      if (!saved) { m.error = 'Сначала сохраните подключение. Имя ещё не записано на диск.'; return; }
+      if (state.tunnel.applyingConfiguration || state.tunnel.serviceTransitionInProgress) { m.error = 'Дождитесь завершения текущей операции и повторите.'; return; }
+      if (state.configSaveConflict || saved.name !== p.name && saved.name !== v) {
+        state.configSaveConflict = false;
+        m.error = 'Имя профиля изменили в другом окне. Введённый текст сохранён — нажмите «Повторить».';
+        return;
+      }
+      if (v !== p.name) {
+        saved.name = v; p.name = v;
+        const applied = state.tunnel.appliedProfiles?.find((row) => row.id === p.id);
+        if (applied) applied.name = v;
+        state.configRevision = (state.configRevision || 1) + 1;
+      }
+      setNotice(state, 'Имя сохранено', 'Имя профиля сохранено. Применять изменения не требуется.', 'success');
       closeModal(state); return;
     }
     if (m.purpose === 'rename-admin') {
@@ -1095,6 +1458,15 @@
     catch (e) {
       if (e.code === 'size' || e.code === 'chars') m.error = e.message;
       else m.error = m.newServer ? (m.source === 'qr' ? 'QR-код не содержит VPN-приглашение MIGA.' : 'Выберите файл с одним приглашением MIGA.') : e.message;
+      return;
+    }
+    if (parsed.kind === 'invitation') {
+      const record = m.replaceAdmin ? findRecord(state, m.targetCardId) : null;
+      const replacement = record ? profileForRecord(state, record) : findProfile(state, m.targetProfileId);
+      try {
+        openUnifiedInvitation(state, { parsed, source: m.replaceAdmin || replacement ? 'Replacement' : m.administrative ? 'Administration' : 'MyServers',
+          replacementId: replacement?.profileId || replacement?.sharedId || replacement?.id || null });
+      } catch (error) { m.error = error.message; }
       return;
     }
     if (m.administrative) {
@@ -1138,6 +1510,11 @@
       m.notice = { title: 'Приглашение', text: m.error, kind: 'error' };
       return;
     }
+    if (parsed.kind === 'invitation') {
+      try { openUnifiedInvitation(state, { parsed, source: m.administrative ? 'Administration' : 'MyServers' }); }
+      catch (error) { m.error = error.message; }
+      return;
+    }
     if (m.administrative) {
       if (!parsed.admin) {
         m.error = 'Сервер не подтвердил права администратора. Для обычного VPN используйте «Мои серверы».';
@@ -1156,9 +1533,20 @@
 
   function submitConfirm(state, m) {
     const a = state.serversAdmin;
-    if (m.purpose === 'remove-vpn') {
+    if (m.purpose === 'remove-vpn' || m.purpose === 'remove-vpn-affected') {
       const p = findProfile(state, m.profileId);
-      if (p) doRemoveVpn(state, p, true);
+      if (!p) { closeModal(state); return; }
+      if (m.immediate && !neutralVpnRemoval(state, p)) {
+        openModal(state, { ...m, purpose: 'remove-vpn-affected', immediate: false, title: 'Удаление влияет на VPN',
+          message: 'Профиль теперь используется VPN или маршрутами. Добавить его удаление в отложенные изменения?' });
+        return;
+      }
+      if (m.immediate && state.configSaveConflict) {
+        state.configSaveConflict = false;
+        m.error = 'Не удалось подтвердить удаление: настройки изменяются параллельно. Профиль не удалён — повторите действие.';
+        return;
+      }
+      doRemoveVpn(state, p, m.hasManagement, m.immediate);
       closeModal(state); return;
     }
     if (m.purpose === 'remove-admin') {
@@ -1319,6 +1707,12 @@
       state.serversAdmin.virtualInvitationFiles.push({ name: 'invitation.miga', value, id: m.issued.id });
       setNotice(state, 'Приглашение', 'Приглашение сохранено. Получатель может загрузить файл или отсканировать QR.', 'success');
     } else if (op === 'add') {
+      try {
+        if (openUnifiedInvitation(state, { value, source: 'Exchange', outer: m })) return true;
+      } catch (error) {
+        m.error = error.message;
+        return true;
+      }
       let preview;
       try { preview = buildIssuedPackagePreview(state, value); }
       catch (e) { m.error = e.message || 'Не удалось выполнить действие. Проверьте файл, локальную службу и права доступа.'; setNotice(state, 'Импорт .miga', m.error, 'error'); return true; }
@@ -1382,11 +1776,21 @@
     if (!action || !action.startsWith('1412-sv-')) return false;
     switch (action) {
       case '1412-sv-modal-cancel':
+        if (m && (m.type === 'invitation-confirm' || m.type === 'invitation-recovery')) { a.modal = m.outer || null; return true; }
         if (m && m.purpose === 'issued-package-import' && a.issuedPackageImport && a.issuedPackageImport.outer) { a.modal = a.issuedPackageImport.outer; a.issuedPackageImport = null; return true; }
         if (m && (m.purpose === 'admin-remove-miga' || m.purpose === 'admin-remove-miga-yesno') && M.win1412adminremoval) { const r = findRecord(state, m.cardId); if (r) M.win1412adminremoval.cancelPreview(r); }
         closeModal(state); return true;
       case '1412-sv-modal-submit':
         if (!m) return true;
+        if (m.type === 'invitation-confirm') { confirmUnifiedInvitation(state, m); return true; }
+        if (m.type === 'invitation-recovery') {
+          if (m.unknown) { a.invitationRecovery = null; a.modal = m.outer || null; }
+          else {
+            try { recoverUnifiedInvitation(state, true); }
+            catch (error) { m.error = error.message; }
+          }
+          return true;
+        }
         if (m.type === 'input') submitInput(state, m);
         else if (m.type === 'add-server') submitAddServer(state, m);
         else if (m.type === 'invitation-import') submitInvitation(state, m);
@@ -1545,13 +1949,11 @@
         }
         if (act === 'remove') {
           const record = recordForProfile(state, p);
-          const hasManagement = !!(p.localAdminOnly || record);
-          if (hasManagement) {
-            const inUse = state.tunnel.localState === 'Running' && T.homePrimary(state.tunnel) && T.homePrimary(state.tunnel).id === p.id;
-            let message = `Удалить подключение «${p.name}» с этого устройства?\n\nПодключение будет скрыто из списка маршрутов при применении изменений. Приглашение, правила и данные SSH сохранятся.`;
-            if (inUse) message += '\n\nТекущий туннель изменится при применении конфигурации.';
-            openModal(state, { type: 'confirm', purpose: 'remove-vpn', title: 'Удалить подключение с этого устройства', message, confirmLabel: 'Удалить', cancelLabel: 'Отмена', profileId: p.id, options: [] });
-          } else doRemoveVpn(state, p, false);
+          const hasManagement = !!(p.localAdminOnly || p.hasAdministrativeAccess || (record && M.win1412adminconditions?.activeChannel(record)));
+          const immediate = neutralVpnRemoval(state, p);
+          const message = immediate ? `Удалить VPN-профиль «${p.name}» с этого устройства?\n\nПрофиль не используется VPN, приглашение на VPS и администрирование не изменятся. Удаление сохранится сразу.`
+            : `Удалить подключение «${p.name}» с этого устройства?\n\nПрофиль используется VPN или маршрутами. Удаление будет отложенным: изменения вступят в силу после «Применить изменения». Приглашение, SSH и администрирование не изменятся.`;
+          openModal(state, { type: 'confirm', purpose: 'remove-vpn', title: 'Удалить подключение с этого устройства', message, confirmLabel: 'Удалить', cancelLabel: 'Отмена', profileId: p.id, options: [], immediate, hasManagement });
           return true;
         }
         return true;
@@ -1700,8 +2102,8 @@
             const hpList = state.serversAdmin.hiddenProfiles || [];
             const hi = hpList.findIndex((x) => x.id === p.id);
             if (hi >= 0) {
-              hpList.splice(hi, 1); p.hiddenFromRoutes = false; p.enabled = true;
-              if (!(state.tunnel.profiles || []).some((x) => x.id === p.id)) state.tunnel.profiles.push(p);
+              const draft = { ...structuredClone(p), hiddenFromRoutes: false, enabled: true };
+              if (!(state.tunnel.profiles || []).some((x) => x.id === p.id)) state.tunnel.profiles.push(draft);
               if (Array.isArray(r.directProfiles)) r.directProfiles.forEach((c) => { if (c && c.id === p.profileId) { c.hiddenFromRoutes = false; c.enabled = true; } });
               markEdited(state);
               setNotice(state, 'VPN-профиль', 'Чтобы изменить маршрутизацию, нажмите «Применить изменения».', 'success');
@@ -1841,7 +2243,10 @@
     if (state.serversAdmin?.modal?.type === 'site-manager' && M.win1412downloadsite) return handleAction(state, '1412-sv-modal-cancel', {dataset:{}});
     if (M.win1412adminaccess && M.win1412adminaccess.handleKey(state, key)) return true;
     if (M.win1412admindiagnostics && M.win1412admindiagnostics.handleKey(state, key)) return true;
-    if (state.serversAdmin && state.serversAdmin.modal) { closeModal(state); return true; }
+    const modal = state.serversAdmin?.modal;
+    if (modal?.type === 'invitation-confirm' || modal?.type === 'invitation-recovery')
+      return handleAction(state, '1412-sv-modal-cancel', { dataset: {} });
+    if (modal) { closeModal(state); return true; }
     if (state.serversAdmin && state.serversAdmin.rowMenu) { closeMenu(state); return true; }
     return false;
   }
@@ -1868,6 +2273,7 @@
     SECTIONS, LOG_LEVELS, INVALID_INVITATION, INVITATION_SIZE_ERROR, INVITATION_TEXT_ERROR, USER_PACKAGE_MAX_BYTES, create, derived, profileRow, recordRow,
     settingsDirty, serviceLine, findProfile, findRecord, selectedRecord, currentCard,
     handleAction, handleChange, handleKey, closeMenusOnOutsideClick, adminBack, setAdminSection,
-    afterServersTab, openSection, syncServerContext, rulesForProfile, parseInvitation, makeHex, ruleRange, ruleAddress, rulePlanForCandidate, routesEnableConflict, importAdministrativeInvitationProfile
+    afterServersTab, openSection, syncServerContext, rulesForProfile, parseInvitation, makeHex, ruleRange, ruleAddress, rulePlanForCandidate, routesEnableConflict, importAdministrativeInvitationProfile,
+    openUnifiedInvitation, unifiedInvitationPlan, recoverUnifiedInvitation, sampleInvitation, commitStagedProfiles, discardStagedProfiles
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

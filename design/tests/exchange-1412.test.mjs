@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 for (const m of ['tunnel', 'servers', 'routing', 'settings', 'exchange', 'model']) require('../src/win1412/' + m + '.js');
 const X = globalThis.MigaDesign.win1412exchange;
 const N = globalThis.MigaDesign.win1412model;
+const S = globalThis.MigaDesign.win1412servers;
 let pass = 0, fail = 0;
 function test(name, fn) {
   try { fn(); pass++; console.log('PASS  ' + name); }
@@ -18,6 +19,22 @@ const info = (s, kind, k, v) => X.handleChange(s, { dataset: { change: kind, ser
 const target = (s, serverId, value) => X.handleChange(s, { dataset: { change: '1412-ex-import-target', serverId }, value });
 const fprint = (s) => X.fingerprintDraft(X.draftOf(s));
 const testPackage = (p) => X.encodePackage(p).text;
+
+test('Личное приглашение из файла передаётся общему импорту; пакет с правилами сохраняет предпросмотр', () => {
+  const s = st('exchange-import-dark');
+  const count = s.tunnel.profiles.length;
+  act(s, '1412-ex-choose'); act(s, '1412-ex-choose-file', { file: 'miga-personal-invite-пример.miga' });
+  assert.equal(s.exchange.loaded, false);
+  assert.equal(s.exchange.preview, null);
+  assert.equal(s.serversAdmin.modal.type, 'invitation-confirm');
+  assert.equal(s.serversAdmin.modal.source, 'Exchange');
+  assert.equal(s.serversAdmin.modal.parsed.name, 'Осло · личное приглашение');
+  S.handleAction(s, '1412-sv-modal-cancel', { dataset: {} });
+  assert.equal(s.tunnel.profiles.length, count);
+  act(s, '1412-ex-choose'); act(s, '1412-ex-choose-file', { file: 'miga-invite-пример.miga' });
+  assert.equal(s.serversAdmin.modal, null);
+  assert.ok(s.exchange.preview);
+});
 
 test('Кодек: v2 round-trip, строгий wire и отсутствие реквизитов в выгрузке', () => {
   const s = st('exchange-export-dark');
@@ -198,11 +215,12 @@ test('Ошибка файла и повтор: битый пакет не мен
 
 test('Устаревший предпросмотр: изменение черновика на другом экране, отказ, повтор и применение', () => {
   const s = st('exchange-import-loaded-dark'), e = s.exchange;
-  s.tunnel.profiles[0].enabled = false; // то же поле меняет «Мои серверы»
+  // Связанную правилами запись MIGA-32 отключать нельзя. Допустимая правка DNS устаревает предпросмотр.
+  s.preferences.dns = false;
   act(s, '1412-ex-import-save');
   assert.match(e.notice.text, /Настройки были изменены/); assert.equal(e.notice.kind, 'error');
   assert.equal(e.preview, null); assert.equal(s.preferences.mss, '1400');
-  assert.equal(s.tunnel.profiles[0].enabled, false);
+  assert.equal(s.preferences.dns, false);
   assert.equal(e.importSelectionDisabled, true);
   ch(s, '1412-ex-import-settings', '', false);
   assert.equal(e.selected.settings, true, 'после SaveImport_Click ImportSelection заблокирован до нового выбора файла');
@@ -212,7 +230,7 @@ test('Устаревший предпросмотр: изменение черн
   assert.ok(e.preview); assert.equal(e.notice, null);
   assert.ok(e.preview && e.previewChanges > 0);
   act(s, '1412-ex-import-save');
-  assert.equal(s.preferences.mss, '1380'); assert.equal(s.tunnel.profiles[0].enabled, false);
+  assert.equal(s.preferences.mss, '1380'); assert.equal(s.tunnel.profiles[0].enabled, true);
   assert.match(e.notice.text, /Настройки импортированы/);
   assert.equal(e.importSelectionDisabled, true, 'успешный SaveImport_Click тоже оставляет выбор выключенным до LoadImportAsync');
 });

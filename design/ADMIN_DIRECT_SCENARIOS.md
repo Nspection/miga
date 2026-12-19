@@ -1,5 +1,7 @@
 # Windows 1.4.12 — G-10: прямой сеанс MIGA, NextAction, восстановление и legacy SSH-настройки
 
+> Базовое описание до MIGA-31 и MIGA-32. Изменения импорта, сохранения и применения настроек приведены в [текущем отчёте](CHECK_REPORT.md).
+
 Только локальная имитация в `design/`; без сети, реальных SSH/сессий, коммитов. Источник a798eaf: `ServerAdministrationCard.IsDirectConnected/CanStartDirectSession/ShowDirectSession/DirectSessionAction/OfferNextAction/NextAction`, `AdminPanel.Cards.ToggleDirectAdmin_Click/ConnectInvitationAsync/ContinueAccess_Click/RefreshCards` (очистка при blocked/смене карточки), `ShowLegacySshSettings`/`ApplyCardLegacySettings_Click`.
 
 ## Прямой сеанс MIGA и NextAction — [admin-direct.js](src/win1412/admin-direct.js)

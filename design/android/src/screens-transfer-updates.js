@@ -45,17 +45,22 @@
   }
   function parsedInvitation(text) {
     const t = String(text || '').trim();
-    const local = /^miga2:design\/([0-9a-f-]+)\/([0-9.]+)\/(\d+)\/(\d+)$/.exec(t);
+    const local = /^miga2:design\/([0-9a-z-]+)\/([0-9.]+)\/(\d+)\/(\d+)$/.exec(t);
     if (local) {
       const [, id, address, first, last] = local;
       if (model.ipnum(address) === null || +first < 1 || +last > 65535 || +last < +first) return null;
       return { token: t, id, name: address, host: address, first: +first, last: +last };
     }
-    if (t.startsWith('miga3:') || /claim/i.test(t) && t.startsWith('miga3')) return { token: t, name: 'Новый администратор', host: '203.0.113.99', first: 23500, last: 23520, adminOneTime: true };
+    if (/^miga3:(?:claim|bound)-[a-z0-9-]+$/.test(t)) {
+      const finland = /replacement|finland/.test(t);
+      return { token: t, name: 'Новый администратор', host: finland ? '198.51.100.10' : '203.0.113.99',
+        first: finland ? 20000 : 23500, last: finland ? 20020 : 23520, key: finland ? 'demo-fin-public-key' : 'demo-admin-key',
+        client: t, adminOneTime: !/bound/.test(t), bound: /bound/.test(t), foreign: /foreign/.test(t) };
+    }
     if (t === 'miga2:demo-finland-2026') return { token: t, name: 'Финляндия · Хельсинки', host: '198.51.100.10', first: 20000, last: 20020 };
     if (t === 'miga2:demo-prague-2026') return { token: t, name: 'Чехия · Прага', host: '198.51.100.90', first: 24000, last: 24020 };
-    if (t === 'miga2:demo-sweden-2026' || t === 'miga2:demo-sweden-new') return { token: t, name: 'Швеция · Стокгольм', host: '203.0.113.80', first: 23000, last: 23020 };
-    if (t.startsWith('miga2:')) return { token: t, name: 'Новый сервер', host: '203.0.113.77', first: 23600, last: 23620 };
+    if (t === 'miga2:demo-sweden-2026' || t === 'miga2:demo-sweden-new') return { token: t, name: 'Швеция · Стокгольм', host: '203.0.113.80', first: 23000, last: 23020, client: 'demo-sweden' };
+    if (/^miga2:(?:demo|new|share)-[a-z0-9-]+$/.test(t)) return { token: t, name: 'Новый сервер', host: '203.0.113.77', first: 23600, last: 23620 };
     return null;
   }
   function singleInvitePack(text, qr) {
@@ -76,14 +81,6 @@
     if (kind === 'package-windows') return { ...model.clone(model.DEMO_PACKAGE), platform: 'windows', settings: { theme: 'light' } };
     return model.clone(model.DEMO_PACKAGE);
   }
-  function successFinish(targetNullAdmin) {
-    const adding = ['ADD', 'ADD_ADMIN', 'SERVER'].includes(A.ui.editor);
-    A.ui.editor = 'NONE'; A.ui.editingId = null; A.closeModal();
-    if (!adding) return;
-    if (A.ui.editor === 'ADD') A.ui.page = 'servers';
-    if (targetNullAdmin) A.ui.page = 'vps';
-  }
-
   // ------------------------------ TRANSFER --------------------------------
   S.transfer = function () {
     const s = A.state.settings, t = ensureTransfer(), locked = A.ui.applying;
@@ -292,7 +289,7 @@
   }
   ACT.fileSelected = (d) => {
     const m = A.ui.modal, pick = selectableFiles(m.purpose)[Number(d.index)]; if (!pick) return;
-    if (pick.savedExchangeFile) {
+    if (pick.savedExchangeFile || m.purpose === 'import' && pick.valid && pick.value) {
       const pack = parsePackageText(pick.value);
       if (pack && !pack.tooLong) recognizePack(pack);
       else { A.closeModal(); inviteContextMessage('Не удалось распознать данные MIGA. Проверьте содержимое файла.'); }
@@ -331,9 +328,14 @@
     A.closeModal();
   };
   ACT.portUpdateApply = (d) => {
-    const m = A.ui.modal, p = A.state.settings.profiles.find((x) => x.id === d.id), u = m.update; if (!p || !u) return;
-    p.firstPort = u.first; p.lastPort = u.last;
-    if (A.state.cards) A.state.cards.forEach((c) => {}); // directory rows do not cache ports in this copy
+    const m = A.ui.modal, p = model.profileById(A.state.settings, d.id), u = m.update; if (!p || !u) return;
+    const base = model.clone(A.state.savedSettings), saved = model.profileById(base, d.id);
+    if (!saved || saved.firstPort !== u.oldFirst || saved.lastPort !== u.oldLast) {
+      A.toast('Профиль изменился. Повторите проверку обновления портов.'); return;
+    }
+    p.firstPort = saved.firstPort = u.first;
+    p.lastPort = saved.lastPort = u.last;
+    A.saveBaseline(base);
     A.closeModal(); inviteContextMessage('Порты VPN-профиля обновлены');
   };
   ACT.openImportText = () => { A.openModal({ kind: 'importText', text: '', error: '' }); };
@@ -347,23 +349,16 @@
   };
   function recognizeInvitation(value) { const p = singleInvitePack(value, false); if (p) recognizePack(p); }
   function recognizePack(pack) {
-    const importingAdmin = A.ui.editor === 'ADD_ADMIN', replacing = A.ui.editor === 'SERVER' ? A.state.settings.profiles.find((p) => p.id === A.ui.editingId) : null;
-    if (importingAdmin && (pack.servers.length !== 1 || !pack.servers[0].invitation)) {
-      inviteContextMessage('Для импорта нужно одно приглашение MIGA.'); A.closeModal(); return;
-    }
-    const oneTime = pack.adminOneTime || (pack.servers.length === 1 && pack.servers[0].invitation && /^miga3:/.test(pack.servers[0].invitation));
-    if (importingAdmin || oneTime) { A.openModal({ kind: 'adminImportNotice', pack: pack }); return; }
-    if (replacing && !importingAdmin) {
-      const source = pack.servers[0]; if (pack.servers.length !== 1 || !source.invitation) { inviteContextMessage('Не удалось распознать данные MIGA. Проверьте содержимое файла.'); A.closeModal(); return; }
-      const next = model.clone(A.state.settings), np = next.profiles.find((p) => p.id === replacing.id);
-      np.address = source.host;
-      np.firstPort = source.first;
-      np.lastPort = source.last;
-      np.mockInvitation = source.invitation;
-      np.requiresInvitation = false;
-      try { model.checkWrite(A.state.settings, next, !!A.state.routingFault, A.state.routingPresent !== false); }
-      catch (err) { A.closeModal(); A.toast(String(err && err.message || err)); return; }
-      A.state.settings = next; A.ui.editor = 'NONE'; A.ui.editingId = null; A.closeModal(); A.ui.page = A.ui.page === 'serverDetails' ? 'serverDetails' : 'servers'; return;
+    const row = pack.servers.length === 1 && !pack.settings && !pack.routing && !pack.rules.length ? pack.servers[0] : null;
+    if (row?.invitation && !row.routesOnly && !(row.apps?.length || row.domains?.length || row.ips?.length)) {
+      const source = parsedInvitation(row.invitation);
+      const editor = A.ui.editor, replacing = A.ui.editingId || null;
+      const origin = replacing ? 'REPLACEMENT' : editor === 'ADD_ADMIN' ? 'ADMINISTRATION' : editor === 'ADD' ? 'MY_SERVERS' : 'EXCHANGE';
+      const key = source.key || (source.token === 'miga2:demo-finland-2026' ? 'demo-fin-public-key' : source.host);
+      M.invitations.open({ ...source, name: row.name, origin, replacement: replacing, key,
+        client: source.client || source.token, claim: !!source.adminOneTime,
+        seededId: source.token === 'miga2:demo-finland-2026' ? model.P.fin : source.id || null });
+      return;
     }
     openImportPreview(pack);
   }
@@ -438,35 +433,26 @@
     const s = plan.next, beforeHas = model.hasRoutingRules(before, A.state.flags.directAvailable);
     try { model.checkWrite(before, s, !!A.state.routingFault, A.state.routingPresent !== false); }
     catch (err) { const reason = String(err && err.message || err); m.error = reason; A.toast(reason); return; }
-    A.state.settings = s;
+    const saved = model.clone(A.state.savedSettings);
+    for (const row of s.profiles) {
+      const previous = model.profileById(before, row.id), existing = model.profileById(saved, row.id);
+      if (!row.mockInvitation || previous?.mockInvitation === row.mockInvitation) continue;
+      if (!existing) saved.profiles.push({ ...row, enabled: false });
+      else Object.assign(existing, { mockInvitation: row.mockInvitation, secretRef: row.secretRef,
+        firstPort: row.firstPort, lastPort: row.lastPort, address: row.address, requiresInvitation: false,
+        enabled: !existing.requiresInvitation && existing.enabled });
+      const used = s.activeProfileId === row.id || s.full.profileId === row.id || model.usedProfileIds(s).includes(row.id);
+      if (!used && (!previous || previous.requiresInvitation)) row.enabled = false;
+    }
+    A.saveBaseline(saved); A.state.settings = s;
     if (plan.theme !== A.state.theme.choice) {
-      A.state.theme.committedChoice ??= A.state.theme.choice;
-      A.state.theme.choice = plan.theme;
+      A.state.theme.committedChoice = A.state.theme.choice = plan.theme;
     }
     A.closeModal();
     if (A.ui.editor !== 'NONE') { const adminTarget = A.ui.editor === 'ADD_ADMIN'; A.ui.editor = 'NONE'; A.ui.editingId = null; A.ui.page = adminTarget ? 'vps' : 'servers'; }
     if (A.ui.transfer) A.ui.transfer.message = 'Данные добавлены к изменениям';
     if (!beforeHas && model.hasRoutingRules(s, A.state.flags.directAvailable) && s.full.enabled) A.ui.splitPrompt = true;
     A.toast('Данные добавлены к изменениям');
-  };
-  MR.adminImportNotice = () => {
-    const m = A.ui.modal, pack = m.pack, sv = pack.servers[0], inv = String(sv.invitation || ''), one = /^miga3:/.test(inv) || pack.adminOneTime;
-    const text = 'Сервер ' + sv.host + '\n' + (one ? 'Одноразовое приглашение администратора' : 'Приглашение администратора') + '\n\nСервер добавится в администрирование. VPN не включится. Маршруты и текущие подключения не изменятся.' + (one ? '\n\nУправление будет доступно сразу после успешного импорта и только на этом устройстве. Для другого понадобится новое приглашение.' : '');
-    return C.dialog('Импорт приглашения', '<div class="pre">' + esc(text) + '</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Импортировать', 'adminImportGo'));
-  };
-  ACT.adminImportGo = () => {
-    if (A.state.routingFault) { A.toast(M.routeMessages ? M.routeMessages.unavailable : 'Списки маршрутов недоступны. VPN работает по маршрутам основного документа, библиотека списков сохранена без изменений.'); A.closeModal(); return; }
-    const m = A.ui.modal, pack = m.pack, sv = pack.servers[0], name = sv.name || 'Новый VPS', host = sv.host || '203.0.113.99', s = A.state.settings;
-    const replacing = A.ui.editor === 'ADD_ADMIN' ? s.profiles.find((p) => p.id === A.ui.editingId) : null;
-    if (replacing) { replacing.hiddenFromRoutes = true; replacing.enabled = false; replacing.requiresInvitation = false; replacing.address = host; }
-    else {
-      const pid = model.uuid(Math.floor(Math.random() * 900) + 8100), secret = model.uuid(Math.floor(Math.random() * 900) + 8200);
-      s.profiles.push({ id: pid, name: 'Администрирование · ' + name, address: host, firstPort: Number(sv.first) || 23500, lastPort: Number(sv.last) || 23520, secretRef: secret, requiresInvitation: false, enabled: false, hiddenFromRoutes: true });
-      const cid = 'card-' + model.rand('imp'); const fresh = model.freshAdmins(cid);
-      A.state.cards.push({ id: cid, name, address: host, identity: { host, publicKey: 'demo-import-key' }, profileIds: [pid], grantIds: [pid], ssh: [], route: 'miga', connected: true, serviceActive: true, serviceVersion: '1.4.4', ready: true, supportsBundle: true, hasKit: true, removed: false, hostChanged: null, serviceStopped: false, legacy: false, capabilities: { ports: false, udpPort: false, udpReport: false, adminClaim: false, expiry: true, vpnControl: false, vpnUpdate: false, restart: false, siteStatus: false, siteTransfer: false, removalPreview: false, removalReceipt: false }, site: { ...model.freshSite(), configured: false, enabled: false, compatible: false, origin: 'https://', domain: 'https://', links: {}, published: null, existingLogin: '', log: 'Сайт не настроен.' } });
-      A.state.admins[cid] = fresh;
-    }
-    A.ui.editor = 'NONE'; A.ui.editingId = null; A.closeModal(); A.ui.page = 'vps'; A.ui.sshVpsId = null; A.enterVpsList();
   };
 
   MR.importText = () => { const m = A.ui.modal; return C.dialog('Ввести текст', C.tf('Текст приглашения', m.text, 'ui.modal.text', { live: true, action: 'importTextInput', multiline: true, rows: 4, placeholder: 'Текст приглашения', id: 'paste-input' }) + C.textbtn('Вставить из буфера', 'pasteFromBuffer') + (m.error ? '<div class="error-text fs14">' + esc(m.error) + '</div>' : ''), C.textbtn('Отмена', 'closeModal') + C.textbtn('Продолжить', 'importTextContinue', {}, { disabled: !(m.text || '').trim() })); };
@@ -482,7 +468,14 @@
   // -------------------------- SHARE / QR / CAMERA --------------------------
   MR.shareAccess = () => { const m = A.ui.modal; return C.dialog('Поделиться доступом', '<div class="qr-box">' + C.qrSvg(m.invitation) + '</div><div class="fs14">' + (m.issued ? (m.issuedForAdmin ? 'Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует.' : 'Выдано приглашение для VPN.') : 'Копия использует тот же лимит подключений и действует до отзыва общего доступа.') + '</div>' + (m.message ? '<div class="fs14">' + esc(m.message) + '</div>' : '') + C.textbtn('Копировать текст', 'shareCopy') + C.textbtn('Сохранить файл .miga', 'shareSaveFile') + C.textbtn('Сохранить изображение', 'shareSaveImage') + C.textbtn('Отправить', 'shareSend'), C.textbtn('Закрыть', 'closeShareAccess'), { cls: 'wide' }); };
   ACT.shareCopy = () => { const m = A.ui.modal; A.clipboard = m.invitation; m.message = 'Приглашение скопировано'; };
-  ACT.shareSaveFile = () => { const m = A.ui.modal; m.message = 'Пакет сохранён'; A.toast('Пакет сохранён'); };
+  ACT.shareSaveFile = () => {
+    const m = A.ui.modal, files = A.state.virtualExchangeFiles ??= [];
+    const name = 'invitation.miga', index = files.findIndex((file) => file.name === name);
+    const file = { name, value: m.invitation, savedExchangeFile: true };
+    if (index < 0) files.push(file);
+    else files[index] = file;
+    m.message = 'Пакет сохранён'; A.toast('Пакет сохранён');
+  };
   ACT.shareSaveImage = () => { const m = A.ui.modal; m.message = 'Изображение QR сохранено'; A.toast('Изображение QR сохранено'); };
   ACT.shareSend = () => { A.toast('Открыто системное меню «Отправить приглашение»'); };
   ACT.closeShareAccess = () => { A.closeModal(); if (A.ui.invite) A.ui.invite.message = ''; };
