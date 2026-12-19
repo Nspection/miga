@@ -983,7 +983,7 @@ internal static class MigaIncomingDataTests
         public Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => Task.FromResult(
             new ProfileSessionStatus(AdminReady ? "ready" : "offline") { AdminReady = AdminReady });
         public Task<System.Text.Json.JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId,
-            System.Text.Json.JsonElement command, string expectedFingerprint, string expectedClientId)
+            System.Text.Json.JsonElement command, string expectedFingerprint, string expectedClientId, string? expectedMirrorProfileId = null)
         {
             Check(AdminReady && command.GetProperty("operation").GetString() == "capabilities", "unexpected capability probe");
             Probes.Add(profileId);

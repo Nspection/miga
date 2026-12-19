@@ -32,6 +32,7 @@ internal static class AdministrationCardTests
                 !AdminPanel.AdministrationImportMessage(new IOException("secret")).Contains("secret"),
                 "administration must show only safe import errors");
         }
+        await VerifyAdminMirrorRouteAsync(directory);
         await VerifyLocalAdministrationAsync(directory);
         await VerifyAddressRowsAsync(directory);
         await VerifyAutomaticSshAsync(directory);
@@ -686,6 +687,72 @@ internal static class AdministrationCardTests
         await ExpectUnknown(() => journal.ExecuteAsync(timedOut, Guid.NewGuid(), "session", "disconnect", session));
         await ExpectUnknown(() => journal.CheckAsync(noPermission, false));
         Require(journal.HasPending, "permission denial erased a possibly committed disconnect");
+    }
+
+    private static async Task VerifyAdminMirrorRouteAsync(string directory)
+    {
+        string a = new('a', 32), b = new('b', 32);
+        var config = new ClientConfigService(Path.Combine(directory, "admin-mirror-lag.json"));
+        var direct = new ClientConfig { PrimaryProfileId = a, Servers = [
+            new() { ProfileId = a, ServerIp = "192.0.2.1", LocalAdminOnly = true },
+            new() { ProfileId = b, ServerIp = "192.0.2.2" }] };
+        await config.SaveAsync(direct);
+        NetworkAppliedState.Save(config.ConfigFilePath, direct);
+        var service = new TestLocalService();
+        var dialogs = DispatchProxy.Create<IDialogService, ConnectionDialogs>();
+        var access = new LocalInvitations(new() {
+            [a] = QuickVpsTests.MakeInvitation("192.0.2.1", 1, 1),
+            [b] = QuickVpsTests.MakeInvitation("192.0.2.2", 2, 2) })
+        {
+            Session = new("ready") { Protocol = "3.0", AdminReady = true, MirrorProfileId = "" },
+            Reply = () => Json("""{"management":1}""")
+        };
+        async Task<(MainViewModel Model, AdminCardProfile Grant)> OpenAsync()
+        {
+            service.Status = ServiceControllerStatus.Stopped;
+            var model = new MainViewModel(service, config, dialogs, access);
+            await model.Initialization;
+            var grant = (await model.ReadAdminCardProfilesAsync()).Single(p => p.Id == a);
+            service.Status = ServiceControllerStatus.Running;
+            return (model, grant);
+        }
+        static async Task Blocked(ServerAdminRequest request)
+        {
+            try { await request(Guid.Empty, "client", "capabilities", null); }
+            catch (IOException) { return; }
+            throw new Exception("mismatched VPN was used for administration");
+        }
+
+        var (model, grant) = await OpenAsync();
+        var cached = model.AdminCardRequest(grant);
+        await cached(Guid.Empty, "client", "capabilities", null);
+        Require(access.CapabilityReads == 1 && access.ExpectedMirror == "", "direct route was not bound");
+        await model.SaveAdministrativeMirrorAsync(grant, b);
+        grant.Profile.MirrorProfileId = b; // local VPN editor, no apply
+        await Blocked(cached);
+        using var panel = new AdminPanel(dialogs, _ => Task.FromResult(false),
+            new AdminConfigService(Path.Combine(directory, "admin-mirror-ssh.json"))) { AdminModel = model };
+        var card = new ServerAdministrationCard(grant.Fingerprint);
+        card.Update([], [grant]);
+        await panel.ProbeCardAccessAsync(card, vpnOnly: true);
+        Require(!card.ShowOperations && access.CapabilityReads == 1, "timer probed stale direct VPN");
+
+        var saved = (await config.ReadSnapshotAsync()).Config;
+        saved.Servers.Single(s => s.ProfileId == a).MirrorProfileId = b;
+        await config.SaveAsync(saved);
+        (model, grant) = await OpenAsync();
+        access.Session = access.Session! with { MirrorProfileId = b };
+        await Blocked(model.AdminCardRequest(grant)); // applied snapshot still direct
+        NetworkAppliedState.Save(config.ConfigFilePath, saved);
+        (model, grant) = await OpenAsync();
+        var mirrored = model.AdminCardRequest(grant);
+        access.Session = access.Session! with { MirrorProfileId = "" };
+        await Blocked(mirrored);
+        access.Session = access.Session! with { MirrorProfileId = null };
+        await Blocked(mirrored);
+        access.Session = access.Session! with { MirrorProfileId = b };
+        await mirrored(Guid.Empty, "client", "capabilities", null);
+        Require(access.CapabilityReads == 2 && access.ExpectedMirror == b, "mirror binding missing or crossed paths");
     }
 
     private static async Task VerifyCardAccessAsync(AdminPanel panel, ServerAdministrationCard card,
@@ -1833,6 +1900,7 @@ internal static class AdministrationCardTests
         internal Dictionary<string, string> Values { get; } = values;
         internal int StatusReads { get; private set; }
         internal int CapabilityReads { get; private set; }
+        internal string? ExpectedMirror { get; private set; }
         internal ProfileSessionStatus? Session { get; set; }
         internal Func<JsonElement>? Reply { get; set; }
         internal Func<Task<JsonElement>>? ReplyAsync { get; set; }
@@ -1846,8 +1914,9 @@ internal static class AdministrationCardTests
         }
         public ServerAdminRequest? SectionReply { get; set; }
         public Task<JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId, JsonElement command,
-            string expectedFingerprint, string expectedClientId)
+            string expectedFingerprint, string expectedClientId, string? expectedMirrorProfileId = null)
         {
+            ExpectedMirror = expectedMirrorProfileId;
             var invitation = ProtocolInvitation.Parse(Values[profileId]);
             var operation = command.GetProperty("operation").GetString()!;
             if (operation != "capabilities" && SectionReply != null)

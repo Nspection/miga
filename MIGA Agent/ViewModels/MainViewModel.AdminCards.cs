@@ -301,8 +301,34 @@ public partial class MainViewModel
             profile.Fingerprint, profile.ClientId, mirrorCredential: mirror, mode: _savedMaxProtocolVersion);
     }
 
-    internal ServerAdminRequest AdminCardRequest(AdminCardProfile profile) =>
-        ServerAdministration.ViaProfile(_profileAccess, profile.Id, profile.Fingerprint, profile.ClientId);
+    internal bool CanReuseAdminVpn(AdminCardProfile grant)
+    {
+        var tab = grant.Profile;
+        var mirror = tab.AdminMirrorProfileId;
+        bool Matches(ServerEntry? entry) => entry is { Enabled: true } && entry.StoredCredentialId == tab.StoredCredentialId &&
+            entry.MirrorProfileId == mirror;
+        var saved = _effectiveConfig?.Servers.FirstOrDefault(row => row.ProfileId == grant.Id);
+        return Servers.Contains(tab) && tab.Enabled && tab.ProfileId == grant.Id && tab.MirrorProfileId == mirror &&
+            Matches(saved) && saved!.AdminMirrorProfileId == mirror &&
+            (_appliedNetwork == null || Matches(_appliedNetwork.Servers.FirstOrDefault(row => row.ProfileId == grant.Id)));
+    }
+
+    internal ServerAdminRequest AdminCardRequest(AdminCardProfile profile)
+    {
+        var expected = profile.Profile.AdminMirrorProfileId;
+        bool Current() => profile.Profile.AdminMirrorProfileId == expected && CanReuseAdminVpn(profile);
+        return async (requestId, scope, operation, fields) =>
+        {
+            if (!Current()) throw new IOException("Путь управления изменился.");
+            var session = await ReadAdminCardProfileStatusAsync(profile.Id);
+            if (!Current() || session.State != "ready" || !session.AdminReady ||
+                (session.MirrorProfileId ?? "") != (expected ?? ""))
+                throw new IOException("Путь управления не совпадает с действующим подключением VPN.");
+            var send = ServerAdministration.ViaProfile(_profileAccess, profile.Id, profile.Fingerprint,
+                profile.ClientId, session.MirrorProfileId);
+            return await send(requestId, scope, operation, fields);
+        };
+    }
 
     internal Task<ProfileSessionStatus> ReadAdminCardProfileStatusAsync(string profileId) =>
         _profileAccess.GetSessionStatusAsync(profileId);

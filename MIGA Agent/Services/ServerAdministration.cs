@@ -35,8 +35,8 @@ internal static class ServerAdministration
     ];
 
     internal static ServerAdminRequest ViaProfile(IClientProfileAccess access, string profileId,
-        string expectedFingerprint, string expectedClientId) => ViaVpn((id, command) =>
-            access.RunBoundServerAdminAsync(profileId, id, command, expectedFingerprint, expectedClientId));
+        string expectedFingerprint, string expectedClientId, string? expectedMirrorProfileId) => ViaVpn((id, command) =>
+            access.RunBoundServerAdminAsync(profileId, id, command, expectedFingerprint, expectedClientId, expectedMirrorProfileId));
 
     internal static ServerAdminRequest ViaVpn(Func<Guid, JsonElement, Task<JsonElement>> request) => async (requestId, scope, operation, fields) =>
     {

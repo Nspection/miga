@@ -13,6 +13,8 @@ public sealed record ProfileSessionStatus(string State, string? CompatibilityAct
 {
     internal string? Protocol { get; init; }
     internal bool AdminReady { get; init; }
+    // null: legacy service, empty: direct, otherwise the active mirror profile ID.
+    internal string? MirrorProfileId { get; init; }
     internal string? Stage { get; init; }
     internal ulong Generation { get; init; }
     internal bool Ipv6 { get; init; }
@@ -24,7 +26,7 @@ public interface IClientProfileAccess
     async Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => new(await GetStatusAsync(profileId));
     Task<bool> RequestCompatibilityAsync(string profileId, string action) => Task.FromResult(false);
     Task<JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId, JsonElement command,
-        string expectedFingerprint, string expectedClientId) => throw new NotSupportedException();
+        string expectedFingerprint, string expectedClientId, string? expectedMirrorProfileId = null) => throw new NotSupportedException();
     Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles);
     Task<string> ExportAccessAsync(string profileId) => throw new NotSupportedException();
     Task RemoveUnreferencedAccessAsync(string profileId) => throw new NotSupportedException();
@@ -39,8 +41,8 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
     public Task<ProfileSessionStatus> GetSessionStatusAsync(string profileId) => new ProfileService().GetSessionStatusAsync(profileId);
     public Task<bool> RequestCompatibilityAsync(string profileId, string action) => new ProfileService().RequestCompatibilityAsync(profileId, action);
     public Task<JsonElement> RunBoundServerAdminAsync(string profileId, Guid operationId, JsonElement command,
-        string expectedFingerprint, string expectedClientId) =>
-        new ProfileService().RunSessionAdminAsync(profileId, operationId, command, expectedFingerprint, expectedClientId);
+        string expectedFingerprint, string expectedClientId, string? expectedMirrorProfileId = null) =>
+        new ProfileService().RunSessionAdminAsync(profileId, operationId, command, expectedFingerprint, expectedClientId, expectedMirrorProfileId: expectedMirrorProfileId);
     public Task UpdateControlPortsAsync(string profileId, JsonElement update) =>
         new ProfileService().UpdateControlPortsAsync(profileId, update);
     public Task CheckOnlineControlPortsTargetAsync(string profileId, string credentialId, string host) =>

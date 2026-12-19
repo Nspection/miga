@@ -181,14 +181,14 @@ public partial class AdminPanel
             if (isCurrent?.Invoke() == false) return null;
             var initiator = "vpn:" + candidate.ClientId;
             if (requiredInitiator != null && requiredInitiator != initiator) continue;
-            if (candidate.Profile.AdminMirrorProfileId != candidate.Profile.MirrorProfileId)
-            {
-                reasons.Add("для управления выбран другой путь подключения");
-                continue;
-            }
             if (!candidate.Profile.Enabled || candidate.Profile.ProfileId != candidate.Id)
             {
                 reasons.Add("профиль отключён");
+                continue;
+            }
+            if (!model.CanReuseAdminVpn(candidate))
+            {
+                reasons.Add("для управления выбран другой путь подключения");
                 continue;
             }
             try
@@ -208,7 +208,7 @@ public partial class AdminPanel
                 var capabilities = await request(Guid.Empty, "client", "capabilities", null);
                 if (isCurrent?.Invoke() == false) return null;
                 if (capabilities.ValueKind != JsonValueKind.Object || !model.AdminLocalServiceRunning() ||
-                    !card.Profiles.Contains(candidate) || !candidate.Profile.Enabled || candidate.Profile.ProfileId != profileId)
+                    !card.Profiles.Contains(candidate) || !model.CanReuseAdminVpn(candidate))
                     continue;
                 var channel = new ServerAdminChannel($"M.I.G.A. {session.Protocol}", initiator, host, capabilities, request,
                     ProfileId: profileId, CheckPortTarget: () => model.CheckOnlineControlPortsTargetAsync(profileId, host));

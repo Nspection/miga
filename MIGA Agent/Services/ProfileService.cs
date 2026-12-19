@@ -29,7 +29,8 @@ public sealed partial class ProfileService
         RunSessionAdminAsync(profileId, operationId, command, null, null, cancellationToken);
 
     internal async Task<JsonElement> RunSessionAdminAsync(string profileId, Guid operationId, JsonElement command,
-        string? expectedFingerprint, string? expectedClientId, CancellationToken cancellationToken = default)
+        string? expectedFingerprint, string? expectedClientId, CancellationToken cancellationToken = default,
+        string? expectedMirrorProfileId = null)
     {
         if (profileId.Length != 32 || !profileId.All(char.IsAsciiHexDigitLower) || operationId == Guid.Empty ||
             command.ValueKind != JsonValueKind.Object)
@@ -48,6 +49,7 @@ public sealed partial class ProfileService
                 throw new InvalidDataException("Неверная идентичность сеанса администрирования.");
             request["server_key_sha256"] = expectedFingerprint.ToLowerInvariant();
             request["client_id"] = expectedClientId.ToLowerInvariant();
+            if (expectedMirrorProfileId != null) request["expected_mirror_profile_id"] = expectedMirrorProfileId;
         }
         using var reply = await RequestAsync(JsonSerializer.Serialize(request), TimeSpan.FromSeconds(10), cancellationToken, 8192);
         if (!reply.RootElement.TryGetProperty("profile_id", out var profile) || profile.GetString() != profileId ||
@@ -115,6 +117,9 @@ public sealed partial class ProfileService
         return new(state, action == "try_legacy" ? action : null, reason, retryAfterMs)
         {
             Protocol = protocol is "3.0" || protocol != null && ProtocolCatalog.Current.Supports(new(protocol)) ? protocol : null,
+            MirrorProfileId = reply.RootElement.TryGetProperty("mirror_profile_id", out var mirror)
+                ? mirror.ValueKind == JsonValueKind.String ? mirror.GetString() : throw new IOException("Неизвестный путь подключения.")
+                : null,
             Generation = reply.RootElement.TryGetProperty("generation", out var gen) && gen.TryGetUInt64(out var number) ? number : 0,
             Ipv6 = reply.RootElement.TryGetProperty("ipv6", out var ipv6) && ipv6.ValueKind == JsonValueKind.True,
             Stage = protocol == "3.0" && reply.RootElement.TryGetProperty("stage", out var stage) ? stage.GetString() : null,
