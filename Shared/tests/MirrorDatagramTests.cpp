@@ -1,4 +1,4 @@
-#include "MirrorDatagram.h"
+#include "MirrorPath.h"
 #include <cassert>
 #include <iostream>
 using namespace miga::mirror;
@@ -40,5 +40,30 @@ int main() {
     assert(!std::memcmp(&data[28],payload,Nonce));
     const auto ordinary=data;
     assert(Handle(grants,bob,data.data(),n)==Action::Ordinary && ordinary==data);
+    size_t sent = 0;
+    std::vector<uint8_t> out;
+    Path path(source,target,3456,3457,[&](const auto &packet) { ++sent; out=packet; return true; });
+    std::array<uint8_t,Nonce> challenge{42};
+    assert(!path.Transmit(false,port,data) && sent==0);
+    assert(path.Probe(port,challenge) && sent==1);
+    auto len=out.size();
+    assert(Handle(grants,alice,out.data(),len)==Action::Reply);
+    out.back() ^= 1;
+    assert(!path.Accept(out.data(),len) && !path.Ready());
+    out.back() ^= 1;
+    assert(path.Accept(out.data(),len) && path.Ready());
+    assert(path.Transmit(true,port,data) && sent==2);
+    Datagram(out.data(),out.size(),target+1,port,source,3457);
+    assert(!path.Accept(out.data(),out.size()));
+    Datagram(out.data(),out.size(),target,port,source,3457);
+    assert(path.Accept(out.data(),out.size()));
+    uint8_t buffer[256]{};
+    uint16_t peer=0;
+    assert(path.Receive(false,buffer,sizeof(buffer),peer,0)==0);
+    assert(path.Receive(true,buffer,sizeof(buffer),peer,0)==int(out.size()-28) && peer==port);
+    assert(path.Accept(out.data(),out.size()));
+    path.Close();
+    assert(!path.Ready() && !path.Transmit(true,port,data) && sent==2);
+    assert(!path.Accept(out.data(),out.size()) && path.Receive(true,buffer,sizeof(buffer),peer,0)==0);
     std::cout << "PASS mirror probe, datagram, identity, bounds, malformed input and ordinary traffic\n";
 }

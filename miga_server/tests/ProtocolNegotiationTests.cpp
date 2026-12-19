@@ -449,7 +449,7 @@ struct V2ServerTests
                   << " delayed 2s: Closed, no v3 allocation, only 2.1 in slot 1/1, UDP roundtrip passed" << std::endl;
     }
 
-    static void CheckMirrorSession(const std::filesystem::path &fixture, Invitation outer, Key key, bool outer3, bool inner3)
+    static void CheckMirrorSession(const std::filesystem::path &fixture, Invitation outer, Key key, bool outer3, bool inner3, bool force20 = false)
     {
         // Two independent servers. Only this test's virtual NAT maps the public
         // target to the second loopback listener. Run with --network none.
@@ -468,7 +468,7 @@ struct V2ServerTests
         V2Server first, last;
         auto &a = *first.impl_, &b = *last.impl_;
         const auto setup = [&](auto &server, const char *name, const Key &secret, const Invitation &inv) {
-            auto dir = fixture / (std::string(name)+std::to_string(outer3)+std::to_string(inner3));
+            auto dir = fixture / (std::string(name)+std::to_string(outer3)+std::to_string(inner3)+std::to_string(force20));
             std::filesystem::create_directory(dir);
             auto tun = PrepareServer(server, dir.c_str(), secret, inv);
             assert(server.store.Add(ClientRecord{inv.clientId,inv.clientSecret,name,1,false,ClientRole::Admin}));
@@ -501,7 +501,9 @@ struct V2ServerTests
         peer.sin_family = AF_INET;
         peer.sin_addr.s_addr = a.listenAddress;
         peer.sin_port = htons(first3.EntryPort(day));
-        auto negotiate = [](ProtocolV2Session &session, bool expect3) {
+        const auto expected = force20 ? ControlVersion::V20 : ControlVersion::V21;
+        auto negotiate = [=](ProtocolV2Session &session, bool expect3) {
+            if (force20) session.LimitToV20();
             auto upgraded = std::make_shared<std::atomic<bool>>(false);
             session.SetTransportOffer(v3::Revision, [upgraded](uint32_t){ upgraded->store(true); });
             assert(session.Start(0xc0a80102));
@@ -513,7 +515,7 @@ struct V2ServerTests
             if (expect3) {
                 assert(!state);
                 session.Stop();
-            } else assert(state && state->version==ControlVersion::V21);
+            } else assert(state && state->version==expected);
             return state;
         };
         const auto state = negotiate(entry,outer3);
@@ -593,41 +595,48 @@ struct V2ServerTests
             reply.resize(size_t(count));
             return reply;
         });
-        assert(inner3 || (active && active->version==ControlVersion::V21));
+        assert(inner3 || (active && active->version==expected));
         const auto innerSource = inner3 ? last3.Current(Clock::now())->addresses.at(0xc0a80102)
                                         : active->addresses.at(0xc0a80102);
         const auto dataTarget = inner3 ? entryPort : active->port;
-        Bytes packet(1280,17),wire;
-        mirror::Datagram(packet.data(),packet.size(),innerSource,3456,0x08080404,4567);
-        assert(inner3 ? last3.Encode(packet.data(),packet.size(),Clock::now(),wire)
-                      : EncryptData(active->keys.dataC2S,active->keys.prefixC2S,packet.data(),packet.size(),wire));
-        assert(path->Transmit(true,dataTarget,wire));
-        pollfd arrived{lastTun,POLLIN,0};
-        assert(poll(&arrived,1,2000)==1);
-        Bytes received(2048);
-        auto n=read(lastTun,received.data(),received.size());
-        assert(n==ssize_t(packet.size()) && std::equal(packet.begin(),packet.end(),received.begin()));
-        mirror::Datagram(packet.data(),packet.size(),0x08080404,4567,innerSource,3456);
-        assert(write(lastTun,packet.data(),packet.size())==ssize_t(packet.size()));
-        uint16_t port=0;
-        Bytes answer;
-        for(int i=0;i<10 && answer!=packet;++i) {
-            int count=path->Receive(true,received.data(),received.size(),port,250);
-            if (count && port==dataTarget && inner3)
-                last3.Receive(received.data(),count,Clock::now(),answer);
-            else if (count && port==dataTarget)
-                DecryptData(active->keys.dataS2C,active->keys.prefixS2C,received.data(),count,answer);
-        }
-        assert(answer==packet);
+        auto roundTrip = [&](uint8_t marker) {
+            Bytes packet(1280,marker),wire;
+            mirror::Datagram(packet.data(),packet.size(),innerSource,3456,0x08080404,4567);
+            assert(inner3 ? last3.Encode(packet.data(),packet.size(),Clock::now(),wire)
+                          : EncryptData(active->keys.dataC2S,active->keys.prefixC2S,packet.data(),packet.size(),wire));
+            assert(path->Transmit(true,dataTarget,wire));
+            pollfd arrived{lastTun,POLLIN,0};
+            assert(poll(&arrived,1,2000)==1);
+            Bytes received(2048);
+            auto n=read(lastTun,received.data(),received.size());
+            assert(n==ssize_t(packet.size()) && std::equal(packet.begin(),packet.end(),received.begin()));
+            mirror::Datagram(packet.data(),packet.size(),0x08080404,4567,innerSource,3456);
+            assert(write(lastTun,packet.data(),packet.size())==ssize_t(packet.size()));
+            uint16_t port=0;
+            Bytes answer;
+            for(int i=0;i<10 && answer!=packet;++i) {
+                int count=path->Receive(true,received.data(),received.size(),port,250);
+                if (count && port==dataTarget && inner3)
+                    last3.Receive(received.data(),count,Clock::now(),answer);
+                else if (count && port==dataTarget)
+                    DecryptData(active->keys.dataS2C,active->keys.prefixS2C,received.data(),count,answer);
+            }
+            assert(answer==packet);
+        };
+        const auto begin = Clock::now();
+        for (int i=0; i<32; ++i) roundTrip(uint8_t(i+1));
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-begin).count();
         client.Stop();
         path->Close();
-        assert(!path->Transmit(true,dataTarget,wire));
+        assert(!path->Transmit(true,dataTarget,Bytes{1}));
         run=false;
         network.join(); one.join(); two.join();
         entry.Stop();
         for (int sock : {fd,natControl,natData,reserved,firstTun,lastTun}) close(sock);
-        std::cout << "PASS " << (outer3 ? "3.0" : "2.1") << "/" << (inner3 ? "3.0" : "2.1")
-                  << " Auto fresh session and 1280-byte roundtrip via virtual NAT" << std::endl;
+        const char* v2 = force20 ? "2.0" : "2.1";
+        std::cout << "PASS " << (outer3 ? "3.0" : v2) << "/" << (inner3 ? "3.0" : v2)
+                  << (force20 ? " strict" : " Auto") << " fresh session and 32 x 1280-byte roundtrip via virtual NAT in "
+                  << elapsed << " ms" << std::endl;
     }
 
     static void CheckNegotiation()
@@ -658,6 +667,7 @@ struct V2ServerTests
         for (bool outer3 : {false,true})
             for (bool inner3 : {false,true})
                 CheckMirrorSession(fixture, issued, privateKey, outer3, inner3);
+        CheckMirrorSession(fixture, issued, privateKey, false, false, true);
         Id mutationId{};
         {
             V2Server server;
