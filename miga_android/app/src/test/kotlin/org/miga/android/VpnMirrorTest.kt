@@ -58,7 +58,8 @@ class VpnMirrorTest {
         assertEquals(jump.id, row.vpnMirrorId)
         assertEquals(jump.id, row.adminMirrorId)
         assertEquals(jump.address, repository.hiddenAdministrationSession(row.id).outer?.serverAddress)
-        val full = committed.settings.copy(full = FullPreferences(true, row.id))
+        assertFalse(row.enabled)
+        val full = repository.setServerEnabled(row.id, true).copy(full = FullPreferences(true, row.id))
         assertEquals(jump.address, repository.snapshot(emptySet(), true, full).profiles.getValue(row.id).outer?.serverAddress)
     }
 
