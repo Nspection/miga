@@ -163,7 +163,7 @@ public partial class MainViewModel
                 !ManagedServerEntry.SameHost(target.ServerIp, invitation.Host))) throw new InvalidDataException();
         var rows = snapshot.Config.Servers;
         if (mirror.Id != null && (!mirror.Explicit || !rows.Any(candidate =>
-            candidate.ProfileId == mirror.Id && candidate.Enabled && !candidate.HiddenFromRoutes &&
+            candidate.ProfileId == mirror.Id && !candidate.HiddenFromRoutes &&
             !candidate.RequiresInvitation && candidate.MirrorProfileId == null &&
             !ManagedServerEntry.SameHost(candidate.ServerIp, invitation.Host))))
             throw new InvalidDataException("Проверьте доступность выбранного зеркала.");

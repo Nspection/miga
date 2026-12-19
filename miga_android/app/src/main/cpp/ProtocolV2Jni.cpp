@@ -10,6 +10,7 @@
 #include <atomic>
 #include <map>
 #include "MirrorPath.h"
+#include "MirrorTcp.h"
 
 namespace {
 using namespace miga::v2;
@@ -65,8 +66,6 @@ jbyteArray Write(JNIEnv* env, const Bytes& bytes) {
 namespace {
 struct MirrorLink {
     uint32_t target;
-    uint16_t port;
-    std::array<uint8_t, miga::mirror::Nonce> nonce{};
     std::shared_ptr<miga::mirror::Path> path;
     std::mutex mutex;
     std::condition_variable event;
@@ -97,14 +96,12 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_mirror
         if (port <= 0 || port > 65535 || !miga::v2::Initialize()) return 0;
         auto link = std::make_shared<MirrorLink>();
         link->target = static_cast<uint32_t>(ip);
-        link->port = static_cast<uint16_t>(port);
-        miga::v2::Random(link->nonce.data(), link->nonce.size());
         link->path = std::make_shared<miga::mirror::Path>(tunnelAddress, link->target, 30001, 30002,
             [weak = std::weak_ptr<MirrorLink>(link)](const Bytes& bytes) {
                 auto owner = weak.lock();
                 return owner && owner->Push(bytes);
             });
-        if (!link->path->Probe(link->port, link->nonce)) return 0;
+        if (!link->path->Ready()) return 0;
         std::lock_guard lock(registryMutex);
         if (nextId == INT64_MAX) return 0;
         const auto id = nextId++;
@@ -116,12 +113,6 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_mir
     try {
         auto link = Lookup(id);
         return link && link->path->Ready();
-    } catch (...) { return false; }
-}
-extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_mirrorProbe(JNIEnv*, jobject, jlong id) {
-    try {
-        auto link = Lookup(id);
-        return link && link->path->Probe(link->port, link->nonce);
     } catch (...) { return false; }
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_mirrorPoll(JNIEnv* env, jobject, jlong id, jint timeout) {
@@ -178,6 +169,65 @@ extern "C" JNIEXPORT void JNICALL Java_org_miga_android_ProtocolV2Native_mirrorC
         link->closed = true;
         link->outgoing.clear();
         link->event.notify_all();
+    } catch (...) {}
+}
+namespace {
+using Stream = miga::mirror::TcpStream;
+std::map<jlong, std::shared_ptr<Stream>> streams;
+std::shared_ptr<Stream> Tcp(jlong id) {
+    std::lock_guard lock(registryMutex);
+    const auto it = streams.find(id);
+    return it != streams.end() ? it->second : nullptr;
+}
+}
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_tcpCreate(JNIEnv*, jobject, jint ip, jint port) {
+    try {
+        const auto target = uint32_t(ip);
+        if (!miga::v2::Initialize() || !miga::mirror::PublicTarget(target) || port<=0 || port>65535) return 0;
+        auto stream = std::make_shared<Stream>(tunnelAddress,target,uint16_t(port),
+            uint16_t(49152+randombytes_uniform(16384)),randombytes_random());
+        std::lock_guard lock(registryMutex);
+        if (nextId == INT64_MAX) return 0;
+        const auto id = nextId++;
+        streams.emplace(id,std::move(stream));
+        return id;
+    } catch (...) { return 0; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_tcpReady(JNIEnv*, jobject, jlong id) {
+    try { auto s=Tcp(id); return s && s->Ready(); } catch (...) { return false; }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_tcpPoll(JNIEnv* env, jobject, jlong id, jint timeout) {
+    try { auto s=Tcp(id); return s ? Write(env,s->Poll(timeout)) : nullptr; } catch (...) { return nullptr; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_tcpAccept(JNIEnv* env, jobject, jlong id, jbyteArray input) {
+    try {
+        auto s=Tcp(id);
+        auto b=Read(env,input);
+        return s && s->Accept(b.data(),b.size());
+    } catch (...) { return false; }
+}
+extern "C" JNIEXPORT jint JNICALL Java_org_miga_android_ProtocolV2Native_tcpWrite(JNIEnv* env, jobject, jlong id, jbyteArray input) {
+    try {
+        auto s=Tcp(id);
+        auto b=Read(env,input);
+        return s && !b.empty() ? s->Write(b.data(),b.size()) : -1;
+    } catch (...) { return -1; }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_tcpRead(JNIEnv* env, jobject, jlong id, jint timeout) {
+    try {
+        auto s=Tcp(id);
+        Bytes b(16384);
+        int n=s ? s->Read(b.data(),b.size(),timeout) : -1;
+        if (n<0) return env->NewByteArray(0);
+        b.resize(size_t(n));
+        return Write(env,b);
+    } catch (...) { return env->NewByteArray(0); }
+}
+extern "C" JNIEXPORT void JNICALL Java_org_miga_android_ProtocolV2Native_tcpClose(JNIEnv*, jobject, jlong id) {
+    try {
+        std::lock_guard lock(registryMutex);
+        auto node=streams.extract(id);
+        if (!node.empty()) node.mapped()->Close();
     } catch (...) {}
 }
 static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, std::shared_ptr<miga::mirror::Path> path) {

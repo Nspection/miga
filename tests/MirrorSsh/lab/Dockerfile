@@ -9,5 +9,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86
 COPY --from=guest / /guest/
 RUN cp /guest/boot/vmlinuz-* /kernel && cp /guest/boot/initrd.img-* /initrd && mkdir -p /run/sshd
 WORKDIR /lab
-COPY run.sh /lab/run.sh
+COPY run.sh stream.sh /lab/
 ENTRYPOINT ["bash","/lab/run.sh"]

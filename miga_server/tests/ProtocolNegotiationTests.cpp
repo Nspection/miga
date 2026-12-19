@@ -11,6 +11,9 @@ namespace miga::v2
 {
 struct V2ServerTests
 {
+#ifdef MIGA_SSH_FIXTURE
+    static auto& ForSsh(V2Server& server) { return *server.impl_; }
+#endif
     static bool ReceiveAdmin(ProtocolV2Session &client, int data, bool deliver, size_t budget = MaxAdminDatagram)
     {
         pollfd ready{data, POLLIN, 0};
@@ -477,7 +480,7 @@ struct V2ServerTests
         const int firstTun = setup(a, "outer", key, outer), lastTun = setup(b, "inner", innerKey, inner);
         if (outer3) a.Start3();
         if (inner3) b.Start3();
-        a.mirrorGrants[outer.clientId] = {{target,1024,65535}};
+
         std::atomic<bool> run{true};
         std::thread one([&]{ a.Run(run); }), two([&]{ b.Run(run); });
         auto local = [&] { const int fd = BindPort(0, 256*1024, a.listenAddress); assert(fd>=0); return fd; };
@@ -577,10 +580,6 @@ struct V2ServerTests
                 }
             }
         });
-        Id challenge{};
-        Random(challenge.data(),challenge.size());
-        assert(path->Probe(inner.portStart,challenge));
-        for (int i=0; i<200 && !path->Ready(); ++i) std::this_thread::sleep_for(10ms);
         assert(path->Ready());
         ProtocolV2Session client(inner,htonl(target),reserved,ProtocolV2Session::LoginMode::Challenge,
                                  false,0,1000,0,150,0,path);
@@ -1019,7 +1018,9 @@ struct V2ServerTests
 };
 }
 
+#ifndef MIGA_SSH_FIXTURE
 int main()
 {
     miga::v2::V2ServerTests::CheckNegotiation();
 }
+#endif

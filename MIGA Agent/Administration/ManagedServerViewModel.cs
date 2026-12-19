@@ -27,7 +27,7 @@ namespace MIGA_Agent.ViewModels
         private readonly IDialogService _dialogService;
         private readonly ISshManager _sshManager;
         internal Guid ServerId { get; set; } = Guid.NewGuid();
-        internal Guid? AdminMirrorId { get; set; }
+        internal string? AdminMirrorId { get; set; }
         internal bool MirrorChoiceRequired { get; set; }
         internal string? LastMirrorError { get; set; }
         private readonly Func<string, Task<bool>> _importInvitation;

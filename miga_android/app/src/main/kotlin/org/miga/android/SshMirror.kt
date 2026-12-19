@@ -15,6 +15,12 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 
+internal fun mirrorLimitMessage(reason: Int): String = when (reason) {
+    2 -> "У приглашения зеркала нет свободных подключений. Для своего VPN и зеркала одновременно нужны два."
+    1 -> "На сервере зеркала достигнут общий лимит подключений."
+    else -> "Зеркало не приняло подключение."
+}
+
 internal class SshMirror(val name: String, val open: () -> SshTunnel)
 internal class SshMirrorFailure(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
@@ -127,6 +133,8 @@ private class MigaSshTunnel(private val channel: MirrorChannel, private val ip: 
 // JSch still negotiates the target host key and authenticates the user end to end.
 // The mirror transports IP packets only, without an SSH account or a local listener.
 internal class SshMirrorProxy(private val mirror: SshMirror) : Proxy {
+    @Volatile var refusal: SshMirrorFailure? = null
+        private set
     @Volatile private var tunnel: SshTunnel? = null
     @Volatile private var closed = false
 
@@ -139,7 +147,11 @@ internal class SshMirrorProxy(private val mirror: SshMirror) : Proxy {
             }
             tunnel = opened
         }
-        try { opened.start() } catch (failure: Throwable) { close(); throw failure }
+        try { opened.start() } catch (failure: Throwable) {
+            refusal = failure as? SshMirrorFailure
+            close()
+            throw failure
+        }
     }
 
     private fun current() = tunnel ?: throw SocketException("Mirror closed")

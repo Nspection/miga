@@ -10,6 +10,8 @@ import kotlin.concurrent.thread
 /** The outer session owns physical sockets. The inner session sees only native UDP queues. */
 internal class MirrorChannel(private val endpoint: ServerSession, val outer: ProtocolTransport) {
     @Volatile private var stopped = false
+    @Volatile var refusal: SessionRefusal? = null
+        private set
     @Volatile var failed = false
         private set
 
@@ -29,7 +31,8 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
             while (!stopped) {
                 val now = SystemClock.elapsedRealtime()
                 if (now >= nextHealth) {
-                    check(!outer.checkDataPath(now) && outer.refusal() == null && outer.negotiatedRevision() >= 0)
+                    refusal = outer.refusal()
+                    check(refusal == null && !outer.checkDataPath(now) && outer.negotiatedRevision() >= 0)
                     nextHealth = now + 1000
                 }
                 if (!outer.sessionReady()) {
@@ -59,6 +62,7 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
     }
 
     fun checkAlive() {
+        refusal?.let { throw SshMirrorFailure(mirrorLimitMessage(it.reason)) }
         if (stopped) throw SocketException("Mirror disconnected")
     }
 
@@ -72,6 +76,7 @@ internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport,
     private val channel = MirrorChannel(endpoint, outer)
     val id = ProtocolV2Native.mirrorCreate(target.serverIp, target.firstPort).also { check(it != 0L) }
     val failed get() = channel.failed
+    val refusal get() = channel.refusal
 
     fun start() = channel.start({ ProtocolV2Native.mirrorAccept(id, it) }, { ProtocolV2Native.mirrorPoll(id, 80) })
 

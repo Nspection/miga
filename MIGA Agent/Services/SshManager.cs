@@ -17,40 +17,40 @@ namespace MIGA_Agent.Services
         private static readonly TimeSpan TransferTimeout = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan TransferIdleTimeout = TimeSpan.FromSeconds(30);
         private SshClient? _client;
-        private SshClient? _jump;
-        internal sealed class Mirror(string host, int port, string user, string password, string fingerprint, Func<SshClient>? clientFactory = null)
-        {
-            internal string Host => host;
-            internal int Port => port;
-            internal string Fingerprint => fingerprint;
-            internal SshClient CreateClient() => clientFactory?.Invoke() ?? new SshClient(host, port, user, password);
-        }
+        private System.Diagnostics.Process? _vpn;
+        internal sealed record Mirror(string Host, string Credential, string ConfigPath, string Mode);
         internal Func<Mirror?>? ResolveMirror { get; set; }
         internal Func<string, int, string> HostKeyPath { get; init; } = PinPath;
 
         private int OpenMirror(Mirror mirror, string host, int port)
         {
-            _jump = mirror.CreateClient();
-            _jump.ConnectionInfo.Timeout = ConnectionTimeout;
-            _jump.KeepAliveInterval = ConnectionTimeout;
-            _jump.HostKeyReceived += (_, e) =>
+            if (!System.Net.IPAddress.TryParse(host, out var address) ||
+                address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                throw new SshMirrorException("Для SSH через зеркало укажите публичный IPv4-адрес цели.");
+            var folder = Path.GetDirectoryName(Path.GetFullPath(mirror.ConfigPath))!;
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(folder, "miga_client.exe"))
             {
-                e.CanTrust = false;
-                VerifyHostKey(HostKeyPath(mirror.Host, mirror.Port), mirror.Host, e.HostKey, mirror.Fingerprint);
-                e.CanTrust = true;
+                WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true,
+                StandardInputEncoding = new System.Text.UTF8Encoding(false)
             };
-            try
+            foreach (var arg in new[] { "--mirror-ssh", address.ToString(), port.ToString(),
+                Environment.ProcessId.ToString(), mirror.Mode }) start.ArgumentList.Add(arg);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(32));
+            var invitation = new ProfileService().ExportAsync(mirror.Credential, timeout.Token).GetAwaiter().GetResult();
+            if (string.IsNullOrWhiteSpace(invitation) || invitation.IndexOfAny(['\r','\n']) >= 0)
+                throw new SshMirrorException("Не удалось прочитать приглашение зеркала.");
+            _vpn = System.Diagnostics.Process.Start(start) ?? throw new SshMirrorException("Не удалось запустить MIGA.");
+            _vpn.StandardInput.WriteLine(invitation);
+            _vpn.StandardInput.Flush();
+            var reply = _vpn.StandardOutput.ReadLineAsync(timeout.Token).GetAwaiter().GetResult();
+            if (int.TryParse(reply, out var local) && local is > 0 and <= 65535) return local;
+            throw new SshMirrorException(reply switch
             {
-                _jump.Connect();
-                var forward = new ForwardedPortLocal("127.0.0.1", 0, host, (uint)port);
-                _jump.AddForwardedPort(forward);
-                forward.Start();
-                return checked((int)forward.BoundPort);
-            }
-            catch (Exception error)
-            {
-                throw new SshMirrorException($"Проверьте доступ и ключ SSH зеркала {mirror.Host}.", error);
-            }
+                "invitation_busy" => $"У приглашения {mirror.Host} нет свободных подключений. Для своего VPN и зеркала одновременно нужны два.",
+                "server_busy" => $"На сервере {mirror.Host} достигнут общий лимит подключений.",
+                _ => $"Не удалось открыть VPN через {mirror.Host}. Проверьте приглашение и доступность зеркала."
+            });
         }
         private byte[]? _hostKey;
 
@@ -138,7 +138,7 @@ namespace MIGA_Agent.Services
                 {
                     Disconnect();
                     if (mirror != null && error is not (SshMirrorException or Renci.SshNet.Common.SshAuthenticationException or SshHostIdentityChangedException))
-                        throw new SshMirrorException($"Не удалось открыть SSH к {host} через {mirror.Host}. Проверьте переадресацию и доступность цели.", error);
+                        throw new SshMirrorException($"Не удалось открыть SSH к {host} через {mirror.Host}. Проверьте доступность цели и зеркала.", error);
                     throw;
                 }
             });
@@ -151,8 +151,14 @@ namespace MIGA_Agent.Services
             {
                 _client = null;
                 _hostKey = null;
-                _jump?.Dispose();
-                _jump = null;
+                if (Interlocked.Exchange(ref _vpn, null) is { } vpn)
+                {
+                    using (vpn)
+                    {
+                        try { vpn.StandardInput.Close(); if (!vpn.WaitForExit(1500)) vpn.Kill(); }
+                        catch (InvalidOperationException) { }
+                    }
+                }
             }
         }
         public async Task<string> ExecuteCommandAsync(string command)

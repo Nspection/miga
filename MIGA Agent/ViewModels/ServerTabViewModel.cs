@@ -303,7 +303,8 @@ namespace MIGA_Agent.ViewModels
 
         public string InvitationMenuTitle => RequiresInvitation || string.IsNullOrWhiteSpace(ProfileId) ? "Добавить приглашение" : "Изменить приглашение";
         public bool CanShareProfile => RequiresInvitation || !string.IsNullOrWhiteSpace(ProfileId);
-        public bool CanUseForFullRouting => Enabled && !HiddenFromRoutes && !RequiresInvitation && !string.IsNullOrWhiteSpace(ProfileId);
+        internal bool CanUseAsMirror => !HiddenFromRoutes && !RequiresInvitation && !string.IsNullOrWhiteSpace(ProfileId);
+        public bool CanUseForFullRouting => Enabled && CanUseAsMirror;
 
         partial void OnProfileIdChanged(string? value)
         {

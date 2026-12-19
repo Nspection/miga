@@ -271,6 +271,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     override fun refusal(): SessionRefusal? = synchronized(lock) {
+        mirror?.refusal?.let { return@synchronized it }
         if (handle == 0L) return@synchronized null
         val reason = ProtocolV2Native.refusalReason(handle)
         if (reason == 0) return@synchronized null

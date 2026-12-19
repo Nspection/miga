@@ -291,6 +291,16 @@ bool ConfigManager::Load(const string& configPath) {
                     via.credentialId == target.credentialId || via.provider != target.provider) return false;
                 target.mirror = std::make_shared<ServerConfig>(via);
             }
+            // A mirror-only profile lends credentials but is never activated for its own routes.
+            for (const auto& row : config["servers"]) {
+                if (row.value("enabled",true) || row.value("profile_id","") != target.mirrorId) continue;
+                ServerConfig via;
+                if (target.mirror || row.value("hidden_from_routes",false) || row.value("requires_invitation",false) ||
+                    !ParseServer(row,via) || !via.mirrorId.empty() || via.serverIP==target.serverIP ||
+                    via.credentialId==target.credentialId || via.provider!=target.provider) return false;
+                if (!transport.empty()) via.transportMode=transport;
+                target.mirror=std::make_shared<ServerConfig>(std::move(via));
+            }
             if (!target.mirror) return false;
         }
         const auto routingMode = config.value("routing_mode", std::string("split"));

@@ -283,7 +283,7 @@ public partial class MainViewModel
             throw new ServerAdminAccessException("Для управления сервером через MIGA нужна версия протокола не ниже 2.1.");
         string? mirror = null;
         if (profile.Profile.AdminMirrorProfileId is { } via)
-            mirror = Servers.SingleOrDefault(s => s.ProfileId == via && s.CanUseForFullRouting &&
+            mirror = Servers.SingleOrDefault(s => s.ProfileId == via && s.CanUseAsMirror &&
                 s.MirrorProfileId == null && !ManagedServerEntry.SameHost(s.ServerIp, profile.Host))?.StoredCredentialId
                 ?? throw new ServerAdminAccessException("Зеркало недоступно. Выберите другое.");
         return DirectServerAdminSession.OpenAsync(_configService.ConfigFilePath, profile.Profile.StoredCredentialId ?? profile.Id,

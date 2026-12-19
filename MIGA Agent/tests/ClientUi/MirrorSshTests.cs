@@ -26,11 +26,9 @@ internal static class MirrorSshTests
             """);
         var legacy = await config.LoadAsync();
         Check(legacy.All(item => item.AdminMirrorId == null), "legacy profiles must connect directly");
-        Check(!legacy[0].CanMirrorFor(legacy[0]) && !(legacy[1] with { Host = "TARGET.invalid." }).CanMirrorFor(legacy[0]) &&
-            !(legacy[1] with { AdminMirrorId = legacy[2].ServerId }).CanMirrorFor(legacy[0]), "self, aliases or chains allowed");
-
         var dialogs = DispatchProxy.Create<IDialogService, UnifiedServersTests.TestDialogs>();
         using var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), config);
+        panel.MirrorOptionsOverride = () => [new MirrorOption("vpn1", "Finland", "192.0.2.12"), new MirrorOption("vpn2", "Germany", "198.51.100.7")];
         var window = new Window { Content = panel, Width = 720, Height = 610, ShowInTaskbar = false, ShowActivated = false };
         try
         {
@@ -60,7 +58,7 @@ internal static class MirrorSshTests
             picker.Choose(first);
             await Layout();
             var records = await config.LoadAsync();
-            Check(records[0].AdminMirrorId == records[1].ServerId && records[1].AdminMirrorId == null,
+            Check(records[0].AdminMirrorId == "vpn1" && records[1].AdminMirrorId == null,
                 "first choice not persisted independently");
             picker = Visible(details).OfType<MirrorPicker>().Single();
             int applies = 0;
@@ -73,7 +71,7 @@ internal static class MirrorSshTests
             picker.Choose(second);
             await Layout();
             records = await config.LoadAsync();
-            Check(applies == 1 && records[0].AdminMirrorId == records[2].ServerId, "switch was not committed");
+            Check(applies == 1 && records[0].AdminMirrorId == "vpn2", "switch was not committed");
             picker = Visible(details).OfType<MirrorPicker>().Single();
             Toggle(picker);
             await Layout();
@@ -88,7 +86,7 @@ internal static class MirrorSshTests
             picker = Visible(details).OfType<MirrorPicker>().Single();
             Toggle(picker);
             picker.Choose(first);
-            Check(((ServerAdministrationCard)details.Content).Ssh!.AdminMirrorId == records[1].ServerId &&
+            Check(((ServerAdministrationCard)details.Content).Ssh!.AdminMirrorId == "vpn1" &&
                 (await config.LoadAsync()).Count == 3, "draft lost mirror or was saved before login");
             Console.WriteLine("PASS Windows mirror picker, filters, draft, rename-safe IDs, cancel, switch, direct and removed");
         }

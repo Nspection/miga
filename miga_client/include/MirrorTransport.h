@@ -51,19 +51,12 @@ public:
         path_ = std::make_shared<mirror::Path>(local,ntohl(target_),Control,Data,
             [this](const Buffer& packet){ return Write(packet); });
         inner_ = create(path_);
-        if (!inner_ || !outer_->Start(local)) return false;
+        if (!probePort_ || !path_->Ready() || !inner_ || !outer_->Start(local)) return false;
         inner_->SetMaximumPayload(maximum_);
         startup_ = std::thread([this] {
             using namespace std::chrono_literals;
             try {
                 while (!stop_ && !outer_->HasAddress(local_)) std::this_thread::sleep_for(50ms);
-                v2::Id nonce{};
-                v2::Random(nonce.data(),nonce.size());
-                for (int i=0; !stop_ && !path_->Ready(); ++i) {
-                    if (i%20==0) path_->Probe(probePort_,nonce);
-                    if (i>=100) failed_=true;
-                    std::this_thread::sleep_for(50ms);
-                }
                 if (!stop_) {
                     started_=inner_->Start(local_);
                     failed_=!started_;
@@ -128,7 +121,7 @@ public:
         auto status=outer_->Details();
         if (status.state=="ready") {
             status.state=failed_ ? "error" : "connecting";
-            status.reason=failed_ ? "mirror_unavailable" : "mirror_probe";
+            status.reason=failed_ ? "mirror_unavailable" : "mirror_connecting";
         }
         status.adminReady=false;
         return status;

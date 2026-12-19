@@ -4,6 +4,7 @@
 #include "ProtocolProfiles.h"
 #include "ProtocolCatalog.h"
 #include "V2Transport.h"
+#include "MirrorSsh.h"
 #include <string_view>
 #include <iostream>
 
@@ -30,6 +31,13 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--qr-camera")
         return ReadQrCamera();
 
+    if (argc == 6 && std::string_view(argv[1]) == "--mirror-ssh") {
+        char mirror[4098]{};
+        if (!std::cin.getline(mirror,sizeof(mirror))) return 1;
+        try {
+            return miga::v2::sshvpn::Run(mirror,argv[2],std::stoi(argv[3]),std::stoul(argv[4]),argv[5]);
+        } catch (...) { return 1; }
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--mirror-admin-session") {
         char mirror[4098]{}, input[4098]{};
         if (!std::cin.getline(mirror, sizeof(mirror)) || !std::cin.getline(input, sizeof(input))) return 1;

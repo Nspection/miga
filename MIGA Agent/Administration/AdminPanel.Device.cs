@@ -100,17 +100,12 @@ public partial class AdminPanel
             return null;
         }
         var name = card.DisplayName;
-        var mirrors = model.Servers.Where(s => s.CanUseForFullRouting && s.MirrorProfileId == null &&
+        var mirrors = model.Servers.Where(s => s.CanUseAsMirror && s.MirrorProfileId == null &&
             !ManagedServerEntry.SameHost(s.ServerIp, host) && s.ProfileId != grant?.Id)
             .Select(s => new Controls.MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)).ToArray();
         string? suggested = grant?.Profile.MirrorProfileId;
-        if (card.Ssh?.AdminMirrorId is Guid mirrorId &&
-            savedEntries.Values.SingleOrDefault(x => x.ServerId == mirrorId && x.AdminMirrorId == null) is { } entry)
-        {
-            var linked = await model.FindVpsProfilesAsync(entry, SshManager.MatchesPinnedIdentity);
-            var matches = mirrors.Where(m => linked?.Any(p => p.Profile.ProfileId == m.Id) == true).ToArray();
-            if (matches.Length == 1) suggested = matches[0].Id;
-        }
+        if (card.Ssh?.AdminMirrorId is { } mirrorId && mirrors.Any(m => m.Id == mirrorId))
+            suggested = mirrorId;
         var picker = new Controls.MirrorPicker();
         picker.Configure(mirrors, suggested);
         var notice = (target == null ? "" : $"Сохраним имя «{UserPackageExchange.DisplayName(target)}» и правила. ") +

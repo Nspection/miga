@@ -21,7 +21,7 @@ internal sealed class MigaAddServerWindow : Window
         var picker = new MirrorPicker { Width = 238, HorizontalAlignment = HorizontalAlignment.Left };
         var rows = (owner.DataContext as MainViewModel)?.Servers;
         var id = target?.ProfileId;
-        var options = rows?.Where(s => s.CanUseForFullRouting && s.MirrorProfileId == null &&
+        var options = rows?.Where(s => s.CanUseAsMirror && s.MirrorProfileId == null &&
             s != target && s.ProfileId != id && !string.Equals(s.ServerIp, target?.ServerIp, StringComparison.OrdinalIgnoreCase) &&
             (id == null || !rows.Any(other => other.MirrorProfileId == id)))
             .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp));

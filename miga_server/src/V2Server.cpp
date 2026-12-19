@@ -819,24 +819,6 @@ bool V2Server::Impl::Initialize(const std::string &path)
             listenAddress = reinterpret_cast<const sockaddr_in *>(resolved->ai_addr)->sin_addr.s_addr;
             freeaddrinfo(resolved);
         }
-        if (settings.contains("mirror_targets")) {
-            const auto &targets = settings.at("mirror_targets");
-            if (!targets.is_array() || targets.size() > 1024) return false;
-            mirror::Grants grants;
-            for (const auto &item : targets) {
-                Id client{};
-                in_addr address{};
-                if (!ReadAdminId(item.at("client_id").get<std::string>(), client) ||
-                    inet_pton(AF_INET, item.at("ipv4").get<std::string>().c_str(), &address) != 1 ||
-                    address.s_addr == listenAddress || !mirror::PublicTarget(ntohl(address.s_addr)) ||
-                    !ValidUnsigned(item.at("first"), 65535) || !ValidUnsigned(item.at("last"), 65535))
-                    return false;
-                const auto first = item.at("first").get<uint16_t>(), last = item.at("last").get<uint16_t>();
-                if (!first || last < first || grants[client].size() >= 32) return false;
-                grants[client].push_back({ntohl(address.s_addr), first, last});
-            }
-            mirrorGrants = std::move(grants);
-        }
         if (settings.value("enable_transport_3", true)) {
             realm3 = settings.value("turn_realm", host);
             Start3();
@@ -1743,7 +1725,7 @@ void V2Server::Impl::Publish()
             continue;
         if (!session.transport3) snapshot->sockets.push_back(session.active);
         for (const auto &address : session.addresses)
-            snapshot->routes.emplace(address.second, DataRoute{session.client, session.active, session.active->peer.sin_addr.s_addr});
+            snapshot->routes.emplace(address.second, DataRoute{session.active, session.active->peer.sin_addr.s_addr});
     }
     std::atomic_store(&dataSnapshot, std::shared_ptr<const DataSnapshot>(snapshot));
     dataSnapshotDirty = false;

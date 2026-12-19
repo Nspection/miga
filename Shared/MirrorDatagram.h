@@ -3,18 +3,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <map>
+
 #include <vector>
 
 // Only used inside an already authenticated MIGA data session. The target's
 // datagram is opaque. The original virtual source and UDP port identify replies.
 namespace miga::mirror {
-using Client = std::array<uint8_t, 16>;
-struct Target { uint32_t ip; uint16_t first, last; };
-using Grants = std::map<Client, std::vector<Target>>;
-constexpr size_t Header = 40;
-constexpr size_t Nonce = 16;
-enum class Action { Ordinary, Drop, Reply, Forward };
+constexpr size_t Header = 28;
 inline uint16_t Read16(const uint8_t *p) { return uint16_t(p[0] << 8 | p[1]); }
 inline uint32_t Read32(const uint8_t *p) { return (uint32_t(Read16(p)) << 16) | Read16(p + 2); }
 inline void Write16(uint8_t *p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
@@ -39,44 +34,4 @@ inline void Datagram(uint8_t *p, size_t size, uint32_t source, uint16_t from, ui
     Write16(p + 10, uint16_t(~sum));
 }
 
-// 0.0.0.0:0 is reserved. An unsupported peer never receives a routable
-// destination in the IP header. Only a probe is sent before acknowledgement.
-inline std::vector<uint8_t> Wrap(uint32_t source, uint16_t from, uint32_t target, uint16_t to,
-                                 const uint8_t *bytes, size_t length, bool probe) {
-    if (!source || !from || !PublicTarget(target) || !to || !bytes || !length ||
-        length > 65499 - Header || (probe && length != Nonce)) return {};
-    std::vector<uint8_t> packet(Header + length);
-    auto p = packet.data();
-    Datagram(p, packet.size(), source, from, 0, 0);
-    std::memcpy(p + 28, "MIGA", 4);
-    p[32] = 1; p[33] = probe ? 1 : 2;
-    Write32(p + 34, target); Write16(p + 38, to);
-    std::memcpy(p + Header, bytes, length);
-    return packet;
-}
-
-// Caller has verified ownership of the virtual source and the active session.
-inline Action Handle(const Grants &grants, const Client &client, uint8_t *p, size_t &n) {
-    if (!p || n < 20 || p[0] >> 4 != 4 || p[9] != 17 || Read32(p + 16)) return Action::Ordinary;
-    if (n <= Header || n > 65499 || p[0] != 0x45 || Read16(p + 2) != n ||
-        (Read16(p + 6) & 0xbfff) || Read16(p + 22) || Read16(p + 24) != n - 20 ||
-        std::memcmp(p + 28, "MIGA", 4) || p[32] != 1) return Action::Drop;
-    const uint32_t source = Read32(p + 12), target = Read32(p + 34);
-    const uint16_t from = Read16(p + 20), to = Read16(p + 38);
-    auto rules = grants.find(client);
-    if (!source || !from || !to || !PublicTarget(target) || rules == grants.end() ||
-        std::none_of(rules->second.begin(), rules->second.end(), [&](const Target &t) {
-            return t.ip == target && t.first <= to && to <= t.last;
-        })) return Action::Drop;
-    if (p[33] == 1 && n == Header + Nonce) {
-        p[33] = 3;
-        Datagram(p, n, 0, 0, source, from);
-        return Action::Reply;
-    }
-    if (p[33] != 2) return Action::Drop;
-    std::memmove(p + 28, p + Header, n - Header);
-    n -= Header - 28;
-    Datagram(p, n, source, from, target, to);
-    return Action::Forward;
-}
 }

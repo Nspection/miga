@@ -9,65 +9,29 @@ namespace MIGA_Agent;
 
 public partial class AdminPanel
 {
-    internal async Task<bool> AddVpsThroughProfileAsync(string profileId)
+    internal Func<IEnumerable<MirrorOption>>? MirrorOptionsOverride { get; set; }
+
+    private IEnumerable<ServerTabViewModel> EligibleMirrors(string target) =>
+        AdminModel?.Servers.Where(s => s.CanUseAsMirror && s.MirrorProfileId == null &&
+            !ManagedServerEntry.SameHost(s.ServerIp, target)) ?? Enumerable.Empty<ServerTabViewModel>();
+
+    internal Task<bool> AddVpsThroughProfileAsync(string profileId)
     {
-        if (AdminModel is not { } model || !ready || !IsEnabled) return false;
-        var candidates = savedEntries.Values.Where(x => x.AdminMirrorId == null && !string.IsNullOrWhiteSpace(x.User)).ToList();
-        Guid? found = null;
-        foreach (var entry in candidates)
-        {
-            var matches = await model.FindVpsProfilesAsync(entry, SshManager.MatchesPinnedIdentity);
-            if (matches?.Any(m => m.Profile.ProfileId == profileId && m.Profile.MirrorProfileId == null) != true) continue;
-            if (found != null) return false;
-            found = entry.ServerId;
-        }
-        if (found == null || !ready || !IsEnabled || !savedEntries.Values.Any(e => e.ServerId == found)) return false;
-        AddVpsServer(found);
-        return true;
+        if (!ready || !IsEnabled || !EligibleMirrors("").Any(s => s.ProfileId == profileId))
+            return Task.FromResult(false);
+        AddVpsServer(profileId);
+        return Task.FromResult(true);
     }
 
     private SshManager.Mirror? ResolveMirror(ManagedServerViewModel server)
     {
         if (server.MirrorChoiceRequired) throw new SshMirrorException("Выберите зеркало.");
         if (server.AdminMirrorId is not { } id) return null;
-        var entry = savedEntries.Values.SingleOrDefault(row => row.ServerId == id);
-        if (entry == null) throw new SshMirrorException("Зеркало удалено. Выберите другое.");
-        if (!entry.CanMirrorFor(Entry(server)))
-            throw new SshMirrorException("Зеркало не подходит. Выберите другой сервер без своего зеркала.");
-        var pin = SshManager.PinnedFingerprint(entry.Host, 22);
-        if (pin == null || SshManager.RequiresVerification(entry.Host, 22))
-            throw new SshMirrorException($"Сначала проверьте ключ SSH зеркала {entry.Host}.");
-        var saved = sshPasswords.Read(entry.SshCredentialId, entry.Host, 22, entry.User);
-        var password = saved?.Password ?? RequestMirrorPassword(entry);
-        if (string.IsNullOrEmpty(password))
-            throw new SshMirrorException($"Для подключения нужен пароль SSH зеркала {entry.Host}.");
-        return new SshManager.Mirror(entry.Host, 22, entry.User, password, saved?.Fingerprint ?? pin);
-    }
-
-    private string? RequestMirrorPassword(ManagedServerEntry entry)
-    {
-        var field = new PasswordBox { MinHeight = 35, Margin = new Thickness(0, 10, 0, 12) };
-        var submit = new Button { Content = "Подключиться", IsDefault = true };
-        var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
-        var dialog = new Window
-        {
-            Owner = Window.GetWindow(this), Title = "Пароль SSH зеркала",
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.Height,
-            Width = 380, ResizeMode = ResizeMode.NoResize,
-            Content = new StackPanel
-            {
-                Margin = new Thickness(20),
-                Children =
-                {
-                    new TextBlock { Text = $"Пароль SSH зеркала {entry.User}@{entry.Host}", TextWrapping = TextWrapping.Wrap },
-                    field,
-                    new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Children = { cancel, submit } }
-                }
-            }
-        };
-        submit.Click += (_, _) => dialog.DialogResult = true;
-        dialog.Loaded += (_, _) => field.Focus();
-        return dialog.ShowDialog() == true ? field.Password : null;
+        var target = Entry(server);
+        var profile = EligibleMirrors(target.Host).SingleOrDefault(s => s.ProfileId == id);
+        if (profile?.StoredCredentialId is not { } credential || AdminModel is not { } model)
+            throw new SshMirrorException("Зеркало удалено или недоступно. Выберите подключение VPN.");
+        return new SshManager.Mirror(profile.DisplayName, credential, model.InvitationConfigPath, model.MaxProtocolVersion);
     }
 
     private void Mirror_ServerChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -105,13 +69,12 @@ public partial class AdminPanel
             server.PropertyChanged -= Mirror_ServerChanged;
             server.PropertyChanged += Mirror_ServerChanged;
         }
-        var rows = savedEntries.Values.ToDictionary(row => row.ServerId.ToString("N"));
-        picker.IsEligible = item => rows[item.Id].CanMirrorFor(Entry(server));
+        var rows = MirrorOptionsOverride?.Invoke() ?? EligibleMirrors(Entry(server).Host)
+            .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp));
+        picker.IsEligible = m => !ManagedServerEntry.SameHost(m.Host, Entry(server).Host);
         picker.ConfirmChange = text => MessageDialog.ConfirmAction(Window.GetWindow(this), text,
             "Переподключиться?", "Переподключиться", "Отмена");
-        picker.Configure(rows.Values
-            .Select(row => new MirrorOption(row.ServerId.ToString("N"), row.Name, row.Host)),
-            server.AdminMirrorId?.ToString("N"), !server.IsDraft);
+        picker.Configure(rows, server.AdminMirrorId, !server.IsDraft);
         server.MirrorChoiceRequired = false;
         if (server.AdminMirrorId != null && !server.IsSshConnected && server.LastMirrorError != null)
             picker.ShowError(server.LastMirrorError);
@@ -131,7 +94,7 @@ public partial class AdminPanel
             ConfigureMirror(picker);
             return;
         }
-        Guid? id = picker.SelectedId == null ? null : Guid.ParseExact(picker.SelectedId, "N");
+        var id = picker.SelectedId;
         server.MirrorChoiceRequired = false;
         if (server.IsDraft)
         {

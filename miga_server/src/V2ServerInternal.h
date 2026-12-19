@@ -1,7 +1,6 @@
 #pragma once
 
 #include "V2Server.h"
-#include "MirrorDatagram.h"
 #include "TunDevice.h"
 #include "V2DataRecords.h"
 #include "ClientStore.h"
@@ -451,10 +450,8 @@ class V2Server::Impl
     Logger logger;
     std::atomic<uint64_t> udpSendErrors{0}, udpReceiveErrors{0};
     std::atomic<int> lastUdpSendError{0}, lastUdpReceiveError{0};
-    mirror::Grants mirrorGrants;
     struct DataRoute
     {
-        Id owner;
         std::shared_ptr<Socket> socket;
         uint32_t client;
     };

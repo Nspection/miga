@@ -16,13 +16,7 @@ public sealed record ManagedServerEntry(string Name, string Host, string User,
     public Guid ServerId { get; init; } = Guid.NewGuid();
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Guid? AdminMirrorId { get; init; }
-
-    internal bool CanMirrorFor(ManagedServerEntry target) =>
-        ServerId != target.ServerId && !SameHost(Host, target.Host) &&
-        !string.IsNullOrWhiteSpace(User) && !string.IsNullOrWhiteSpace(Host) && AdminMirrorId == null &&
-        (VerifiedManagement == null || target.VerifiedManagement == null ||
-            !string.Equals(VerifiedManagement.VpnFingerprint, target.VerifiedManagement.VpnFingerprint, StringComparison.OrdinalIgnoreCase));
+    public string? AdminMirrorId { get; init; }
 
     // HTTPS grants from the separate administrator remain opaque. They never authorize SSH or UDP.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -101,7 +95,7 @@ public sealed class AdminConfigService
         if (entries.Any(entry => entry.AdminGrant is { ValueKind: not JsonValueKind.Object }))
             throw new InvalidDataException("Повреждён сохранённый HTTPS-доступ.");
         var ids = new HashSet<Guid>();
-        if (entries.Any(entry => entry.ServerId == Guid.Empty || !ids.Add(entry.ServerId) || entry.AdminMirrorId == Guid.Empty))
+        if (entries.Any(entry => entry.ServerId == Guid.Empty || !ids.Add(entry.ServerId) || entry.AdminMirrorId is { Length: 0 }))
             throw new InvalidDataException("Повреждены идентификаторы серверов SSH.");
         var credentialIds = new HashSet<Guid>();
         if (entries.Any(entry => entry.SshCredentialId is { } id && (id == Guid.Empty || !credentialIds.Add(id))))

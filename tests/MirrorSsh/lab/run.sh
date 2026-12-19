@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-test -f /bundle.dat
+test -f /bundle.dat || test -x /stream-probe
 test "$(ls /sys/class/net)" = lo || { echo "Use --network none"; exit 1; }
 mkdir -p /root/.ssh /guest/root/.ssh
 ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519
@@ -16,6 +16,10 @@ done
 /usr/sbin/sshd -p 2222 -o ListenAddress=127.0.0.1 -o PermitOpen=127.0.0.1:2223 -o PasswordAuthentication=no
 # Guest runs with its own kernel. No privileged container or writable host mounts.
 sed -i 's/\r$//; s/^mount -t .*/& || true/; /ip link set eth0/i modprobe virtio_net' /guest/lab
+if test -f /stream-probe; then
+    install -m755 /stream-probe /guest/root/stream-probe
+    sed 's/\r$//' /lab/stream.sh >/guest/root/stream.sh
+fi
 mkfs.ext4 -q -F -d /guest /disk 2G
 qemu-system-x86_64 -nodefaults -display none -no-reboot -serial file:/console -m 1024M -smp 2 -cpu max -accel tcg \
  -kernel /kernel -initrd /initrd -append "root=/dev/vda rw noresume init=/lab net.ifnames=0 console=ttyS0 panic=1 random.trust_cpu=on" \
@@ -32,6 +36,10 @@ for i in {1..90}; do
 done
 remote 'set -e; test ! -e /usr/local/miga_server; test ! -e /etc/miga/config.json; cat /proc/1/comm; uname -r; mkdir -m700 /root/install'
 echo "PASS clean guest via pinned SSH jump"
+if test -f /stream-probe; then
+    remote 'bash /root/stream.sh'
+    exit
+fi
 scp -q "${opts[@]}" -P 2223 /bundle.dat root@127.0.0.1:/root/install/bundle.dat
 test "$(sha256sum /bundle.dat | cut -d" " -f1)" = "$(remote 'sha256sum /root/install/bundle.dat' | cut -d" " -f1)"
 echo "PASS bundle SFTP"

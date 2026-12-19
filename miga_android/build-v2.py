@@ -41,6 +41,7 @@ inputs = native_sources + [
     root / "miga_client/include/ProtocolV3Session.h",
     root / "Shared/MirrorDatagram.h",
     root / "Shared/MirrorPath.h",
+    root / "Shared/MirrorTcp.h",
     root / "Shared/ProtocolV2.h",
     root / "Shared/ProtocolV3.h",
     root / "Shared/ProtocolV2Packets.h",

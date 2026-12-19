@@ -53,7 +53,7 @@ public partial class MainWindow
         {
             if (continuing != null) mirror = (continuing.SetMirror, continuing.MirrorId);
             var identity = ProtocolInvitation.Parse(value);
-            if (mirror.Id != null && !model.Servers.Any(s => s.ProfileId == mirror.Id && s.CanUseForFullRouting &&
+            if (mirror.Id != null && !model.Servers.Any(s => s.ProfileId == mirror.Id && s.CanUseAsMirror &&
                 s.MirrorProfileId == null && !string.Equals(s.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Проверьте доступность зеркала. Нельзя выбрать сам сервер.");
             string importId = InvitationImportJournal.Id(identity);
@@ -114,7 +114,7 @@ public partial class MainWindow
                 try
                 {
                     string? mirrorCredential = mirror.Id == null ? null : model.Servers.SingleOrDefault(s =>
-                        s.ProfileId == mirror.Id && s.CanUseForFullRouting && s.MirrorProfileId == null &&
+                        s.ProfileId == mirror.Id && s.CanUseAsMirror && s.MirrorProfileId == null &&
                         !ManagedServerEntry.SameHost(s.ServerIp,identity.Host))?.StoredCredentialId
                         ?? throw new InvalidDataException("Зеркало недоступно. Выберите другое.");
                     model.InvitationImports.Save(pending);

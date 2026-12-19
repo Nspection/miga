@@ -598,6 +598,7 @@ internal object VpsAccess {
             return authenticate(host, port, user, pin, password, proxy)
         } catch (failure: Throwable) {
             proxy?.close()
+            proxy?.refusal?.let { throw it }
             if (proxy != null && failure is Exception && failure !is UnknownHostKey &&
                 failure !is HostKeyChanged && failure !is AuthenticationRejected)
                 throw SshMirrorFailure("Не удалось открыть SSH к $host через ${mirror.name}. Проверьте приглашение, свободный сеанс на зеркале и доступность цели.", failure)
