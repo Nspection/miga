@@ -96,7 +96,14 @@ public partial class AdminPanel
     private void Mirror_ModeChanged(object? sender, EventArgs e)
     {
         if (sender is MirrorPicker { DataContext: ManagedServerViewModel server } picker)
+        {
             server.MirrorChoiceRequired = picker.MirrorEnabled;
+            if (server.IsDraft && picker.SelectedId == null)
+            {
+                server.AdminMirrorId = null;
+                server.LastMirrorError = null;
+            }
+        }
     }
 
     private async void Mirror_Applied(object? sender, EventArgs e)

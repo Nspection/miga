@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
+using MIGA_Agent.Controls;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 using MIGA_Agent.ViewModels;
@@ -41,6 +42,37 @@ public partial class MainWindow
         }
     }
 
+    internal static IEnumerable<ServerTabViewModel> InvitationMirrors(InvitationImportPlan plan, IEnumerable<ServerTabViewModel> servers)
+    {
+        var rows = plan.Snapshot.Config.Servers;
+        var target = plan.RowIndex is int index ? rows[index].ProfileId : null;
+        if (plan.AddVpn && target != null &&
+            (rows.Any(s => s.MirrorProfileId == target || s.AdminMirrorProfileId == target) ||
+             servers.Any(s => s.MirrorProfileId == target || s.AdminMirrorProfileId == target)))
+            return [];
+
+        return servers.Where(s => s.CanUseAsMirror && s.MirrorProfileId == null && s.ProfileId != target &&
+            !ManagedServerEntry.SameHost(s.ServerIp, plan.Invitation.Host) &&
+            rows.Any(row => row.ProfileId == s.ProfileId && row.StoredCredentialId == s.StoredCredentialId &&
+                !row.RequiresInvitation && !row.HiddenFromRoutes && row.MirrorProfileId == null &&
+                !ManagedServerEntry.SameHost(row.ServerIp, plan.Invitation.Host)));
+    }
+
+    internal static (bool Explicit, string? Id)? RetryInvitation(Window owner, InvitationImportPlan plan,
+        IEnumerable<ServerTabViewModel> servers, PendingInvitation pending, Exception error)
+    {
+        var picker = new MirrorPicker { Width = 238, HorizontalAlignment = HorizontalAlignment.Left };
+        picker.Configure(InvitationMirrors(plan, servers)
+            .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)), pending.MirrorId);
+        bool unknown = error is UnconfirmedInvitationClaimException;
+        string reason = error is IOException or InvalidDataException or InvalidOperationException
+            ? error.Message : "Не удалось сохранить доступ.";
+        if (!MessageDialog.ConfirmAction(owner, $"Импорт не завершён.\n\n{reason}",
+            unknown ? "Исход активации неизвестен" : "Незавершённый импорт",
+            unknown ? "Проверить доступ" : "Повторить", unknown ? "Другие действия" : "Позже", picker))
+            return null;
+        return (pending.SetMirror || picker.SelectedId != pending.MirrorId, picker.SelectedId);
+    }
     internal async Task<bool> OpenInvitationImportAsync(string value, string name, InvitationImportSource source,
         string? replacementId = null, PendingInvitation? continuing = null, (bool Explicit, string? Id) mirror = default)
     {
@@ -53,9 +85,6 @@ public partial class MainWindow
         {
             if (continuing != null) mirror = (continuing.SetMirror, continuing.MirrorId);
             var identity = ProtocolInvitation.Parse(value);
-            if (mirror.Id != null && !model.Servers.Any(s => s.ProfileId == mirror.Id && s.CanUseAsMirror &&
-                s.MirrorProfileId == null && !string.Equals(s.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException("Проверьте доступность зеркала. Нельзя выбрать сам сервер.");
             string importId = InvitationImportJournal.Id(identity);
             var old = model.InvitationImports.Read(importId);
             var adminConfig = _adminConfig ?? new AdminConfigService();
@@ -113,11 +142,10 @@ public partial class MainWindow
                         InvitationImportJournal.SameVpnInvitation(value, old.Value) ? old.CredentialId : null, SetMirror: mirror.Explicit, MirrorId: mirror.Id);
                 try
                 {
-                    string? mirrorCredential = mirror.Id == null ? null : model.Servers.SingleOrDefault(s =>
-                        s.ProfileId == mirror.Id && s.CanUseAsMirror && s.MirrorProfileId == null &&
-                        !ManagedServerEntry.SameHost(s.ServerIp,identity.Host))?.StoredCredentialId
-                        ?? throw new InvalidDataException("Зеркало недоступно. Выберите другое.");
                     model.InvitationImports.Save(pending);
+                    string? mirrorCredential = mirror.Id == null ? null : InvitationMirrors(plan, model.Servers)
+                        .SingleOrDefault(s => s.ProfileId == mirror.Id)?.StoredCredentialId
+                        ?? throw new InvalidDataException("Зеркало недоступно. Выберите другое.");
                     string access = identity.RequiresClaim
                         ? plan.HasInstalledAccess && !plan.AddAdministration
                             ? AdminInvitationClaim.TryDerive(value) ?? throw new InvalidDataException("Не найден ключ привязки этого устройства.")
@@ -142,19 +170,20 @@ public partial class MainWindow
                         ? "Замена VPN ожидает применения." : "Доступ сохранён.", NotificationKind.Information);
                     return true;
                 }
-                catch (UnconfirmedInvitationClaimException error)
-                {
-                    if (MessageDialog.ConfirmAction(owner, error.Message, "Исход активации неизвестен", "Закрыть импорт", "Позже"))
-                        model.InvitationImports.Save(pending with { Completed = true, Value = "" });
-                    return false;
-                }
                 catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
                     UnauthorizedAccessException or CryptographicException or JsonException or NotSupportedException or
                     System.ComponentModel.Win32Exception)
                 {
-                    if (!MessageDialog.ConfirmAction(owner,
-                        $"Импорт не завершён.\n\n{(error is IOException or InvalidDataException or InvalidOperationException ? error.Message : "Не удалось сохранить доступ.")}",
-                        "Незавершённый импорт", "Повторить", "Позже")) return false;
+                    var retry = RetryInvitation(owner, plan, model.Servers, pending, error);
+                    if (retry == null)
+                    {
+                        if (error is UnconfirmedInvitationClaimException &&
+                            MessageDialog.ConfirmAction(owner, "Завершить импорт без подтверждения доступа? Приглашение может быть уже использовано.",
+                                "Исход активации неизвестен", "Закрыть импорт", "Позже"))
+                            model.InvitationImports.Save(pending with { Completed = true, Value = "" });
+                        return false;
+                    }
+                    mirror = retry.Value;
                     old = model.InvitationImports.Read(importId);
                     plan = await PlanAsync(choice);
                 }

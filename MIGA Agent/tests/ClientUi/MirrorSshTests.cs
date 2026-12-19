@@ -18,6 +18,7 @@ internal static class MirrorSshTests
 
     internal static async Task RunAsync(string folder)
     {
+        InvitationMirrorRetryTests.Run();
         var config = new AdminConfigService(Path.Combine(folder, "servers.json"));
         await File.WriteAllTextAsync(config.FilePath, """
             [{"Name":"Target","Host":"target.invalid","User":"owner"},
@@ -89,6 +90,13 @@ internal static class MirrorSshTests
             Check(((ServerAdministrationCard)details.Content).Ssh!.AdminMirrorId == "vpn1" &&
                 (await config.LoadAsync()).Count == 3, "draft lost mirror or was saved before login");
             ((TextBox)picker.FindName("Search")).Text = "Germany";
+            var draft = ((ServerAdministrationCard)details.Content).Ssh!;
+            Check(draft is { AdminMirrorId: null, MirrorChoiceRequired: true } && !picker.ValidateChoice(),
+                "editing a draft left the previous SSH mirror active");
+            picker.Choose(second);
+            Check(draft is { AdminMirrorId: "vpn2", MirrorChoiceRequired: false }, "replacement mirror not applied");
+            ((TextBox)picker.FindName("Search")).Clear();
+            Check(draft is { AdminMirrorId: null, MirrorChoiceRequired: true }, "clearing draft allowed stale SSH");
             Toggle(picker);
             Check(((ServerAdministrationCard)details.Content).Ssh is { AdminMirrorId: null, MirrorChoiceRequired: false },
                 "typing before switching off left a stale draft mirror");

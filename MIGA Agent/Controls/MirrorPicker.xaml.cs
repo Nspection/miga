@@ -79,7 +79,11 @@ public partial class MirrorPicker : StackPanel
     private void Search_Changed(object sender, TextChangedEventArgs e)
     {
         if (updating || !IsLoaded) return;
-        if (!administration) SelectedId = null;
+        if (!administration && SelectedId != null)
+        {
+            SelectedId = null;
+            ModeChanged?.Invoke(this, EventArgs.Empty);
+        }
         Hint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Filter();
     }
