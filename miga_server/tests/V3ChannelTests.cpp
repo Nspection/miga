@@ -190,11 +190,47 @@ struct V2ServerTests
         const auto legacyAddress = s.Address(*legacy, 0x0a000002);
         assert(legacyAddress && legacyAddress != address);
         const auto legacyId = legacy->id;
+        s.mirrorGrants[client.id] = {{0x08080808, 12345, 12345}};
+        s.mirrorGrants[legacy->client] = {{0x08080808, 12346, 12346}};
         s.RegisterLegacy(std::move(legacy));
         assert(s.occupiedSlots == 2);
         s.Publish();
         s.dataRunning = true;
         std::thread worker([&] { s.DataLoop(); });
+        // Same destination, disjoint grants. No UDP reaches the mock TUN on a probe or refusal.
+        for (bool version3 : {true, false})
+        {
+            const auto src = version3 ? address : legacyAddress;
+            const uint16_t allowed = version3 ? 12345 : 12346;
+            auto submit = [&](bool check, uint16_t port) -> Bytes {
+                const auto packet = mirror::Wrap(src, 30001, 0x08080808, port, token.data(), token.size(), check);
+                if (version3)
+                {
+                    if (check) return open(exchange(seal(packet)));
+                    exchange(seal(packet), false);
+                    return {};
+                }
+                Bytes wire, plain;
+                assert(EncryptData(legacySocket->keys.dataC2S, legacySocket->keys.prefixC2S,
+                                   packet.data(), packet.size(), wire));
+                assert(Send(legacyClient, Bound(legacySocket->fd), wire));
+                if (!check) return {};
+                const auto reply = Read(legacyClient);
+                assert(DecryptData(legacySocket->keys.dataS2C, legacySocket->keys.prefixS2C,
+                                   reply.data(), reply.size(), plain));
+                return plain;
+            };
+            const auto ack = submit(true, allowed);
+            assert(ack.size() == mirror::Header + token.size() && ack[33] == 3 &&
+                   std::equal(token.begin(), token.end(), ack.begin() + mirror::Header));
+            submit(false, version3 ? 12346 : 12345);
+            assert(Read(pair[1], 50).empty());
+            submit(false, allowed);
+            const auto packet = Read(pair[1]);
+            assert(packet.size() == 28 + token.size() && Get32(packet.data()+12) == src &&
+                   Get32(packet.data()+16) == 0x08080808 && Get16(packet.data()+22) == allowed &&
+                   std::equal(token.begin(), token.end(), packet.begin()+28));
+        }
         auto legacyData = datagram(false, legacyAddress);
         Bytes encoded;
         assert(EncryptData(legacySocket->keys.dataC2S, legacySocket->keys.prefixC2S, legacyData.data(), legacyData.size(), encoded));

@@ -11,6 +11,7 @@ constexpr SOCKET INVALID_SOCKET = -1;
 constexpr int SOCKET_ERROR = -1;
 #endif
 #include "../../Shared/ProtocolV2.h"
+#include "../../Shared/MirrorPath.h"
 #include <future>
 #include <functional>
 #include <atomic>
@@ -68,7 +69,8 @@ public:
                       LoginMode loginMode = LoginMode::Challenge,
                       bool mobilePath = false, int warmupCount = 0,
                       int warmupSize = 1000, int warmupFill = 0,
-                      int warmupPause = 150, int warmupContent = 0);
+                      int warmupPause = 150, int warmupContent = 0,
+                      std::shared_ptr<mirror::Path> path = {});
     ~ProtocolV2Session();
     void LimitToV20() {
         loginMode_.store(LoginMode::LegacyUtc);
@@ -186,6 +188,8 @@ private:
     int64_t boundObservedAt_ = 0;
     uint32_t serverIp_;
     std::atomic<SOCKET> reservation_;
+    const std::shared_ptr<mirror::Path> path_;
+    bool Send(SOCKET socket, uint32_t ip, uint16_t port, const Bytes& packet, int flags = 0);
     std::atomic<SOCKET> control_{INVALID_SOCKET};
     std::vector<SOCKET> retired_;
     std::atomic<uint16_t> controlLocal_{0}, dataLocal_{0};

@@ -17,6 +17,7 @@ diagnostics = [diagnostic_load, server + "DiagnosticControl.cpp", server + "Diag
 runtime = [server + "V2Server.cpp", server + "V3Admission.cpp", server + "V3Channel.cpp", "Shared/ProtocolV3.cpp", server + "V2ServerAdmin.cpp", server + "V2ServerData.cpp", store, *diagnostics, server + "InterfaceIpCache.cpp", *shared,
            "Shared/Logger.cpp", "Shared/LogFormat.cpp", "Shared/LogTime.cpp"]
 tests = {
+    "mirror-datagram": (["Shared/tests/MirrorDatagramTests.cpp"], (), []),
     "server-protocol": ([server_tests + "ServerProtocolTests.cpp"], (), []),
     "store": ([server_tests + "ClientStoreTests.cpp", store], ("sqlite",), []),
     "client-session": (["miga_client/tests/ProtocolV2SessionTests.cpp", session, *shared], ("crypto",), []),

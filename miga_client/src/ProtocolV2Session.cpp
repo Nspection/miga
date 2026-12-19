@@ -54,7 +54,7 @@ int64_t BootMillis() {
     return int64_t(elapsed.tv_sec) * 1000 + elapsed.tv_nsec / 1000000;
 }
 #endif
-bool Send(SOCKET socket, uint32_t ip, uint16_t port, const Bytes& bytes, int flags = 0) {
+bool SendDirect(SOCKET socket, uint32_t ip, uint16_t port, const Bytes& bytes, int flags) {
     if (socket == INVALID_SOCKET || bytes.empty()) return false;
 #ifndef _WIN32
     sockaddr_storage local{};
@@ -103,9 +103,9 @@ uint32_t Uniform(uint32_t bound) {
 }
 ProtocolV2Session::ProtocolV2Session(Invitation invitation, uint32_t networkServerIp, SOCKET reservation, LoginMode loginMode,
                                      bool mobilePath, int warmupCount, int warmupSize, int warmupFill,
-                                     int warmupPause, int warmupContent)
+                                     int warmupPause, int warmupContent, std::shared_ptr<mirror::Path> path)
     : invitation_(std::move(invitation)), controlPortRange_(uint32_t(invitation_.portStart) << 16 | invitation_.portEnd),
-      loginMode_(loginMode), envelope_(EnvelopeKey(invitation_.serverSecret)), serverIp_(networkServerIp), reservation_(reservation)
+      loginMode_(loginMode), envelope_(EnvelopeKey(invitation_.serverSecret)), serverIp_(networkServerIp), reservation_(reservation), path_(std::move(path))
 #ifdef __ANDROID__
     , mobilePath_(mobilePath), warmupCount_(warmupCount), warmupSize_(warmupSize), warmupFill_(warmupFill),
       warmupPause_(warmupPause), warmupContent_(warmupContent)
@@ -121,8 +121,13 @@ ProtocolV2Session::ProtocolV2Session(Invitation invitation, uint32_t networkServ
 #endif
 }
 ProtocolV2Session::~ProtocolV2Session() { Stop(); }
+bool ProtocolV2Session::Send(SOCKET socket, uint32_t ip, uint16_t port, const Bytes& packet, int flags) {
+    if (!path_) return SendDirect(socket, ip, port, packet, flags);
+    if (ip != serverIp_ || socket == INVALID_SOCKET || (socket != control_ && socket != reservation_)) return false;
+    return path_->Transmit(socket == reservation_, port, packet);
+}
 bool ProtocolV2Session::Start(uint32_t localAddress, SOCKET control) {
-    if (thread_.joinable() || reservation_ == INVALID_SOCKET || !Initialize()) {
+    if ((path_ && !path_->Ready()) || thread_.joinable() || reservation_ == INVALID_SOCKET || !Initialize()) {
         if (control != INVALID_SOCKET) closesocket(control);
         return false;
     }
@@ -575,6 +580,11 @@ int ProtocolV2Session::ReceiveDatagram(uint8_t* buffer, size_t capacity, uint16_
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(until - Clock::now()).count();
             if (remaining <= 0) return 0;
             if (remaining < waitMillis) waitMillis = static_cast<int>(remaining);
+        }
+        if (path_) {
+            const int received = path_->Receive(false, buffer, capacity, port, waitMillis);
+            if (received || !path_->Ready()) return received;
+            continue;
         }
         #ifdef _WIN32
         fd_set read;

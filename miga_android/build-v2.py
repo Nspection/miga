@@ -39,6 +39,8 @@ inputs = native_sources + [
     dependency_manifest,
     root / "miga_client/include/ProtocolV2Session.h",
     root / "miga_client/include/ProtocolV3Session.h",
+    root / "Shared/MirrorDatagram.h",
+    root / "Shared/MirrorPath.h",
     root / "Shared/ProtocolV2.h",
     root / "Shared/ProtocolV3.h",
     root / "Shared/ProtocolV2Packets.h",
@@ -81,7 +83,10 @@ with tempfile.TemporaryDirectory(prefix="android-jni-", dir=work_root) as scratc
         if not (build / "configured").exists():
             configure.write_text(script, newline="\n")
             with (build / "configure.log").open("w") as log:
-                subprocess.run([args.bash, str(configure)], cwd=root, stdout=log, stderr=subprocess.STDOUT, check=True)
+                result = subprocess.run([args.bash, str(configure)], cwd=root, stdout=log, stderr=subprocess.STDOUT)
+            if result.returncode:
+                details = (build / "configure.log").read_text(errors="replace").splitlines()
+                raise RuntimeError(f"Configure failed for {abi}: " + "\n".join(details[-12:]))
             (build / "configured").touch()
         text = (build / "src/libsodium/Makefile").read_text().replace("\\\n", " ")
         variables = dict(re.findall(r"^([A-Za-z0-9_]+) = (.*)$", text, re.M))

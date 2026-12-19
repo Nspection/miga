@@ -198,6 +198,15 @@ void V2Server::Impl::DataLoop()
             tun.Write(plaintext.data(), actual);
             return;
         }
+        const auto action = mirror::Handle(mirrorGrants, address->second.owner, plaintext.data(), actual);
+        if (action != mirror::Action::Ordinary)
+        {
+            if (action == mirror::Action::Forward) tun.Write(plaintext.data(), actual);
+            else if (action == mirror::Action::Reply &&
+                     EncryptData(socket.keys.dataS2C, socket.keys.prefixS2C, plaintext.data(), actual, encrypted))
+                SendDataToClient(socket, encrypted);
+            return;
+        }
         if (diagnostics.Echo(plaintext.data(), actual, socket.diagnosticIdentity,
                              [&](uint8_t *packet, size_t size) {
                                  return EncryptData(socket.keys.dataS2C, socket.keys.prefixS2C, packet,

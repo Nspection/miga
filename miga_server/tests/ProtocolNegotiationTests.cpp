@@ -449,6 +449,187 @@ struct V2ServerTests
                   << " delayed 2s: Closed, no v3 allocation, only 2.1 in slot 1/1, UDP roundtrip passed" << std::endl;
     }
 
+    static void CheckMirrorSession(const std::filesystem::path &fixture, Invitation outer, Key key, bool outer3, bool inner3)
+    {
+        // Two independent servers. Only this test's virtual NAT maps the public
+        // target to the second loopback listener. Run with --network none.
+        using namespace std::chrono_literals;
+        constexpr uint32_t target = 0x08080808;
+        constexpr uint16_t controlPort = 30001, dataPort = 30002;
+        Invitation inner = outer;
+        inner.clientId = Id{19};
+        inner.portStart = 27200;
+        inner.portEnd = 27263;
+        inner.host = "8.8.8.8";
+        Key innerKey{};
+        assert(NoiseHandshake::GenerateKeypair(innerKey, inner.serverKey));
+        Random(inner.serverSecret.data(), inner.serverSecret.size());
+        Random(inner.clientSecret.data(), inner.clientSecret.size());
+        V2Server first, last;
+        auto &a = *first.impl_, &b = *last.impl_;
+        const auto setup = [&](auto &server, const char *name, const Key &secret, const Invitation &inv) {
+            auto dir = fixture / (std::string(name)+std::to_string(outer3)+std::to_string(inner3));
+            std::filesystem::create_directory(dir);
+            auto tun = PrepareServer(server, dir.c_str(), secret, inv);
+            assert(server.store.Add(ClientRecord{inv.clientId,inv.clientSecret,name,1,false,ClientRole::Admin}));
+            return tun;
+        };
+        const int firstTun = setup(a, "outer", key, outer), lastTun = setup(b, "inner", innerKey, inner);
+        if (outer3) a.Start3();
+        if (inner3) b.Start3();
+        a.mirrorGrants[outer.clientId] = {{target,1024,65535}};
+        std::atomic<bool> run{true};
+        std::thread one([&]{ a.Run(run); }), two([&]{ b.Run(run); });
+        auto local = [&] { const int fd = BindPort(0, 256*1024, a.listenAddress); assert(fd>=0); return fd; };
+        const int fd = local(), natControl = local(), natData = local(), reserved = local();
+        ProtocolV2Session entry(outer, a.listenAddress, fd);
+        v3::Client first3(outer), last3(inner);
+        const auto day = uint64_t(std::time(nullptr)) / 86400;
+        auto start3 = [](v3::Client &client, auto exchange) {
+            assert(client.Start(0xc0a80102,v3::Administration,Clock::now()));
+            const auto until = Clock::now() + 12s;
+            while (!client.Ready(Clock::now()) && Clock::now()<until) {
+                const auto request = client.Poll(Clock::now());
+                Bytes reply = exchange(request), plain;
+                if (!reply.empty()) client.Receive(reply.data(),reply.size(),Clock::now(),plain);
+                if (client.Phase()==v3::Client::State::Failed) break;
+            }
+            if (!client.Ready(Clock::now())) std::cerr << "3.0 phase=" << int(client.Phase()) << " reason=" << client.Error() << std::endl;
+            assert(client.Ready(Clock::now()));
+        };
+        sockaddr_in peer{};
+        peer.sin_family = AF_INET;
+        peer.sin_addr.s_addr = a.listenAddress;
+        peer.sin_port = htons(first3.EntryPort(day));
+        auto negotiate = [](ProtocolV2Session &session, bool expect3) {
+            auto upgraded = std::make_shared<std::atomic<bool>>(false);
+            session.SetTransportOffer(v3::Revision, [upgraded](uint32_t){ upgraded->store(true); });
+            assert(session.Start(0xc0a80102));
+            const auto until = Clock::now() + 12s;
+            while (!upgraded->load() && !session.Snapshot() && Clock::now()<until)
+                std::this_thread::sleep_for(10ms);
+            assert(upgraded->load()==expect3);
+            auto state = session.Snapshot();
+            if (expect3) {
+                assert(!state);
+                session.Stop();
+            } else assert(state && state->version==ControlVersion::V21);
+            return state;
+        };
+        const auto state = negotiate(entry,outer3);
+        if (outer3) start3(first3,[&](const Bytes &request) {
+            if (!request.empty()) assert(Send(fd,peer,request));
+            pollfd p{fd,POLLIN,0};
+            if (poll(&p,1,50)!=1) return Bytes{};
+            Bytes reply(4096);
+            auto n=recv(fd,reply.data(),reply.size(),0);
+            assert(n>0);
+            reply.resize(size_t(n));
+            return reply;
+        });
+        assert(outer3 || state);
+        const auto source = outer3 ? first3.Current(Clock::now())->addresses.at(0xc0a80102)
+                                   : state->addresses.at(0xc0a80102);
+        if (!outer3) peer.sin_port = htons(state->port);
+        std::mutex outerLock;
+        auto sendOuter = [&](const Bytes &plain) {
+            Bytes wire;
+            std::lock_guard<std::mutex> guard(outerLock);
+            return (outer3 ? first3.Encode(plain.data(),plain.size(),Clock::now(),wire)
+                           : EncryptData(state->keys.dataC2S,state->keys.prefixC2S,plain.data(),plain.size(),wire)) &&
+                Send(fd,peer,wire);
+        };
+        auto path = std::make_shared<mirror::Path>(source,target,controlPort,dataPort,sendOuter);
+        std::thread network([&] {
+            pollfd fds[] = {{fd,POLLIN,0},{firstTun,POLLIN,0},{natControl,POLLIN,0},{natData,POLLIN,0}};
+            while (run) {
+                if (poll(fds,4,20)<=0) continue;
+                for (int i=0;i<4;++i) {
+                    if (!(fds[i].revents & POLLIN)) continue;
+                    sockaddr_in endpoint{};
+                    socklen_t len=sizeof(endpoint);
+                    Bytes packet(65536);
+                    const auto n=recvfrom(fds[i].fd,packet.data(),packet.size(),0,
+                                          reinterpret_cast<sockaddr*>(&endpoint),&len);
+                    assert(n>0);
+                    packet.resize(size_t(n));
+                    if (i==0) {
+                        Bytes plain;
+                        std::lock_guard<std::mutex> guard(outerLock);
+                        if (outer3 ? first3.Receive(packet.data(),packet.size(),Clock::now(),plain)==v3::Client::Event::Data
+                                   : DecryptData(state->keys.dataS2C,state->keys.prefixS2C,packet.data(),packet.size(),plain))
+                            path->Accept(plain.data(),plain.size());
+                    } else if (i==1) {
+                        assert(n>=28 && Get32(packet.data()+16)==target && Get32(packet.data()+12)==source);
+                        endpoint = peer;
+                        endpoint.sin_port=htons(Get16(packet.data()+22));
+                        assert(Send(Get16(packet.data()+20)==controlPort ? natControl : natData,
+                                    endpoint,Bytes(packet.begin()+28,packet.end())));
+                    } else {
+                        Bytes back(packet.size()+28);
+                        mirror::Datagram(back.data(),back.size(),target,ntohs(endpoint.sin_port),
+                                         source,i==2 ? controlPort : dataPort);
+                        std::copy(packet.begin(),packet.end(),back.begin()+28);
+                        assert(write(firstTun,back.data(),back.size())==ssize_t(back.size()));
+                    }
+                }
+            }
+        });
+        Id challenge{};
+        Random(challenge.data(),challenge.size());
+        assert(path->Probe(inner.portStart,challenge));
+        for (int i=0; i<200 && !path->Ready(); ++i) std::this_thread::sleep_for(10ms);
+        assert(path->Ready());
+        ProtocolV2Session client(inner,htonl(target),reserved,ProtocolV2Session::LoginMode::Challenge,
+                                 false,0,1000,0,150,0,path);
+        const auto entryPort = last3.EntryPort(day);
+        const auto active = negotiate(client,inner3);
+        if (inner3) start3(last3,[&](const Bytes &request) {
+            if (!request.empty()) assert(path->Transmit(true,entryPort,request));
+            Bytes reply(4096);
+            uint16_t port=0;
+            int count=path->Receive(true,reply.data(),reply.size(),port,50);
+            if (!count || port!=entryPort) return Bytes{};
+            reply.resize(size_t(count));
+            return reply;
+        });
+        assert(inner3 || (active && active->version==ControlVersion::V21));
+        const auto innerSource = inner3 ? last3.Current(Clock::now())->addresses.at(0xc0a80102)
+                                        : active->addresses.at(0xc0a80102);
+        const auto dataTarget = inner3 ? entryPort : active->port;
+        Bytes packet(1280,17),wire;
+        mirror::Datagram(packet.data(),packet.size(),innerSource,3456,0x08080404,4567);
+        assert(inner3 ? last3.Encode(packet.data(),packet.size(),Clock::now(),wire)
+                      : EncryptData(active->keys.dataC2S,active->keys.prefixC2S,packet.data(),packet.size(),wire));
+        assert(path->Transmit(true,dataTarget,wire));
+        pollfd arrived{lastTun,POLLIN,0};
+        assert(poll(&arrived,1,2000)==1);
+        Bytes received(2048);
+        auto n=read(lastTun,received.data(),received.size());
+        assert(n==ssize_t(packet.size()) && std::equal(packet.begin(),packet.end(),received.begin()));
+        mirror::Datagram(packet.data(),packet.size(),0x08080404,4567,innerSource,3456);
+        assert(write(lastTun,packet.data(),packet.size())==ssize_t(packet.size()));
+        uint16_t port=0;
+        Bytes answer;
+        for(int i=0;i<10 && answer!=packet;++i) {
+            int count=path->Receive(true,received.data(),received.size(),port,250);
+            if (count && port==dataTarget && inner3)
+                last3.Receive(received.data(),count,Clock::now(),answer);
+            else if (count && port==dataTarget)
+                DecryptData(active->keys.dataS2C,active->keys.prefixS2C,received.data(),count,answer);
+        }
+        assert(answer==packet);
+        client.Stop();
+        path->Close();
+        assert(!path->Transmit(true,dataTarget,wire));
+        run=false;
+        network.join(); one.join(); two.join();
+        entry.Stop();
+        for (int sock : {fd,natControl,natData,reserved,firstTun,lastTun}) close(sock);
+        std::cout << "PASS " << (outer3 ? "3.0" : "2.1") << "/" << (inner3 ? "3.0" : "2.1")
+                  << " Auto fresh session and 1280-byte roundtrip via virtual NAT" << std::endl;
+    }
+
     static void CheckNegotiation()
     {
         assert(Initialize());
@@ -474,6 +655,9 @@ struct V2ServerTests
         assert(NoiseHandshake::GenerateKeypair(privateKey, issued.serverKey));
         Random(issued.serverSecret.data(), issued.serverSecret.size());
         Random(issued.clientSecret.data(), issued.clientSecret.size());
+        for (bool outer3 : {false,true})
+            for (bool inner3 : {false,true})
+                CheckMirrorSession(fixture, issued, privateKey, outer3, inner3);
         Id mutationId{};
         {
             V2Server server;

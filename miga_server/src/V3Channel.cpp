@@ -265,6 +265,21 @@ void V2Server::Impl::FromClient3(Socket &socket, Bytes &plain)
     socket.channel3->tcp.Received(plain, received);
     socket.received.store(received.time_since_epoch().count(), std::memory_order_relaxed);
     socket.accepted.fetch_add(1, std::memory_order_relaxed);
+    if (!v6)
+    {
+        size_t size = plain.size();
+        const auto action = mirror::Handle(mirrorGrants, owner->second->client, plain.data(), size);
+        if (action != mirror::Action::Ordinary)
+        {
+            if (action == mirror::Action::Forward) tun.Write(plain.data(), size);
+            else if (action == mirror::Action::Reply)
+            {
+                Bytes wire;
+                Output3(socket, plain.data(), size, wire);
+            }
+            return;
+        }
+    }
     if (v6 || (!diagnostics.active.load(std::memory_order_relaxed) &&
                !diagnostics.load.enabled.load(std::memory_order_relaxed)))
     {
