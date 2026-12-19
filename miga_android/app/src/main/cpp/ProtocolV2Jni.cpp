@@ -8,12 +8,15 @@
 #include <memory>
 #include <algorithm>
 #include <atomic>
+#include <map>
+#include "MirrorPath.h"
 
 namespace {
 using namespace miga::v2;
 constexpr uint32_t tunnelAddress = 0x0afe5302;
 constexpr Address6 tunnelAddress6{0xfd, 0x53, 0x4d, 0x49, 0x47, 0x41, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2};
 struct Context {
+    size_t payload = 1408;
     std::atomic<int> data{-1};
     std::atomic<bool> incompatible{false};
     std::atomic<bool> transfer{false};
@@ -59,7 +62,125 @@ jbyteArray Write(JNIEnv* env, const Bytes& bytes) {
     return result;
 }
 }
-extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict) {
+namespace {
+struct MirrorLink {
+    uint32_t target;
+    uint16_t port;
+    std::array<uint8_t, miga::mirror::Nonce> nonce{};
+    std::shared_ptr<miga::mirror::Path> path;
+    std::mutex mutex;
+    std::condition_variable event;
+    std::deque<Bytes> outgoing;
+    size_t queued = 0;
+    bool closed = false;
+
+    bool Push(const Bytes& bytes) {
+        std::lock_guard lock(mutex);
+        if (closed || outgoing.size() >= 128 || queued + bytes.size() > 512 * 1024) return false;
+        outgoing.push_back(bytes);
+        queued += bytes.size();
+        event.notify_one();
+        return true;
+    }
+};
+std::mutex registryMutex;
+std::map<jlong, std::shared_ptr<MirrorLink>> links;
+jlong nextId = 1;
+std::shared_ptr<MirrorLink> Lookup(jlong id) {
+    std::lock_guard lock(registryMutex);
+    auto it = links.find(id);
+    return it == links.end() ? nullptr : it->second;
+}
+}
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_mirrorCreate(JNIEnv*, jobject, jint ip, jint port) {
+    try {
+        if (port <= 0 || port > 65535 || !miga::v2::Initialize()) return 0;
+        auto link = std::make_shared<MirrorLink>();
+        link->target = static_cast<uint32_t>(ip);
+        link->port = static_cast<uint16_t>(port);
+        miga::v2::Random(link->nonce.data(), link->nonce.size());
+        link->path = std::make_shared<miga::mirror::Path>(tunnelAddress, link->target, 30001, 30002,
+            [weak = std::weak_ptr<MirrorLink>(link)](const Bytes& bytes) {
+                auto owner = weak.lock();
+                return owner && owner->Push(bytes);
+            });
+        if (!link->path->Probe(link->port, link->nonce)) return 0;
+        std::lock_guard lock(registryMutex);
+        if (nextId == INT64_MAX) return 0;
+        const auto id = nextId++;
+        links.emplace(id, link);
+        return id;
+    } catch (...) { return 0; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_mirrorReady(JNIEnv*, jobject, jlong id) {
+    try {
+        auto link = Lookup(id);
+        return link && link->path->Ready();
+    } catch (...) { return false; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_mirrorProbe(JNIEnv*, jobject, jlong id) {
+    try {
+        auto link = Lookup(id);
+        return link && link->path->Probe(link->port, link->nonce);
+    } catch (...) { return false; }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_mirrorPoll(JNIEnv* env, jobject, jlong id, jint timeout) {
+    try {
+        auto link = Lookup(id);
+        if (!link) return nullptr;
+        std::unique_lock lock(link->mutex);
+        link->event.wait_for(lock, std::chrono::milliseconds(std::clamp<int>(timeout, 0, 100)),
+            [&] { return link->closed || !link->outgoing.empty(); });
+        if (link->closed || link->outgoing.empty()) return nullptr;
+        auto packet = std::move(link->outgoing.front());
+        link->outgoing.pop_front();
+        link->queued -= packet.size();
+        lock.unlock();
+        return Write(env, packet);
+    } catch (...) { return nullptr; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_mirrorAccept(JNIEnv* env, jobject, jlong id, jbyteArray packet) {
+    try {
+        auto link = Lookup(id);
+        auto bytes = Read(env, packet);
+        return link && link->path->Accept(bytes.data(), bytes.size());
+    } catch (...) { return false; }
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_mirrorSend(JNIEnv* env, jobject, jlong id, jint port, jbyteArray packet) {
+    try {
+        auto link = Lookup(id);
+        return link && port > 0 && port <= 65535 && link->path->Transmit(true, static_cast<uint16_t>(port), Read(env, packet));
+    } catch (...) { return false; }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_mirrorReceive(JNIEnv* env, jobject, jlong id, jint timeout) {
+    try {
+        auto link = Lookup(id);
+        if (!link) return nullptr;
+        thread_local Bytes buffer(65535);
+        uint16_t port = 0;
+        const int size = link->path->Receive(true, buffer.data()+2, buffer.size()-2, port, std::clamp<int>(timeout, 0, 100));
+        if (size <= 0) return nullptr;
+        miga::mirror::Write16(buffer.data(), port);
+        return Write(env, Bytes(buffer.begin(), buffer.begin()+size+2));
+    } catch (...) { return nullptr; }
+}
+extern "C" JNIEXPORT void JNICALL Java_org_miga_android_ProtocolV2Native_mirrorClose(JNIEnv*, jobject, jlong id) {
+    try {
+        std::shared_ptr<MirrorLink> link;
+        {
+            std::lock_guard lock(registryMutex);
+            auto node = links.extract(id);
+            if (node.empty()) return;
+            link = std::move(node.mapped());
+        }
+        link->path->Close();
+        std::lock_guard lock(link->mutex);
+        link->closed = true;
+        link->outgoing.clear();
+        link->event.notify_all();
+    } catch (...) {}
+}
+static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, std::shared_ptr<miga::mirror::Path> path) {
     try {
         if (!text || !miga::v2::Initialize()) return 0;
         const char* characters = env->GetStringUTFChars(text, nullptr);
@@ -74,7 +195,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(J
         if (dataSocket < 0) return 0;
         context->session = std::make_shared<ProtocolV2Session>(invitation, htonl(static_cast<uint32_t>(ip)), dataSocket,
             legacy ? ProtocolV2Session::LoginMode::LegacyUtc : ProtocolV2Session::LoginMode::Challenge,
-            mobile == JNI_TRUE, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent);
+            !path && mobile == JNI_TRUE, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, path);
         if (limitToV20) context->session->LimitToV20();
         else if (automatic || strict) {
             std::function<void()> incompatible;
@@ -82,11 +203,22 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(J
             context->session->SetTransportOffer(miga::v3::Revision,
                 [owner = context.get()](uint32_t) { owner->transfer.store(true); }, incompatible);
         }
-        context->session->SetMaximumPayload(1408);
+        if (path) context->payload = 1300;
+        context->session->SetMaximumPayload(context->payload);
         const auto controlCopy = dup(control);
 
         if (controlCopy < 0 || !context->session->Start(tunnelAddress, controlCopy)) return 0;
         return reinterpret_cast<jlong>(context.release());
+    } catch (...) { return 0; }
+}
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict) {
+    return OpenSession(env, text, ip, data, control, legacy, mobile, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, automatic, limitToV20, strict, nullptr);
+}
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_openMirror(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, jlong id) {
+    try {
+        auto link = Lookup(id);
+        if (!link || link->target != static_cast<uint32_t>(ip) || !link->path->Ready()) return 0;
+        return OpenSession(env, text, ip, data, control, legacy, mobile, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, automatic, limitToV20, strict, link->path);
     } catch (...) { return 0; }
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_incompatible(JNIEnv*, jobject, jlong handle) {
@@ -190,7 +322,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV2Native_e
             if (!state->ipv6Supported || !Translate6(packet.data(), packet.size(), tunnelAddress6, Virtual6(id), true)) return nullptr;
         } else if (!TranslateAddress(packet.data(), packet.size(), original, id, true)) return nullptr;
         Bytes output;
-        if (!EncryptData(state->keys.dataC2S, state->keys.prefixC2S, packet.data(), packet.size(), output, 1408)) return nullptr;
+        if (!EncryptData(state->keys.dataC2S, state->keys.prefixC2S, packet.data(), packet.size(), output, context->payload)) return nullptr;
         return Write(env, output);
     } catch (...) { return nullptr; }
 }
