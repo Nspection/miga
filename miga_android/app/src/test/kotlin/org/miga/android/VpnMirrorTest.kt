@@ -20,8 +20,14 @@ class VpnMirrorTest {
         override suspend fun delete(ref: String) { values.remove(ref) }
     }
     private val repository = SettingsRepository(local, secrets) { false }
-    private suspend fun add(name: String, host: String) =
-        repository.saveProfile(null, name, host, "12000", "12000", InvitationSecret(testInvitation(host))).profiles.last()
+    private suspend fun add(name: String, host: String): ServerProfile {
+        val raw = testInvitation(host)
+        val json = org.json.JSONObject(Base64.getUrlDecoder().decode(raw.substring(6)).decodeToString())
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        json.put("server_key", encoder.encodeToString(ByteArray(32) { (it + host.first().code).toByte() }))
+        val secret = InvitationSecret("miga2:" + encoder.encodeToString(json.toString().toByteArray()))
+        return repository.saveProfile(null, name, host, "12000", "12000", secret).profiles.last()
+    }
 
     private fun wireVersion() = ByteBuffer.wrap(Base64.getDecoder().decode(local.stored.document)).int
 
@@ -42,26 +48,65 @@ class VpnMirrorTest {
         assertEquals(target, row.copy(vpnMirrorId = null))
         for (full in listOf(false, true)) {
             val source = routed.copy(full = FullPreferences(full, target.id))
-            val failure = runCatching { repository.snapshot(emptySet(), true, source) }.exceptionOrNull()
-            assertTrue(failure?.message.orEmpty(), failure?.message?.contains("Finland") == true)
+            for (limit in ProtocolLimit.entries) {
+                val session = repository.snapshot(emptySet(), true, source.copy(protocolLimit = limit)).profiles.getValue(target.id)
+                assertEquals(target.address, session.serverAddress)
+                assertEquals(limit.transport, session.transport)
+                val outer = requireNotNull(session.outer)
+                assertEquals(jump.address, outer.serverAddress)
+                assertEquals(limit.transport, outer.transport)
+                assertNull(outer.outer)
+                assertFalse(session.matchesAdminMirror(row))
+                assertTrue(session.matchesAdminMirror(row.copy(adminMirrorId = jump.id)))
+            }
         }
         val both = repository.saveMirror(row, jump.id, true)
         assertTrue(sameAppliedNetwork(routed, both))
         val adminOnly = repository.saveMirror(both.profiles.first { it.id == target.id }, null, false)
         assertEquals(jump.id, adminOnly.profiles.first().adminMirrorId)
-        assertTrue(runCatching { repository.hiddenAdministrationSession(target.id) }.isFailure)
+        assertEquals(jump.address, repository.hiddenAdministrationSession(target.id).outer?.serverAddress)
         assertEquals(target.address, repository.snapshot(emptySet(), true,
             adminOnly.copy(full = FullPreferences(true, target.id))).profiles.getValue(target.id).serverAddress)
         assertEquals(original, repository.saveMirror(adminOnly.profiles.first(), null, true))
         assertEquals(11, wireVersion())
     }
 
-    @Test fun singleUseClaimStopsBeforeSendingAnything() = runBlocking {
+    @Test fun invalidMirrorNeverProducesDirectSession() = runBlocking {
         val mirror = add("Finland", "9.9.9.9")
-        val failure = runCatching { VpnMirrorTransport.requireAvailable(mirror) }.exceptionOrNull()
-        assertTrue(failure?.message?.contains("Finland") == true)
+        val target = add("Target", "8.8.8.8")
+        val session = SessionValidator.server(target, secrets.get(target.secretRef))
+        val same = SessionValidator.server(target, InvitationSecret(testInvitation(target.address)))
+        assertTrue(runCatching { VpnMirrorTransport.prepare(mirror, same, InvitationSecret(testInvitation(mirror.address))) }.isFailure)
+        assertTrue(runCatching { VpnMirrorTransport.prepare(mirror, session, secrets.get(target.secretRef)) }.isFailure)
+        val mirrored = VpnMirrorTransport.prepare(mirror, session, secrets.get(mirror.secretRef))
+        assertTrue(runCatching { VpnMirrorTransport.prepare(mirror, mirrored, secrets.get(mirror.secretRef)) }.isFailure)
+        repository.saveMirror(target, mirror.id, true)
+        secrets.delete(mirror.secretRef)
+        assertTrue(runCatching { repository.hiddenAdministrationSession(target.id) }.isFailure)
         assertFalse(repository.load().vpnMirrorOptions(null, "8.8.8.8",
             identities = mapOf(mirror.id to VpnIdentity(mirror.address, "same-key")), key = "same-key").isNotEmpty())
+    }
+
+    @Test fun independentPhysicalProbesAreRejectedBeforeSending() {
+        fun command(scope: String, operation: String) =
+            org.json.JSONObject().put("scope", scope).put("operation", operation)
+        for (request in listOf(command("udp_probe", "prepare"), command("control_ports", "begin"))) {
+            val error = runCatching { requireMirroredAdminCommand(request) }.exceptionOrNull()
+            assertEquals("mirror_udp_probe_unavailable", (error as AdministrationPreflightError).code)
+        }
+        requireMirroredAdminCommand(command("control_ports", "status"))
+        requireMirroredAdminCommand(command("client", "capabilities"))
+    }
+
+    @Test fun mirrorFrameDecodesUnsignedPortAndRejectsMalformedReplies() {
+        val host = java.net.InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
+        val packet = java.net.DatagramPacket(ByteArray(4), 4)
+        unpackMirrorDatagram(byteArrayOf(-1, -2, 7, 8), packet, host)
+        assertEquals(host, packet.address)
+        assertEquals(65534, packet.port)
+        assertArrayEquals(byteArrayOf(7, 8), packet.data.copyOf(packet.length))
+        for (bad in listOf(byteArrayOf(1), byteArrayOf(0, 0, 1), byteArrayOf(1, 1, 1, 1, 1)))
+            assertTrue(runCatching { unpackMirrorDatagram(bad, packet, host) }.isFailure)
     }
 
     @Test fun importedAndDeviceIssuedAccessKeepsStableMirrorIdAndRejectsDeletedMirror() = runBlocking {

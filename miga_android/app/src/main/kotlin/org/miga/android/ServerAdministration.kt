@@ -228,6 +228,7 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "invalid_limit" -> "Проверьте лимит подключений."
     "probe_busy" -> "Сервер выполняет другие проверки. Повторите позже."
     "probe_port_unavailable", "probe_no_port" -> "Нет доступного порта. Выберите другой порт или диапазон."
+    "mirror_udp_probe_unavailable" -> "Проверка UDP-порта телефона через зеркало недоступна."
     "invalid_probe_range" -> "Укажите один порт или диапазон от 1024 до 65535."
     "probe_expired" -> "Время проверки UDP истекло. Запустите её снова."
     "dns_apply_failed", "dns_reconcile_pending" -> "Сервер не подтвердил применение DNS. Обновите состояние службы."

@@ -63,6 +63,7 @@ class ServerSession(
     val loginKey: String = "",
     val protocol: String? = null,
     val transport: String = "auto",
+    val outer: ServerSession? = null,
 )
 
 object PendingSession {
@@ -105,7 +106,11 @@ internal fun sameSimpleModeTransport(previous: SessionSettings, next: SessionSet
         setOf(CaptureMode.FULL_PUBLIC_IPV4, CaptureMode.ASSIGNED_APPS)) return false
     val old = previous.profiles.entries.singleOrNull() ?: return false
     val replacement = next.profiles.entries.singleOrNull() ?: return false
-    return old.key == replacement.key && old.value.loginKey == replacement.value.loginKey &&
+    return old.key == replacement.key &&
+        old.value.outer?.loginKey == replacement.value.outer?.loginKey &&
+        old.value.outer?.invitation == replacement.value.outer?.invitation &&
+        old.value.outer?.transport == replacement.value.outer?.transport &&
+        old.value.loginKey == replacement.value.loginKey &&
         old.value.transport == replacement.value.transport && old.value.invitation == replacement.value.invitation && old.value.serverIp == replacement.value.serverIp &&
         old.value.firstPort == replacement.value.firstPort && old.value.lastPort == replacement.value.lastPort
 }

@@ -22,7 +22,7 @@ internal object ProtocolV3Native {
 }
 
 internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket, private val server: InetAddress,
-                              previous: ProtocolV3Path? = null) {
+                              previous: ProtocolV3Path? = null, private val sender: ((Int, ByteArray) -> Unit)? = null) {
     private var handle: Long = ProtocolV3Native.open(profile.invitation, previous?.handle ?: 0L).also { check(it != 0L) }
     val port = ProtocolV3Native.port(handle)
     val generation get() = ProtocolV3Native.generation(handle)
@@ -30,12 +30,17 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
     val failed get() = when (ProtocolV3Native.phase(handle)) { 10, 12 -> true; else -> false }
     val awaitingChallenge get() = ProtocolV3Native.phase(handle) == 1
     val committing get() = when (ProtocolV3Native.phase(handle)) { 7, 8, 9, 11 -> true; else -> false }
+    fun send(bytes: ByteArray) {
+        if (sender != null) sender.invoke(port, bytes)
+        else socket.send(DatagramPacket(bytes, bytes.size, server, port))
+    }
+
     fun tick() {
         val bytes = ProtocolV3Native.poll(handle) ?: return
-        socket.send(DatagramPacket(bytes, bytes.size, server, port))
+        send(bytes)
         if (ProtocolV3Native.phase(handle) == 2) {
             val bind = ProtocolV3Native.earlyChannelBind(handle) ?: return
-            socket.send(DatagramPacket(bind, bind.size, server, port))
+            send(bind)
         }
     }
     fun encode(packet: ByteArray) = ProtocolV3Native.encode(handle, packet)
@@ -52,7 +57,7 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
         if (handle == 0L) return
         val closing = handle
         handle = 0L
-        if (!notify || ProtocolV3Native.phase(closing) != 9) {
+        if (!notify || sender != null || ProtocolV3Native.phase(closing) != 9) {
             ProtocolV3Native.close(closing)
             socket.close()
             return

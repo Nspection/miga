@@ -29,7 +29,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     @Volatile private var profile = initialProfile
     @Volatile private var data = DatagramSocket(null)
     @Volatile private var control = DatagramSocket(null)
-    private val receiveBuffer = ByteArray(65508)
+    private val receiveBuffer = ByteArray(65535)
+    private var mirror: MirrorLink? = null
     private val receivePacket = DatagramPacket(receiveBuffer, receiveBuffer.size)
     private val server = InetAddress.getByAddress(profile.serverAddress.split('.').map { it.toInt().toByte() }.toByteArray())
     private val routeProbePort get() = profile.firstPort
@@ -69,7 +70,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         try {
             pendingTcp?.drain(now) { packet ->
                 val bytes = path.encode(packet) ?: return@drain
-                path.socket.send(DatagramPacket(bytes, bytes.size, server, path.port))
+                path.send(bytes)
                 sent++
             }
         } catch (_: java.io.IOException) {
@@ -85,8 +86,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             handle = 0L
         }
         control.close()
-        if (service != null && !BIND_TO_NETWORK && !server.isLoopbackAddress) boundNetwork.bindSocket(data)
-        active3 = ProtocolV3Path(profile, data, server)
+        if (mirror == null && service != null && !BIND_TO_NETWORK && !server.isLoopbackAddress) boundNetwork.bindSocket(data)
+        active3 = ProtocolV3Path(profile, data, server, sender = mirror?.let { it::send })
         confirmed = false
         health.usePath(0L)
     }
@@ -212,6 +213,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
 
     override suspend fun requestSessionAdmin(operation: java.util.UUID, command: ByteArray,
                                     isCurrent: () -> Boolean): JSONObject = administrationLock.withLock {
+        if (mirror != null) requireMirroredAdminCommand(JSONObject(command.toString(Charsets.UTF_8)))
         val path = synchronized(lock) { active3 }
         if (path != null) {
             synchronized(lock) {
@@ -238,7 +240,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             val mtu = link?.mtu?.takeIf { it > 0 }
                 ?: link?.interfaceName?.let { runCatching { NetworkInterface.getByName(it)?.mtu }.getOrNull() }
                 ?: 0
-            val limit = if (mtu > 0) (mtu - 28).coerceAtLeast(0) else -1
+            val limit = if (mirror != null) 1300 else if (mtu > 0) (mtu - 28).coerceAtLeast(0) else -1
             requireAdministrationRoute(isCurrent)
             ProtocolV2Native.retainAdminSession(handle) to limit
         }
@@ -255,6 +257,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     override fun checkAdministrationUdp(ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean): Boolean {
+        if (mirror != null) throw AdministrationError("mirror_udp_probe_unavailable")
         val network = synchronized(lock) { if (closed) return false else boundNetwork }
         return checkAdministrationUdp(server, ticket, confirmEntry, routeProbePort, isCurrent, measurement) { socket ->
             requireAdministrationRoute(isCurrent)
@@ -306,6 +309,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     override fun updatePhysicalPath(target: Network, observed: PhysicalPath?): Boolean = synchronized(lock) {
+        mirror?.let { return@synchronized it.outer.updatePhysicalPath(target, observed) }
         val now = SystemClock.elapsedRealtime()
         if (active3 != null) {
             val next = candidate3
@@ -321,6 +325,12 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         check(!closed) { "Retired VPN capture" }
         synchronized(lock) {
             check(!closed)
+            mirror?.let {
+                check(!it.failed)
+                it.outer.rebind(target, path)
+                boundNetwork = target
+                return
+            }
             active3?.let { rebind3(target, path, it); return }
         }
         val freshData = DatagramSocket(null)
@@ -383,6 +393,24 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
 
     init {
         try {
+            val endpoint = initialProfile.outer
+            if (endpoint != null) {
+                require(endpoint.outer == null && endpoint.serverIp != serverIp)
+                // The inner native API requires FDs. They never bind to a physical network.
+                for (socket in listOf(data, control)) socket.bind(InetSocketAddress("127.0.0.1", 0))
+                val outer = ProtocolV2Transport(context, initialNetwork, endpoint, initialPath)
+                mirror = try { MirrorLink(endpoint, outer, initialProfile) }
+                    catch (error: Throwable) { outer.close(); throw error }
+                checkNotNull(mirror).start()
+            } else openDirect(initialNetwork, initialPath)
+        } catch (error: Throwable) {
+            close()
+            throw error
+        }
+    }
+
+    private fun openDirect(initialNetwork: Network, initialPath: PhysicalPath?) {
+        try {
             try { data.receiveBufferSize = DATA_RECEIVE_BUFFER_BYTES }
             catch (_: SocketException) { Log.w(TAG, "UDP data receive buffer request rejected") }
             data.soTimeout = 150
@@ -422,6 +450,16 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             throw error
         }
     }
+    private fun openInner(link: MirrorLink) {
+        ParcelFileDescriptor.fromDatagramSocket(data).use { dataFd ->
+            ParcelFileDescriptor.fromDatagramSocket(control).use { controlFd ->
+                handle = ProtocolV2Native.openMirror(profile.invitation, serverIp, dataFd.fd, controlFd.fd,
+                    legacy, false, 0, 0, 0, 0, 0, profile.transport == "auto", limitToV20, profile.transport == "3.0", link.id)
+            }
+        }
+        if (handle == 0L) throw SocketException("Cannot initialize mirrored MIGA transport")
+    }
+
     override val port: Int get() = synchronized(lock) { confirmedPort() }
     override fun encode(packet: ByteArray, port: Int): ByteArray? = synchronized(lock) {
         active3?.let { return@synchronized if (port != 0 && port == confirmedPort()) it.encode(packet) else null }
@@ -474,9 +512,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
 
     private fun sendPacket(bytes: ByteArray, destinationPort: Int, submittedAtNanos: LongArray?) {
         try {
-            val packet = DatagramPacket(bytes, bytes.size, server, destinationPort)
             submittedAtNanos?.set(0, System.nanoTime())
-            data.send(packet)
+            val link = mirror
+            if (link == null) data.send(DatagramPacket(bytes, bytes.size, server, destinationPort))
+            else link.send(destinationPort, bytes)
             if (sentDatagrams < 3) {
                 sentDatagrams++
                 Log.i(TAG, "send ok port=$destinationPort size=${bytes.size} local=${data.localPort}")
@@ -502,6 +541,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         }
     }
     override fun checkDataPath(now: Long): Boolean = synchronized(lock) {
+        if (mirror?.failed == true) return@synchronized true
         active3?.let {
             val generation = it.generation
             if (generation == 0L) return@synchronized it.failed
@@ -531,6 +571,14 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private fun receiveUntil(retired: () -> Boolean): ReceivedDatagram? {
         val packet = receivePacket
         while (!closed && !retired()) {
+            val link = mirror
+            if (link != null && synchronized(lock) { handle == 0L && active3 == null }) {
+                if (!link.awaitProbe()) continue
+                synchronized(lock) {
+                    if (closed || retired()) return null
+                    if (handle == 0L && active3 == null) openInner(link)
+                }
+            }
             packet.length = receiveBuffer.size
             val socket = synchronized(lock) {
                 if (closed || retired()) return null
@@ -554,7 +602,9 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                 }
                 data
             }
-            try { socket.receive(packet) }
+            try {
+                if (link == null) socket.receive(packet) else link.receive(packet, server)
+            }
             catch (_: SocketTimeoutException) { continue }
             catch (error: SocketException) {
                 if (closed) return null
@@ -625,6 +675,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             if (handle != 0L) { confirmedPort(); ProtocolV2Native.close(handle); handle = 0L }
             if (retiring?.socket !== data) data.close()
             control.close()
+            mirror?.close()
         }
     }
 }

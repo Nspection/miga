@@ -19,8 +19,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 internal class PhysicalPathProbe(private val context: Context, profile: ServerSession) {
-    private val server = InetAddress.getByAddress(profile.serverAddress.split('.').map { it.toInt().toByte() }.toByteArray())
-    private val routeProbePort = profile.firstPort
+    private val endpoint = profile.outer ?: profile
+    private val server = InetAddress.getByAddress(endpoint.serverAddress.split('.').map { it.toInt().toByte() }.toByteArray())
+    private val routeProbePort = endpoint.firstPort
 
     private fun physicalEgress(target: Network): PhysicalPath? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null

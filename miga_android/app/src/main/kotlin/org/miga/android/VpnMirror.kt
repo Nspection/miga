@@ -22,6 +22,18 @@ internal fun SavedSettings.requireMirror(id: String?, targetId: String?, address
     return server
 }
 
+// These operations require a separate physical UDP socket on the phone.
+// Reject before creating a ticket or starting a server-side port change.
+internal fun requireMirroredAdminCommand(command: org.json.JSONObject) {
+    when (command.optString("scope") to command.optString("operation")) {
+        "udp_probe" to "prepare", "control_ports" to "begin" ->
+            throw AdministrationPreflightError("mirror_udp_probe_unavailable")
+    }
+}
+
+internal fun ServerSession.matchesAdminMirror(profile: ServerProfile): Boolean =
+    outer?.loginKey?.substringBefore('/') == profile.adminMirrorId
+
 internal fun ServerProfile.mirrorId(administration: Boolean) = if (administration) adminMirrorId else vpnMirrorId
 
 internal fun ServerProfile.withMirror(id: String?, administration: Boolean) =
@@ -36,12 +48,15 @@ internal fun SavedSettings.withMirror(profileId: String, id: String?, administra
 // Only this boundary may turn a mirrored target into a transport session. Refuse before
 // physical route probing, native socket creation or marking a one-time claim as started.
 internal object VpnMirrorTransport {
-    fun requireAvailable(mirror: ServerProfile): Nothing {
-        error("Для зеркала ${mirror.name} пока недоступна пересылка MIGA. Выберите другое зеркало или отключите его.")
-    }
-
-    fun prepare(mirror: ServerProfile, target: ServerSession): ServerSession {
-        check(mirror.address != target.serverAddress) { "Нельзя выбрать сам сервер." }
-        requireAvailable(mirror)
+    fun prepare(mirror: ServerProfile, target: ServerSession, secret: InvitationSecret): ServerSession {
+        require(target.outer == null && mirror.vpnMirrorId == null && !mirror.hiddenFromRoutes)
+        val outer = SessionValidator.server(mirror, secret, target.transport)
+        val invitation = parseServerQr(outer.invitation)
+        require(!invitation.needsClaim) { "Сначала активируйте приглашение зеркала ${mirror.name}." }
+        require(outer.serverIp != target.serverIp && invitation.publicKey != parseServerQr(target.invitation).publicKey) {
+            "Нельзя выбрать сам сервер."
+        }
+        return ServerSession(target.serverAddress, target.serverIp, target.firstPort, target.lastPort,
+            target.invitation, target.loginKey, target.protocol, target.transport, outer)
     }
 }

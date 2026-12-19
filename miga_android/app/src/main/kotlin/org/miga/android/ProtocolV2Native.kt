@@ -7,6 +7,18 @@ internal object ProtocolV2Native {
     external fun open(invitation: String, ip: Int, data: Int, control: Int, legacyUtc: Boolean,
                       mobile: Boolean, warmupCount: Int, warmupSize: Int, warmupFill: Int,
                       warmupPause: Int, warmupContent: Int, automatic: Boolean = false, limitToV20: Boolean = false, strict: Boolean = false): Long
+    external fun mirrorCreate(targetIp: Int, firstPort: Int): Long
+    external fun mirrorReady(link: Long): Boolean
+    external fun mirrorProbe(link: Long): Boolean
+    external fun mirrorPoll(link: Long, timeoutMs: Int): ByteArray?
+    external fun mirrorAccept(link: Long, packet: ByteArray): Boolean
+    external fun mirrorSend(link: Long, port: Int, bytes: ByteArray): Boolean
+    external fun mirrorReceive(link: Long, timeoutMs: Int): ByteArray?
+    external fun mirrorClose(link: Long)
+    external fun openMirror(invitation: String, ip: Int, data: Int, control: Int, legacyUtc: Boolean,
+                            mobile: Boolean, warmupCount: Int, warmupSize: Int, warmupFill: Int,
+                            warmupPause: Int, warmupContent: Int, automatic: Boolean, limitToV20: Boolean,
+                            strict: Boolean, link: Long): Long
     external fun incompatible(handle: Long): Boolean
     external fun transfer(handle: Long): Boolean
     external fun rebind(handle: Long, data: Int, control: Int, mobile: Boolean,

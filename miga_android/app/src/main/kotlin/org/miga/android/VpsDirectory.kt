@@ -407,6 +407,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     active.endpoint?.confirmedIdentity == route.identity && active.endpoint.id == route.endpoint.id
                 is AdministrationRoute.Vpn -> !detached && active.permits(null) && MigaVpnService.current === route.service &&
                     model.vpnDirectoryProfiles.value.targets[route.target.profileId] == route.target &&
+                    model.vpnDirectoryProfiles.value.profiles.any {
+                        it.id == route.target.profileId && route.service.adminTarget(it, route.target.identity) == route.target
+                    } &&
                     route.target.profileId in card.grantIds && model.allowsAdministration(route.target.profileId)
                 is AdministrationRoute.Direct -> {
                     val snapshot = Snapshot.takeSnapshot()
@@ -466,7 +469,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 direct != null || access.route is AdministrationRoute.Vpn) return
             val available = card.grants.filterNot { it.requiresInvitation }
             val identity = card.identity ?: return
-            if (available.any { MigaVpnService.current?.adminTarget(it.id, identity) != null }) return
+            if (available.any { MigaVpnService.current?.adminTarget(it, identity) != null }) return
             if (available.size == 1) connectDirect(available.single())
             else if (available.size > 1) chooseDirect = true
         }

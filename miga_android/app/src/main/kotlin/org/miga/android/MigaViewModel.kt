@@ -118,12 +118,13 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         check(profile.transport != "2.0") { "Для управления сервером через MIGA нужна версия протокола не ниже 2.1." }
         openAdministration(target, profile) { route, reader ->
             val reply = route.request(java.util.UUID.randomUUID(), JSONObject().put("operation", "capabilities")) {
-                reader.isActive && allowsAdministration(id)
+                reader.isActive && allowsAdministration(id) &&
+                    mutableSettings.value?.profiles?.any { it.id == id && profile.matchesAdminMirror(it) } == true
             }
             check(reply.optInt("management") == 1) { "Сервер не подтвердил права администратора по этому приглашению" }
             check(persistent.administrationTarget(id) == target && profile.transport == editor.original.protocolLimit.transport &&
                 mutableSettings.value?.profiles?.any {
-                it.id == id && allowsAdministration(id)
+                it.id == id && profile.matchesAdminMirror(it) && allowsAdministration(id)
             } == true && reader.isActive) { "Профиль управления изменился" }
             directAdministration.put(identity.cardId, route)?.transport?.close()
         }
@@ -169,7 +170,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
         try {
             currentCoroutineContext().ensureActive()
-            check(withTimeoutOrNull(12_000) {
+            check(withTimeoutOrNull(if (profile.outer == null) 12_000L else 30_000L) {
                 while (!transport.sessionReady()) {
                     check(reader.isActive) { "Соединение с сервером закрыто" }
                     delay(100)
@@ -415,8 +416,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         val id = java.util.UUID.randomUUID().toString()
         val target = VpnAdminTarget(id, VpnIdentity(qr.address, qr.publicKey), qr.clientId)
         val profile = ServerProfile(id, "MIGA", qr.address, qr.firstPort, qr.lastPort, id)
-        val targetSession = SessionValidator.server(profile, InvitationSecret(qr.invitation), ProtocolLimit.V21.transport)
-        val session = if (mirror == null) targetSession else VpnMirrorTransport.prepare(mirror, targetSession)
+        val limit = if (mirror == null) ProtocolLimit.V21 else editor.original.protocolLimit
+        val targetSession = SessionValidator.server(profile, InvitationSecret(qr.invitation), limit.transport)
+        val session = if (mirror == null) targetSession else VpnMirrorTransport.prepare(mirror, targetSession, secretStore.get(mirror.secretRef))
         var reply: JSONObject? = null
         openAdministration(target, session) { route, reader ->
             try {
@@ -477,7 +479,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             val command = JSONObject().put("operation", "capabilities")
             val reply = try {
                 when {
-                    service != null && service.adminTarget(profile.id, target.identity) == target ->
+                    service != null && service.adminTarget(profile, target.identity) == target ->
                         service.requestSessionAdmin(target, java.util.UUID.randomUUID(), command) {
                             vpnDirectoryProfiles.value.targets[profile.id] == target &&
                                 profile in vpnDirectoryProfiles.value.profiles && legacyAdministration.removed() == removed
@@ -535,8 +537,6 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     refreshInvitationRecovery()
                     return@confirm null
                 }
-                if (mirror != null && (source.needsClaim || source.deviceBound && current.admin))
-                    VpnMirrorTransport.requireAvailable(mirror)
                 val pending = invitationImports.prepare(input, choice, current.effects, ::gate)
                 refreshInvitationRecovery()
                 withContext(NonCancellable) {
@@ -917,7 +917,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         _pendingChanges.value = pendingSummary(editor.original, editor.read().decode(), hasUdpWarmupDraft())
         directAdministration.filterValues { route ->
             val before = previousSettings?.profiles?.find { it.id == route.target.profileId }
-            settings.profiles.none { it.id == route.target.profileId && it.copy(vpnMirrorId = before?.vpnMirrorId) == before }
+            val mirrorId = before?.adminMirrorId
+            settings.profiles.none { it.id == route.target.profileId && it.copy(vpnMirrorId = before?.vpnMirrorId) == before } ||
+                (mirrorId != null && settings.profiles.find { it.id == mirrorId } != previousSettings?.profiles?.find { it.id == mirrorId })
         }.keys.forEach(::disconnectHiddenAdministration)
         val previous = mutableVpnDirectoryProfiles.value
         val targets = previous.targets.toMutableMap()

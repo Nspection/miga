@@ -305,7 +305,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
     if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status)
     val service = MigaVpnService.current
     val vpn = if (identity == null || service == null) emptyList() else card.grants.mapNotNull {
-        service.adminTarget(it.id, identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
+        service.adminTarget(it, identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
     }
     var rejected: AdministrationAccess? = null
     for (route in administrationCandidates(ssh, listOfNotNull(direct) + vpn)) {
