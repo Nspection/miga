@@ -102,14 +102,14 @@ namespace MIGA_Agent.ViewModels
                 if (await SupportsUnifiedManagementAsync(request))
                 {
                     new ServerManagementWindow(request, ConnectedHost(), DisplayName, ImportClientInvitationAsync,
-                        sshDiagnostics: () => Task.FromResult(_sshManager))
+                        sshDiagnostics: () => Task.FromResult(_sshManager), viaMirror: AdminMirrorId != null)
                     {
                         Owner = Application.Current.MainWindow
                     }.ShowDialog();
                     await UpdateServerDemoStatusAsync();
                     return;
                 }
-                new ServerDiagnosticsWindow(_sshManager, ConnectedHost()) { Owner = Application.Current.MainWindow }.ShowDialog();
+                new ServerDiagnosticsWindow(_sshManager, ConnectedHost(), AdminMirrorId != null) { Owner = Application.Current.MainWindow }.ShowDialog();
             }
         }
 
@@ -131,6 +131,11 @@ namespace MIGA_Agent.ViewModels
         private Task OpenControlPorts() => RunCardActionAsync("ports", async () =>
         {
             var request = ServerAdministration.ViaSsh(_sshManager);
+            if (AdminMirrorId != null)
+            {
+                _dialogService.ShowWarning(ServerAdministration.MirrorProbeWarning);
+                return;
+            }
             if (await OnlineControlPortsSupported(request))
             {
                 new OnlineControlPortsWindow(request, ConnectedHost(), null)

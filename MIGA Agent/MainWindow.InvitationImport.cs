@@ -121,10 +121,10 @@ public partial class MainWindow
                     string access = identity.RequiresClaim
                         ? plan.HasInstalledAccess && !plan.AddAdministration
                             ? AdminInvitationClaim.TryDerive(value) ?? throw new InvalidDataException("Не найден ключ привязки этого устройства.")
-                            : await AdminInvitationClaim.BindAsync(value, model.InvitationConfigPath, mirrorCredential)
+                            : await AdminInvitationClaim.BindAsync(value, model.InvitationConfigPath, mirrorCredential, model.MaxProtocolVersion)
                         : value;
                     if (identity.DeviceBound && plan.AddAdministration)
-                        await AdminInvitationClaim.VerifyBoundAsync(access, model.InvitationConfigPath, mirrorCredential);
+                        await AdminInvitationClaim.VerifyBoundAsync(access, model.InvitationConfigPath, mirrorCredential, model.MaxProtocolVersion);
                     string? profile = await model.CommitInvitationAsync(plan, pending, access);
                     if (plan.AddAdministration && profile != null)
                     {

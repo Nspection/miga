@@ -10,7 +10,7 @@ namespace miga::v2 {
 int RunProfileAdminSession(const char* profile, std::string_view fingerprintText, std::string_view clientText) {
     return RunMirrorAdminSession(profile, fingerprintText, clientText, nullptr);
 }
-int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText, std::string_view clientText, const char* mirrorText) {
+int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText, std::string_view clientText, const char* mirrorText, std::string_view mode) {
     using Json = nlohmann::json;
     WSADATA winsock{};
     if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) return 1;
@@ -57,12 +57,17 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
     if (mirrorText) {
         if (ip.s_addr==target.s_addr) return 1;
         auto entry = std::make_shared<V2Transport>(via,ip.s_addr,data.value);
-        auto outer = std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry);
+        if (mode != "auto" && mode != "3.0" && mode != "2.1") return 1;
+        std::shared_ptr<runtime::ClientSession> outer = entry;
+        if (mode != "2.1")
+            outer = std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0");
         runtime::MirrorTransport link(outer,data.value,ip.s_addr,target.s_addr,invitation.portStart);
-        link.create=[&](std::shared_ptr<mirror::Path> route) {
+        link.create=[&](std::shared_ptr<mirror::Path> route) -> std::shared_ptr<runtime::ClientSession> {
             auto session = std::make_shared<V2Transport>(invitation,target.s_addr,data.value,
                 ProtocolV2Session::LoginMode::Challenge,std::move(route));
-            return session->MatchesAdminIdentity(fingerprint,initiator) ? session : nullptr;
+            if (!session->MatchesAdminIdentity(fingerprint,initiator)) return nullptr;
+            if (mode == "2.1") return session;
+            return std::make_shared<v3::Transport>(invitation,target.s_addr,data.value,"",session,mode=="3.0");
         };
         link.SetMaximumPayload(path.mtu > 28 ? path.mtu - 28 : 0);
         if (!link.Start(ntohl(path.path.source))) return 1;

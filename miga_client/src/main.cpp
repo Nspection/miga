@@ -38,10 +38,10 @@ int main(int argc, char* argv[]) {
             return miga::v2::sshvpn::Run(mirror,argv[2],std::stoi(argv[3]),std::stoul(argv[4]),argv[5]);
         } catch (...) { return 1; }
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--mirror-admin-session") {
+    if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--mirror-admin-session") {
         char mirror[4098]{}, input[4098]{};
         if (!std::cin.getline(mirror, sizeof(mirror)) || !std::cin.getline(input, sizeof(input))) return 1;
-        return miga::v2::RunMirrorAdminSession(input, argv[2], argv[3], mirror);
+        return miga::v2::RunMirrorAdminSession(input, argv[2], argv[3], mirror, argc == 5 ? argv[4] : "auto");
     }
     if (argc == 4 && std::string_view(argv[1]) == "--invitation-admin-session") {
         char input[4098]{};

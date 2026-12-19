@@ -54,7 +54,7 @@ public:
         return native.RequestSessionAdmin(operation, command);
     }
 };
-int RunMirrorAdminSession(const char*, std::string_view, std::string_view, const char*);
+int RunMirrorAdminSession(const char*, std::string_view, std::string_view, const char*, std::string_view mode = "auto");
 int RunProfileAdminSession(const char*, std::string_view, std::string_view);
 extern const runtime::ProtocolProvider provider;
 }

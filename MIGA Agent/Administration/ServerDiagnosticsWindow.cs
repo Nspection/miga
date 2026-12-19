@@ -43,8 +43,10 @@ internal sealed class ServerDiagnosticsWindow : Window
     private readonly Button _refresh = new() { Content = "Проверить время", Padding = new Thickness(12, 5, 12, 5) };
     private readonly Button _synchronize = new() { Content = "Синхронизировать по NTP", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
 
-    public ServerDiagnosticsWindow(ISshManager sshManager, string host)
+    private readonly bool viaMirror;
+    public ServerDiagnosticsWindow(ISshManager sshManager, string host, bool viaMirror = false)
     {
+        this.viaMirror = viaMirror;
         _sshManager = sshManager;
         _host = host;
         Title = $"Диагностика сервера — {host}";
@@ -140,6 +142,11 @@ internal sealed class ServerDiagnosticsWindow : Window
 
     private async Task RunUdpCheckAsync()
     {
+        if (viaMirror)
+        {
+            notifications.Show("Проверка UDP", ServerAdministration.MirrorProbeWarning, NotificationKind.Warning);
+            return;
+        }
         if (!_sshManager.IsConnected)
         {
             notifications.Show("Проверка UDP", "Подключитесь к серверу по SSH.", NotificationKind.Warning);

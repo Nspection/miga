@@ -39,7 +39,7 @@ internal sealed class ServerManagementWindow : Window
                                     ServerManagementSection section = ServerManagementSection.All,
                                     Func<string, bool>? canDisconnectClient = null,
                                     Func<Guid, string, string, Task<JsonElement>>? disconnectSession = null,
-                                    Func<Task<ISshManager>>? sshDiagnostics = null)
+                                    Func<Task<ISshManager>>? sshDiagnostics = null, bool viaMirror = false)
     {
         this.request = section == ServerManagementSection.All ? ServerAdministration.WithMutationRetries(request) : request;
         Title = (section switch
@@ -127,6 +127,11 @@ internal sealed class ServerManagementWindow : Window
             probeButtons.Children.Add(start);
             start.Click += async (_, _) =>
             {
+                if (viaMirror)
+                {
+                    notifications.Show("Проверка UDP", ServerAdministration.MirrorProbeWarning, NotificationKind.Warning);
+                    return;
+                }
                 if (scan != null) return;
                 if (!TryRange(quick ? "0" : low.Text, quick ? "" : high.Text, out var first, out var last))
                 {
@@ -227,6 +232,11 @@ internal sealed class ServerManagementWindow : Window
         probeButtons.Children.Add(cancel);
         var ports = Add(tools, "Управляющие порты…", () =>
         {
+            if (viaMirror)
+            {
+                notifications.Show("Проверка UDP", ServerAdministration.MirrorProbeWarning, NotificationKind.Warning);
+                return Task.CompletedTask;
+            }
             new OnlineControlPortsWindow(this.request, host, applyPorts, profileId) { Owner = DialogOwner }.ShowDialog();
             return Task.CompletedTask;
         });

@@ -265,7 +265,7 @@ public partial class AdminPanel
             return;
         }
         if (!card.CanStartDirectSession) return;
-        var candidates = card.Profiles.Where(profile => profile.Profile.HiddenFromRoutes).ToArray();
+        var candidates = card.Profiles.Where(ServerAdministrationCard.NeedsSeparateSession).ToArray();
         if (candidates.Length == 1) await ConnectAsync(candidates[0]);
         else if (candidates.Length > 1)
         {
@@ -289,7 +289,7 @@ public partial class AdminPanel
             var credential = target.Profile.StoredCredentialId;
             bool Current() => selection == cardSelection && !directSessionsDisposed && ReferenceEquals(VpsDetails.Content, card) &&
                 card.CanStartDirectSession && card.SshRecords.All(record => record.IsNotBusy) &&
-                card.Profiles.Contains(target) && target.Profile.HiddenFromRoutes && target.Profile.ProfileId == target.Id &&
+                card.Profiles.Contains(target) && ServerAdministrationCard.NeedsSeparateSession(target) && target.Profile.ProfileId == target.Id &&
                 target.Profile.StoredCredentialId == credential;
             if (!Current()) return;
             var session = await (OpenDirectSession ?? model.OpenDirectAdminSessionAsync)(target);
@@ -1133,6 +1133,13 @@ public partial class AdminPanel
                 "ports" => candidate.Supports("control_ports") || candidate.Ssh != null,
                 _ => true
             }, section == "ports" ? card.Operations.PendingPortInitiator : null);
+            bool viaMirror = channel.Ssh != null ? channel.Ssh.AdminMirrorId != null :
+                card.Profiles.Any(p => p.Id == channel.ProfileId && p.Profile.AdminMirrorProfileId != null);
+            if (viaMirror && section == "ports")
+            {
+                dialogs.ShowWarning(ServerAdministration.MirrorProbeWarning);
+                return;
+            }
             if (section == "settings" && channel.Ssh is { } legacySsh && !channel.Supports("management"))
             {
                 card.Ssh = legacySsh;
@@ -1186,7 +1193,7 @@ public partial class AdminPanel
             }
             else if (section == "diagnostics" && !channel.Supports("management") && channel.Ssh != null)
             {
-                await ShowAsync(new ServerDiagnosticsWindow(channel.Ssh.CardSshManager, channel.Host));
+                await ShowAsync(new ServerDiagnosticsWindow(channel.Ssh.CardSshManager, channel.Host, viaMirror));
             }
             else
             {
@@ -1197,6 +1204,7 @@ public partial class AdminPanel
                         "sessions" => ServerManagementSection.Sessions,
                         _ => ServerManagementSection.Diagnostics
                     },
+                    viaMirror: viaMirror,
                     sshDiagnostics: channel.Ssh == null ? null : async () =>
                     {
                         var verified = await FindChannelAsync(card, candidate => ReferenceEquals(candidate.Ssh, channel.Ssh), "ssh");

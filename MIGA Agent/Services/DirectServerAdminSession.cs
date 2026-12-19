@@ -16,7 +16,7 @@ internal sealed class DirectServerAdminSession : IDisposable
     internal bool IsAlive => Volatile.Read(ref disposed) == 0 && !process.HasExited;
 
     internal static async Task<DirectServerAdminSession> OpenAsync(string configPath, string credentialId,
-        string fingerprint, string clientId, string? suppliedInvitation = null, string? mirrorCredential = null)
+        string fingerprint, string clientId, string? suppliedInvitation = null, string? mirrorCredential = null, string mode = "auto")
     {
         string folder = Path.GetDirectoryName(Path.GetFullPath(configPath))!;
         var start = new ProcessStartInfo(Path.Combine(folder, "miga_client.exe"))
@@ -27,6 +27,7 @@ internal sealed class DirectServerAdminSession : IDisposable
         };
         foreach (string argument in new[] { mirrorCredential == null ? "--invitation-admin-session" : "--mirror-admin-session", fingerprint, clientId })
             start.ArgumentList.Add(argument);
+        if (mirrorCredential != null) start.ArgumentList.Add(mode);
         const string launchFailure = "Не удалось запустить miga_client.exe. Проверьте установку MIGA.";
         DirectServerAdminSession session;
         try

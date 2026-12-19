@@ -15,6 +15,7 @@ internal delegate Task<JsonElement> ServerAdminRequest(Guid requestId, string sc
 
 internal static class ServerAdministration
 {
+    internal const string MirrorProbeWarning = "Проверка UDP и смена управляющих портов недоступны через зеркало.";
     private static readonly Dictionary<string, string> Options = new(StringComparer.Ordinal)
     {
         ["id"] = "--id", ["after"] = "--after", ["name"] = "--name", ["role"] = "--role",
