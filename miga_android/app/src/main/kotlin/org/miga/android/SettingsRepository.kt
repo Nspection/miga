@@ -152,7 +152,8 @@ data class InvitationSecret(val invitation: String)
 data class FullPreferences(val enabled: Boolean = false, val profileId: String? = null, val strict: Boolean = false)
 
 data class StoredSettings(val document: String?, val full: FullPreferences = FullPreferences(),
-                          val theme: ThemeChoice = ThemeChoice.SYSTEM, val routing: String? = null) {
+                          val theme: ThemeChoice = ThemeChoice.SYSTEM, val routing: String? = null,
+                          val legacyAdministrationProfiles: Set<String>? = null) {
     private val resolved by lazy {
         routing?.let { raw ->
             runCatching {

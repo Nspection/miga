@@ -46,11 +46,13 @@ internal sealed class RulePlan
             values.All(value => value != null && RoutingRuleInput.Normalize(kind, value) == value);
     }
 
-    internal static byte[] Encode(ClientConfig config, JsonSerializerOptions options)
+    internal static byte[] Encode(ClientConfig config, JsonSerializerOptions options, string[]? legacyAdministrationProfiles = null)
     {
         var plan = Create(config);
         plan.EnsureUnambiguous();
         var json = JsonSerializer.SerializeToNode(config, options)!;
+        if (legacyAdministrationProfiles != null)
+            json["legacy_administration_profiles"] = JsonSerializer.SerializeToNode(legacyAdministrationProfiles);
         for (int i = 0; i < config.Servers.Count; i++)
         {
             var server = json["servers"]![i]!;

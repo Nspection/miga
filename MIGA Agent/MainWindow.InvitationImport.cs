@@ -71,8 +71,9 @@ public partial class MainWindow
                 return await model.PlanInvitationAsync(value, name, source, targetChoice, replacementId, (row, access) =>
                     !removed.Contains(row.ProfileId, StringComparer.OrdinalIgnoreCase) &&
                     (row.LocalAdminOnly || access.DeviceBound ||
-                        directoryReadable && model.CanDiscoverLegacyAdministration(row.ProfileId, row.StoredCredentialId) &&
-                        AdminPanel.HasRememberedAdministrator(adminConfig, access)));
+                        directoryReadable && AdminPanel.HasRememberedAdministrator(adminConfig, row.ProfileId,
+                            row.StoredCredentialId, access.ServerKeyFingerprint, access.ClientId,
+                            model.CanDiscoverLegacyAdministration(row.ProfileId, row.StoredCredentialId))));
             }
             var plan = await PlanAsync(choice);
             string? approved = continuing?.Effects;

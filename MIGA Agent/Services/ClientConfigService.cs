@@ -105,16 +105,21 @@ namespace MIGA_Agent.Services
             var data = await ReadConfigBytesAsync(path);
             if (data == null) return new(new ClientConfig(), null, false);
 
-            using var reader = new StreamReader(new MemoryStream(data, writable: false));
             try
             {
-                var config = ClientConfigCodec.Decode(reader.ReadToEnd(), out bool migrated);
-                return new(config, Revision(data), migrated) { OriginalBytes = data };
+                var config = DecodeConfigBytes(data, out bool migrated, out var legacyProfiles);
+                return new(config, Revision(data), migrated) { OriginalBytes = data, LegacyAdministrationProfiles = legacyProfiles };
             }
             catch (JsonException ex)
             {
                 throw new InvalidDataException("Файл конфигурации MIGA содержит некорректный JSON.", ex);
             }
+        }
+
+        private static ClientConfig DecodeConfigBytes(byte[] data, out bool migrated, out string[]? legacyProfiles)
+        {
+            using var reader = new StreamReader(new MemoryStream(data, writable: false));
+            return ClientConfigCodec.Decode(reader.ReadToEnd(), out migrated, out legacyProfiles);
         }
 
         public async Task SaveAsync(ClientConfig config) =>
@@ -136,10 +141,17 @@ namespace MIGA_Agent.Services
                 config = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config))!;
                 ClientConfigCodec.AssignMissingInvitationProfileIds(config);
             }
-            byte[] data = RulePlan.Encode(config, SerializerOptions);
+            string[]? frozen = null;
+            if (expected != null)
+            {
+                // Callers can edit snapshot.Config in place. Only the original bytes describe the pre-edit profiles.
+                var original = expected.OriginalBytes is { } bytes ? DecodeConfigBytes(bytes, out _, out _) : new ClientConfig();
+                frozen = LegacyAdministrationProfiles.FreezeForSave(path, original, expected.LegacyAdministrationProfiles);
+            }
+            byte[] data = RulePlan.Encode(config, SerializerOptions, frozen);
 
-            var verified = ClientConfigCodec.Decode(System.Text.Encoding.UTF8.GetString(data), out _);
-            if (!RulePlan.Encode(verified, SerializerOptions).AsSpan().SequenceEqual(data))
+            var verified = DecodeConfigBytes(data, out _, out var savedLegacyProfiles);
+            if (!RulePlan.Encode(verified, SerializerOptions, savedLegacyProfiles).AsSpan().SequenceEqual(data))
                 throw new InvalidDataException("Обратное чтение конфигурации изменило правила.");
             return await WriteBytesAsync(path, data, expected);
         }

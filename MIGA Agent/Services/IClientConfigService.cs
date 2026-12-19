@@ -9,6 +9,7 @@ namespace MIGA_Agent.Services
     public sealed record ClientConfigSnapshot(ClientConfig Config, string? Revision, bool RequiresMigration)
     {
         internal byte[]? OriginalBytes { get; init; }
+        internal string[]? LegacyAdministrationProfiles { get; init; }
     }
 
     public interface IClientConfigService

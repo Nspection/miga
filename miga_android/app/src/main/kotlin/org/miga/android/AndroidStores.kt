@@ -3,9 +3,12 @@ package org.miga.android
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
 import java.io.File
@@ -25,7 +28,11 @@ enum class ThemeChoice {
     }
 }
 
-class DataStoreSettings(private val context: Context) : SettingsStore {
+class DataStoreSettings internal constructor(private val dataStore: DataStore<Preferences>,
+                                             private val roles: LegacyAdministrationProfiles) : SettingsStore {
+    constructor(context: Context) : this(context.settingsDataStore,
+        LegacyAdministrationProfiles { context.getSharedPreferences(vpsDirectoryPreferences, 0) })
+
     private val routingKey = stringPreferencesKey("routing_lists")
     private fun backup(data: androidx.datastore.preferences.core.MutablePreferences) {
         val done = booleanPreferencesKey("before_1_4_saved")
@@ -45,9 +52,15 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
     private val fullStrict = booleanPreferencesKey("full_strict")
     private val themeKey = stringPreferencesKey("theme")
     private val migrated = stringPreferencesKey("nspection_v9_sha256")
+    private val legacyProfiles = stringSetPreferencesKey(legacyAdminProfilesKey)
     private fun stored(preferences: androidx.datastore.preferences.core.Preferences) =
         StoredSettings(preferences[document], FullPreferences(preferences[fullEnabled] ?: false,
-            preferences[fullProfile], preferences[fullStrict] ?: false), ThemeChoice.fromStored(preferences[themeKey]), preferences[routingKey])
+            preferences[fullProfile], preferences[fullStrict] ?: false), ThemeChoice.fromStored(preferences[themeKey]),
+            preferences[routingKey], when (val value = preferences.asMap()[legacyProfiles]) {
+                null -> null
+                is Set<*> -> checkedLegacyProfiles(value)
+                else -> emptySet()
+            })
 
     private fun migrate(data: androidx.datastore.preferences.core.MutablePreferences) {
         if (data[migrated] != null) {
@@ -73,12 +86,12 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
         data[migrated] = updated.snapshotHash()
     }
     override suspend fun read(): StoredSettings {
-        val data = context.settingsDataStore.data.first()
+        val data = dataStore.data.first()
         return stored(if (data[migrated] != null && data[routingKey] == null) data
-            else context.settingsDataStore.edit { migrate(it) })
+            else dataStore.edit { migrate(it) })
     }
     internal suspend fun writeTheme(theme: ThemeChoice) {
-        context.settingsDataStore.edit { migrate(it); backup(it); it[themeKey] = theme.name }
+        dataStore.edit { migrate(it); backup(it); it[themeKey] = theme.name }
     }
 
     override suspend fun write(document: String, full: FullPreferences) = write(document, full, null)
@@ -93,7 +106,7 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
 
     private suspend fun persist(document: String, full: FullPreferences, theme: ThemeChoice?, expected: String?, routing: String?,
                                expectedState: StoredSettings?) {
-        context.settingsDataStore.edit {
+        dataStore.edit {
             migrate(it)
             val previous = it[routingKey]
             if (routing != null) check(previous == expected) { "Списки изменились. Повторите действие." }
@@ -106,6 +119,10 @@ class DataStoreSettings(private val context: Context) : SettingsStore {
                     throw SettingsConflictException()
             }
             StoredSettings(it[this.document], routing = previous).checkWrite(SettingsCodec.decode(document), routing ?: previous)
+            val current = stored(it)
+            if (current.legacyAdministrationProfiles.isNullOrEmpty()) {
+                it[legacyProfiles] = roles.freezeForSave(current)
+            }
             backup(it)
             if (routing != null) it[routingKey] = routing
             it[this.document] = document

@@ -43,7 +43,9 @@ public static class ClientConfigCodec
 {
     internal const int MaxRuleCount = 10000;
 
-    public static ClientConfig Decode(string json, out bool migrated)
+    public static ClientConfig Decode(string json, out bool migrated) => Decode(json, out migrated, out _);
+
+    internal static ClientConfig Decode(string json, out bool migrated, out string[]? legacyAdministrationProfiles)
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
@@ -70,6 +72,8 @@ public static class ClientConfigCodec
             config.PendingPackageRouting = new() { Primary = ReadString(routing, "primary", ""), Split = ReadBoolean(routing, "split", true) };
         }
         config.KeepSplitAfterLastProfile = ReadBoolean(root, "keep_split_after_last_profile", false);
+        legacyAdministrationProfiles = root.TryGetProperty("legacy_administration_profiles", out var legacyProfiles)
+            ? LegacyAdministrationProfiles.Parse(legacyProfiles) : null;
         if (root.TryGetProperty("routing_lists", out var library))
             config.RoutingLists = ReadRoutingLists(library);
         if (root.TryGetProperty("servers", out var servers))

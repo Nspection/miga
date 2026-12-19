@@ -165,6 +165,13 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--miga31-startup"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga31-startup-test-");
+                    await MigaIncomingDataTests.RunLegacyStartupAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--configuration-exchange"])
                 {
                     await UserPackageTests.CheckSelectiveExportAsync();

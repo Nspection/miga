@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -258,6 +260,139 @@ internal static class MigaIncomingDataTests
         await VerifyAdministrativeReplacementAsync(dir, invitation);
         await VerifyMigratedProfileAsync(dir, invitation);
         await VerifyLegacyAdministrationAsync(dir, invitation);
+    }
+
+    internal static async Task RunLegacyStartupAsync(string directory)
+    {
+        string root = Path.Combine(directory, "state");
+        var previousBase = UserStateDirectory.BaseOverride;
+        UserStateDirectory.BaseOverride = root;
+        try
+        {
+            await VerifyCorruptLegacyStateAsync(directory);
+            await VerifyUnwritableLegacyStateAsync(directory);
+        }
+        finally { UserStateDirectory.BaseOverride = previousBase; }
+    }
+
+    private static async Task VerifyCorruptLegacyStateAsync(string directory)
+    {
+        string old = new('1', 32);
+        string removed = new('2', 32);
+        string added = new('3', 32);
+        var config = new ClientConfigService(Path.Combine(directory, "corrupt-state-client.json"));
+        var admin = new AdminConfigService(Path.Combine(directory, "corrupt-state-admin.json"));
+        var dialogs = DispatchProxy.Create<IDialogService, MockDialogs>();
+        var access = new AdministrativeImportAccess(old, added) { AdminReady = true };
+        access.Values[old] = QuickVpsTests.MakeInvitation("8.8.8.8", 3, 1);
+        access.Values[removed] = ChangeClientId(access.Values[old], "removed");
+        access.Values[added] = access.Values[old];
+        var tunnel = new ReplacementTunnel();
+        await config.SaveAsync(new ClientConfig { DnsResolverEnabled = false, PrimaryProfileId = old,
+            Servers = [StartupProfile(old, "keep.example"), StartupProfile(removed, "removed.example")] });
+        await admin.SaveAsync([], [removed]);
+
+        var initial = new MainViewModel(tunnel, config, dialogs, access);
+        await initial.Initialization;
+        using (var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), admin) { AdminModel = initial })
+        {
+            await panel.ActivateAsync();
+            Check(panel.HasAdministrativeProfile(initial.SavedClientProfiles.First()), "confirmed role was not discovered");
+        }
+        string state = Path.Combine(UserStateDirectory.ForConfig(config.ConfigFilePath), "legacy-administration-profiles.json");
+        var original = await File.ReadAllBytesAsync(state);
+        using (File.Open(state, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var locked = new MainViewModel(tunnel, config, dialogs, access);
+            await locked.Initialization;
+            CheckStartupVpn(locked, old);
+            Check(!locked.CanDiscoverLegacyAdministration(old, old), "a locked snapshot yielded discovery candidates");
+        }
+        await File.WriteAllTextAsync(state, "[");
+        var afterFailure = new MainViewModel(tunnel, config, dialogs, access);
+        await afterFailure.Initialization;
+        CheckStartupVpn(afterFailure, old);
+        Check(!afterFailure.CanDiscoverLegacyAdministration(old, old), "corrupt state yielded discovery candidates");
+        using (var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), admin) { AdminModel = afterFailure })
+        {
+            await panel.ActivateAsync();
+            Check(panel.HasAdministrativeProfile(afterFailure.SavedClientProfiles.First()) &&
+                !panel.HasAdministrativeProfile(afterFailure.SavedClientProfiles.Last()), "stored proof or deletion was lost");
+        }
+
+        var snapshot = await config.ReadSnapshotAsync();
+        snapshot.Config.Servers.Add(StartupProfile(added, "new.example"));
+        Check(await config.TrySaveAsync(snapshot.Config, snapshot), "failed to write VPN with corrupt migration state");
+        var retry = new MainViewModel(tunnel, config, dialogs, access);
+        await retry.Initialization;
+        CheckStartupVpn(retry, old);
+        Check(!retry.CanDiscoverLegacyAdministration(added, added), "retry included a VPN added during failure");
+
+        await File.WriteAllBytesAsync(state, original);
+        var restored = new MainViewModel(tunnel, config, dialogs, access);
+        await restored.Initialization;
+        CheckStartupVpn(restored, old);
+        Check(restored.CanDiscoverLegacyAdministration(old, old) && !restored.CanDiscoverLegacyAdministration(added, added),
+            "restoring the original snapshot widened the cohort");
+        using (var panel = new AdminPanel(dialogs, _ => Task.FromResult(false), admin) { AdminModel = restored })
+        {
+            await panel.ActivateAsync();
+            Check(restored.SavedClientProfiles.Count(panel.HasAdministrativeProfile) == 1 &&
+                access.Probes.SequenceEqual([old]), "recovered snapshot changed confirmed, removed or new roles");
+        }
+        Console.WriteLine("Locked and corrupt cohort: VPN ID, DNS and rules loaded; positive proof survived; restored snapshot excluded new and removed profiles.");
+    }
+
+    private static async Task VerifyUnwritableLegacyStateAsync(string directory)
+    {
+        string old = new('4', 32);
+        string added = new('5', 32);
+        var config = new ClientConfigService(Path.Combine(directory, "unwritable-state-client.json"));
+        var dialogs = DispatchProxy.Create<IDialogService, MockDialogs>();
+        var access = new AdministrativeImportAccess(old, added);
+        await config.SaveAsync(new ClientConfig { DnsResolverEnabled = false, PrimaryProfileId = old,
+            Servers = [StartupProfile(old, "keep.example")] });
+        var dir = new DirectoryInfo(UserStateDirectory.ForConfig(config.ConfigFilePath));
+        var permissions = dir.GetAccessControl();
+        using var identity = WindowsIdentity.GetCurrent();
+        var blocked = new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles, AccessControlType.Deny);
+        permissions.AddAccessRule(blocked);
+        dir.SetAccessControl(permissions);
+        try
+        {
+            var model = new MainViewModel(new Offline(), config, dialogs, access);
+            await model.Initialization;
+            CheckStartupVpn(model, old);
+            Check(!model.CanDiscoverLegacyAdministration(old, old), "an unwritten snapshot granted discovery");
+            var snapshot = await config.ReadSnapshotAsync();
+            snapshot.Config.Servers.Add(StartupProfile(added, "new.example"));
+            Check(await config.TrySaveAsync(snapshot.Config, snapshot), "auxiliary write failure blocked a VPN save");
+        }
+        finally
+        {
+            permissions.RemoveAccessRuleSpecific(blocked);
+            dir.SetAccessControl(permissions);
+        }
+        var reopened = new MainViewModel(new Offline(), config, dialogs, access);
+        await reopened.Initialization;
+        CheckStartupVpn(reopened, old);
+        Check(reopened.CanDiscoverLegacyAdministration(old, old) && !reopened.CanDiscoverLegacyAdministration(added, added),
+            "restart after write failure froze the post-edit profiles");
+        Check((await config.LoadAsync()).Servers.Count == 2, "VPN save was lost");
+        Console.WriteLine("Denied cohort creation: VPN started and saved; restart loaded the frozen pre-edit cohort without the new VPN.");
+    }
+
+    private static ServerEntry StartupProfile(string id, string domain) => new()
+    {
+        ProfileId = id, ServerIp = "8.8.8.8", ConnectionName = id,
+        ControlPorts = new() { Start = 12000, End = 12001 }, RedirectDomains = [domain]
+    };
+
+    private static void CheckStartupVpn(MainViewModel model, string id)
+    {
+        var profile = model.SavedClientProfiles.Single(row => row.ProfileId == id);
+        Check(profile.Enabled && !profile.RequiresInvitation && !model.DnsResolverEnabled &&
+            profile.ToServerEntry(true).RedirectDomains.SequenceEqual(["keep.example"]), "VPN startup lost its ID, setting, or rule");
     }
 
     private static async Task VerifyAdministrativeImportAsync(string directory, string invitation)
