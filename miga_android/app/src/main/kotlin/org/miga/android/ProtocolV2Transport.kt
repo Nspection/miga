@@ -673,11 +673,14 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             val retiring = active3
             retiring?.close(true)
             active3 = null
-            if (handle != 0L) { confirmedPort(); ProtocolV2Native.close(handle); handle = 0L }
+            val stoppingV2 = handle != 0L
+            if (stoppingV2) { confirmedPort(); ProtocolV2Native.close(handle); handle = 0L }
             if (retiring?.socket !== data) data.close()
             control.close()
             // A 3.0 path owns the link until its asynchronous Close exchange finishes.
-            if (retiring == null) mirror?.close()
+            if (retiring == null) mirror?.let {
+                if (stoppingV2) it.closeAfterNativeStop() else it.close()
+            }
         }
     }
 }

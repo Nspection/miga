@@ -101,6 +101,53 @@ class VpnMirrorTest {
         assertEquals(listOf(route.id), attempts)
     }
 
+    @Test fun v2CloseIgnoresEmptyPollStartedBeforeNativeStop() {
+        val polling = java.util.concurrent.CountDownLatch(1)
+        var calls = 0
+        val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        lateinit var sender: MirrorSender
+        sender = MirrorSender({
+            when (++calls) {
+                1 -> {
+                    polling.countDown()
+                    while (!sender.draining) Thread.sleep(1)
+                    null
+                }
+                2 -> byteArrayOf(1)
+                3 -> byteArrayOf(2)
+                else -> null
+            }
+        }, {
+            if (events.isEmpty()) {
+                events.add("rebind")
+                false
+            } else events.add("sent " + it.single())
+        })
+        val worker = kotlin.concurrent.thread(isDaemon = true) { while (sender.step()) Unit }
+        assertTrue(polling.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        sender.drain(worker) { events.add("released") }
+        assertFalse(worker.isAlive)
+        assertEquals(listOf("rebind", "sent 1", "sent 2", "released"), events.toList())
+    }
+
+    @Test fun v2CloseWaitsForSendEvenAfterLastPacketLeavesQueue() {
+        val inFlight = java.util.concurrent.CountDownLatch(1)
+        val sent = java.util.concurrent.atomic.AtomicBoolean()
+        lateinit var sender: MirrorSender
+        sender = MirrorSender({ if (sent.get()) null else byteArrayOf(1) }, {
+            inFlight.countDown()
+            while (!sender.draining) Thread.sleep(1)
+            sent.set(true)
+            true
+        })
+        val worker = kotlin.concurrent.thread(isDaemon = true) { while (sender.step()) Unit }
+        assertTrue(inFlight.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        sender.drain(worker) {
+            assertTrue(sent.get())
+            assertFalse(worker.isAlive)
+        }
+    }
+
     @Test fun closeKeepsOuterSessionUntilAcknowledgementAndRetransmitsAfterTimeout() {
         val events = mutableListOf<String>()
         var attempts = 0

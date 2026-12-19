@@ -7,6 +7,27 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import kotlin.concurrent.thread
 
+/** Single consumer. A poll already in progress at shutdown could have observed an empty
+ * queue before native Stop enqueued Close. Only a fresh poll can finish the sender. */
+internal class MirrorSender(private val poll: () -> ByteArray?, private val send: (ByteArray) -> Boolean) {
+    private var pending: ByteArray? = null
+    @Volatile var draining = false
+        private set
+
+    fun step(): Boolean {
+        val finalPoll = draining
+        val packet = pending ?: poll() ?: return !finalPoll
+        pending = if (send(packet)) null else packet
+        return true
+    }
+
+    fun drain(worker: Thread, release: () -> Unit) {
+        draining = true
+        try { worker.join(1500) }
+        finally { release() }
+    }
+}
+
 /** The outer session owns physical sockets. The inner session sees only native UDP queues. */
 internal class MirrorChannel(private val endpoint: ServerSession, val outer: ProtocolTransport) {
     @Volatile private var stopped = false
@@ -14,6 +35,9 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
         private set
     @Volatile var failed = false
         private set
+
+    private var worker: Thread? = null
+    private lateinit var sender: MirrorSender
 
     fun start(accept: (ByteArray) -> Unit, poll: () -> ByteArray?) {
         pump("receive") {
@@ -24,7 +48,22 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
                 accept(packet)
             }
         }
-        pump("send") {
+        sender = MirrorSender(poll) { packet ->
+            // A rebind can retire the port while poll is waiting. Keep the dequeued
+            // datagram until the outer transport has a confirmed port again.
+            val port = outer.port
+            val bytes = if (port != 0) outer.encode(packet, port) else null
+            if (bytes != null) {
+                outer.send(bytes, port)
+                true
+            } else if (!sender.draining && port != 0 && outer.sessionReady() && outer.port == port) {
+                true // Normal encode drop on an otherwise healthy path.
+            } else {
+                Thread.sleep(20)
+                false
+            }
+        }
+        worker = pump("send") {
             val deadline = SystemClock.elapsedRealtime() + 18_000
             var connected = false
             var nextHealth = 0L
@@ -41,16 +80,12 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
                     continue
                 }
                 connected = true
-                val packet = poll() ?: continue
-                val port = outer.port
-                if (port == 0) continue
-                val bytes = outer.encode(packet, port) ?: continue
-                outer.send(bytes, port)
+                if (!sender.step()) stopped = true
             }
         }
     }
 
-    private fun pump(direction: String, operation: () -> Unit) {
+    private fun pump(direction: String, operation: () -> Unit): Thread =
         thread(name = "MIGA mirror $direction", isDaemon = true) {
             try { operation() }
             catch (_: Exception) { /* Surface failure to the owner through its normal receive path. */ }
@@ -58,6 +93,13 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
                 if (!stopped) failed = true
                 stopped = true
             }
+        }
+
+    fun drainAndClose(release: () -> Unit) {
+        val sending = worker
+        if (sending == null || !sending.isAlive) return release()
+        thread(name = "MIGA mirror close", isDaemon = true) {
+            sender.drain(sending, release)
         }
     }
 
@@ -104,6 +146,10 @@ internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport,
         val frame = ProtocolV2Native.mirrorReceive(id, 80) ?: throw SocketTimeoutException()
         unpackMirrorDatagram(frame, packet, server)
     }
+
+    // Native 2.x Stop joins its control thread before returning, so Close is now
+    // either queued or in flight. Never compete with the sender for the last packet.
+    fun closeAfterNativeStop() = channel.drainAndClose(::close)
 
     fun close() {
         try { channel.close() } finally { ProtocolV2Native.mirrorClose(id) }
