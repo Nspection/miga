@@ -251,7 +251,18 @@ public partial class MainViewModel
 
     internal bool DirectAdminAllowed => _savedMaxProtocolVersion != "2.0";
 
-    internal async Task RenameAdministrativeProfileAsync(AdminCardProfile profile, string name)
+    internal Task RenameAdministrativeProfileAsync(AdminCardProfile profile, string name) =>
+        EditAdministrativeProfileAsync(profile, entry => entry.ConnectionName = name, tab => tab.ConnectionName = name);
+
+    internal Task SaveAdministrativeMirrorAsync(AdminCardProfile profile, string? mirrorId) =>
+        EditAdministrativeProfileAsync(profile, entry =>
+        {
+            if (entry.AdminMirrorProfileId != profile.Profile.AdminMirrorProfileId) throw new IOException();
+            entry.AdminMirrorProfileId = mirrorId;
+        }, tab => tab.AdminMirrorProfileId = mirrorId);
+
+    private async Task EditAdministrativeProfileAsync(AdminCardProfile profile, Action<ServerEntry> edit,
+        Action<ServerTabViewModel> apply)
     {
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress || !Servers.Contains(profile.Profile) ||
             profile.Profile.ProfileId != profile.Id || _pendingInvitations.ContainsKey(profile.Id))
@@ -264,9 +275,9 @@ public partial class MainViewModel
             var desired = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(previous.Config))!;
             var entry = desired.Servers.SingleOrDefault(row => row.ProfileId == profile.Id);
             if (entry == null || entry.StoredCredentialId != profile.Profile.StoredCredentialId) throw new IOException();
-            entry.ConnectionName = name;
+            edit(entry);
             if (await _configService.TrySaveWithRevisionAsync(desired, previous) == null) throw new IOException();
-            profile.Profile.ConnectionName = name;
+            apply(profile.Profile);
             AcceptActiveConfig(desired);
             UpdatePendingEdits();
         }
@@ -287,7 +298,7 @@ public partial class MainViewModel
                 s.MirrorProfileId == null && !ManagedServerEntry.SameHost(s.ServerIp, profile.Host))?.StoredCredentialId
                 ?? throw new ServerAdminAccessException("Зеркало недоступно. Выберите другое.");
         return DirectServerAdminSession.OpenAsync(_configService.ConfigFilePath, profile.Profile.StoredCredentialId ?? profile.Id,
-            profile.Fingerprint, profile.ClientId, mirrorCredential: mirror);
+            profile.Fingerprint, profile.ClientId, mirrorCredential: mirror, mode: _savedMaxProtocolVersion);
     }
 
     internal ServerAdminRequest AdminCardRequest(AdminCardProfile profile) =>

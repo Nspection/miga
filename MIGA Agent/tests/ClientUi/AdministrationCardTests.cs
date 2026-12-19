@@ -10,6 +10,8 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Input;
+using MIGA_Agent.Controls;
 using System.Windows.Threading;
 using MIGA_Agent;
 using MIGA_Agent.Models;
@@ -345,6 +347,60 @@ internal static class AdministrationCardTests
             var warning = ((ConnectionDialogs)dialogs).Warning;
             Require(warning.Contains("miga_client.exe") && !warning.Contains("SSH") && connect.IsEnabled &&
                 !rows[0].VpnAtSameHost!.ShowOperations, "missing MIGA client reported the wrong channel or left a busy card");
+            var picker = Walk(details).OfType<MirrorPicker>().Single(p => p.IsVisible);
+            var first = new MirrorOption(ids[1], "Finland", hosts[1]);
+            var second = new MirrorOption(ids[2], "Germany", hosts[2]);
+            foreach (Window dialog in new Window[] { new MigaAddServerWindow(window),
+                new InvitationSourceWindow(window, model.Servers.First()) })
+            {
+                dialog.ShowActivated = false;
+                dialog.ShowInTaskbar = false;
+                dialog.Show();
+                try
+                {
+                    await RenderAsync(dialog);
+                    var field = Walk(dialog).OfType<MirrorPicker>().Single();
+                    field.Configure([first, second], first.Id);
+                    var search = (TextBox)field.FindName("Search");
+                    search.Text = "Germany";
+                    var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(search), 0, Key.Escape)
+                        { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                    search.RaiseEvent(escape);
+                    Require(escape.Handled && dialog.IsVisible && !((Popup)field.FindName("Menu")).IsOpen,
+                        "Escape in mirror search closed the dialog or left the list open");
+                }
+                finally { dialog.Close(); }
+            }
+            panel.MirrorOptionsOverride = () => [first, second];
+            picker.Configure([first, second], null, administration: true);
+            var attempts = new List<string?>();
+            panel.OpenDirectSession = grant =>
+            {
+                attempts.Add(grant.Profile.AdminMirrorProfileId);
+                throw new IOException("simulated offline");
+            };
+            var toggle = (ToggleButton)picker.FindName("Switch");
+            async Task VerifyMirrorAsync(string? expected)
+            {
+                for (int i = 0; i < 100 && rows[0].VpnAtSameHost!.Busy; i++) await Task.Delay(15);
+                await RenderAsync(window);
+                var entry = (await tunnel.ReadSnapshotAsync()).Config.Servers.Single(s => s.ProfileId == ids[0]);
+                Require(entry.AdminMirrorProfileId == expected && entry.MirrorProfileId == null &&
+                    entry.HiddenFromRoutes && entry.LocalAdminOnly, "administrative mirror changed invitation or VPN");
+            }
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            picker.Choose(first);
+            await VerifyMirrorAsync(ids[1]);
+            picker.ConfirmChange = _ => true;
+            picker.Choose(second);
+            await VerifyMirrorAsync(ids[2]);
+            toggle.IsChecked = false;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await VerifyMirrorAsync(null);
+            Require(attempts.SequenceEqual([ids[1], ids[2], null]), "invitation mirror reconnect path");
+            panel.OpenDirectSession = null;
+            panel.MirrorOptionsOverride = null;
             Click((Button)panel.FindName("BackToVps"));
             await RenderAsync(window);
             Click(Walk(list).OfType<Button>().Single(button => button.DataContext == rows[0] &&

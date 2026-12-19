@@ -69,12 +69,11 @@ public partial class MirrorPicker : StackPanel
 
     private void Switch_Click(object sender, RoutedEventArgs e)
     {
-        bool changed = SelectedId != null;
         SelectedId = null;
         Render();
         if (MirrorEnabled && !Eligible.Any()) ShowError("Нет подходящих серверов.");
         ModeChanged?.Invoke(this, e);
-        if (!MirrorEnabled && changed) SelectionApplied?.Invoke(this, e);
+        if (!MirrorEnabled) SelectionApplied?.Invoke(this, e);
     }
 
     private void Search_Changed(object sender, TextChangedEventArgs e)

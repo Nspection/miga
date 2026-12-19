@@ -59,7 +59,7 @@ internal sealed class InvitationSourceWindow : Window
         };
         sources.Children.Add(save);
         Content = sources;
-        PreviewKeyDown += (_, eventArgs) =>
+        KeyDown += (_, eventArgs) =>
         {
             if (eventArgs.Key != Key.Escape) return;
             eventArgs.Handled = true;

@@ -104,7 +104,7 @@ public partial class AdminPanel
             !ManagedServerEntry.SameHost(s.ServerIp, host) && s.ProfileId != grant?.Id)
             .Select(s => new Controls.MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)).ToArray();
         string? suggested = grant?.Profile.MirrorProfileId;
-        if (card.Ssh?.AdminMirrorId is { } mirrorId && mirrors.Any(m => m.Id == mirrorId))
+        if ((card.SshActionServer is { } ssh ? ssh.AdminMirrorId : grant?.Profile.AdminMirrorProfileId) is { } mirrorId && mirrors.Any(m => m.Id == mirrorId))
             suggested = mirrorId;
         var picker = new Controls.MirrorPicker();
         picker.Configure(mirrors, suggested);

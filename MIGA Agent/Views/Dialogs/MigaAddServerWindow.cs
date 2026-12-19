@@ -88,7 +88,7 @@ internal sealed class MigaAddServerWindow : Window
         body.Children.Add(picker);
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var notifications = NotificationHost.Attach(this);
-        PreviewKeyDown += (_, e) =>
+        KeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape) return;
             e.Handled = true;

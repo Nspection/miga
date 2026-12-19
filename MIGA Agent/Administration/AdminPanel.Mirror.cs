@@ -61,8 +61,19 @@ public partial class AdminPanel
 
     private void ConfigureMirror(MirrorPicker picker)
     {
-        picker.Visibility = picker.DataContext is ManagedServerViewModel ? Visibility.Visible : Visibility.Collapsed;
-        if (picker.DataContext is not ManagedServerViewModel server || !picker.IsVisible) return;
+        picker.Visibility = picker.DataContext is ManagedServerViewModel or AdminCardProfile ? Visibility.Visible : Visibility.Collapsed;
+        if (!picker.IsVisible) return;
+        picker.ConfirmChange = text => MessageDialog.ConfirmAction(Window.GetWindow(this), text,
+            "Переподключиться?", "Переподключиться", "Отмена");
+        if (picker.DataContext is AdminCardProfile grant)
+        {
+            picker.IsEligible = m => m.Id != grant.Id && !ManagedServerEntry.SameHost(m.Host, grant.Host);
+            picker.Configure(MirrorOptionsOverride?.Invoke() ?? EligibleMirrors(grant.Host)
+                .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)),
+                grant.Profile.AdminMirrorProfileId, administration: true);
+            return;
+        }
+        if (picker.DataContext is not ManagedServerViewModel server) return;
         if (server.IsDraft)
         {
             draftPicker = picker;
@@ -72,8 +83,6 @@ public partial class AdminPanel
         var rows = MirrorOptionsOverride?.Invoke() ?? EligibleMirrors(Entry(server).Host)
             .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp));
         picker.IsEligible = m => !ManagedServerEntry.SameHost(m.Host, Entry(server).Host);
-        picker.ConfirmChange = text => MessageDialog.ConfirmAction(Window.GetWindow(this), text,
-            "Переподключиться?", "Переподключиться", "Отмена");
         picker.Configure(rows, server.AdminMirrorId, !server.IsDraft);
         server.MirrorChoiceRequired = false;
         if (server.AdminMirrorId != null && !server.IsSshConnected && server.LastMirrorError != null)
@@ -88,6 +97,11 @@ public partial class AdminPanel
 
     private async void Mirror_Applied(object? sender, EventArgs e)
     {
+        if (sender is MirrorPicker { DataContext: AdminCardProfile grant } invitation)
+        {
+            await ApplyInvitationMirrorAsync(invitation, grant);
+            return;
+        }
         if (sender is not MirrorPicker { DataContext: ManagedServerViewModel server } picker) return;
         if (VpsDetails.Content is not ServerAdministrationCard { IsAvailable: true } card || card.SshActionServer != server)
         {
@@ -116,9 +130,55 @@ public partial class AdminPanel
 
     private async void Mirror_Retry(object? sender, EventArgs e)
     {
+        if (sender is MirrorPicker { DataContext: AdminCardProfile grant } invitation && invitation.ValidateChoice())
+        {
+            await ApplyInvitationMirrorAsync(invitation, grant);
+            return;
+        }
         if (sender is MirrorPicker { DataContext: ManagedServerViewModel server } picker &&
             VpsDetails.Content is ServerAdministrationCard card && picker.ValidateChoice())
             await ReconnectMirrorAsync(card, server);
+    }
+
+    private async Task ApplyInvitationMirrorAsync(MirrorPicker picker, AdminCardProfile grant)
+    {
+        if (AdminModel is not { } model || VpsDetails.Content is not ServerAdministrationCard { IsAvailable: true } card ||
+            !Equals(card.MirrorTarget, grant) || card.BlockedByKeyChange)
+        {
+            ConfigureMirror(picker);
+            return;
+        }
+        long selection = cardSelection;
+        bool Current() => selection == cardSelection && ReferenceEquals(VpsDetails.Content, card) &&
+            !directSessionsDisposed && card.Profiles.Contains(grant) && card.HasNoSsh;
+        var id = picker.SelectedId;
+        if (id != grant.Profile.AdminMirrorProfileId)
+        {
+            card.Busy = true;
+            try
+            {
+                await model.SaveAdministrativeMirrorAsync(grant, id);
+                card.SetDirectSession(null);
+                card.ObserveVpnAccess(card.BeginVpnCheck(), null, "Проверяем подключение…");
+            }
+            catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException)
+            {
+                if (Current())
+                {
+                    ConfigureMirror(picker);
+                    picker.ShowError("Не удалось сохранить зеркало. Проверьте настройки и повторите выбор.");
+                }
+                return;
+            }
+            finally { card.Busy = false; }
+        }
+        if (!Current()) return;
+        if (ServerAdministrationCard.NeedsSeparateSession(grant))
+            await ConnectInvitationAsync(card, model, grant, selection);
+        else
+            await RefreshCardStatusAsync(card);
+        if (Current() && !card.ShowOperations && Equals(picker.DataContext, grant))
+            picker.ShowError("Не удалось подключиться к серверу. Проверьте зеркало или повторите попытку.");
     }
 
     private async Task ReconnectMirrorAsync(ServerAdministrationCard card, ManagedServerViewModel server)

@@ -88,6 +88,10 @@ internal static class MirrorSshTests
             picker.Choose(first);
             Check(((ServerAdministrationCard)details.Content).Ssh!.AdminMirrorId == "vpn1" &&
                 (await config.LoadAsync()).Count == 3, "draft lost mirror or was saved before login");
+            ((TextBox)picker.FindName("Search")).Text = "Germany";
+            Toggle(picker);
+            Check(((ServerAdministrationCard)details.Content).Ssh is { AdminMirrorId: null, MirrorChoiceRequired: false },
+                "typing before switching off left a stale draft mirror");
             Console.WriteLine("PASS Windows mirror picker, filters, draft, rename-safe IDs, cancel, switch, direct and removed");
         }
         finally { window.Close(); }

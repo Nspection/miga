@@ -339,7 +339,7 @@ public partial class AdminPanel : UserControl, IDisposable
             }
             if (Current() && card.ShowDashboard) await ReadServiceStatusAsync(card);
             if (server?.AdminMirrorId != null || !Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
-            var candidates = card.Profiles.Where(item => item.Profile.HiddenFromRoutes).ToArray();
+            var candidates = card.Profiles.Where(ServerAdministrationCard.NeedsSeparateSession).ToArray();
             if (candidates.Length == 1)
                 await ConnectInvitationAsync(card, model, candidates[0], selection);
             else card.AccessNotice = "Выберите приглашение через «Подключиться по MIGA».";

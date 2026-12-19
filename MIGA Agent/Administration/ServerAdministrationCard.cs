@@ -133,6 +133,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
 
     private void NotifyFeatures()
     {
+        OnPropertyChanged(nameof(MirrorTarget));
         OnPropertyChanged(nameof(ShowDashboard));
         OnPropertyChanged(nameof(ShowHeader));
         OnPropertyChanged(nameof(Situation));
@@ -236,12 +237,16 @@ internal sealed class ServerAdministrationCard : ObservableObject
     private bool HasConfirmedVpn => confirmedVpn is { } profile && profiles.Contains(profile) &&
         profile.Profile.Enabled && profile.Profile.ProfileId == profile.Id;
     public ManagedServerViewModel? SshActionServer => OrderedSshRecords.FirstOrDefault(record => record.IsSshConnected) ?? Ssh;
+    internal AdminCardProfile? MirrorGrant => DirectProfile ?? confirmedVpn ?? profiles.FirstOrDefault();
+    public object? MirrorTarget => (object?)SshActionServer ?? MirrorGrant;
+    internal static bool NeedsSeparateSession(AdminCardProfile grant) => grant.Profile.HiddenFromRoutes ||
+        grant.Profile.AdminMirrorProfileId != null || grant.Profile.MirrorProfileId != null;
     public bool ShowSshSession => SshActionServer is { } server &&
         (EditingOwner || BlockedByKeyChange || server.IsSshConnected || !IsDirectConnected && !HasConfirmedVpn);
     public bool IsDirectConnected => DirectSession?.IsAlive == true && DirectProfile is { } profile &&
-        profiles.Contains(profile) && profile.Profile.HiddenFromRoutes && profile.Profile.ProfileId == profile.Id &&
+        profiles.Contains(profile) && NeedsSeparateSession(profile) && profile.Profile.ProfileId == profile.Id &&
         profile.Profile.StoredCredentialId == directCredential;
-    internal bool CanStartDirectSession => !BlockedByKeyChange && HasIdentity && HasHiddenRouteProfiles &&
+    internal bool CanStartDirectSession => !BlockedByKeyChange && HasIdentity && profiles.Any(NeedsSeparateSession) &&
         SshActionServer?.IsSshConnected != true && !HasConfirmedVpn && !IsDirectConnected;
     public bool ShowDirectSession => IsDirectConnected || CanStartDirectSession;
     public string DirectSessionAction => IsDirectConnected ? "Отключить MIGA" : "Подключиться по MIGA";
