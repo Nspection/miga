@@ -1,0 +1,90 @@
+{
+  "generatedAt": "2026-12-18T11:38:07.151Z",
+  "head": "76957807699ee8a92fab1b5c32180d6c07246bd1",
+  "sourceCount": 29,
+  "syntaxPassed": 7,
+  "syntaxTotal": 7,
+  "syntax": [
+    {
+      "file": "src/core/engine.js",
+      "exitCode": 0,
+      "stderr": ""
+    },
+    {
+      "file": "src/data/scenarios.js",
+      "exitCode": 0,
+      "stderr": ""
+    },
+    {
+      "file": "src/main.js",
+      "exitCode": 0,
+      "stderr": ""
+    },
+    {
+      "file": "src/ui/android-view.js",
+      "exitCode": 0,
+      "stderr": ""
+    },
+    {
+      "file": "src/ui/harness.js",
+      "exitCode": 0,
+      "stderr": ""
+    },
+    {
+      "file": "src/ui/icons.js",
+      "exitCode": 0,
+      "stderr": ""
+    },
+    {
+      "file": "src/ui/windows-view.js",
+      "exitCode": 0,
+      "stderr": ""
+    }
+  ],
+  "productionJsFiles": 7,
+  "productionTextHasNetworkApiCall": false,
+  "productionTextHasHttpUrl": false,
+  "htmlReferencesRemoteHttp": false,
+  "cssReferencesRemoteHttp": false,
+  "localLinks": [
+    "assets/windows/miga.ico",
+    "styles/host.css",
+    "styles/android.css",
+    "styles/windows.css",
+    "COVERAGE.md",
+    "CHECK_REPORT.md",
+    "README.md",
+    "src/core/engine.js",
+    "src/data/scenarios.js",
+    "src/ui/icons.js",
+    "src/ui/android-view.js",
+    "src/ui/windows-view.js",
+    "src/ui/harness.js",
+    "src/main.js"
+  ],
+  "missingLocalLinks": [],
+  "assetPairsIdentical": true,
+  "assets": [
+    {
+      "copy": "assets/android/ic_launcher_foreground.png",
+      "original": "miga_android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png",
+      "sha256": "f00dbcd06426a6314183188fe93d33b13e545ab20375e68586776559c8394185",
+      "originalSha256": "f00dbcd06426a6314183188fe93d33b13e545ab20375e68586776559c8394185",
+      "identical": true,
+      "bytes": 62094
+    },
+    {
+      "copy": "assets/windows/miga.ico",
+      "original": "MIGA Agent/Icon.ico",
+      "sha256": "784c15aee172a597d86b0a5a6f6006a6d31d49af222ae623b388828e863fe3e4",
+      "originalSha256": "784c15aee172a597d86b0a5a6f6006a6d31d49af222ae623b388828e863fe3e4",
+      "identical": true,
+      "bytes": 229206
+    }
+  ],
+  "git": {
+    "uiStatus": "",
+    "uiWorkingDiff": "",
+    "uiRefToHeadDiff": ""
+  }
+}

@@ -1,0 +1,12 @@
+PASS  InvitationWindow «Добавить сервер» → штатный Импорт .miga: preview, отмена без изменений, подтверждение → enabled/visible профиль в общем черновике, revision, без admin record; повтор → 0 изменений
+PASS  Администрирование → Импорт приглашения: скрытый enabled=false/hidden=true профиль + admin record; черновик/exchange.revision/маршруты не тронуты; configRevision++, администрирование видит профиль, VPN/маршруты/основной — нет
+PASS  Ошибки и отмена админ-импорта: несохранённый дубль, конфликт ревизии, не-admin/битый текст; отмена подтверждения - данные/ревизия целы; повтор после ошибки
+PASS  Один и тот же TEXT через два входа даёт разные результаты: .miga → enabled/visible в черновике (без admin record), Администрирование → скрытый профиль + admin record (без изменений черновика)
+PASS  Импортированный hiddenProfile — реальный кандидат D: fingerprint/clientId/storedCredentialId, hasConfirmedVpn не по kind; открытие direct-сеанса с его правами, управление, закрытие и повтор без дублей
+PASS  Существующий профиль после apply отдельно от несохранённого: до apply admin-import → ошибка несохранённого дубля; после успешного apply тот же TEXT переиспользует visible profile (без hidden/дубля), admin record связан с existing
+PASS  Разные fingerprint/clientId с тем же profileId не переиспользуют запись; одинаковые host+fingerprint+clientId с другим profileId переиспользуют existing; карточка/hidden/кандидат согласованы
+PASS  Посторонний черновик не блокирует admin-import; pending дубль по fingerprint+clientId (даже с другим profileId) блокирует; тот же profileId с другим fingerprint не блокирует
+PASS  replaceObsolete: удаляет только AdministrationOnly-профиль с тем же host и другим fingerprint, совпадающими портами, без pending/active/rules; защищённые профили не удаляются
+
+Итого G-10 issued invitation import 1.4.12: 9/9 PASS
+

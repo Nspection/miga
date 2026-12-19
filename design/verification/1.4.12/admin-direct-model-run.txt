@@ -1,0 +1,8 @@
+PASS  Обычный список: Юг имеет скрытый профиль-приглашение; до сеанса CanStartDirectSession/ShowDirectSession/DirectSessionAction, старт по кнопке открывает MIGA-управление и G-07/G-09; стоп завершает и возвращает NextAction
+PASS  NextAction: после потери direct-канала «Повторить» и «Восстановить управление» реально переоткрывают сеанс; notice/attempts; без профиля повтор не удаётся; OfferNextAction скрыт при ShowDashboard/ShowInstallation
+PASS  Очистка привязок: уход на другую карточку/назад сбрасывает directSession и зависимые G-07/G-09/NextAction; ключ блокирует; повторный сеанс возможен
+PASS  Единый IsDirectConnected: alive=false (connected ещё true) снимает direct-канал и права G-07/G-09/G-10; смена credential, скрытости/включённости/удаление профиля — тоже; клиент access не подменяет профиль; восстановление → true
+PASS  Потеря alive при открытом confirm G-09: preview direct → alive=false → confirm не запускает и не чистит; затем lose retry → NextAction Повторить → клик открывает новый direct → новый preview работает
+
+Итого G-10 прямой сеанс/NextAction 1.4.12: 5/5 PASS
+

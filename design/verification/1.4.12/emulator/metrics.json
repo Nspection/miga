@@ -1,0 +1,207 @@
+{
+  "GeneratedAtUtc": "2026-12-18T20:45:14.9676327Z",
+  "Width": 1080,
+  "Height": 2220,
+  "SkipTop": 136,
+  "SkipBottom": 72,
+  "ComparedHeight": 2012,
+  "Threshold": 8,
+  "ExpectedPairs": 24,
+  "ComparedPairs": 24,
+  "Complete": true,
+  "Metrics": [
+    {
+      "Theme": "light",
+      "Scene": "tunnel",
+      "Pixels": 2172960,
+      "MaeRGB": 3.293469,
+      "Within8Fraction": 0.97048818,
+      "Within8Percent": 97.0488
+    },
+    {
+      "Theme": "light",
+      "Scene": "servers",
+      "Pixels": 2172960,
+      "MaeRGB": 3.372356,
+      "Within8Fraction": 0.96595381,
+      "Within8Percent": 96.5954
+    },
+    {
+      "Theme": "light",
+      "Scene": "routes",
+      "Pixels": 2172960,
+      "MaeRGB": 5.116372,
+      "Within8Fraction": 0.95493889,
+      "Within8Percent": 95.4939
+    },
+    {
+      "Theme": "light",
+      "Scene": "transfer",
+      "Pixels": 2172960,
+      "MaeRGB": 3.558761,
+      "Within8Fraction": 0.96553365,
+      "Within8Percent": 96.5534
+    },
+    {
+      "Theme": "light",
+      "Scene": "invite",
+      "Pixels": 2172960,
+      "MaeRGB": 3.455948,
+      "Within8Fraction": 0.95615152,
+      "Within8Percent": 95.6152
+    },
+    {
+      "Theme": "light",
+      "Scene": "settings",
+      "Pixels": 2172960,
+      "MaeRGB": 6.450273,
+      "Within8Fraction": 0.92615096,
+      "Within8Percent": 92.6151
+    },
+    {
+      "Theme": "light",
+      "Scene": "connection",
+      "Pixels": 2172960,
+      "MaeRGB": 6.618028,
+      "Within8Fraction": 0.92971845,
+      "Within8Percent": 92.9718
+    },
+    {
+      "Theme": "light",
+      "Scene": "diagnostics",
+      "Pixels": 2172960,
+      "MaeRGB": 13.528042,
+      "Within8Fraction": 0.88154775,
+      "Within8Percent": 88.1548
+    },
+    {
+      "Theme": "light",
+      "Scene": "update",
+      "Pixels": 2172960,
+      "MaeRGB": 11.685776,
+      "Within8Fraction": 0.89455305,
+      "Within8Percent": 89.4553
+    },
+    {
+      "Theme": "light",
+      "Scene": "admin",
+      "Pixels": 2172960,
+      "MaeRGB": 3.262393,
+      "Within8Fraction": 0.96492388,
+      "Within8Percent": 96.4924
+    },
+    {
+      "Theme": "light",
+      "Scene": "export",
+      "Pixels": 2172960,
+      "MaeRGB": 9.560537,
+      "Within8Fraction": 0.92581272,
+      "Within8Percent": 92.5813
+    },
+    {
+      "Theme": "light",
+      "Scene": "invite-text",
+      "Pixels": 2172960,
+      "MaeRGB": 2.722359,
+      "Within8Fraction": 0.96347011,
+      "Within8Percent": 96.347
+    },
+    {
+      "Theme": "dark",
+      "Scene": "tunnel",
+      "Pixels": 2172960,
+      "MaeRGB": 3.033029,
+      "Within8Fraction": 0.97016236,
+      "Within8Percent": 97.0162
+    },
+    {
+      "Theme": "dark",
+      "Scene": "servers",
+      "Pixels": 2172960,
+      "MaeRGB": 3.244319,
+      "Within8Fraction": 0.96557415,
+      "Within8Percent": 96.5574
+    },
+    {
+      "Theme": "dark",
+      "Scene": "routes",
+      "Pixels": 2172960,
+      "MaeRGB": 4.993636,
+      "Within8Fraction": 0.95092409,
+      "Within8Percent": 95.0924
+    },
+    {
+      "Theme": "dark",
+      "Scene": "transfer",
+      "Pixels": 2172960,
+      "MaeRGB": 3.466442,
+      "Within8Fraction": 0.96547935,
+      "Within8Percent": 96.5479
+    },
+    {
+      "Theme": "dark",
+      "Scene": "invite",
+      "Pixels": 2172960,
+      "MaeRGB": 3.615378,
+      "Within8Fraction": 0.95595823,
+      "Within8Percent": 95.5958
+    },
+    {
+      "Theme": "dark",
+      "Scene": "settings",
+      "Pixels": 2172960,
+      "MaeRGB": 6.510479,
+      "Within8Fraction": 0.92272154,
+      "Within8Percent": 92.2722
+    },
+    {
+      "Theme": "dark",
+      "Scene": "connection",
+      "Pixels": 2172960,
+      "MaeRGB": 6.678265,
+      "Within8Fraction": 0.92619192,
+      "Within8Percent": 92.6192
+    },
+    {
+      "Theme": "dark",
+      "Scene": "diagnostics",
+      "Pixels": 2172960,
+      "MaeRGB": 14.492449,
+      "Within8Fraction": 0.87995821,
+      "Within8Percent": 87.9958
+    },
+    {
+      "Theme": "dark",
+      "Scene": "update",
+      "Pixels": 2172960,
+      "MaeRGB": 12.540133,
+      "Within8Fraction": 0.89258247,
+      "Within8Percent": 89.2582
+    },
+    {
+      "Theme": "dark",
+      "Scene": "admin",
+      "Pixels": 2172960,
+      "MaeRGB": 3.041777,
+      "Within8Fraction": 0.96417053,
+      "Within8Percent": 96.4171
+    },
+    {
+      "Theme": "dark",
+      "Scene": "export",
+      "Pixels": 2172960,
+      "MaeRGB": 9.465985,
+      "Within8Fraction": 0.92461113,
+      "Within8Percent": 92.4611
+    },
+    {
+      "Theme": "dark",
+      "Scene": "invite-text",
+      "Pixels": 2172960,
+      "MaeRGB": 1.930766,
+      "Within8Fraction": 0.96350876,
+      "Within8Percent": 96.3509
+    }
+  ],
+  "Missing": []
+}

@@ -1,0 +1,778 @@
+{
+  "scope": "Candidate screenshot compared 1:1 with reference crop (522,368)-(1506,930), 984x562. Image data is not stored.",
+  "candidate": "D:\\miga-dev\\design\\verification\\1.4.12\\01-reference-window.png",
+  "metrics": {
+    "mean_absolute_error_0_255": 3.584,
+    "within_8_per_channel_percent": 95.39,
+    "within_16_per_channel_percent": 95.59,
+    "mean_abs_diff_rgb": [
+      3.338,
+      3.355,
+      4.058
+    ],
+    "pixel_count": 553008
+  },
+  "landmarks_reference": {
+    "nav_blue": [
+      {
+        "area": 5372,
+        "x": 7,
+        "y": 90,
+        "w": 155,
+        "h": 38
+      }
+    ],
+    "brand_blue": [
+      {
+        "area": 4926,
+        "x": 186,
+        "y": 179,
+        "w": 159,
+        "h": 36
+      },
+      {
+        "area": 294,
+        "x": 199,
+        "y": 153,
+        "w": 99,
+        "h": 3
+      }
+    ],
+    "vps_tint": [
+      {
+        "area": 2382,
+        "x": 195,
+        "y": 126,
+        "w": 107,
+        "h": 29
+      },
+      {
+        "area": 1252,
+        "x": 200,
+        "y": 242,
+        "w": 38,
+        "h": 38
+      },
+      {
+        "area": 1252,
+        "x": 200,
+        "y": 376,
+        "w": 38,
+        "h": 38
+      },
+      {
+        "area": 1242,
+        "x": 200,
+        "y": 443,
+        "w": 38,
+        "h": 38
+      },
+      {
+        "area": 1220,
+        "x": 200,
+        "y": 309,
+        "w": 38,
+        "h": 38
+      }
+    ],
+    "list_separators_at_x600": [
+      [
+        293,
+        293
+      ],
+      [
+        360,
+        360
+      ],
+      [
+        427,
+        427
+      ],
+      [
+        494,
+        494
+      ]
+    ],
+    "samples": {
+      "sidebar_bg": [
+        28,
+        28,
+        28
+      ],
+      "main_bg": [
+        32,
+        32,
+        32
+      ],
+      "nav_selected": [
+        9,
+        108,
+        187
+      ],
+      "primary_button": [
+        0,
+        140,
+        255
+      ],
+      "tab_tint": [
+        24,
+        56,
+        85
+      ],
+      "row_icon_tint": [
+        24,
+        56,
+        85
+      ],
+      "separator": [
+        70,
+        78,
+        91
+      ],
+      "footer_bg": [
+        32,
+        32,
+        32
+      ]
+    }
+  },
+  "landmarks_candidate": {
+    "nav_blue": [
+      {
+        "area": 5339,
+        "x": 7,
+        "y": 90,
+        "w": 155,
+        "h": 38
+      }
+    ],
+    "brand_blue": [
+      {
+        "area": 4925,
+        "x": 186,
+        "y": 179,
+        "w": 159,
+        "h": 36
+      },
+      {
+        "area": 295,
+        "x": 199,
+        "y": 153,
+        "w": 99,
+        "h": 3
+      }
+    ],
+    "vps_tint": [
+      {
+        "area": 2310,
+        "x": 195,
+        "y": 126,
+        "w": 107,
+        "h": 29
+      },
+      {
+        "area": 1264,
+        "x": 200,
+        "y": 242,
+        "w": 38,
+        "h": 38
+      },
+      {
+        "area": 1251,
+        "x": 200,
+        "y": 309,
+        "w": 38,
+        "h": 38
+      },
+      {
+        "area": 1246,
+        "x": 200,
+        "y": 376,
+        "w": 38,
+        "h": 38
+      },
+      {
+        "area": 1246,
+        "x": 200,
+        "y": 443,
+        "w": 38,
+        "h": 38
+      }
+    ],
+    "list_separators_at_x600": [
+      [
+        293,
+        293
+      ],
+      [
+        360,
+        360
+      ],
+      [
+        427,
+        427
+      ],
+      [
+        494,
+        494
+      ]
+    ],
+    "samples": {
+      "sidebar_bg": [
+        28,
+        28,
+        28
+      ],
+      "main_bg": [
+        32,
+        32,
+        32
+      ],
+      "nav_selected": [
+        9,
+        108,
+        187
+      ],
+      "primary_button": [
+        0,
+        140,
+        255
+      ],
+      "tab_tint": [
+        24,
+        56,
+        85
+      ],
+      "row_icon_tint": [
+        24,
+        56,
+        85
+      ],
+      "separator": [
+        70,
+        78,
+        91
+      ],
+      "footer_bg": [
+        32,
+        32,
+        32
+      ]
+    }
+  },
+  "delta_candidate_minus_reference": {
+    "nav_blue": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+    },
+    "brand_blue": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+    },
+    "vps_tint": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0
+    },
+    "separator_delta": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "samples": {
+      "sidebar_bg": {
+        "reference": [
+          28,
+          28,
+          28
+        ],
+        "candidate": [
+          28,
+          28,
+          28
+        ],
+        "max_channel_delta": 0
+      },
+      "main_bg": {
+        "reference": [
+          32,
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32,
+          32
+        ],
+        "max_channel_delta": 0
+      },
+      "nav_selected": {
+        "reference": [
+          9,
+          108,
+          187
+        ],
+        "candidate": [
+          9,
+          108,
+          187
+        ],
+        "max_channel_delta": 0
+      },
+      "primary_button": {
+        "reference": [
+          0,
+          140,
+          255
+        ],
+        "candidate": [
+          0,
+          140,
+          255
+        ],
+        "max_channel_delta": 0
+      },
+      "tab_tint": {
+        "reference": [
+          24,
+          56,
+          85
+        ],
+        "candidate": [
+          24,
+          56,
+          85
+        ],
+        "max_channel_delta": 0
+      },
+      "row_icon_tint": {
+        "reference": [
+          24,
+          56,
+          85
+        ],
+        "candidate": [
+          24,
+          56,
+          85
+        ],
+        "max_channel_delta": 0
+      },
+      "separator": {
+        "reference": [
+          70,
+          78,
+          91
+        ],
+        "candidate": [
+          70,
+          78,
+          91
+        ],
+        "max_channel_delta": 0
+      },
+      "footer_bg": {
+        "reference": [
+          32,
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32,
+          32
+        ],
+        "max_channel_delta": 0
+      }
+    }
+  },
+  "review": {
+    "pixel_samples": {
+      "refresh_invitations_bg": {
+        "point": [
+          365,
+          190
+        ],
+        "reference": [
+          32,
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32,
+          32
+        ],
+        "max_channel_delta": 0
+      },
+      "disabled_apply_bg": {
+        "point": [
+          15,
+          522
+        ],
+        "reference": [
+          38,
+          38,
+          38
+        ],
+        "candidate": [
+          38,
+          38,
+          38
+        ],
+        "max_channel_delta": 0
+      },
+      "sidebar_edge": {
+        "point": [
+          169,
+          280
+        ],
+        "reference": [
+          29,
+          29,
+          29
+        ],
+        "candidate": [
+          29,
+          29,
+          29
+        ],
+        "max_channel_delta": 0
+      },
+      "configure_bg": {
+        "point": [
+          900,
+          520
+        ],
+        "reference": [
+          32,
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32,
+          32
+        ],
+        "max_channel_delta": 0
+      }
+    },
+    "scrollbar": {
+      "reference": {
+        "x": 960,
+        "x_end": 961,
+        "y": 243,
+        "y_end": 377,
+        "width": 2,
+        "height": 135
+      },
+      "candidate": {
+        "x": 960,
+        "x_end": 961,
+        "y": 243,
+        "y_end": 377,
+        "width": 2,
+        "height": 135
+      },
+      "x_delta": 0,
+      "top_delta": 0,
+      "height_delta": 0
+    },
+    "typography": {
+      "session_counters": [
+        {
+          "row": 1,
+          "reference": {
+            "bbox": [
+              864,
+              258,
+              953,
+              268
+            ],
+            "width": 90,
+            "height": 11,
+            "ink_mass": 50813.0,
+            "threshold_pixels": 279
+          },
+          "candidate": {
+            "bbox": [
+              864,
+              258,
+              953,
+              268
+            ],
+            "width": 90,
+            "height": 11,
+            "ink_mass": 51347.2,
+            "threshold_pixels": 284
+          },
+          "height_delta": 0,
+          "width_delta": 0,
+          "ink_mass_percent_delta": 1.05
+        },
+        {
+          "row": 2,
+          "reference": {
+            "bbox": [
+              864,
+              325,
+              953,
+              335
+            ],
+            "width": 90,
+            "height": 11,
+            "ink_mass": 46679.0,
+            "threshold_pixels": 256
+          },
+          "candidate": {
+            "bbox": [
+              864,
+              325,
+              953,
+              335
+            ],
+            "width": 90,
+            "height": 11,
+            "ink_mass": 47246.6,
+            "threshold_pixels": 264
+          },
+          "height_delta": 0,
+          "width_delta": 0,
+          "ink_mass_percent_delta": 1.22
+        },
+        {
+          "row": 3,
+          "reference": {
+            "bbox": [
+              864,
+              392,
+              953,
+              402
+            ],
+            "width": 90,
+            "height": 11,
+            "ink_mass": 50813.0,
+            "threshold_pixels": 279
+          },
+          "candidate": {
+            "bbox": [
+              864,
+              392,
+              953,
+              402
+            ],
+            "width": 90,
+            "height": 11,
+            "ink_mass": 51347.2,
+            "threshold_pixels": 284
+          },
+          "height_delta": 0,
+          "width_delta": 0,
+          "ink_mass_percent_delta": 1.05
+        },
+        {
+          "row": 4,
+          "reference": {
+            "bbox": [
+              857,
+              459,
+              953,
+              469
+            ],
+            "width": 97,
+            "height": 11,
+            "ink_mass": 55471.0,
+            "threshold_pixels": 308
+          },
+          "candidate": {
+            "bbox": [
+              857,
+              459,
+              953,
+              469
+            ],
+            "width": 97,
+            "height": 11,
+            "ink_mass": 55862.4,
+            "threshold_pixels": 308
+          },
+          "height_delta": 0,
+          "width_delta": 0,
+          "ink_mass_percent_delta": 0.71
+        }
+      ],
+      "new_invitation": {
+        "reference": {
+          "bbox": [
+            199,
+            192,
+            331,
+            204
+          ],
+          "width": 133,
+          "height": 13,
+          "ink_mass": 50246.7,
+          "threshold_pixels": 491
+        },
+        "candidate": {
+          "bbox": [
+            199,
+            194,
+            331,
+            206
+          ],
+          "width": 133,
+          "height": 13,
+          "ink_mass": 51947.4,
+          "threshold_pixels": 510
+        },
+        "height_delta": 0,
+        "width_delta": 0,
+        "ink_mass_percent_delta": 3.38
+      },
+      "refresh_invitations": {
+        "reference": {
+          "bbox": [
+            365,
+            194,
+            521,
+            206
+          ],
+          "width": 157,
+          "height": 13,
+          "ink_mass": 142909.7,
+          "threshold_pixels": 780
+        },
+        "candidate": {
+          "bbox": [
+            365,
+            194,
+            521,
+            206
+          ],
+          "width": 157,
+          "height": 13,
+          "ink_mass": 144231.1,
+          "threshold_pixels": 768
+        },
+        "height_delta": 0,
+        "width_delta": 0,
+        "ink_mass_percent_delta": 0.92
+      },
+      "configure": {
+        "reference": {
+          "bbox": [
+            888,
+            522,
+            955,
+            534
+          ],
+          "width": 68,
+          "height": 13,
+          "ink_mass": 59817.0,
+          "threshold_pixels": 319
+        },
+        "candidate": {
+          "bbox": [
+            888,
+            522,
+            955,
+            534
+          ],
+          "width": 68,
+          "height": 13,
+          "ink_mass": 62581.9,
+          "threshold_pixels": 356
+        },
+        "height_delta": 0,
+        "width_delta": 0,
+        "ink_mass_percent_delta": 4.62
+      }
+    },
+    "checks": [
+      {
+        "name": "colour:refresh_invitations_bg",
+        "passed": true,
+        "observed": "max_channel_delta=0"
+      },
+      {
+        "name": "colour:disabled_apply_bg",
+        "passed": true,
+        "observed": "max_channel_delta=0"
+      },
+      {
+        "name": "colour:sidebar_edge",
+        "passed": true,
+        "observed": "max_channel_delta=0"
+      },
+      {
+        "name": "colour:configure_bg",
+        "passed": true,
+        "observed": "max_channel_delta=0"
+      },
+      {
+        "name": "scrollbar:x",
+        "passed": true,
+        "observed": "reference x=960, candidate x=960"
+      },
+      {
+        "name": "scrollbar:height",
+        "passed": true,
+        "observed": "reference 135px, candidate 135px"
+      },
+      {
+        "name": "scrollbar:top",
+        "passed": true,
+        "observed": "reference y=243, candidate y=243"
+      },
+      {
+        "name": "typography:session_counters:row1",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=1.05"
+      },
+      {
+        "name": "typography:session_counters:row2",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=1.22"
+      },
+      {
+        "name": "typography:session_counters:row3",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=1.05"
+      },
+      {
+        "name": "typography:session_counters:row4",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=0.71"
+      },
+      {
+        "name": "typography:new_invitation",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=3.38"
+      },
+      {
+        "name": "typography:refresh_invitations",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=0.92"
+      },
+      {
+        "name": "typography:configure",
+        "passed": true,
+        "observed": "height_delta=0 width_delta=0 ink_mass_percent_delta=4.62"
+      }
+    ],
+    "passed": true,
+    "criteria": "Colour max channel delta <= 2; scrollbar x exact/top and height within 2px; label ink height within 1px, width within 3px, luminance mass within 8%."
+  },
+  "limits": [
+    "Reference crop is one user screenshot of a live WPF window; subpixel antialiasing and Segoe UI rasterisation differ from the browser.",
+    "Text similarity is asserted separately in DOM checks; this pixel comparison does not claim OCR equivalence.",
+    "Reference contains personal data and is deliberately neither copied nor embedded in the project."
+  ]
+}

@@ -1,0 +1,13 @@
+PASS  SSH happy path: новый preview при открытии → confirm host/чекбокс → preview/remove → removed; очистка/сохранность; EditingOwner-пароль→install
+PASS  Нет one-click повтора после partial/changed/failed/unknown/not_started: retry-кнопки нет; повтор только через новый preview+confirm с host/чекбоксом, attempts растёт
+PASS  Приглашение без vpn_update: eligible = !HasConfirmedSsh && removal_preview && removal_receipt; vpn_update=false не мешает; обратная комбинация только plan; обработчик и UI согласованы
+PASS  Оба канала: изменение состава при открытом подтверждении меняет токен → changed без очистки/запуска; смена привязки → отказ без очистки; отмена не запускает
+PASS  Живой канал и его возможности: потеря access/management/direct/VPN между preview и confirm (точный дефект) → canRemove=false/confirm false/status changed, запись цела; восстановление живого канала → новый preview/confirm работает
+PASS  SSH: потеря canRemoveViaSsh (ShowVpsActions) при живой привязке между preview и confirm не запускает; UI/preview/confirm согласованы; восстановление capability → новый preview/confirm
+PASS  Direct-session инициатива: Connected direct + caps → preview invitation; обрыв direct при оставшемся hasConfirmedVpn=true → confirm false/status changed/attempts=0, запись цела; новый preview после восстановления → removed
+PASS  Direct-session: смена профиля и инициатора с теми же возможностями между preview и confirm → отказ без очистки; отказ не запускает; восстановление → новый preview/confirm
+PASS  Инициатор/профиль/ключ/HasPending/смена карточки перед отправкой: отказ без запуска и очистки; HasPending блокирует UI/preview/confirm; привязка проверяется
+PASS  Приглашение: отдельно RemoveMigaWindow и следующий ShowYesNo; отмена на первом и на втором шаге не запускает; подтверждение обоих → running→removed
+
+Итого G-09 полное удаление MIGA 1.4.12: 10/10 PASS
+

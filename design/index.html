@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MIGA 1.4.12 · макеты Windows и Android</title>
+  <link rel="icon" href="assets/windows/miga.ico">
+  <link rel="stylesheet" href="styles/host.css">
+  <link rel="stylesheet" href="styles/win1412.css">
+  <link rel="stylesheet" href="styles/routing1412.css">
+  <link rel="stylesheet" href="styles/download-site.css">
+</head>
+<body>
+  <header class="host-header">
+    <div class="host-brand">
+      <img class="host-brand-mark" src="assets/windows/miga.ico" alt="" width="38" height="38">
+      <div>
+        <div class="host-kicker">Интерактивные макеты</div>
+        <h1>MIGA 1.4.12 — Windows и Android</h1>
+        <p>Рабочий макет интерфейса · master 123449b · MIGA-31 и MIGA-32 · локальные тестовые данные</p>
+      </div>
+    </div>
+    <div class="host-meta" aria-label="Версии контрольной точки">
+      <span class="host-pill">MIGA Agent 1.4.12.0</span>
+      <span class="host-pill">Windows 1.4.12</span>
+      <span class="host-pill">Android 1.4.12 · 43</span>
+      <span class="host-pill">Linux server 1.4.4</span>
+      <span class="host-pill">123449bf…</span>
+    </div>
+  </header>
+
+  <main class="host-main">
+    <div class="host-toolbar">
+      <span class="host-toolbar-label">Платформа</span>
+      <div class="platform-switch" role="tablist" aria-label="Платформа макета">
+        <button type="button" id="platformWindows" role="tab" aria-selected="true" class="is-active" data-testid="platform-windows">Windows 1.4.12</button>
+        <button type="button" id="platformAndroid" role="tab" aria-selected="false" data-testid="platform-android">Android 1.4.12 · 43</button>
+      </div>
+      <label class="scenario-label" for="scenarioSelect">Сценарий
+        <select id="scenarioSelect" data-testid="scenario-select" aria-label="Сценарий Windows 1.4.12"></select>
+      </label>
+      <button type="button" id="referenceStageButton" aria-pressed="false">Кадр 1920×1080 для сравнения</button>
+    </div>
+
+    <div class="host-stage" id="stagePaper" data-testid="host-stage">
+      <aside class="host-harness" aria-label="Стенд проверки Windows 1.4.12">
+        <div id="harnessControls" aria-live="off"></div>
+        <p class="host-note"><strong>Как пройти сценарий.</strong> «Туннель» → «Серверы» → вкладка «Администрирование» → «Управление сервером» → экран приглашений. Назад — кнопка «‹ Назад», затем «Туннель» в боковой панели. После ухода с «Туннеля» открытое через OpenInTunnel подключение сбрасывается по коду 1.4.12.</p>
+        <p class="host-note" data-testid="stand-synthetic-note"><strong>Что имитирует стенд.</strong> Приглашения и пакеты — синтетические форматы стенда, не протокол MIGA. Буфер обмена и виртуальные файлы существуют только в памяти сценария; QR-коды содержат только тестовые приглашения. Сайт загрузок, установка и обновление MIGA, владельцы и удаление на VPS — локальные имитации без SSH, сети и записи на диск. После перезагрузки сценария состояния стенда сбрасываются.</p>
+        <p class="host-note">Тема переключается здесь и в «Настройках» макета. Временный пользовательский снимок не копируется в проект, не подкладывается под макет и не содержит данных этого прототипа.</p>
+      </aside>
+
+      <div class="host-canvas">
+        <div id="appMount" data-testid="app-mount"></div>
+        <section id="androidRecheckPanel" class="android-embedded-panel" aria-label="MIGA Android 1.4.12 (43)" hidden data-testid="android-embedded">
+          <iframe src="android/index.html" title="MIGA Android 1.4.12 (43) — автономная копия" data-testid="android-frame" loading="eager"></iframe>
+        </section>
+      </div>
+    </div>
+    <p class="host-note">Windows 1.4.12 и Android 1.4.12 (43) работают локально. Сценарии используют тестовые данные. <a href="verification/1.4.12/visual/measurements.json">Сравнение девяти кадров Windows до MIGA-31 и MIGA-32</a> · <a href="CHECK_REPORT.md">Отчёт проверки</a> · <a href="COVERAGE.md">Покрытие</a> · <a href="TUNNEL_SCENARIOS.md">Карта Туннеля</a> · <a href="SERVERS_SCENARIOS.md">Карта Серверов</a> · <a href="README.md">Как открыть</a>.</p>
+  </main>
+
+  <noscript>Для прототипа нужен JavaScript; он работает полностью локально и не обращается к сети.</noscript>
+
+  <script src="src/win1412/tunnel.js"></script>
+  <script src="src/win1412/invitation-qr.js"></script>
+  <script src="src/win1412/download-site.js"></script>
+  <script src="src/win1412/servers.js"></script>
+  <script src="src/win1412/admin-access.js"></script>
+  <script src="src/win1412/model.js"></script>
+  <script src="src/win1412/view.js"></script>
+<script src="src/win1412/servers-view.js"></script>
+<script src="src/win1412/admin-access-view.js"></script>
+<script src="src/win1412/admin-diagnostics.js"></script>
+<script src="src/win1412/admin-maintenance.js"></script>
+<script src="src/win1412/admin-owners.js"></script>
+<script src="src/win1412/admin-removal.js"></script>
+<script src="src/win1412/admin-conditions.js"></script>
+<script src="src/win1412/admin-direct.js"></script>
+<script src="src/win1412/admin-operations.js"></script>
+<script src="src/win1412/routing.js"></script>
+<script src="src/win1412/routing-view.js"></script>
+<script src="src/win1412/settings.js"></script>
+<script src="src/win1412/settings-view.js"></script>
+<script src="src/win1412/exchange.js"></script>
+<script src="src/win1412/exchange-view.js"></script>
+<script src="src/win1412/harness.js"></script>
+  <script src="src/win1412/app.js"></script>
+</body>
+</html>

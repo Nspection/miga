@@ -1,0 +1,57 @@
+.w1412-rt-composition-input {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 3px;
+}
+
+.w1412-rt-compose-mode,
+.w1412-rt-composition-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.w1412-rt-compose-mode select {
+  background: var(--w-input-bg);
+  color: var(--w-text);
+  border: 1px solid var(--w-input-border);
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 0 12px;
+  font: inherit;
+}
+
+.w1412-rt-composition-input textarea {
+  flex: 1 1 auto;
+  min-height: 65px;
+  resize: none;
+  font: 14px/1.6 Consolas, monospace;
+}
+
+.w1412-rt-composition-row > label { flex: 1; min-width: 0; }
+.w1412-rt-composition-row > button { margin-right: 8px; }
+.w1412-rt-editor-toolbar:has(> button) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 4px; }
+
+.w1412-rt-manual-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(225px, .575fr);
+}
+.w1412-rt-manual-list { min-width: 0; padding: 12px; }
+.w1412-rt-manual-layout .w1412-rt-manual-compose {
+  min-width: 0;
+  padding: 12px;
+  border-top: 0;
+  border-left: 1px solid var(--w-outline);
+}
+.w1412-rt-manual-layout .w1412-rt-manual-browse { flex-wrap: wrap; }
+.w1412-rt-manual-layout .w1412-rt-manual-toolbar { flex-wrap: wrap; }
+.w1412-rt-manual-layout .w1412-rt-manual-toolbar input { min-width: 0; }
+.w1412-rt-manual-layout .w1412-rt-manual-compose textarea {
+  min-height: 82px;
+  flex: 1 0 auto;
+}
+.w1412-rt-m-menu { min-width: max-content; }
+.w1412-rt-m-menu button { display: block; width: 100%; text-align: left; }

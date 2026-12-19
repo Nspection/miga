@@ -1,0 +1,130 @@
+{
+  "generatedAt": "2026-12-19T12:34:19.174Z",
+  "version": "1.4.12",
+  "commit": "123449bf484955bc2822dc11f1d0885632a1b7a5",
+  "file": "browser-tunnel-1412.mjs",
+  "passed": 21,
+  "total": 21,
+  "checks": [
+    {
+      "name": "Туннель: split connected — circle, статус, профиль, split, команды",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: full connected — «Подключено · имя», split снят",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: stopped — «Не подключено», «Подключиться», split доступен",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: пусто — только «Добавить сервер», нет карточки профиля и split",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: служба отключена / не установлена — тексты, disabled circle",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: все состояния сессии отображаются в circle/status",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: busy/server, busy/invite, protocol_mismatch — точные тексты и ссылка настроек",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: совместимый вход — видимая команда, запуск connecting и авто-подтверждение",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: ошибка совместимого входа даёт alert и убирает повторное предложение",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: применение черновика — «Применяем…», применение и подтверждённый full",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: ошибка применения/откат, alert, повтор того же черновика",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: split-toggle — черновик, отмена, повтор и применение реальными кликами",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: full без правил — split недоступен; режим списков различает активные списки",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: выбор основного профиля мышью; pending и возврат; одноимённые — по id",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: длинные имена — ellipsis в карточке, полные подписи в списке, без горизонтального overflow",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: запуск — Запускается… → Проверка состояния… → подключено; alert ОК; остановка",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: запуск при черновике — предупреждение и отсутствие перехода",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: ошибка запуска — alert ошибки, состояние снова Stopped",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: состояние сохраняется при переходах Туннель ↔ Серверы ↔ Туннель",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: light theme и minimum 839×522 (dark/light) — без горизонтального overflow",
+      "status": "PASS"
+    },
+    {
+      "name": "Туннель: все сценарные снимки без alert; JS-ошибок и сети нет",
+      "status": "PASS"
+    }
+  ],
+  "networkRequestUrls": [
+    "file:///D:/miga-dev/design/index.html",
+    "file:///D:/miga-dev/design/styles/host.css",
+    "file:///D:/miga-dev/design/styles/win1412.css",
+    "file:///D:/miga-dev/design/styles/routing1412.css",
+    "file:///D:/miga-dev/design/styles/download-site.css",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/src/win1412/tunnel.js",
+    "file:///D:/miga-dev/design/src/win1412/invitation-qr.js",
+    "file:///D:/miga-dev/design/src/win1412/download-site.js",
+    "file:///D:/miga-dev/design/src/win1412/servers.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-access.js",
+    "file:///D:/miga-dev/design/src/win1412/model.js",
+    "file:///D:/miga-dev/design/src/win1412/view.js",
+    "file:///D:/miga-dev/design/src/win1412/servers-view.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-access-view.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-diagnostics.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-maintenance.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-owners.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-removal.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-conditions.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-direct.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-operations.js",
+    "file:///D:/miga-dev/design/src/win1412/routing.js",
+    "file:///D:/miga-dev/design/src/win1412/routing-view.js",
+    "file:///D:/miga-dev/design/src/win1412/settings.js",
+    "file:///D:/miga-dev/design/src/win1412/settings-view.js",
+    "file:///D:/miga-dev/design/src/win1412/exchange.js",
+    "file:///D:/miga-dev/design/src/win1412/exchange-view.js",
+    "file:///D:/miga-dev/design/src/win1412/harness.js",
+    "file:///D:/miga-dev/design/src/win1412/app.js",
+    "file:///D:/miga-dev/design/android/index.html",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico"
+  ],
+  "jsErrors": []
+}

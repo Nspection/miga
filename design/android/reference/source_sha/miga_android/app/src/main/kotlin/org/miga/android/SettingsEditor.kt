@@ -1,0 +1,135 @@
+package org.miga.android
+
+internal data class RoutingView(
+    val draft: StoredSettings,
+    val committedMode: RoutesMode?,
+    val pending: Boolean,
+) {
+    val sourceLabel: String get() {
+        val current = if (committedMode == RoutesMode.LISTS) "Правила из списков" else "Обычные правила"
+        if (!pending) return current
+        val next = if (draft.compiled) "Правила из списков" else "Обычные правила"
+        return "Сейчас — $current\nЧерновик — $next\nНажмите «Применить изменения», чтобы сохранить черновик."
+    }
+}
+
+internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsStore, SecretStore {
+    private var saved = StoredSettings(null)
+    private var edited = saved
+    private val pendingSecrets = mutableMapOf<String, InvitationSecret>()
+    private val removed = mutableSetOf<String>()
+
+    fun routingView() = RoutingView(edited, saved.library?.mode,
+        routingChanged || (edited.library != null && !edited.decode().sameRoutes(original)))
+
+    val originalRouting get() = saved.routing
+    val routingChanged get() = edited.routing != saved.routing
+
+    fun switchRouting(): SavedSettings {
+        val previous = edited.library ?: throw ListsUnavailableException()
+        val current = edited.decode()
+        val next = if (edited.compiled) previous.copy(mode = RoutesMode.ORDINARY)
+            else previous.copy(mode = RoutesMode.LISTS, ordinary = current.ordinaryRoutes())
+        val result = if (edited.compiled) current.withOrdinaryRoutes(previous.ordinary)
+            else current.withCompiledRoutes(RoutingListsCompiler.compile(current, next))
+        val routing = RoutingListsCodec.encode(next)
+        edited.checkWrite(result, routing)
+        edited = edited.copy(document = SettingsCodec.encode(result), routing = routing)
+        return result
+    }
+
+    val original get() = saved.decode()
+    val originalTheme get() = saved.theme
+    val theme get() = edited.theme
+    val hasChanges get() = routingChanged || edited.decode() != original || edited.theme != saved.theme
+
+    fun load(settings: StoredSettings) {
+        saved = settings
+        discard()
+    }
+
+    fun discard() {
+        edited = saved
+        pendingSecrets.clear()
+        removed.clear()
+    }
+
+    fun commitProtocol(limit: ProtocolLimit) {
+        saved = saved.copy(document = SettingsCodec.encode(original.copy(protocolLimit = limit)))
+        edited = edited.copy(document = SettingsCodec.encode(edited.decode().copy(protocolLimit = limit)))
+    }
+
+    fun selectTheme(theme: ThemeChoice) {
+        edited = edited.copy(theme = theme)
+    }
+
+    suspend fun saveTheme(theme: ThemeChoice, persist: suspend (ThemeChoice) -> Unit) {
+        if (theme != saved.theme) persist(theme)
+        saved = saved.copy(theme = theme)
+        edited = edited.copy(theme = theme)
+    }
+
+    fun changes(): PackagePreview {
+        val before = original
+        val after = edited.decode()
+        val refs = after.vpnProfiles.mapTo(HashSet()) { it.secretRef }
+        return PackagePreview(before, after, emptyList(), pendingSecrets.filterKeys { it in refs },
+            before.vpnProfiles.mapTo(HashSet()) { it.secretRef } - refs)
+    }
+
+    fun addCommittedProfile(committed: SavedSettings, profileId: String): SavedSettings {
+        val draft = edited.decode()
+        val next = draft.copy(profiles = draft.profiles + committed.profiles.filter { profile ->
+            profile.id == profileId && draft.profiles.none { it.id == profile.id }
+        })
+        saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
+        edited = edited.copy(document = SettingsCodec.encode(next), full = next.full)
+        return next
+    }
+
+    suspend fun removeCommittedProfiles(committed: SavedSettings, profileIds: Set<String>, cascade: Boolean = false): SavedSettings {
+        val draft = edited.decode()
+        val deleted = draft.profiles.filter { it.id in profileIds }
+        val next = if (cascade) deleted.fold(draft) { state, profile -> state.withoutProfile(profile.id) }
+            else draft.copy(profiles = draft.profiles - deleted.toSet())
+        deleted.forEach { delete(it.secretRef) }
+        saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
+        edited = edited.copy(document = SettingsCodec.encode(next), full = next.full)
+        return next
+    }
+
+    fun updateControlPorts(profileId: String, committed: SavedSettings): SavedSettings {
+        val before = original.vpnProfiles.single { it.id == profileId }
+        val update = committed.vpnProfiles.single { it.id == profileId }
+        val draft = edited.decode()
+        val next = draft.copy(profiles = draft.profiles.map { profile ->
+            if (profile.id == profileId && profile.secretRef == before.secretRef)
+                profile.copy(firstPort = update.firstPort, lastPort = update.lastPort, secretRef = update.secretRef)
+            else profile
+        })
+        saved = saved.copy(document = SettingsCodec.encode(committed), full = committed.full)
+        edited = edited.copy(document = SettingsCodec.encode(next), full = next.full)
+        return next
+    }
+
+    override suspend fun read() = edited
+
+    override suspend fun write(document: String, full: FullPreferences) {
+        edited.checkWrite(SettingsCodec.decode(document))
+        edited = edited.copy(document = document, full = full)
+    }
+
+    override suspend fun put(ref: String, keys: InvitationSecret) {
+        check(ref !in pendingSecrets)
+        pendingSecrets[ref] = keys
+        removed.remove(ref)
+    }
+
+    override suspend fun get(ref: String): InvitationSecret =
+        pendingSecrets[ref] ?: if (ref in removed) throw SecretUnavailable() else savedSecrets.get(ref)
+
+    override suspend fun delete(ref: String) {
+        pendingSecrets.remove(ref)
+        removed.add(ref)
+    }
+}

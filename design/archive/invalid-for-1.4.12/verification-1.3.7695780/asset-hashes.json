@@ -1,0 +1,18 @@
+[
+  {
+    "copy": "assets/android/ic_launcher_foreground.png",
+    "original": "miga_android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png",
+    "sha256": "f00dbcd06426a6314183188fe93d33b13e545ab20375e68586776559c8394185",
+    "originalSha256": "f00dbcd06426a6314183188fe93d33b13e545ab20375e68586776559c8394185",
+    "identical": true,
+    "bytes": 62094
+  },
+  {
+    "copy": "assets/windows/miga.ico",
+    "original": "MIGA Agent/Icon.ico",
+    "sha256": "784c15aee172a597d86b0a5a6f6006a6d31d49af222ae623b388828e863fe3e4",
+    "originalSha256": "784c15aee172a597d86b0a5a6f6006a6d31d49af222ae623b388828e863fe3e4",
+    "identical": true,
+    "bytes": 229206
+  }
+]

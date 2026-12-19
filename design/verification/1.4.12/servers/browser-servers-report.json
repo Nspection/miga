@@ -1,0 +1,186 @@
+{
+  "generatedAt": "2026-12-19T12:34:20.227Z",
+  "version": "1.4.12",
+  "commit": "123449bf484955bc2822dc11f1d0885632a1b7a5",
+  "file": "browser-servers-1412.mjs",
+  "passed": 35,
+  "total": 35,
+  "checks": [
+    {
+      "name": "Мои серверы (dark): обе строки, чекбоксы, «Поделиться», «⋯»; меню открывается у каждой строки",
+      "status": "PASS"
+    },
+    {
+      "name": "Мои серверы: одноимённые строки различаются id и правами; меню первой открывает управление",
+      "status": "PASS"
+    },
+    {
+      "name": "Поделиться: localAdminOnly — disabled-команды и пояснение; обычный — copy/QR/save",
+      "status": "PASS"
+    },
+    {
+      "name": "Share → один доступ из буфера и виртуального файла не дублируется",
+      "status": "PASS"
+    },
+    {
+      "name": "Переименовать VPN-профиль: ввод, отмена, пустое имя и сохранение без общего применения",
+      "status": "PASS"
+    },
+    {
+      "name": "Приглашение…: меню из трёх источников, пустой текст и ошибка, затем валидный текст",
+      "status": "PASS"
+    },
+    {
+      "name": "Удалить подключение: confirm, отмена и подтверждение; повторное открытие и подтверждение другой строки",
+      "status": "PASS"
+    },
+    {
+      "name": "Посмотреть правила маршрутизации: живой экран КТ-4, выбранный профиль по id и возврат",
+      "status": "PASS"
+    },
+    {
+      "name": "Добавить сервер: диалог из четырёх способов; «Новый сервер» → редактор VPS; пустой Save → alert",
+      "status": "PASS"
+    },
+    {
+      "name": "Заголовок «Серверы» и карточка списка: отступы/оформление по XAML; заполненное и пустое состояния",
+      "status": "PASS"
+    },
+    {
+      "name": "Эталонный список Администрирования: 3 строки, выбранная строка, стрелки и отдельная строка импорта портов",
+      "status": "PASS"
+    },
+    {
+      "name": "Меню ⋯ — отдельный слой выше окна: выходит за рамку приложения и не обрезано, ширина как в эталоне",
+      "status": "PASS"
+    },
+    {
+      "name": "Скроллбар списка в dark/light — не белая полоса; нижние команды доступны прокруткой",
+      "status": "PASS"
+    },
+    {
+      "name": "Добавить сервер → Ввести текст: disabled Продолжить, Назад, ошибка, подтверждение и сохранение",
+      "status": "PASS"
+    },
+    {
+      "name": "Одно подтверждение: выбор отдельного профиля, отмена и повтор без дубликата",
+      "status": "PASS"
+    },
+    {
+      "name": "Пакет правил: «Дополнить» и «Заменить» дают разные правила, реквизиты профиля сохраняются",
+      "status": "PASS"
+    },
+    {
+      "name": "Добавить по QR: MigaQrScanWindow — камера недоступна, открыть изображение → QR-импорт",
+      "status": "PASS"
+    },
+    {
+      "name": "Флажок «Активен»: основной защищён, отключение свободного профиля видно в Туннеле",
+      "status": "PASS"
+    },
+    {
+      "name": "Флажок «Активен» в режиме списков: конфликт — alert «Конфликты маршрутов», сервер остаётся выключен",
+      "status": "PASS"
+    },
+    {
+      "name": "RulePlan при активации: приложения, домен+поддомен, IP-диапазоны, общий список; отказ атомарен",
+      "status": "PASS"
+    },
+    {
+      "name": "Пустой Туннель → «Добавить сервер»: тот же общий сценарий; отмена и успешный профиль на обоих экранах",
+      "status": "PASS"
+    },
+    {
+      "name": "Администрирование: список VPS, меню строки, карточка и «Дополнительные действия»",
+      "status": "PASS"
+    },
+    {
+      "name": "Администрирование: два одноимённых VPS различаются id; меню «по SSH» и «по MIGA» открывают разные карточки",
+      "status": "PASS"
+    },
+    {
+      "name": "Администрирование: переименование с ошибкой >40, затем успех; удаление с чекбоксами",
+      "status": "PASS"
+    },
+    {
+      "name": "Администрирование: «Импорт приглашения» → admin-токен → подтверждение → новая карточка",
+      "status": "PASS"
+    },
+    {
+      "name": "Карточка: Проверить состояние, Управление VPN, SSH toggle, Реквизиты SSH (ошибка/сохранение)",
+      "status": "PASS"
+    },
+    {
+      "name": "Раздел «Управление сервером»: Приглашения → Сеансы; отключение сеанса, подтверждение",
+      "status": "PASS"
+    },
+    {
+      "name": "Настройки: поля и темы; ошибка DNS/лимита, сохранение и сообщение; уход с подтверждением",
+      "status": "PASS"
+    },
+    {
+      "name": "SetSection через левое меню: несохранённые настройки сохраняют черновик без произвольного confirm",
+      "status": "PASS"
+    },
+    {
+      "name": "Проверка: статус, сеть, время/синхронизация, UDP — видимые результаты",
+      "status": "PASS"
+    },
+    {
+      "name": "Порты: ошибка, По умолчанию, подтверждение, пакет и «Обновить профиль»",
+      "status": "PASS"
+    },
+    {
+      "name": "Условные команды: Сайт загрузок в карточке VPS и возврат",
+      "status": "PASS"
+    },
+    {
+      "name": "Условные команды: установка MIGA, обновление/переустановка, владельцы, план и полное удаление",
+      "status": "PASS"
+    },
+    {
+      "name": "Escape закрывает меню и диалог; ошибки JS/сети отсутствуют",
+      "status": "PASS"
+    },
+    {
+      "name": "Обе темы и оставшиеся начальные сценарии серверов — снимки для ревью",
+      "status": "PASS"
+    }
+  ],
+  "networkRequestUrls": [
+    "file:///D:/miga-dev/design/index.html",
+    "file:///D:/miga-dev/design/styles/host.css",
+    "file:///D:/miga-dev/design/styles/win1412.css",
+    "file:///D:/miga-dev/design/styles/routing1412.css",
+    "file:///D:/miga-dev/design/styles/download-site.css",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/src/win1412/tunnel.js",
+    "file:///D:/miga-dev/design/src/win1412/invitation-qr.js",
+    "file:///D:/miga-dev/design/src/win1412/download-site.js",
+    "file:///D:/miga-dev/design/src/win1412/servers.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-access.js",
+    "file:///D:/miga-dev/design/src/win1412/model.js",
+    "file:///D:/miga-dev/design/src/win1412/view.js",
+    "file:///D:/miga-dev/design/src/win1412/servers-view.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-access-view.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-diagnostics.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-maintenance.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-owners.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-removal.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-conditions.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-direct.js",
+    "file:///D:/miga-dev/design/src/win1412/admin-operations.js",
+    "file:///D:/miga-dev/design/src/win1412/routing.js",
+    "file:///D:/miga-dev/design/src/win1412/routing-view.js",
+    "file:///D:/miga-dev/design/src/win1412/settings.js",
+    "file:///D:/miga-dev/design/src/win1412/settings-view.js",
+    "file:///D:/miga-dev/design/src/win1412/exchange.js",
+    "file:///D:/miga-dev/design/src/win1412/exchange-view.js",
+    "file:///D:/miga-dev/design/src/win1412/harness.js",
+    "file:///D:/miga-dev/design/src/win1412/app.js",
+    "file:///D:/miga-dev/design/android/index.html",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico",
+    "file:///D:/miga-dev/design/assets/windows/miga.ico"
+  ],
+  "jsErrors": []
+}

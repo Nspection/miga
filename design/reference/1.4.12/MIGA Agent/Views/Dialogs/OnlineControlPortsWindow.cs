@@ -1,0 +1,252 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+using MIGA_Agent.Services;
+
+namespace MIGA_Agent.Views.Dialogs;
+
+internal sealed class OnlineControlPortsWindow : Window
+{
+    private Window DialogOwner => Window.GetWindow(body) ?? this;
+
+    private const string Scope = "control_ports";
+    private readonly StackPanel body = new() { Margin = new Thickness(16) };
+    private readonly TextBox firstPort = new();
+    private readonly TextBox lastPort = new();
+    private readonly TextBlock current = new();
+    private readonly NotificationCenter notifications;
+    private NotificationEntry? progress;
+    private readonly Button outcome;
+    private readonly Button save;
+    private readonly Button? apply;
+    private readonly Func<JsonElement, Task>? applyProfile;
+    private readonly ServerAdminRequest request;
+    private readonly Func<Guid?>? readPendingOperation;
+    private readonly Func<(string Host, string? ProfileId)> controlEntryTarget;
+    private long revision;
+    private Guid? pendingId;
+    private Dictionary<string, object?>? pendingCommand;
+    private string? packageId;
+
+    internal OnlineControlPortsWindow(ServerAdminRequest request, string host, Func<JsonElement, Task>? applyProfile,
+        string? profileId = null, Func<Guid?>? readPendingOperation = null,
+        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null, Action<Button>? configureImport = null)
+    {
+        this.request = request;
+        this.readPendingOperation = readPendingOperation;
+        controlEntryTarget = readControlEntryTarget ?? (() => (host, profileId));
+        this.applyProfile = applyProfile;
+        Title = "Управляющие порты MIGA — " + host;
+        Width = 520;
+        SizeToContent = SizeToContent.Height;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        ShowInTaskbar = false;
+        Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        MaxHeight = SystemParameters.WorkArea.Height;
+        notifications = NotificationHost.Attach(this);
+        var ports = new StackPanel();
+        body.Children.Add(AdminLayout.Card(ports));
+        ports.Children.Add(AdminLayout.Caption("Управляющие порты UDP", true));
+        ports.Children.Add(current);
+        ports.Children.Add(AdminLayout.Pair(
+            AdminLayout.Field("Первый порт", firstPort, "От 1024"),
+            AdminLayout.Field("Последний порт", lastPort, "До 65535")));
+        var actions = new WrapPanel();
+        ports.Children.Add(actions);
+        Add(actions, "Проверить диапазон", async () =>
+        {
+            var result = await request(Guid.Empty, Scope, "check", ReadRange());
+            Notify($"Диапазон доступен. Резерв портов для сеансов: {result.GetProperty("available")}.");
+        });
+        Add(actions, "По умолчанию", () =>
+        {
+            firstPort.Text = "10000";
+            lastPort.Text = "15000";
+            return Task.CompletedTask;
+        });
+        Add(actions, "Обновить диапазон", async () =>
+        {
+            var fields = ReadRange();
+            fields["revision"] = revision;
+            if (!MessageDialog.Confirm(DialogOwner, "Сменить управляющие порты после проверки входа через новый диапазон?", Title))
+                return;
+            if (pendingCommand == null || !pendingCommand.SequenceEqual(fields))
+            {
+                pendingCommand = fields;
+                ShowOutcome();
+                pendingId = Guid.NewGuid();
+            }
+            var response = await request(pendingId!.Value, Scope, "begin", fields);
+            if (response.TryGetProperty("ticket", out var ticket))
+            {
+                if (progress is { } active)
+                    notifications.UpdateProgress(active, "Управляющие порты", "Проверяется вход через новый диапазон…");
+                var target = controlEntryTarget();
+                await ServerAdministration.CheckUdpAsync(target.Host, ticket, confirmControlEntry: true, profileId: directSession?.Invoke() == true ? null : target.ProfileId);
+            }
+            await WaitForResult(response.GetProperty("id").GetString()!, response);
+        });
+        outcome = Add(actions, "Проверить исход", async () =>
+        {
+            if (pendingId is not Guid id)
+            {
+                await Refresh();
+                if (pendingId is not Guid found)
+                    return;
+                id = found;
+            }
+            await WaitForResult(id.ToString("N"), await ReadStatus(id.ToString("N")));
+        });
+        outcome.Visibility = Visibility.Collapsed;
+        var packages = new StackPanel();
+        body.Children.Add(AdminLayout.Card(packages));
+        packages.Children.Add(AdminLayout.Caption("Обновление для других устройств", true));
+        packages.Children.Add(AdminLayout.Caption("Передайте подписанный файл .miga-ports на устройства, где сохранён этот сервер."));
+        var files = new WrapPanel();
+        packages.Children.Add(files);
+        if (configureImport != null)
+        {
+            var import = new Button { Content = "Импорт обновления портов", Margin = new Thickness(0, 0, 6, 6) };
+            AdminLayout.Action(import);
+            configureImport(import);
+            files.Children.Add(import);
+        }
+        save = Add(files, "Сохранить пакет…", async () =>
+        {
+            var picker = new SaveFileDialog
+            {
+                FileName = "miga-control-ports.miga-ports", DefaultExt = ".miga-ports",
+                Filter = "Обновление портов MIGA (*.miga-ports)|*.miga-ports"
+            };
+            if (picker.ShowDialog(DialogOwner) == true)
+                await File.WriteAllTextAsync(picker.FileName, (await ReadPackage()).GetRawText());
+        });
+        save.Visibility = Visibility.Collapsed;
+        save.IsEnabled = false;
+        if (applyProfile != null)
+        {
+            apply = Add(files, "Обновить профиль", ApplyProfile);
+            apply.Visibility = Visibility.Collapsed;
+            apply.IsEnabled = false;
+        }
+        var content = (FrameworkElement)Content;
+        RoutedEventHandler? initialize = null;
+        initialize = async (_, _) =>
+        {
+            content.Loaded -= initialize;
+            await Run(Refresh);
+        };
+        content.Loaded += initialize;
+    }
+
+    private async Task<JsonElement> ReadPackage() => await request(Guid.Empty, Scope, "package",
+        new Dictionary<string, object?> { ["id"] = packageId ?? throw new InvalidDataException() });
+
+    private async Task ApplyProfile()
+    {
+        if (applyProfile == null || controlEntryTarget().ProfileId == null) return;
+        await applyProfile(await ReadPackage());
+        Notify("Новый диапазон сохранён в VPN-профиле.");
+    }
+
+    private async Task<JsonElement> ReadStatus(string id) => await request(Guid.Empty, Scope, "status",
+        new Dictionary<string, object?> { ["id"] = id });
+
+    private void ShowOutcome() => outcome.Visibility = Visibility.Visible;
+
+    private async Task Refresh()
+    {
+        var result = await request(Guid.Empty, Scope, "get", null);
+        var range = result.GetProperty("control_ports");
+        revision = result.GetProperty("revision").GetInt64();
+        current.Text = $"Действующий диапазон: {range[0]}–{range[1]}";
+        firstPort.Text = range[0].GetInt32().ToString(CultureInfo.InvariantCulture);
+        lastPort.Text = range[1].GetInt32().ToString(CultureInfo.InvariantCulture);
+        if (result.TryGetProperty("pending_id", out var pending))
+            pendingId = Guid.ParseExact(pending.GetString()!, "N");
+        else if (readPendingOperation != null)
+            pendingId = readPendingOperation();
+        packageId = result.TryGetProperty("package_id", out var package) ? package.GetString() : null;
+        outcome.Visibility = pendingId == null ? Visibility.Collapsed : Visibility.Visible;
+        UpdatePackageActions();
+    }
+
+    private void UpdatePackageActions()
+    {
+        save.Visibility = packageId == null ? Visibility.Collapsed : Visibility.Visible;
+        save.IsEnabled = packageId != null;
+        if (apply != null)
+        {
+            apply.IsEnabled = save.IsEnabled && controlEntryTarget().ProfileId != null;
+            apply.Visibility = apply.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private async Task WaitForResult(string id, JsonElement result)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (result.GetProperty("state").GetString() is "pending" or "confirmed")
+        {
+            if (watch.Elapsed >= TimeSpan.FromSeconds(35))
+            {
+                Notify("Смена ещё обрабатывается. Проверьте исход операции.", NotificationKind.Warning);
+                return;
+            }
+            await Task.Delay(600);
+            result = await ReadStatus(id);
+        }
+        pendingId = null;
+        pendingCommand = null;
+        await Refresh();
+        if (result.GetProperty("state").GetString() == "committed")
+        {
+            packageId = id;
+            UpdatePackageActions();
+            Notify("Новый диапазон подтверждён. Подписанный пакет готов.");
+            await ApplyProfile();
+        }
+        else
+            Notify("Смена отменена. Прежний диапазон действует.");
+    }
+
+    private Dictionary<string, object?> ReadRange()
+    {
+        if (!ushort.TryParse(firstPort.Text, NumberStyles.None, CultureInfo.InvariantCulture, out ushort first) ||
+            !ushort.TryParse(lastPort.Text, NumberStyles.None, CultureInfo.InvariantCulture, out ushort last) ||
+            first < 1024 || last < first)
+            throw new InvalidDataException("Введите диапазон портов от 1024 до 65535.");
+        return new() { ["first_port"] = first, ["last_port"] = last };
+    }
+
+    private Button Add(Panel panel, string label, Func<Task> operation)
+    {
+        var button = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(8, 4, 8, 4) };
+        AdminLayout.Action(button, label == "Проверить диапазон");
+        panel.Children.Add(button);
+        button.Click += async (_, _) => await Run(operation);
+        return button;
+    }
+
+    private async Task Run(Func<Task> operation)
+    {
+        if (progress != null) return;
+        body.IsEnabled = false;
+        var notification = notifications.ShowProgress("Управляющие порты");
+        progress = notification;
+        try { await operation(); }
+        catch (ControlPortsProfileException error) { Notify(error.Message, NotificationKind.Error); }
+        catch (Exception error) { Notify(SshCommandErrors.UserMessage(error), NotificationKind.Error); }
+        finally
+        {
+            progress = null;
+            notifications.Dismiss(notification);
+            body.IsEnabled = true;
+        }
+    }
+
+    private void Notify(string message, NotificationKind kind = NotificationKind.Information) =>
+        notifications.Show("Управляющие порты", message, kind);
+}

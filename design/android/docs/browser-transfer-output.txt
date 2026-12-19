@@ -1,0 +1,15 @@
+PASS fresh file:// launch has no network requests and renders the tunnel
+PASS transfer: export, import preview, port update signature dialog and simulated QR
+PASS package import applies settings, servers, routing and rules from a local file
+PASS export with one access copy requires confirmation and saves the package
+PASS theme-only package stays in the draft until apply, and exit discard restores the saved theme
+PASS routing from scenario clean with 0 profiles: add server via invitation UI, create/assign list, both modes, apply and reload
+PASS routing.unavailable blocked writes: delete, replacement and import refuse, document/draft/data intact after reload
+PASS checkWrite valid library: used and unused server deletion; replacement allowed without losing routes
+PASS standalone copy works inside an iframe at 480x800 without network
+
+SUMMARY {
+  "total": 9,
+  "passed": 9,
+  "failed": 0
+}

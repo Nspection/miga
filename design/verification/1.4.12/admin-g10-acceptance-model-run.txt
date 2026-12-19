@@ -1,0 +1,11 @@
+PASS  RightsDenied: NextAction «Изменить реквизиты SSH», клик открывает EditingOwner, отмена сохраняет права-флаг, повтор и сохранение пароля восстанавливают управление; данные целы
+PASS  NeedsRecoveryConfirmation: точный диалог, отмена без изменений, повтор+подтверждение→completeRecover; приоритет Recover выше Update/Start/ChannelLost
+PASS  ActionKind.Update: gating HasUpdate+HasConfirmedSsh+samed confirmed/action owner+service active+missing management; диалог с target, отмена/повтор, успешное обновление 1.4.4/management=true, данные сохранены
+PASS  Приоритет нескольких команд: TimedOut Retry > BlockedKey/RightsDenied Credentials > Recover > Start > Update > ChannelLost Retry; выбор кнопки и обработчик совпадают
+PASS  HasPending: PendingStatus/действие/Следующая операция, защита второй операции; обычный «Проверить исход» не shift/успех без подтверждения
+PASS  InvitationWindow: issued.Id подтверждается только после успешного показа (ContentRendered); ошибка до показа/несовпадение issued.Id сохраняет элемент; соседние операции целы
+PASS  CanRecoverIssuance/RequiredCheckInitiator: подтверждение запроса с прежним Id, отказ/отмена, потеря канала, unknown→повтор; issued window после успешного запроса; соседние операции и UI-модалка
+PASS  Достижимый через UI pending: restart с nextRestartOutcome=unknown создаёт очередь; проверка исхода снимает только после подтверждения; потеря канала/повтор; разблокировка после последней операции и смена VPS
+
+Итого G-10 acceptance NextAction/pending 1.4.12: 8/8 PASS
+

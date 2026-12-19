@@ -1,0 +1,6 @@
+commit=a798eaf380bdcc0e55e0cd79db9e68289099a0fa
+2026-12-18 09:24:10 +0300
+MIGA-22: выпуск 1.4.12-qa (Android 43, Linux 1.4.4)
+
+This is a read-only source snapshot extracted via git show for UI work in design/.
+It is not a checkout and does not change the current branch.

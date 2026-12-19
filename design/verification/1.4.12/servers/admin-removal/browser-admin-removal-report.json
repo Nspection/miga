@@ -1,0 +1,39 @@
+{
+  "generatedAt": "2026-12-19T12:33:24.705Z",
+  "passed": 8,
+  "total": 8,
+  "results": [
+    {
+      "name": "SSH: план→чекбокс+host→SSH-этапы→removed; site/update/quick скрыты, владельцы/доступы очищены, настройки и VPN-профили целы; EditingOwner-пароль возвращает установку",
+      "status": "PASS"
+    },
+    {
+      "name": "SSH partial: подтверждение → partial; removed=false, доступы живы, сообщение этапа и retry кликом",
+      "status": "PASS"
+    },
+    {
+      "name": "Приглашение: unknown→retry→removed; сообщения RemovalReceipt, доступы очищены, invitation-кнопка исчезает",
+      "status": "PASS"
+    },
+    {
+      "name": "Комбинации права: удаление без vpn_update работает; preview без receipt даёт только план и блокирует удаление; UI и обработчик согласованы",
+      "status": "PASS"
+    },
+    {
+      "name": "Отрицательно: потеря живого канала при открытом подтверждении (invitation) и потеря canRemoveViaSsh при живой привязке (SSH) не запускают/не чистят; восстановление канала → новый preview/confirm→removed",
+      "status": "PASS"
+    },
+    {
+      "name": "Direct-session клики: исходный direct не заменяется оставшимся VPN; отдельный ShowYesNo можно отменить; смена профиля с теми же caps → changed; новый preview после отказа → removed",
+      "status": "PASS"
+    },
+    {
+      "name": "Светлая тема и минимальное окно 839×522: подтверждение удаления читаемо, без горизонтального overflow; отмена ничего не меняет",
+      "status": "PASS"
+    },
+    {
+      "name": "Только локальные ресурсы и нет JS-исключений",
+      "status": "PASS"
+    }
+  ]
+}
