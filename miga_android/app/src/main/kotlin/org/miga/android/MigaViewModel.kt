@@ -243,7 +243,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             check(profile in draft.profiles) { "Профиль изменился. Откройте его заново." }
             val original = editor.original.profiles.single { it.id == profile.id }
             check(original.secretRef == profile.secretRef) { "Сначала завершите замену приглашения." }
-            draft.requireMirror(mirrorId, profile.id, profile.address, administration, vpnDirectoryProfiles.value.identities)
+            withContext(Dispatchers.IO) {
+                draft.requireMirrorAssignment(mirrorId, profile.id, profile.address, administration,
+                    vpnDirectoryProfiles.value.identities, ssh = legacyAdministration::sshMirrorUsers)
+            }
             val next = draft.withMirror(profile.id, mirrorId, administration)
             withContext(NonCancellable) {
                 val committed = persistent.saveMirror(original, mirrorId, administration)
@@ -364,7 +367,13 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     (profile !in known.profiles || known.identities[profile.id] == identity)
             }) { "Сначала завершите изменения в «Моих серверах»." }
             val target = destination ?: grant
-            before.requireMirror(mirrorId, target?.id, identity.host, identities = known.identities, key = identity.publicKey)
+            val draft = editor.read().decode()
+            withContext(Dispatchers.IO) {
+                before.requireMirrorAssignment(mirrorId, target?.id, identity.host, false, known.identities,
+                    identity.publicKey, legacyAdministration::sshMirrorUsers)
+                if (draft != before) draft.requireMirrorAssignment(mirrorId, target?.id, identity.host, false,
+                    known.identities, identity.publicKey)
+            }
             check(target == null || target in before.profiles) { "Сначала примените изменения профиля." }
             val qr = if (grant != null) {
                 check(allowsAdministration(grant.id) && grant in before.profiles)
@@ -532,12 +541,14 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (current.effects != plan.effects || current.choices.isNotEmpty() && current.choices.none { it.id == choice })
                     return@confirm current
-                val mirrorId = if (input.configureMirror) input.mirrorId
-                    else current.target?.mirrorId(input.administrationMirror)
-                val mirror = current.before.requireMirror(mirrorId, current.target?.id, source.address,
-                    input.administrationMirror, vpnDirectoryProfiles.value.identities, source.publicKey)
+                val draft = editor.read().decode()
+                val mirror = withContext(Dispatchers.IO) {
+                    val identities = vpnDirectoryProfiles.value.identities
+                    if (draft != current.before) current.validateMirrors(draft, identities)
+                    current.validateMirrors(current.before, identities, legacyAdministration::sshMirrorUsers)
+                }
                 if (current.deferredVpnReplacement) {
-                    publish(editor.stageVpnReplacement(checkNotNull(current.target), input.qr, mirrorId))
+                    publish(editor.stageVpnReplacement(checkNotNull(current.target), input.qr, current.mirrorFor(false)))
                     invitationImports.complete(input.id)
                     refreshInvitationRecovery()
                     return@confirm null
@@ -594,7 +605,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     firstPort = if (current.replace || profile.requiresInvitation) base.firstPort else profile.firstPort,
                     lastPort = if (current.replace || profile.requiresInvitation) base.lastPort else profile.lastPort,
                     secretRef = base.secretRef, requiresInvitation = false,
-                    vpnMirrorId = base.vpnMirrorId, adminMirrorId = base.adminMirrorId,
+                    vpnMirrorId = if (current.vpn) base.vpnMirrorId else profile.vpnMirrorId,
+                    adminMirrorId = if (current.admin) base.adminMirrorId else profile.adminMirrorId,
                     enabled = profile.enabled && !profile.requiresInvitation && !profile.hiddenFromRoutes,
                     hiddenFromRoutes = if (current.vpn) false else profile.hiddenFromRoutes,
                 )
@@ -853,6 +865,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         change(success, failure, offerSplit = !hasImportedMode) {
             // Access (invitations/replaced credentials) is durable first; the package network
             // (rules, routing, activity) stays a draft for the separate Apply.
+            withContext(Dispatchers.IO) {
+                preview.after.checkMirrorChangesFrom(preview.before, legacyAdministration::sshMirrorUsers)
+            }
             access.applyPackage(editor, preview, importedTheme, savedStore::writeTheme)
         }
 
@@ -1001,6 +1016,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             if (!changes.after.full.enabled) {
                 val conflicts = RoutePlan(changes.after).conflicts
                 require(conflicts.isEmpty()) { "Устраните конфликты маршрутов. " + conflicts.take(3).joinToString() }
+            }
+            withContext(Dispatchers.IO) {
+                changes.after.checkMirrorChangesFrom(changes.before, legacyAdministration::sshMirrorUsers)
             }
             val rollback = updateVpn(changes.after)
             try {

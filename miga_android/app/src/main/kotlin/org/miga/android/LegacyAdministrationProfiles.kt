@@ -25,6 +25,10 @@ internal class LegacyAdministrationProfiles(private val directory: VpsDirectoryS
         return frozen ?: eligible(stored.decode())
     }
 
+    fun sshMirrorUsers(): List<Vps> = checkNotNull(directory.read()) {
+        "Не удалось проверить, какие подключения SSH используют зеркало."
+    }.sshRows()
+
     fun removed(): Set<String>? = directory.read()?.removedAdministrationIds()
 
     fun saveExclusions(expected: Set<String>, next: Set<String>, grant: String? = null) {

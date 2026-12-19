@@ -84,7 +84,7 @@ internal fun InvitationImportDialog(
                         }
                         if (error != null || input.mirrorId != null || input.origin == InvitationOrigin.EXTERNAL || recovery != null)
                             MirrorPicker(current.before.vpnMirrorOptions(current.target?.id, input.qr.address,
-                                input.administrationMirror, directory.identities, input.qr.publicKey),
+                                current.admin, directory.identities, input.qr.publicKey),
                                 input.mirrorId, enabled = !working && !uncertain) { id ->
                                 if (onMirrorChange != null) onMirrorChange(id)
                                 else input = input.copy(mirrorId = id, configureMirror = true)

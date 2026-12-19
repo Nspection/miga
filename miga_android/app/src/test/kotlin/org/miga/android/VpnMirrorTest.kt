@@ -42,6 +42,98 @@ class VpnMirrorTest {
 
     private fun wireVersion() = ByteBuffer.wrap(Base64.getDecoder().decode(local.stored.document)).int
 
+    @Test fun myServersAdminInvitationUsesOneChoiceForBothNewRoles() = runBlocking {
+        val jump = add("Mirror", "9.9.9.9")
+        val saved = repository.load()
+        fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val fields = invitationFields(testInvitation()).put("client_id", encode("MIGA16".encodeToByteArray() + ByteArray(10)))
+        val pending = parseServerQr("miga2:" + encode(fields.toString().encodeToByteArray()))
+        val qr = boundAdminInvitation(pending, javax.crypto.spec.SecretKeySpec(ByteArray(32) { 1 }, "HmacSHA256"))
+        val input = ImportInvitation("Target", pending, InvitationOrigin.MY_SERVERS, mirrorId = jump.id)
+        val plan = planInvitation(input, qr, saved, emptyMap(), emptySet(), null)
+        assertTrue(plan.admin && plan.vpn)
+        assertEquals(jump, plan.validateMirrors(saved))
+        val committed = repository.commitInvitation(plan, qr, UUID.randomUUID().toString())
+        val row = repository.load().profiles.single { it.id == committed.profileId }
+        assertEquals(jump.id, row.vpnMirrorId)
+        assertEquals(jump.id, row.adminMirrorId)
+        assertEquals(jump.address, repository.hiddenAdministrationSession(row.id).outer?.serverAddress)
+        val full = committed.settings.copy(full = FullPreferences(true, row.id))
+        assertEquals(jump.address, repository.snapshot(emptySet(), true, full).profiles.getValue(row.id).outer?.serverAddress)
+    }
+
+    @Test fun onlyTheRoleBeingAddedChangesItsMirrorRegardlessOfPickerOrigin() = runBlocking {
+        val row = add("Target", "8.8.8.8")
+        val vpn = add("VPN", "9.9.9.9")
+        val management = add("Admin", "1.1.1.1")
+        val qr = parseServerQr(secrets.get(row.secretRef).invitation)
+        val both = repository.saveMirror(row, vpn.id, false)
+        val input = ImportInvitation(row.name, qr, InvitationOrigin.MY_SERVERS, mirrorId = management.id)
+        val adminPlan = InvitationPlan(input, both, both.profiles.first(), false, true, false, emptyList())
+        val added = repository.commitInvitation(adminPlan, qr, UUID.randomUUID().toString()).settings
+        assertEquals(vpn.id, added.profiles.first().vpnMirrorId)
+        assertEquals(management.id, added.profiles.first().adminMirrorId)
+        val vpnPlan = InvitationPlan(input.copy(administrationMirror = true, mirrorId = null, configureMirror = true),
+            added, added.profiles.first(), true, false, false, emptyList())
+        val result = repository.commitInvitation(vpnPlan, qr, UUID.randomUUID().toString()).settings
+        assertNull(result.profiles.first().vpnMirrorId)
+        assertEquals(management.id, result.profiles.first().adminMirrorId)
+    }
+
+    @Test fun reverseChainIsRejectedBeforeDraftInvitationPackageOrCredentialsChange() = runBlocking {
+        val a = add("First", "8.8.8.8")
+        val b = add("Middle", "9.9.9.9")
+        val c = add("Last", "1.1.1.1")
+        val saved = repository.saveMirror(a, b.id, false)
+        val before = local.read()
+        val credentials = secrets.values.toMap()
+        val editor = SettingsEditor(secrets)
+        editor.load(before)
+        val qr = parseServerQr(secrets.get(b.secretRef).invitation)
+        val ref = UUID.randomUUID().toString()
+        val plan = InvitationPlan(ImportInvitation(b.name, qr, InvitationOrigin.LOCAL_ISSUE, mirrorId = c.id),
+            saved, b, true, false, false, emptyList())
+        val invalid = saved.copy(profiles = saved.profiles.map { if (it.id == b.id) b.copy(vpnMirrorId = c.id, secretRef = ref) else it })
+        val preview = PackagePreview(saved, invalid, emptyList(), mapOf(ref to InvitationSecret(qr.invitation)), setOf(b.secretRef))
+        val journal = object : AccessJournalStore {
+            override fun readAll() = emptyList<AccessJournalEntry>()
+            override fun save(entry: AccessJournalEntry) = fail("Unexpected journal write")
+            override fun remove(operationId: String) = fail("Unexpected journal removal")
+        }
+        suspend fun rejected(action: suspend () -> Unit) {
+            val error = runCatching { action() }.exceptionOrNull()
+            assertTrue(error?.message.orEmpty(), error?.message?.contains("First") == true)
+        }
+        rejected { saved.withMirror(b.id, c.id, false) }
+        rejected { saved.withMirror(b.id, a.id, false) }
+        rejected { repository.saveMirror(b, c.id, false) }
+        rejected { editor.stageVpnReplacement(b, qr, c.id) }
+        rejected { repository.commitInvitation(plan, qr, ref) }
+        rejected { repository.applyPackage(preview) }
+        rejected { repository.commitPackageAccess(invalid, preview.secrets, preview.replacedRefs, journal) }
+        assertEquals(before, local.read())
+        assertEquals(before, editor.read())
+        assertEquals(credentials, secrets.values)
+        val cleared = repository.saveMirror(saved.profiles.first(), null, false)
+        assertEquals(c.id, repository.saveMirror(cleared.profiles[1], c.id, false).profiles[1].vpnMirrorId)
+    }
+
+    @Test fun protectsManagementAndSshDependentsAndListsTheirNames() = runBlocking {
+        val a = add("Admin target", "8.8.8.8")
+        val b = add("Mirror", "9.9.9.9")
+        val c = add("Last", "1.1.1.1")
+        val saved = repository.saveMirror(a, b.id, true)
+        val ssh = Vps("owner", "SSH target", "8.8.4.4", 22, "root", adminMirrorId = b.id)
+        for (admin in listOf(false, true)) {
+            val next = saved.copy(profiles = saved.profiles.map { if (it.id == b.id) it.withMirror(c.id, admin) else it })
+            val error = assertThrows(IllegalStateException::class.java) {
+                next.checkMirrorChangesFrom(saved) { listOf(ssh) }
+            }
+            assertTrue(error.message.orEmpty().contains("Admin target"))
+            assertTrue(error.message.orEmpty().contains("SSH target"))
+        }
+    }
+
     @Test fun mirrorOnlyEditPreservesCredentialsRulesAndBothModes() = runBlocking {
         val target = add("Target", "8.8.8.8")
         val jump = add("Finland", "9.9.9.9")

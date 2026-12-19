@@ -544,12 +544,14 @@ class SettingsRepository(
             enabled = target.enabled && !target.requiresInvitation && !target.hiddenFromRoutes,
             hiddenFromRoutes = target.hiddenFromRoutes && !plan.vpn,
         )
-        val next = if (plan.input.configureMirror) {
-            before.requireMirror(plan.input.mirrorId, imported.id, qr.address, plan.input.administrationMirror)
-            imported.withMirror(plan.input.mirrorId, plan.input.administrationMirror)
-        } else imported
+        plan.validateMirrors(before)
+        val next = imported.copy(
+            vpnMirrorId = if (plan.vpn) plan.mirrorFor(false) else imported.vpnMirrorId,
+            adminMirrorId = if (plan.admin) plan.mirrorFor(true) else imported.adminMirrorId,
+        )
         val updated = before.copy(profiles = if (target == null) before.profiles + next else
             before.profiles.map { if (it.id == next.id) next else it })
+        updated.checkMirrorChangesFrom(before)
         if (updated == before) return@withLock AccessCommitResult(before, next.id, created = false, repeated = true)
         withContext(NonCancellable) {
             if (useNew) {
@@ -764,6 +766,7 @@ class SettingsRepository(
         if (secrets.isEmpty()) return@withLock PackageAccessCommit(before.decode(), emptySet(), changed = false)
         var stored = before
         var updated = stored.decode()
+        after.checkMirrorChangesFrom(updated)
         var changed = false
         val imported = mutableSetOf<String>()
         var index = 0
@@ -794,6 +797,7 @@ class SettingsRepository(
             }
             val next = routingDefaults(updated.copy(profiles = if (existing == null) updated.profiles + profile
                 else updated.profiles.map { if (it.id == profile.id) profile else it }))
+            next.checkMirrorChangesFrom(updated)
             val encoded = SettingsCodec.encode(next)
             var entry = AccessJournalEntry("$operationId#$index", accessFingerprint(secret.invitation), invite.clientId,
                 profile.id, "", AccessJournalState.PREPARED)
@@ -1315,6 +1319,7 @@ class SettingsRepository(
         val before = settingsStore.read()
         check(before.decode() == preview.before && (draft == null || before.routing == expectedRouting)) { "Настройки изменились. Повторите предпросмотр." }
         val updated = preview.after
+        updated.checkMirrorChangesFrom(preview.before)
         val target = draft?.routing ?: before.routing
         before.checkWrite(updated, target)
         val document = SettingsCodec.encode(updated)

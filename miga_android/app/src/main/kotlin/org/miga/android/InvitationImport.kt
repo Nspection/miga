@@ -30,6 +30,23 @@ internal data class InvitationPlan(
     val conflict: String? = null,
     val replaceAdministrationId: String? = null,
 ) {
+    // Origin controls the picker, but only the accepted plan determines which roles are added.
+    fun mirrorFor(administration: Boolean): String? {
+        val previous = target?.mirrorId(administration) ?: if (administration)
+            before.profiles.firstOrNull { it.id == replaceAdministrationId }?.adminMirrorId else null
+        if (!input.configureMirror || !(if (administration) admin else vpn)) return previous
+        if (vpn && admin && input.administrationMirror != administration && previous != null) return previous
+        return input.mirrorId
+    }
+
+    fun validateMirrors(settings: SavedSettings, identities: Map<String, VpnIdentity> = emptyMap(),
+                        ssh: () -> List<Vps> = { emptyList() }): ServerProfile? {
+        fun validate(management: Boolean) = settings.requireMirrorAssignment(mirrorFor(management), target?.id,
+            input.qr.address, management, identities, input.qr.publicKey, ssh)
+        val vpnMirror = if (vpn) validate(false) else null
+        return if (admin) validate(true) else vpnMirror
+    }
+
     val deferredVpnReplacement get() = vpn && replace
     val empty get() = !vpn && !admin
     val effects get() = "$vpn:$admin:$replace:${replaceAdministrationId.orEmpty()}:${target?.id.orEmpty()}:${target?.secretRef.orEmpty()}:${target?.name.orEmpty()}"

@@ -73,8 +73,9 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         check(existing != null && original.profiles.any { it == target } && !existing.hiddenFromRoutes) {
             "Профиль изменился. Откройте приглашение заново."
         }
+        draft.requireMirrorAssignment(mirrorId, target.id, qr.address, false)
         val access = InvitationSecret(qr.invitation)
-        if (pendingSecrets[existing.secretRef] == access) return draft
+        if (pendingSecrets[existing.secretRef] == access && existing.vpnMirrorId == mirrorId) return draft
         check(existing.secretRef == target.secretRef) { "Сначала примените или отмените подготовленную замену доступа." }
         val ref = java.util.UUID.randomUUID().toString()
         val next = draft.copy(profiles = draft.profiles.map {

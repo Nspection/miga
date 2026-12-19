@@ -118,8 +118,11 @@ class DataStoreSettings internal constructor(private val dataStore: DataStore<Pr
                 if (currentDocument != expectedState.document || currentFull != expectedState.full || previous != expectedState.routing)
                     throw SettingsConflictException()
             }
-            StoredSettings(it[this.document], routing = previous).checkWrite(SettingsCodec.decode(document), routing ?: previous)
             val current = stored(it)
+            val next = SettingsCodec.decode(document)
+            if (next.profiles.any { row -> row.vpnMirrorId != null || row.adminMirrorId != null })
+                next.checkMirrorChangesFrom(current.decode(), roles::sshMirrorUsers)
+            StoredSettings(it[this.document], routing = previous).checkWrite(next, routing ?: previous)
             if (current.legacyAdministrationProfiles.isNullOrEmpty()) {
                 it[legacyProfiles] = roles.freezeForSave(current)
             }
