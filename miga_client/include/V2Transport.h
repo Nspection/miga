@@ -13,7 +13,9 @@ public:
     ProtocolV2Session native;
     static ProtocolV2Session::LoginMode MirrorLogin(const Invitation& via, std::string_view mode) {
         using Login = ProtocolV2Session::LoginMode;
-        return mode == "2.0" || via.controlVersion == ControlVersion::V20 ? Login::LegacyUtc : Login::Challenge;
+        const bool legacy = mode == "2.0" || via.controlVersion == ControlVersion::V20 ||
+                            (mode == "auto" && !via.controlVersion);
+        return legacy ? Login::LegacyUtc : Login::Challenge;
     }
     bool HasAddress6(const Address6& local) const override {
         const auto it = std::find(local6_.begin(), local6_.end(), local);

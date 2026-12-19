@@ -114,6 +114,12 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
     }
 }
 
+// Called only after the 2.x producer has been retired, before native Stop queues Close.
+// The native queue holds at most 128 packets. Do not let a saturated queue drop Close.
+internal fun discardRetiredData(poll: () -> ByteArray?) {
+    repeat(128) { if (poll() == null) return }
+}
+
 internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport, target: ServerSession) {
     private val channel = MirrorChannel(endpoint, outer)
     val id = ProtocolV2Native.mirrorCreate(target.serverIp, target.firstPort).also { check(it != 0L) }
@@ -149,6 +155,8 @@ internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport,
 
     // Native 2.x Stop joins its control thread before returning, so Close is now
     // either queued or in flight. Never compete with the sender for the last packet.
+    fun prepareNativeStop() = discardRetiredData { ProtocolV2Native.mirrorPoll(id, 0) }
+
     fun closeAfterNativeStop() = channel.drainAndClose(::close)
 
     fun close() {

@@ -480,7 +480,7 @@ public partial class AdminPanel : UserControl, IDisposable
     {
         if (sender is not Button { DataContext: ServerAdministrationCard { HasNoSsh: true } card } ||
             !ReferenceEquals(VpsDetails.Content, card)) return;
-        AddVpsServer();
+        AddVpsServer(card.MirrorGrant?.Profile.AdminMirrorProfileId);
         if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true } draft })
         {
             draft.ConnectionName = card.DisplayName;

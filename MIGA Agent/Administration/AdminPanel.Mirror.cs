@@ -103,7 +103,8 @@ public partial class AdminPanel
     {
         if (sender is MirrorPicker { DataContext: AdminCardProfile grant } invitation)
         {
-            await ApplyInvitationMirrorAsync(invitation, grant);
+            if (invitation.SelectedId != grant.Profile.AdminMirrorProfileId)
+                await ApplyInvitationMirrorAsync(invitation, grant);
             return;
         }
         if (sender is not MirrorPicker { DataContext: ManagedServerViewModel server } picker) return;

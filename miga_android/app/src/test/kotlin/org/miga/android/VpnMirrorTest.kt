@@ -8,6 +8,17 @@ import java.util.Base64
 import java.util.UUID
 
 class VpnMirrorTest {
+    @Test fun saturatedRetiringQueueLeavesRoomForClose() {
+        val queue = ArrayDeque(List(128) { byteArrayOf(1) })
+        discardRetiredData { queue.removeFirstOrNull() }
+        assertTrue(queue.isEmpty())
+        queue.addLast(byteArrayOf(2))
+        val sent = mutableListOf<Byte>()
+        val sender = MirrorSender({ queue.removeFirstOrNull() }, { sent.add(it.single()); true })
+        assertTrue(sender.step())
+        assertEquals(listOf(2.toByte()), sent)
+    }
+
     private val local = object : SettingsStore {
         var stored = StoredSettings(null)
         override suspend fun read() = stored
