@@ -152,19 +152,23 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val transport = checkNotNull(opening)
         val route = AdministrationRoute.Direct(target, transport)
+        val readState = AdministrationReaderState()
         val reader = viewModelScope.launch(Dispatchers.IO) {
             try {
-                while (isActive) {
-                    val datagram = transport.receive() ?: break
-                    if (datagram.sourceIp == profile.serverIp && datagram.sourcePort == transport.port)
-                        transport.decode(datagram.bytes, datagram.sourcePort)
+                readState.read {
+                    while (isActive) {
+                        val datagram = transport.receive() ?: break
+                        if (datagram.sourceIp == profile.serverIp && datagram.sourcePort == transport.port)
+                            transport.decode(datagram.bytes, datagram.sourcePort)
+                    }
                 }
-            } catch (error: CancellationException) { throw error }
-            catch (_: java.io.IOException) { }
-            finally {
+            } finally {
                 transport.close()
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    if (directAdministration[identity.cardId] === route) directAdministration.remove(identity.cardId)
+                    if (directAdministration[identity.cardId] === route) {
+                        directAdministration.remove(identity.cardId)
+                        readState.refusal?.let(::report)
+                    }
                 }
             }
         }
@@ -172,11 +176,12 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             currentCoroutineContext().ensureActive()
             check(withTimeoutOrNull(if (profile.outer == null) 12_000L else 30_000L) {
                 while (!transport.sessionReady()) {
-                    check(reader.isActive) { "Соединение с сервером закрыто" }
+                    readState.requireActive(reader.isActive)
                     delay(100)
                 }
                 true
             } == true) { "Сервер не ответил на подключение MIGA" }
+            readState.requireActive(reader.isActive)
             connected(route, reader)
         } catch (error: Throwable) {
             reader.cancel()

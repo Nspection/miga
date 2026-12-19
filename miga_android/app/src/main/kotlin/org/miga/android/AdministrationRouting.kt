@@ -25,6 +25,25 @@ internal fun vpsPortDraft(saved: Int?): String = saved?.toString() ?: "22"
 @Suppress("DEPRECATION")
 internal fun ConnectivityManager.availableNetworks(): Array<Network> = allNetworks
 
+/** The reader outlives the opening coroutine on success. Publish refusals before cleanup
+ * so the caller never starts a claim after the mirror has declined this connection. */
+internal class AdministrationReaderState {
+    @Volatile var refusal: SshMirrorFailure? = null
+        private set
+
+    suspend fun read(loop: suspend () -> Unit) {
+        try { loop() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: SshMirrorFailure) { refusal = failure }
+        catch (_: java.io.IOException) { }
+    }
+
+    fun requireActive(active: Boolean) {
+        refusal?.let { throw it }
+        check(active) { "Соединение с сервером закрыто" }
+    }
+}
+
 internal data class VpnAdminTarget(val profileId: String, val identity: VpnIdentity, val clientId: String)
 
 internal val VpnAdminTarget.grantKey get() = "grant:" + UUID.nameUUIDFromBytes(

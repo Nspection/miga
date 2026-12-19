@@ -48,8 +48,9 @@ internal fun ServerQr.sameVpnInvitation(other: ServerQr): Boolean =
         address.equals(other.address, ignoreCase = true) && firstPort == other.firstPort &&
         lastPort == other.lastPort && protocol == other.protocol && sameInvitationSecrets(other)
 
-internal class UnconfirmedInvitationClaim : IllegalStateException(
-    "Исход активации неизвестен. Проверьте связь и продолжите проверку доступа. " +
+internal class UnconfirmedInvitationClaim(refusal: SshMirrorFailure? = null) : IllegalStateException(
+    (refusal?.message?.plus(" ") ?: "") +
+        "Исход активации неизвестен. Проверьте связь и продолжите проверку доступа. " +
         "Если доступ не подтверждается, завершите этот импорт и попросите администратора отозвать прежнее приглашение и выдать новое."
 )
 
@@ -107,15 +108,24 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey, canC
     val secret = derive("secret")
     fields.put("client_id", encode(id)).put("client_secret", encode(secret))
     val bound = invitation()
-    if (canClaim != null && verifyBoundInvitation(bound, request)) return bound
+    suspend fun verify(): Boolean = try { verifyBoundInvitation(bound, request) }
+    catch (failure: SshMirrorFailure) {
+        if (canClaim?.invoke() == false) throw UnconfirmedInvitationClaim(failure)
+        throw failure
+    }
+    if (canClaim != null && verify()) return bound
     if (canClaim?.invoke() != false) {
         try {
             request(original, JSONObject().put("scope", "client").put("operation", "claim")
                 .put("id", hex(id)).put("secret", hex(secret)))
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (storage: AdministrationExclusionsUnavailable) { throw storage }
+        catch (failure: SshMirrorFailure) {
+            if (canClaim?.invoke() != false) throw failure
+            // A dispatched claim must still be verified using the device-bound credentials.
+        }
         catch (_: Exception) { /* A fresh authenticated session proves ownership after a lost reply. */ }
-        if (verifyBoundInvitation(bound, request)) return bound
+        if (verify()) return bound
     }
     if (canClaim?.invoke() == false) throw UnconfirmedInvitationClaim()
     error("Не удалось подтвердить права администратора. Проверьте связь с VPS. Приглашение могло быть использовано на другом устройстве или отозвано.")
@@ -127,4 +137,5 @@ internal suspend fun verifyBoundInvitation(bound: ServerQr, request: suspend (Se
             .optInt("management") == 1
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (storage: AdministrationExclusionsUnavailable) { throw storage }
+    catch (failure: SshMirrorFailure) { throw failure }
     catch (_: Exception) { false }

@@ -1,5 +1,8 @@
 package org.miga.android
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -26,6 +29,50 @@ class AdminClaimTest {
         return parseServerQr("miga2:" + encode(fields.toString().encodeToByteArray()))
     }
     private fun key(value: Int) = SecretKeySpec(ByteArray(32) { value.toByte() }, "HmacSHA256")
+
+    @Test fun readerDeliversMirrorRefusalsToTheCallerBeforeAndAfterCleanup() = runBlocking {
+        for (reason in listOf(1, 2)) {
+            val state = AdministrationReaderState()
+            val failure = SshMirrorFailure(mirrorLimitMessage(reason))
+            val reader = launch(Dispatchers.IO) { state.read { throw failure } }
+            reader.join()
+            assertFalse(reader.isCancelled)
+            for (active in listOf(true, false)) {
+                val error = assertThrows(SshMirrorFailure::class.java) { state.requireActive(active) }
+                assertSame(failure, error)
+                assertTrue(error.message.orEmpty().contains("зеркала"))
+            }
+        }
+    }
+
+    @Test fun readerKeepsCancellationAndOrdinaryDisconnectSeparate() = runBlocking {
+        val state = AdministrationReaderState()
+        val cancelled = CancellationException("cancelled")
+        assertSame(cancelled, runCatching { state.read { throw cancelled } }.exceptionOrNull())
+        state.read { throw java.io.IOException() }
+        assertNull(state.refusal)
+        assertEquals("Соединение с сервером закрыто",
+            assertThrows(IllegalStateException::class.java) { state.requireActive(false) }.message)
+    }
+
+    @Test fun busyMirrorNeverTriggersAClaimAndPreservesAnUncertainOutcome() = runBlocking {
+        val failure = SshMirrorFailure(mirrorLimitMessage(2))
+        for (started in listOf(false, true)) {
+            val operations = mutableListOf<String>()
+            val result = runCatching {
+                claimAdminInvitation(source(), key(1), canClaim = { !started }) { _, command ->
+                    operations.add(command.getString("operation"))
+                    throw failure
+                }
+            }
+            assertEquals(listOf("capabilities"), operations)
+            val error = result.exceptionOrNull()
+            if (started) {
+                assertTrue(error is UnconfirmedInvitationClaim)
+                assertTrue(error?.message.orEmpty().contains(mirrorLimitMessage(2)))
+            } else assertSame(failure, error)
+        }
+    }
 
     @Test fun lostReplyIsRecoveredByAuthenticatingNewSecretAndOnlyOnSameDevice() = runBlocking {
         var accepted: JSONObject? = null
