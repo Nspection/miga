@@ -85,7 +85,7 @@ internal data class VpnDirectoryProfiles(val profiles: List<ServerProfile> = emp
     }
 }
 
-internal suspend fun isAdminClient(clientId: String,
+internal suspend fun isAdminClient(clientId: String, requireActive: Boolean = false,
                                    request: suspend (JSONObject) -> JSONObject): Boolean {
     val cursors = mutableSetOf<String>()
     var cursor: String? = null
@@ -96,7 +96,18 @@ internal suspend fun isAdminClient(clientId: String,
         val clients = page.getJSONArray("clients")
         for (index in 0 until clients.length()) {
             val client = clients.getJSONObject(index)
-            if (client.getString("id") == clientId) return client.optString("role") == "admin"
+            if (client.getString("id") != clientId) continue
+            if (client.optString("role") != "admin") return false
+            if (!requireActive) return true
+            // Older servers omit these fields. Never coerce malformed values to false or zero.
+            if (client.has("one_time") && client.opt("one_time") != false) return false
+            if (!client.has("expires_at")) return true
+            val until = when (val value = client.opt("expires_at")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> return false
+            }
+            return until == 0L || until > System.currentTimeMillis() / 1000L
         }
         cursor = if (page.isNull("next")) null else page.getString("next")
         check(cursor == null || cursors.add(cursor)) { "Сервер повторил страницу приглашений" }

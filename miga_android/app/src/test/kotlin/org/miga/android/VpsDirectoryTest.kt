@@ -207,14 +207,38 @@ class VpsDirectoryTest {
         assertEquals(listOf(unverified), cards.single { it.identity == null }.ssh)
     }
 
+    @Test fun onlyActiveSelectedGrantCanReachDeviceSave() = runBlocking {
+        val now = System.currentTimeMillis() / 1000L
+        val saved = mutableListOf<String>()
+        suspend fun attempt(name: String, expiry: Any?, pending: Any?) {
+            val row = JSONObject().put("id", "selected").put("role", "admin")
+            if (expiry != null) row.put("expires_at", expiry)
+            if (pending != null) row.put("one_time", pending)
+            val page = JSONObject().put("clients", JSONArray()
+                .put(JSONObject().put("id", "other").put("role", "admin")).put(row))
+            if (isAdminClient("selected", requireActive = true) { page }) saved.add(name)
+        }
+        attempt("expired", now - 1, false)
+        attempt("boundary", now, false)
+        attempt("pending", now + 3600, true)
+        attempt("malformed", "0", false)
+        attempt("null", JSONObject.NULL, false)
+        attempt("unconfirmed", 0, "false")
+        assertEquals(emptyList<String>(), saved)
+        attempt("active", now + 3600, false)
+        attempt("unlimited", 0, false)
+        attempt("legacy", null, null)
+        assertEquals(listOf("active", "unlimited", "legacy"), saved)
+    }
+
     @Test fun roleProofRequiresTheSameClientAcrossPages() = runBlocking {
         suspend fun pages(command: JSONObject): JSONObject = if (command.has("after")) {
             assertEquals("next", command.getString("after"))
             JSONObject("""{"clients":[{"id":"admin-id","role":"admin"}],"next":null}""")
         } else JSONObject("""{"clients":[{"id":"regular-id","role":"user"}],"next":"next"}""")
-        assertEquals(true, isAdminClient("admin-id", ::pages))
-        assertEquals(false, isAdminClient("regular-id", ::pages))
-        assertEquals(false, isAdminClient("unlisted-id", ::pages))
+        assertEquals(true, isAdminClient("admin-id", request = ::pages))
+        assertEquals(false, isAdminClient("regular-id", request = ::pages))
+        assertEquals(false, isAdminClient("unlisted-id", request = ::pages))
     }
 
     @Test fun removedVpsDoesNotReappearFromItsSavedProfiles() {

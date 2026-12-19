@@ -347,16 +347,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 check(allowsAdministration(grant.id) && grant in before.profiles)
                 parseServerQr(persistent.hiddenAdministrationSession(grant.id).invitation).also {
                     check(!it.needsClaim && matchesDeviceReceipt(known.targets[grant.id], identity, it.clientId))
-                    val activeId = when (route) {
-                        is AdministrationRoute.Vpn -> route.target.profileId
-                        is AdministrationRoute.Direct -> route.target.profileId
-                        is AdministrationRoute.Ssh -> null
-                    }
-                    if (activeId != grant.id) {
-                        check(isAdminClient(it.clientId) { command ->
-                            route.request(java.util.UUID.randomUUID(), command, current)
-                        }) { "Сервер не подтвердил приглашение администратора." }
-                    }
+                    // The management session may outlive the selected invitation.
+                    check(isAdminClient(it.clientId, requireActive = true) { command ->
+                        route.request(java.util.UUID.randomUUID(), command, current)
+                    }) { "Сервер не подтвердил действующее приглашение администратора. Проверьте срок и активацию." }
                 }
             } else {
                 val ssh = route as? AdministrationRoute.Ssh ?: error("Подключитесь по SSH владельца.")
