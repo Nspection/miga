@@ -82,6 +82,7 @@ internal fun SavedSettings.effectiveNetworkProfileIds(): Set<String> = buildSet 
     domainRules.forEach { add(it.profileId) }
     library.assignments.forEach { (server, links) -> if (links.values.any { it }) add(server) }
     enabledVpnProfiles.forEach { add(it.id) }
+    profiles.filter { it.id in this }.mapNotNullTo(this) { it.vpnMirrorId }
 }
 
 /** Same network comparison as the service hand-off: display names are metadata. */
@@ -91,7 +92,7 @@ internal fun sameAppliedNetwork(applied: SavedSettings, saved: SavedSettings): B
         applied.captureMode != saved.captureMode || applied.protocolLimit != saved.protocolLimit) return false
     fun effective(settings: SavedSettings): List<ServerProfile> {
         val ids = settings.effectiveNetworkProfileIds()
-        return settings.profiles.filter { it.id in ids }.map { it.copy(name = "") }.sortedBy { it.id }
+        return settings.profiles.filter { it.id in ids }.map { it.copy(name = "", adminMirrorId = null) }.sortedBy { it.id }
     }
     return effective(applied) == effective(saved)
 }

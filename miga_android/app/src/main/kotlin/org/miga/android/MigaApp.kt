@@ -111,6 +111,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     var editorName by rememberSaveable { mutableStateOf(Editor.NONE.name) }
     var sshVpsId by rememberSaveable { mutableStateOf<String?>(null) }
     var newSshServer by remember { mutableStateOf(false) }
+    var newSshMirror by rememberSaveable { mutableStateOf<String?>(null) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var serverDetailsId by rememberSaveable { mutableStateOf<String?>(null) }
     var routeTabName by rememberSaveable { mutableStateOf(RouteTab.APPS.name) }
@@ -423,6 +424,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                             onNewServer = if (!administration && target == null && externalFile == null) ({
                                 leave()
                                 sshVpsId = null
+                                newSshMirror = it
                                 newSshServer = true
                                 pageName = Page.VPS.name
                             }) else null,
@@ -616,6 +618,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     else {
                         VpsDirectory(settings, model, managing, { managing = it }, selectedId = sshVpsId, onSelect = { sshVpsId = it },
                             createRequested = newSshServer, onCreateShown = { newSshServer = false },
+                            initialVpnMirrorId = newSshMirror,
                             onImportInvitation = { editingId = null; editorName = Editor.ADD_ADMIN.name },
                             onReplaceInvitation = { editingId = it; editorName = Editor.ADD_ADMIN.name },
                             canEditProfiles = !applying)

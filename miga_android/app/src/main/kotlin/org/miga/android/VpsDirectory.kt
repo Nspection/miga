@@ -141,7 +141,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                                      createRequested: Boolean, onCreateShown: () -> Unit,
                                      onImportInvitation: () -> Unit,
                                      onReplaceInvitation: (String) -> Unit,
-                                     canEditProfiles: Boolean) {
+                                     canEditProfiles: Boolean, initialVpnMirrorId: String? = null) {
     val context = LocalContext.current
     val store = remember { VpsDirectoryStore(context) }
     val passwords = remember { ProtectedFiles(context.applicationContext, "vps-ssh", "miga_vps_ssh_v1") }
@@ -170,8 +170,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             confirmButton = { if (!running) TextButton({ model.removalMessage.value = null }) { Text("Закрыть") } })
     }
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedMirror by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(createRequested) {
         if (createRequested) {
+            requestedMirror = initialVpnMirrorId
             edit = ""
             onCreateShown()
         }
@@ -329,7 +331,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         verticalArrangement = Arrangement.spacedBy(if (administration || siteDetails || serviceDetails) 0.dp else 12.dp)) {
     if (selectedId == null) ServerListPanel {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ServerListButton("Добавить сервер") { edit = "" }
+            ServerListButton("Добавить сервер") { requestedMirror = null; edit = "" }
             ServerListButton("Импорт приглашения", primary = true, enabled = canEditProfiles, click = onImportInvitation)
         }
         if (cards.isEmpty()) {
@@ -610,6 +612,27 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 if (statusLine.isNotBlank() && (access.route != null || sshConnected || changedHost != null || card.grants.isNotEmpty())) {
                     if (changedHost != null || mismatch) VpsWarning(statusLine) else VpsHint(statusLine)
                 }
+                if (row == null) card.grants.forEach { profile -> key(profile.id) {
+                    var failure by remember { mutableStateOf<String?>(null) }
+                    fun reconnect(id: String?) {
+                        if (directConnecting || working) return
+                        working = true
+                        failure = null
+                        scope.launch {
+                            try {
+                                if (profile.adminMirrorId != id) model.saveProfileMirror(profile, id, true)
+                                detached = false
+                                model.connectHiddenAdministration(profile.id, checkNotNull(card.identity))
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (error: Exception) { failure = error.message ?: "Не удалось подключиться через зеркало." }
+                            finally { working = false }
+                        }
+                    }
+                    if (card.grants.size > 1) VpsHint(profile.name)
+                    MirrorPicker(saved.vpnMirrorOptions(profile.id, profile.address, true, directoryProfiles.identities),
+                        profile.adminMirrorId, administration = true, enabled = !working && !directConnecting && !vpn.busy && pendingAction == null,
+                        error = failure, retry = { reconnect(profile.adminMirrorId) }, onChange = ::reconnect)
+                } }
                 if (row != null) key(row.id) {
                     MirrorPicker(rows.sshMirrorOptions(row), row.adminMirrorId, administration = true,
                         enabled = !directConnecting && opening == null && verifying == null && !vpn.busy && !working &&
@@ -707,6 +730,18 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         if (addingDevice && device != null && route != null && device.canAdd(ready)) {
             var grant by remember { mutableStateOf(device.grants.singleOrNull()) }
             var destination by remember { mutableStateOf(device.destinations.singleOrNull().takeUnless { device.conflict }) }
+            val options = saved.vpnMirrorOptions(destination?.id ?: grant?.id, card.address,
+                identities = directoryProfiles.identities, key = card.identity?.publicKey)
+            val suggested = when (route) {
+                is AdministrationRoute.Ssh -> {
+                    val mirrorKey = rows.firstOrNull { it.id == route.endpoint.adminMirrorId }?.confirmedIdentity?.publicKey
+                    options.singleOrNull { mirrorKey != null && directoryProfiles.identities[it.id]?.publicKey == mirrorKey }?.id
+                }
+                else -> grant?.adminMirrorId?.takeIf { id -> options.any { it.id == id } }
+            }
+            var deviceMirror by rememberSaveable(destination?.id, grant?.id) {
+                mutableStateOf(destination?.vpnMirrorId ?: suggested)
+            }
             QuickDialog("Подключить это устройство?", card.name, { addingDevice = false }) {
                 Text("Добавить сервер в «Мои серверы»? VPN не включится автоматически.")
                 if (device.grants.size > 1) {
@@ -722,15 +757,17 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     }
                 } else if (device.conflict) Text("Существующее подключение отличается. Будет создана отдельная запись.")
                 else destination?.let { Text("Добавим доступ в «${it.name}». Имя и правила сохранятся.") }
+                MirrorPicker(options, deviceMirror, enabled = enabled) { deviceMirror = it }
                 QuickAction(if (device.conflict && device.destinations.isEmpty()) "Добавить отдельно" else "Добавить",
-                    enabled && (grant != null || device.grants.isEmpty()) &&
+                    enabled && (deviceMirror == null || options.any { it.id == deviceMirror }) &&
+                        (grant != null || device.grants.isEmpty()) &&
                         (destination != null || device.destinations.isEmpty())) {
                     if (!working && addingDevice) {
                         addingDevice = false
                         working = true
                         scope.launch {
                             try {
-                                model.addDevice(card, device, grant, destination, route) { isCurrent(route) }
+                                model.addDevice(card, device, grant, destination, route, deviceMirror) { isCurrent(route) }
                                 message = "Доступ добавлен в «Мои серверы»."
                             } catch (ex: CancellationException) { throw ex }
                             catch (ex: Exception) { message = ex.message ?: "Не удалось подтвердить доступ. Повторите проверку." }
@@ -1217,8 +1254,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             var host by rememberSaveable { mutableStateOf(selected?.address.orEmpty()) }
             var port by rememberSaveable { mutableStateOf(vpsPortDraft(null)) }
             var user by rememberSaveable { mutableStateOf("root") }
-            var mirrorId by rememberSaveable { mutableStateOf<String?>(null) }
-            var error by remember { mutableStateOf("") }
+            var mirrorId by rememberSaveable { mutableStateOf(requestedMirror?.let { selectedMirror ->
+                val key = directoryProfiles.identities[selectedMirror]?.publicKey
+                rows.singleOrNull { key != null && it.confirmedIdentity?.publicKey == key && it.adminMirrorId == null }?.id ?: ""
+            }) }
+            var error by remember { mutableStateOf(if (mirrorId == "") "Для выбранного зеркала нет однозначного доступа по SSH. Выберите другое зеркало или отключите его." else "") }
             AlertDialog(onDismissRequest = { edit = null }, title = { Text("Сервер владельца") },
                 text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)

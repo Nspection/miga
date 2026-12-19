@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
@@ -49,7 +50,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     adding: Boolean = false, replacing: ServerProfile? = null, sharing: ServerProfile? = null,
     importingAdmin: Boolean = false,
     issuedInvitation: String? = null, issuedForAdmin: Boolean = false,
-    externalFile: android.net.Uri? = null, onNewServer: (() -> Unit)? = null,
+    externalFile: android.net.Uri? = null, onNewServer: ((String?) -> Unit)? = null,
     onFinish: () -> Unit = {}, onFileConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     val resolver = context.contentResolver
@@ -59,6 +60,9 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     var busy by remember { mutableStateOf(false) }
     var pack by remember { mutableStateOf<UserPackage?>(null) }
     var invitation by remember { mutableStateOf<ImportInvitation?>(null) }
+    val directory by model.vpnDirectoryProfiles.collectAsState()
+    val existingMirror = replacing?.mirrorId(importingAdmin)
+    var mirrorId by rememberSaveable(replacing?.id, importingAdmin, existingMirror) { mutableStateOf(existingMirror) }
     val origin = when {
         replacing != null -> InvitationOrigin.REPLACEMENT
         importingAdmin -> InvitationOrigin.ADMINISTRATION
@@ -147,7 +151,8 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (personal != null) {
             pack = null
             invitation = ImportInvitation(personal.name, parseServerQr(checkNotNull(personal.invitation)), source,
-                replacing?.id.takeIf { source == InvitationOrigin.REPLACEMENT })
+                replacing?.id.takeIf { source == InvitationOrigin.REPLACEMENT }, mirrorId,
+                administrationMirror = importingAdmin, configureMirror = adding && (mirrorId != null || replacing != null))
         } else {
             invitation = null
             pack = incoming
@@ -256,7 +261,25 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                 Text("Выбрать изображение QR")
             }
         }
-        if (onNewServer != null) VpsButton(onNewServer, enabled, action) { Text("Новый сервер") }
+        if (onNewServer != null) VpsButton({
+            if (mirrorId == "") message = "Выберите зеркало." else onNewServer(mirrorId)
+        }, enabled, action) { Text("Новый сервер") }
+        MirrorPicker(saved.vpnMirrorOptions(replacing?.id, replacing?.address, importingAdmin, directory.identities),
+            mirrorId, enabled = enabled) {
+            mirrorId = it
+            message = ""
+        }
+        if (replacing != null && existingMirror != mirrorId) VpsButton({
+            busy = true
+            scope.launch {
+                try {
+                    model.saveProfileMirror(replacing, mirrorId, importingAdmin)
+                    onFinish()
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { message = error.message ?: "Не удалось сохранить зеркало." }
+                finally { busy = false }
+            }
+        }, enabled && mirrorId != "", action) { Text("Сохранить") }
     } else {
         PrimaryTabRow(selectedTabIndex = tab, indicator = {
             TabRowDefaults.PrimaryIndicator(Modifier.tabIndicatorOffset(tab, matchContentSize = true),
@@ -377,6 +400,10 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     invitation?.let { input ->
         InvitationImportDialog(input, model, locked,
             onClose = { invitation = null },
+            onMirrorChange = { id ->
+                mirrorId = id
+                invitation = input.copy(mirrorId = id, configureMirror = true)
+            },
             onSaved = { deferred ->
                 invitation = null
                 message = if (deferred) "Замена VPN ожидает применения." else "Доступ сохранён."
@@ -384,7 +411,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             })
     }
     if (adding || tab == 0) pack?.let { incoming ->
-        ImportOptions(incoming, saved, theme, model, busy || locked, embedded = !adding,
+        ImportOptions(incoming, saved, theme, model, busy || locked, embedded = !adding, mirrorId = mirrorId,
             onSaved = { pack = null; message = "Данные добавлены к изменениям"; onFinish() },
             onDismiss = { pack = null })
     }
@@ -392,7 +419,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
 
 @Composable
 private fun ImportOptions(incoming: UserPackage, saved: SavedSettings, theme: ThemeChoice, model: MigaViewModel,
-                          locked: Boolean, embedded: Boolean, onSaved: () -> Unit, onDismiss: () -> Unit) {
+                          locked: Boolean, embedded: Boolean, mirrorId: String?, onSaved: () -> Unit, onDismiss: () -> Unit) {
     var selection by remember(incoming) { mutableStateOf(incoming.allSelected()) }
     val selected = remember(incoming, selection) { incoming.select(selection) }
     var manual by remember(incoming) { mutableStateOf(emptyMap<String, ImportTarget>()) }
@@ -412,10 +439,16 @@ private fun ImportOptions(incoming: UserPackage, saved: SavedSettings, theme: Th
         error = ""
         try {
             preview = withContext(Dispatchers.IO) {
-                model.previewPackage(selected, false, selection.routing,
+                val plan = model.previewPackage(selected, false, selection.routing,
                     targets.mapValues { requireNotNull(it.value) }.takeIf {
                         selected.servers.any { row -> row.id in manual }
                     })
+                if (mirrorId == null || plan.secrets.isEmpty()) plan else {
+                    val updated = plan.after.profiles.filter { it.secretRef in plan.secrets }.fold(plan.after) { state, row ->
+                        state.withMirror(row.id, mirrorId, false)
+                    }
+                    PackagePreview(plan.before, updated, plan.changes, plan.secrets, plan.replacedRefs)
+                }
             }
         }
         catch (ex: CancellationException) { throw ex }

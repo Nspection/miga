@@ -19,10 +19,13 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun InvitationImportDialog(
-    input: ImportInvitation, model: MigaViewModel, locked: Boolean,
+    source: ImportInvitation, model: MigaViewModel, locked: Boolean,
     onClose: () -> Unit, onSaved: (Boolean) -> Unit, recovery: ContinuingInvitation? = null,
+    onMirrorChange: ((String?) -> Unit)? = null,
 ) {
-    var choice by remember(input) { mutableStateOf(recovery?.choice) }
+    var input by remember(source) { mutableStateOf(source) }
+    var choice by remember(input.id) { mutableStateOf(recovery?.choice) }
+    val directory by model.vpnDirectoryProfiles.collectAsState()
     var plan by remember(input) { mutableStateOf<InvitationPlan?>(null) }
     var choicesOpen by remember(input) { mutableStateOf(false) }
     var working by remember(input) { mutableStateOf(false) }
@@ -79,6 +82,13 @@ internal fun InvitationImportDialog(
                                 }
                             }
                         }
+                        if (error != null || input.mirrorId != null || input.origin == InvitationOrigin.EXTERNAL || recovery != null)
+                            MirrorPicker(current.before.vpnMirrorOptions(current.target?.id, input.qr.address,
+                                input.administrationMirror, directory.identities, input.qr.publicKey),
+                                input.mirrorId, enabled = !working && !uncertain) { id ->
+                                if (onMirrorChange != null) onMirrorChange(id)
+                                else input = input.copy(mirrorId = id, configureMirror = true)
+                            }
                         if (working) Text("Сохраняем доступ…")
                         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
@@ -117,7 +127,7 @@ internal fun InvitationImportDialog(
                         finally { working = false }
                     }
                 }, Modifier.heightIn(min = 48.dp), enabled = !working) { Text("Закрыть") }
-            } else TextButton(enabled = current != null && hasChoice && !working && !locked,
+            } else TextButton(enabled = current != null && hasChoice && !working && !locked && input.mirrorId != "",
                 modifier = Modifier.heightIn(min = 48.dp), onClick = {
                     val confirmed = current ?: return@TextButton
                     agreed = confirmed.effects

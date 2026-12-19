@@ -11,6 +11,9 @@ internal enum class InvitationOrigin { MY_SERVERS, ADMINISTRATION, EXCHANGE, EXT
 
 internal data class ImportInvitation(
     val name: String, val qr: ServerQr, val origin: InvitationOrigin, val replacement: String? = null,
+    val mirrorId: String? = null,
+    val administrationMirror: Boolean = origin == InvitationOrigin.ADMINISTRATION,
+    val configureMirror: Boolean = mirrorId != null,
 ) {
     val id get() = UUID.nameUUIDFromBytes("${qr.publicKey}:${qr.clientId}".encodeToByteArray()).toString()
 }
@@ -80,6 +83,8 @@ internal class InvitationImportJournal(context: Context) {
                 ?.optString("credentialRef")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             val entry = JSONObject().put("name", input.name).put("origin", input.origin.name)
                 .put("replacement", input.replacement).put("choice", choice).put("effects", effects).put("credentialRef", ref)
+                .put("mirrorId", input.mirrorId).put("administrationMirror", input.administrationMirror)
+                .put("configureMirror", input.configureMirror)
                 .put("fingerprint", fingerprint)
             checkStorage()
             check(prefs.edit().putString("pending:$id", entry.toString()).commit()) {
@@ -95,7 +100,8 @@ internal class InvitationImportJournal(context: Context) {
         val value = secrets.read(id, id)
         check(data.optString("fingerprint", accessFingerprint(value)) == accessFingerprint(value))
         val input = ImportInvitation(data.getString("name"), parseServerQr(value),
-            InvitationOrigin.valueOf(data.getString("origin")), data.optString("replacement").ifEmpty { null })
+            InvitationOrigin.valueOf(data.getString("origin")), data.optString("replacement").ifEmpty { null },
+            data.optString("mirrorId").ifEmpty { null }, data.optBoolean("administrationMirror"), data.optBoolean("configureMirror"))
         return ContinuingInvitation(input, data.optString("choice").ifEmpty { null },
             data.getString("effects"), data.getString("credentialRef"))
     }

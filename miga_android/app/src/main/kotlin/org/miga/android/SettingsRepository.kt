@@ -30,6 +30,8 @@ data class ServerProfile(
     val requiresInvitation: Boolean = false,
     val enabled: Boolean = true,
     val hiddenFromRoutes: Boolean = false,
+    val vpnMirrorId: String? = null,
+    val adminMirrorId: String? = null,
 )
 
 enum class ProtocolLimit(val value: String, val transport: String) {
@@ -236,7 +238,9 @@ object SettingsCodec {
         validate(settings)
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
-            out.writeInt(settings.schemaVersion)
+            // Keep the exact v11 wire format for direct-only installations.
+            val mirrors = settings.profiles.any { it.vpnMirrorId != null || it.adminMirrorId != null }
+            out.writeInt(if (mirrors) 12 else settings.schemaVersion)
             out.writeInt(settings.profiles.size)
             settings.profiles.forEach { profile ->
                 out.writeUTF(profile.id)
@@ -248,6 +252,10 @@ object SettingsCodec {
                 out.writeBoolean(profile.requiresInvitation)
                 out.writeBoolean(profile.enabled)
                 out.writeBoolean(profile.hiddenFromRoutes)
+                if (mirrors) {
+                    out.writeUTF(profile.vpnMirrorId.orEmpty())
+                    out.writeUTF(profile.adminMirrorId.orEmpty())
+                }
             }
             out.writeBoolean(settings.activeProfileId != null)
             settings.activeProfileId?.let(out::writeUTF)
@@ -280,14 +288,16 @@ object SettingsCodec {
             if (bytes.size > MAX_SETTINGS_BYTES) throw SettingsCorrupt("Settings are too large")
             val input = DataInputStream(ByteArrayInputStream(bytes))
             val version = input.readInt()
-            if (version !in 1..11) throw SettingsCorrupt("Unsupported settings version $version; settings were kept")
+            if (version !in 1..12) throw SettingsCorrupt("Unsupported settings version $version; settings were kept")
             val count = input.readInt()
             if (count !in 0..100) throw SettingsCorrupt("Invalid profile count")
             var limit = ProtocolLimit.Automatic
             val profiles = List(count) {
                 ServerProfile(input.readUTF(), input.readUTF(), input.readUTF(), input.readInt(), input.readInt(), input.readUTF(),
                     if (version >= 6) input.readBoolean() else version < 5, if (version >= 7) input.readBoolean() else true,
-                    if (version >= 8) input.readBoolean() else false).also {
+                    if (version >= 8) input.readBoolean() else false,
+                    if (version >= 12) input.readUTF().ifEmpty { null } else null,
+                    if (version >= 12) input.readUTF().ifEmpty { null } else null).also {
                     if (version == 10) when (input.readUTF()) {
                         "v2" -> limit = ProtocolLimit.V21
                         "auto", "3.0" -> Unit
@@ -348,6 +358,9 @@ object SettingsCodec {
         if (settings.profiles.size > 100 || settings.profiles.map { it.id }.toSet().size != settings.profiles.size ||
             settings.profiles.map { it.secretRef }.toSet().size != settings.profiles.size) throw SettingsCorrupt("Invalid profiles")
         settings.profiles.forEach {
+            for (id in listOfNotNull(it.vpnMirrorId, it.adminMirrorId))
+                if (id == it.id || runCatching { UUID.fromString(id).toString() }.getOrNull() != id)
+                    throw SettingsCorrupt("Invalid mirror reference")
             if (it.hiddenFromRoutes && it.enabled) throw SettingsCorrupt("Invalid hidden profile")
             if (runCatching { UUID.fromString(it.id) }.getOrNull()?.toString() != it.id ||
                 runCatching { UUID.fromString(it.secretRef) }.getOrNull()?.toString() != it.secretRef ||
@@ -447,7 +460,8 @@ class SettingsRepository(
         val newRef = if (replacement != null) UUID.randomUUID().toString() else existing!!.secretRef
         val profile = ServerProfile(existing?.id ?: deviceRequest ?: UUID.randomUUID().toString(), name.trim(), endpoint.first,
             endpoint.second, endpoint.third, newRef, existing?.requiresInvitation == true && replacement == null,
-            !hiddenAdmin && existing?.enabled != false, hiddenAdmin || existing?.hiddenFromRoutes == true)
+            !hiddenAdmin && existing?.enabled != false, hiddenAdmin || existing?.hiddenFromRoutes == true,
+            existing?.vpnMirrorId, existing?.adminMirrorId)
         val profiles = if (existing == null) old.profiles + profile else old.profiles.map { if (it.id == id) profile else it }
         val updated = old.copy(profiles = profiles,
             activeProfileId = old.activeProfileId ?: profile.id.takeUnless { profile.hiddenFromRoutes },
@@ -519,7 +533,7 @@ class SettingsRepository(
         val useNew = target == null || target.requiresInvitation || plan.replace
         val name = plan.input.name.trim()
         require(name.isNotBlank() && name.length <= 80) { "Проверьте имя сервера" }
-        val next = if (target == null) ServerProfile(ref, name, qr.address, qr.firstPort, qr.lastPort, ref,
+        val imported = if (target == null) ServerProfile(ref, name, qr.address, qr.firstPort, qr.lastPort, ref,
             enabled = false, hiddenFromRoutes = !plan.vpn)
         else target.copy(
             address = if (useNew) qr.address else target.address,
@@ -530,6 +544,10 @@ class SettingsRepository(
             enabled = target.enabled && !target.requiresInvitation && !target.hiddenFromRoutes,
             hiddenFromRoutes = target.hiddenFromRoutes && !plan.vpn,
         )
+        val next = if (plan.input.configureMirror) {
+            before.requireMirror(plan.input.mirrorId, imported.id, qr.address, plan.input.administrationMirror)
+            imported.withMirror(plan.input.mirrorId, plan.input.administrationMirror)
+        } else imported
         val updated = before.copy(profiles = if (target == null) before.profiles + next else
             before.profiles.map { if (it.id == next.id) next else it })
         if (updated == before) return@withLock AccessCommitResult(before, next.id, created = false, repeated = true)
@@ -766,12 +784,13 @@ class SettingsRepository(
             val profile = if (existing != null) {
                 existing.copy(
                     name = target.name, address = target.address, firstPort = target.firstPort, lastPort = target.lastPort,
+                    vpnMirrorId = target.vpnMirrorId,
                     secretRef = ref, requiresInvitation = false,
                     enabled = if (existing.requiresInvitation) false else existing.enabled && !existing.hiddenFromRoutes,
                 )
             } else {
                 ServerProfile(target.id, target.name, target.address, target.firstPort, target.lastPort, ref,
-                    requiresInvitation = false, enabled = false)
+                    requiresInvitation = false, enabled = false, vpnMirrorId = target.vpnMirrorId)
             }
             val next = routingDefaults(updated.copy(profiles = if (existing == null) updated.profiles + profile
                 else updated.profiles.map { if (it.id == profile.id) profile else it }))
@@ -879,10 +898,22 @@ class SettingsRepository(
     internal suspend fun invitationIdentity(id: String): VpnIdentity? =
         administrationTarget(id)?.identity
 
+    internal suspend fun saveMirror(expected: ServerProfile, mirrorId: String?, administration: Boolean) =
+        mutate(allowDuringSession = true) { settings ->
+            check(expected in settings.profiles) { "Профиль изменился. Откройте его заново." }
+            settings.withMirror(expected.id, mirrorId, administration)
+        }
+
+    private suspend fun sessionFor(saved: SavedSettings, profile: ServerProfile, administration: Boolean = false): ServerSession {
+        val mirror = saved.requireMirror(profile.mirrorId(administration), profile.id, profile.address, administration)
+        val target = SessionValidator.server(profile, secretStore.get(profile.secretRef), saved.protocolLimit.transport)
+        return if (mirror == null) target else VpnMirrorTransport.prepare(mirror, target)
+    }
+
     internal suspend fun hiddenAdministrationSession(id: String): ServerSession = mutex.withLock {
         val saved = settingsStore.read().decode()
         val profile = saved.profiles.single { it.id == id && !it.requiresInvitation }
-        SessionValidator.server(profile, secretStore.get(profile.secretRef), saved.protocolLimit.transport)
+        sessionFor(saved, profile, administration = true)
     }
 
     internal suspend fun administrationTarget(id: String): VpnAdminTarget? = mutex.withLock {
@@ -1339,7 +1370,7 @@ class SettingsRepository(
         if (saved.full.enabled) {
             val profile = requireNotNull(saved.primaryVpnProfile) { "Выберите сервер" }
             require(!profile.requiresInvitation) { "Введите новое приглашение MIGA для сервера ${profile.name}" }
-            val session = SessionValidator.server(profile, secretStore.get(profile.secretRef), saved.protocolLimit.transport)
+            val session = sessionFor(saved, profile)
             return@withLock SessionSettings(mapOf(profile.id to session), emptyMap(), captureMode = CaptureMode.FULL_PUBLIC_IPV4,
                 strictFullMode = saved.full.strict, source = saved)
         }
@@ -1375,7 +1406,7 @@ class SettingsRepository(
             "Введите новое приглашение MIGA для серверов: ${pending.joinToString { it.name }}. Правила сохранены."
         }
         val profiles = required.associate { profile ->
-            profile.id to SessionValidator.server(profile, secretStore.get(profile.secretRef), saved.protocolLimit.transport)
+            profile.id to sessionFor(saved, profile)
         }
         val rules = if (mode == CaptureMode.PUBLIC_IPV4_RULES)
             ipRules.map { StaticIpv4Rule(it.id, it.profileId, Ipv4Interval.parse(it.expression)) }
