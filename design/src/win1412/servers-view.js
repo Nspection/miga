@@ -120,6 +120,7 @@
           <label>Пароль SSH<input type="password" data-change="1412-sv-admin-draft" data-field="sshPassword" data-testid="sv-draft-password" value="${esc(d.sshPassword)}" autocomplete="off"></label>
         </div>
         <label class="ssh-remember"><input type="checkbox" data-change="1412-sv-admin-draft" data-field="saveSshPassword" data-testid="sv-draft-remember"${d.saveSshPassword ? ' checked' : ''}>Сохранить пароль SSH на этом устройстве</label>
+        <mirror-picker mode="owner"></mirror-picker>
         <button type="button" data-action="1412-sv-admin-save" data-testid="sv-admin-save">Добавить</button>
       </div>
     </div>`;
@@ -191,6 +192,7 @@
           <div class="w1412-sv-channel" data-testid="admin-card-channel">${esc(r.channelLabel)}</div>
           <div class="w1412-sv-situation" data-testid="admin-card-situation">${esc(r.situation)}</div>
           ${stateButtons}
+          <mirror-picker mode="admin" target="${esc(record.id)}"></mirror-picker>
           ${M.win1412admindirect ? M.win1412admindirect.view(state, record) : ''}
           ${M.win1412adminoperations ? M.win1412adminoperations.view(state, record) : ''}
           ${M.win1412adminmaintenance ? M.win1412adminmaintenance.view(state, record) : ''}
@@ -391,7 +393,7 @@
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-invite-source" data-kind="file" data-testid="sv-invite-source-file">Открыть файл…</button>
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-invite-source" data-kind="text" data-testid="sv-invite-source-text">Вставить текст…</button>
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-invite-source" data-kind="qr" data-testid="sv-invite-source-qr">Изображение QR…</button>
-      </div>`;
+      </div><mirror-picker mode="edit" target="${esc(m.profileId || '')}"></mirror-picker>`;
       footer = modalButtons(m, '', '');
     } else if (m.type === 'invitation-import') {
       body = `${m.instructions ? `<p class="w1412-sv-dialog-copy">${esc(m.instructions)}</p>` : ''}
@@ -411,7 +413,7 @@
         <button type="button" class="w1412-btn w1412-sv-source" data-action="1412-sv-add-method" data-method="qr" data-testid="sv-add-qr">Добавить по QR</button>
         ${state.serversAdmin.files.length ? '<button type="button" class="w1412-sv-link" data-action="1412-sv-add-method" data-method="virtual" data-testid="sv-add-virtual">Из файлов стенда</button>' : ''}
         ${m.error ? `<div class="w1412-sv-error" role="alert" data-testid="sv-dialog-error">${esc(m.error)}</div>` : ''}
-      </div>`;
+      </div><mirror-picker mode="add" target="${esc(m.profileId || '')}"></mirror-picker>`;
       footer = m.step === 'text'
         ? modalButtons(m, 'Продолжить', '<button type="button" class="w1412-btn" data-action="1412-sv-add-back" data-testid="sv-add-back">‹ Назад</button>' + (state.serversAdmin.clipboard ? '<button type="button" class="w1412-btn" data-action="1412-sv-paste-buffer" data-testid="sv-paste-buffer">Вставить из буфера</button>' : ''))
         : modalButtons(m, '', '');
@@ -506,7 +508,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     }
     return `<div class="w1412-boundary-backdrop w1412-sv-dialog-backdrop${share ? ' w1412-sv-dialog-backdrop-share' : ''}">
       <div class="w1412-boundary-dialog w1412-sv-dialog${share ? ' w1412-sv-dialog-share' + (m.showQr ? ' is-qr' : ' is-compact-share') : ''}" role="dialog" aria-modal="true" data-testid="sv-dialog" data-dialog-type="${esc(m.type)}">
-        ${head}${body}${footer}
+        ${body.includes('<mirror-picker') ? `<div class="mirror-caption">${head}<button type="button" aria-label="Закрыть" data-action="1412-sv-modal-cancel" data-testid="sv-modal-cancel">×</button></div>${body}` : head + body + footer}
       </div>
     </div>`;
   }

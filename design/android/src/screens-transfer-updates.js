@@ -145,6 +145,7 @@
       C.vpsButton('Сканировать QR', 'scanQrStart', {}, { full: true, disabled: ui.busy || A.ui.applying || !s }) +
       C.vpsButton('Выбрать изображение QR', 'openFilePicker', { purpose: 'qrImage' }, { full: true, disabled: ui.busy || A.ui.applying || !s }) + '</div>';
     if (!administration && !target) html += C.vpsButton('Новый сервер', 'newOwnerServerFromInvite', {}, { full: true, disabled: ui.busy || A.ui.applying });
+    html += '<mirror-picker mode="' + (target ? 'edit' : 'add') + '" target="' + esc(target?.id || '') + '"></mirror-picker>';
     if (ui.message) html += '<div class="fs14">' + esc(ui.message) + '</div>';
     html += '</div></div>';
     return html;

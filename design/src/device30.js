@@ -73,6 +73,15 @@
         record.profileInternalId = hidden.id;
       }
     }
+    if (s.fault === 'offline') {
+      if (phone) {
+        record.ssh.forEach(e=>e.connected=false);
+        record.route = null;
+      } else {
+        record.sshOwners.forEach(e=>e.connected=false);
+        record.sshConnected = false;
+      }
+    }
     if (s.other) (phone ? model.settings : model.tunnel).profiles.push(other);
     for (const row of s.rows) write(row);
     if (phone) model.savedSettings = structuredClone(model.settings), model.appliedSettings = structuredClone(model.settings);
@@ -149,6 +158,21 @@
     document.querySelector('details.d30').append(dialog);
     dialog.addEventListener('close', () => dialog.remove());
     dialog.showModal();
+    if (dialog.querySelector('mirror-picker')) {
+      const frame = document.querySelector(phone ? '#phone-frame' : '[data-testid=app-frame]');
+      const position = () => {
+        const rect = frame.getBoundingClientRect();
+        Object.assign(dialog.style,{margin:'0',inset:'auto',maxWidth:(rect.width-32)+'px',
+          left:rect.left+rect.width/2+'px',top:rect.top+rect.height/2+'px',transform:'translate(-50%,-50%)'});
+      };
+      position();
+      window.addEventListener('resize',position);
+      window.addEventListener('scroll',position,true);
+      dialog.addEventListener('close',()=>{
+        window.removeEventListener('resize',position);
+        window.removeEventListener('scroll',position,true);
+      });
+    }
   }
   function confirm(id) {
     s.target = id;
@@ -156,7 +180,7 @@
       (id ? 'Сохраним имя «' + esc(name()) + '» и правила. ' : '') +
       (s.grant ? 'Используем сохранённое приглашение. Права, срок и лимит останутся прежними.' :
         'Создадим обычное приглашение на 5 одновременных подключений без прав администратора.') +
-      ' VPN не запустится автоматически.',button('save','Добавить','d30-primary'));
+      ' VPN не запустится автоматически.<mirror-picker mode="device" target="' + esc(s.record.id) + '"></mirror-picker>',button('save','Добавить','d30-primary'));
   }
   function save() {
     if (!ready() || hasVPN() || s.busy) return;
@@ -193,6 +217,15 @@
       case 'cancel': return;
       case 'retry':
         if (s.fault === 'key') { s.message = 'Ключ не подтверждён. Доступ не добавлен.'; return draw(); }
+        if (s.fault === 'offline' && s.ssh) {
+          if (phone) {
+            s.record.ssh[0].connected=true;
+            s.record.route='ssh';
+          } else {
+            s.record.sshOwners[0].connected=true;
+            s.record.sshConnected=true;
+          }
+        }
         s.error = ''; s.record.statusUnavailable = false; break;
       case 'add':
         if (s.rows.length > 1) return ask('Куда добавить доступ?', 'У «Севера» несколько записей. Сохраним имя и правила выбранной записи.',
@@ -221,7 +254,9 @@
     draw();
   },true);
   window.device30 = {
-    start, forCard, get active() { return !!s; },
+    start, forCard,
+    offline(record) { return s?.record === record && s.fault === 'offline' && !!s.error; },
+    get active() { return !!s; },
     stats: () => [s.ssh ? 'SSH сохранён' : 'Без SSH', s.grant ? 'Есть приглашение администратора' : 'Без приглашения администратора',
       'Выдано обычных приглашений за сценарий — ' + s.issued, hasVPN() ? (s.rows.some(r=>r.shared) ? 'VPN по прежнему приглашению' : 'VPN-доступ сохранён') : 'Нет VPN-доступа к Северу',
       s.running ? 'VPN работает' : 'VPN отключён'].join(' · '),

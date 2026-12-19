@@ -76,3 +76,19 @@
 .w1412-vpn-panels .w1412-sv-actions-row {margin-top:0;gap:8px}
 .w1412-vpn-panels .w1412-sv-actions-row .w1412-btn {flex:none}
 .w1412-vpn-panels .w1412-btn[data-danger] {color:var(--w-error)}
+
+/* MigaAddServerWindow and InvitationSourceWindow size to their content. */
+.w1412-sv-dialog:has(.mirror-caption) {
+  width: min(276px,100%); min-width: 0; padding: 0 18px 14px;
+}
+.w1412-sv-dialog .mirror-caption {
+  display:flex;align-items:center;justify-content:space-between;margin:0 -18px 18px;padding-left:10px;
+  background:color-mix(in srgb,currentColor 5%,transparent);
+}
+.w1412-sv-dialog .mirror-caption h2 {font:400 13px/18px "Segoe UI",sans-serif;margin:0}
+.w1412-sv-dialog .mirror-caption button {background:none;color:inherit;border:0;width:44px;height:32px;font-size:19px}
+.w1412-sv-dialog .mirror-caption button:hover {background:#c42b1c;color:white}
+.w1412-sv-dialog:has(.mirror-caption) .w1412-sv-source-list {gap:6px;margin:0}
+.w1412-sv-dialog:has(.mirror-caption) button.w1412-sv-source {
+  width:100%;min-height:30px;height:30px;padding:0 12px;font-size:13px
+}
