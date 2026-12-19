@@ -298,6 +298,11 @@ namespace MIGA_Agent.Views
             try
             {
                 var panel = EnsureAdminPanel();
+                if (await panel.UsesSshMirrorAsync(server.ProfileId))
+                {
+                    _dialogService.ShowWarning($"«{server.DisplayName}» используется как зеркало SSH. Сначала смените или отключите зеркало в управлении VPS.");
+                    return;
+                }
                 await panel.ActivateAsync();
                 if (!panel.RecordsLoaded) throw new IOException();
                 admin = panel.HasAdministrativeProfile(server);

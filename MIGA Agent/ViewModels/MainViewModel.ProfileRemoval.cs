@@ -92,6 +92,17 @@ public partial class MainViewModel
         await StageExchangeAsync(context, new ExchangePreview(config, [], [], 0));
     }
 
+    private static bool IsMirrorInUse(ClientConfig config, string id) =>
+        config.Servers.Any(row => row.MirrorProfileId == id || row.AdminMirrorProfileId == id);
+
+    private bool BlockMirrorRemoval(ServerTabViewModel tab, ClientConfig current, ClientConfig? saved = null)
+    {
+        if (tab.ProfileId is not { Length: > 0 } id ||
+            !(IsMirrorInUse(current, id) || saved != null && IsMirrorInUse(saved, id))) return false;
+        _dialogService.ShowWarning($"«{tab.DisplayName}» используется как зеркало. Сначала смените или отключите зеркало в зависимых подключениях и примените изменения.");
+        return true;
+    }
+
     internal async Task<bool> RemoveLocalProfileAsync(ServerTabViewModel tab, bool hasManagement)
     {
         if (!CanInteractWithConfiguration || _serviceTransitionInProgress || Servers.Any(server => server.IsBusy) || !Servers.Contains(tab))
@@ -99,12 +110,15 @@ public partial class MainViewModel
 
         var snapshot = await _configService.ReadSnapshotAsync();
         var current = CaptureClientConfig(validateMss: false);
+        if (BlockMirrorRemoval(tab, current, snapshot.Config)) return false;
         bool neutral = IsNeutralRemoval(tab, snapshot.Config, current);
         if (!ConfirmRemoval(tab, hasManagement, !neutral)) return false;
         if (neutral)
         {
             var removed = await RemoveNeutralProfileAsync(tab, hasManagement);
             if (removed) return true;
+            var refreshed = await _configService.ReadSnapshotAsync();
+            if (BlockMirrorRemoval(tab, CaptureClientConfig(validateMss: false), refreshed.Config)) return false;
             // The profile changed into an affected one between confirmation and CAS.
             if (_dialogService.ShowYesNo("Профиль теперь используется VPN или маршрутами. " +
                 "Добавить его удаление в отложенные изменения?", "Удаление влияет на VPN"))
@@ -149,7 +163,8 @@ public partial class MainViewModel
 
     private static bool HasRemovalDependency(ClientConfig config, string profileId)
     {
-        if (config.PrimaryProfileId == profileId || config.FullRoutingProfileId == profileId ||
+        if (IsMirrorInUse(config, profileId) ||
+            config.PrimaryProfileId == profileId || config.FullRoutingProfileId == profileId ||
             config.PrimaryProfileId.Length == 0 && config.Servers.FirstOrDefault(HasVpnAccess)?.ProfileId == profileId)
             return true;
         var rows = config.Servers.Where(row => row.ProfileId == profileId).Take(2).ToArray();

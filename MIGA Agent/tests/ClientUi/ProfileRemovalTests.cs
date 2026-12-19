@@ -19,9 +19,38 @@ internal static class ProfileRemovalTests
         await CheckAtomicConfigWriteAsync(directory);
         await CheckManagementIdentityAsync(directory);
         await CheckSavedRowBindingAsync(directory);
+        await CheckMirrorRemovalAsync(directory, administrative: false);
+        await CheckMirrorRemovalAsync(directory, administrative: true);
         await CheckLocalRemovalAsync(directory, full: false);
         await CheckLocalRemovalAsync(directory, full: true);
         Console.WriteLine("Profile removal: stable row routing, exact VPS identity, mixed roles, cancellation and split/full scope passed");
+    }
+
+    private static async Task CheckMirrorRemovalAsync(string directory, bool administrative)
+    {
+        string a = new('a', 32), b = new('b', 32), c = new('c', 32);
+        var storage = new ClientConfigService(Path.Combine(directory, $"mirror-{administrative}.json"));
+        await storage.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = c,
+            Servers =
+            [
+                new ServerEntry { ProfileId = a, ServerIp = "a.example",
+                    MirrorProfileId = administrative ? null : b, AdminMirrorProfileId = administrative ? b : null },
+                new ServerEntry { ProfileId = b, ServerIp = "b.example", Enabled = false },
+                new ServerEntry { ProfileId = c, ServerIp = "c.example" }
+            ]
+        });
+        var initial = await File.ReadAllBytesAsync(storage.ConfigFilePath);
+        var dialogs = DispatchProxy.Create<IDialogService, Decisions>();
+        var model = new MainViewModel(new Runtime(storage), storage, dialogs, new Profiles());
+        await model.Initialization;
+        var mirror = model.Servers.Single(row => row.ProfileId == b);
+        foreach (var managed in new[] { false, true })
+            Check(!await model.RemoveLocalProfileAsync(mirror, managed) && model.Servers.Count == 3 &&
+                model.Servers.Any(row => row.ProfileId == c && row.Enabled) &&
+                Enumerable.SequenceEqual(initial, await File.ReadAllBytesAsync(storage.ConfigFilePath)),
+                "removing an in-use mirror damaged the dependent or independent profile");
     }
 
     private static async Task CheckAtomicConfigWriteAsync(string directory)

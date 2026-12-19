@@ -52,6 +52,14 @@ public partial class AdminPanel : UserControl, IDisposable
     internal bool ConfirmClosing() => !servers.Any(server => server.IsDirty) ||
         dialogs.ShowYesNo("Закрыть приложение без сохранения правок в карточках SSH-серверов?", "Настройки SSH-серверов");
     internal bool RecordsLoaded => ready;
+
+    internal async Task<bool> UsesSshMirrorAsync(string? profileId)
+    {
+        var records = await config.ReadExistingAsync();
+        return !string.IsNullOrEmpty(profileId) &&
+            (records?.Any(record => record.AdminMirrorId == profileId) == true ||
+             servers.Any(server => server.AdminMirrorId == profileId));
+    }
     internal async Task<bool> HasVerifiedManagementAsync(string endpoint, Func<Task<string?>> readVpnFingerprint)
     {
         await config.ReadExistingAsync();

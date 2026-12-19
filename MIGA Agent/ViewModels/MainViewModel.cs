@@ -344,6 +344,7 @@ namespace MIGA_Agent.ViewModels
                 return;
             }
 
+            if (BlockMirrorRemoval(tab, CaptureClientConfig(validateMss: false))) return;
             if (!_dialogService.ShowYesNo(
                     $"Удалить сервер «{tab.DisplayName}»?\n\nНастройки будут удалены из конфигурации при следующем применении.",
                     "Удаление сервера"))
