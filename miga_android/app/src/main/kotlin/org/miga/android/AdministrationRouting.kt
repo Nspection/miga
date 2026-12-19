@@ -1,7 +1,6 @@
 package org.miga.android
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -47,8 +46,11 @@ internal fun ServerProfile.hasLegacyAdministrationProof(cohort: Set<String>, rem
     canRecoverLegacyAdministration(cohort, removed) && response != null &&
         !response.has("error") && response.optInt("management") == 1
 
-internal fun saveSshDirectory(store: SharedPreferences, serialized: String) {
-    check(store.edit().putString("servers", serialized).commit()) { "Не удалось сохранить список серверов." }
+internal fun saveSshDirectory(store: VpsDirectoryState, serialized: String, aliases: Map<String, String> = emptyMap()) {
+    check(store.update {
+        it["servers"] = serialized
+        it.putAll(aliases)
+    }) { "Не удалось сохранить список серверов. Проверьте хранилище администрирования." }
 }
 
 internal fun removedAfterAdminImport(removed: Set<String>, importedId: String, replacedId: String?): Set<String> =

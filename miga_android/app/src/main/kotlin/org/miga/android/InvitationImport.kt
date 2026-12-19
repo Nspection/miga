@@ -71,7 +71,7 @@ internal class InvitationImportJournal(context: Context) {
         readInvitationRecovery(prefs.all.keys.filter { it.startsWith("pending:") }.map { it.removePrefix("pending:") }, ::readPending)
     }
 
-    suspend fun prepare(input: ImportInvitation, choice: String?, effects: String): ContinuingInvitation =
+    suspend fun prepare(input: ImportInvitation, choice: String?, effects: String, checkStorage: () -> Unit): ContinuingInvitation =
         withContext(Dispatchers.IO) {
             val id = input.id
             val prior = prefs.getString("pending:$id", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -81,6 +81,7 @@ internal class InvitationImportJournal(context: Context) {
             val entry = JSONObject().put("name", input.name).put("origin", input.origin.name)
                 .put("replacement", input.replacement).put("choice", choice).put("effects", effects).put("credentialRef", ref)
                 .put("fingerprint", fingerprint)
+            checkStorage()
             check(prefs.edit().putString("pending:$id", entry.toString()).commit()) {
                 "Не удалось сохранить журнал импорта"
             }

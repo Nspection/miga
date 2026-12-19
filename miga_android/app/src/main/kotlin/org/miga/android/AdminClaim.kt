@@ -113,6 +113,7 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey, canC
             request(original, JSONObject().put("scope", "client").put("operation", "claim")
                 .put("id", hex(id)).put("secret", hex(secret)))
         } catch (cancelled: CancellationException) { throw cancelled }
+        catch (storage: AdministrationExclusionsUnavailable) { throw storage }
         catch (_: Exception) { /* A fresh authenticated session proves ownership after a lost reply. */ }
         if (verifyBoundInvitation(bound, request)) return bound
     }
@@ -125,4 +126,5 @@ internal suspend fun verifyBoundInvitation(bound: ServerQr, request: suspend (Se
         request(bound, JSONObject().put("scope", "client").put("operation", "capabilities"))
             .optInt("management") == 1
     } catch (cancelled: CancellationException) { throw cancelled }
+    catch (storage: AdministrationExclusionsUnavailable) { throw storage }
     catch (_: Exception) { false }

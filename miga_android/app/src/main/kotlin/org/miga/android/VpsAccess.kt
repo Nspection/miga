@@ -94,8 +94,7 @@ internal object VpsAccess {
     class AuthenticationRejected : IllegalStateException("Сервер отклонил вход по паролю")
 
     fun confirmed(context: Context): Set<VpnIdentity> {
-        val prefs = context.getSharedPreferences("vps_directory", 0)
-        val rows = JSONArray(prefs.getString("servers", "[]"))
+        val rows = JSONArray(VpsDirectoryStore(context).read()?.get("servers") as? String ?: "[]")
         return (0 until rows.length()).mapNotNull { index ->
             val row = rows.getJSONObject(index)
             if (row.optBoolean("verified", true) && row.optString("pin").isNotBlank() &&

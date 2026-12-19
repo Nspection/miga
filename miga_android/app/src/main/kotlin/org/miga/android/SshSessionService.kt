@@ -152,12 +152,16 @@ internal class SshSessionService : Service() {
         private val changedHosts = mutableStateMapOf<String, String>()
 
         internal fun markChangedHost(context: Context, id: String, fingerprint: String?) {
-            context.getSharedPreferences("vps_directory", 0).edit().putString("changed:$id", fingerprint).apply()
-            if (fingerprint == null) changedHosts.remove(id) else changedHosts[id] = fingerprint
+            val written = VpsDirectoryStore(context).update {
+                if (fingerprint == null) it.remove("changed:$id") else it["changed:$id"] = fingerprint
+            }
+            if (fingerprint == null) {
+                if (written) changedHosts.remove(id)
+            } else changedHosts[id] = fingerprint
         }
 
         internal fun changedHost(context: Context, id: String) = changedHosts[id]
-            ?: context.getSharedPreferences("vps_directory", 0).getString("changed:$id", null)
+            ?: (VpsDirectoryStore(context).read()?.get("changed:$id") as? String)
 
         internal fun disconnect(id: String) {
             requested.remove(id)

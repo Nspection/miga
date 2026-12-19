@@ -31,7 +31,7 @@ enum class ThemeChoice {
 class DataStoreSettings internal constructor(private val dataStore: DataStore<Preferences>,
                                              private val roles: LegacyAdministrationProfiles) : SettingsStore {
     constructor(context: Context) : this(context.settingsDataStore,
-        LegacyAdministrationProfiles { context.getSharedPreferences(vpsDirectoryPreferences, 0) })
+        LegacyAdministrationProfiles(VpsDirectoryStore(context)))
 
     private val routingKey = stringPreferencesKey("routing_lists")
     private fun backup(data: androidx.datastore.preferences.core.MutablePreferences) {

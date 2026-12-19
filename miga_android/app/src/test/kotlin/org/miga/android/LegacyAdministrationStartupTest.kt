@@ -1,6 +1,5 @@
 package org.miga.android
 
-import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.preferencesOf
@@ -11,11 +10,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
-import java.lang.reflect.Proxy
+import org.junit.rules.TemporaryFolder
+import java.nio.file.Files
 import java.util.UUID
 
 class LegacyAdministrationStartupTest {
+    @get:Rule val temporary = TemporaryFolder()
     private val old = profile("old")
     private val removed = profile("removed")
     private val added = profile("new")
@@ -29,7 +31,7 @@ class LegacyAdministrationStartupTest {
     @Test fun startAfterFailedCohortCommitAndRestartWithANewVpn() = runBlocking {
         val preferences = DirectoryPreferences().apply { failWrites = true }
         val data = newDataStore()
-        val roles = LegacyAdministrationProfiles { preferences.store }
+        val roles = LegacyAdministrationProfiles(preferences)
         val repository = DataStoreSettings(data, roles)
         val initial = startup(repository, roles)
         assertTrue(initial.cohort.isEmpty())
@@ -39,7 +41,7 @@ class LegacyAdministrationStartupTest {
         repository.writeExpected(original, SettingsCodec.encode(changed), changed.full)
 
         preferences.failWrites = false
-        val newRoles = LegacyAdministrationProfiles { preferences.store }
+        val newRoles = LegacyAdministrationProfiles(preferences)
         val restarted = startup(DataStoreSettings(data, newRoles), newRoles)
         assertEquals(setOf(old.adminCredentialKey, removed.adminCredentialKey), restarted.cohort)
         assertEquals(listOf(old, removed, added), restarted.settings.profiles)
@@ -56,7 +58,7 @@ class LegacyAdministrationStartupTest {
         preferences.values[targets.getValue(removed.id).profileGrantKey(removed)] = true
         preferences.values[targets.getValue(old.id).grantKey] = true
         val data = newDataStore()
-        val roles = LegacyAdministrationProfiles { preferences.store }
+        val roles = LegacyAdministrationProfiles(preferences)
         val repository = DataStoreSettings(data, roles)
         val corrupt = startup(repository, roles)
         assertTrue(corrupt.cohort.isEmpty())
@@ -81,11 +83,43 @@ class LegacyAdministrationStartupTest {
         assertEquals(0, preferences.commitCalls)
 
         preferences.values[legacyAdminProfilesKey] = originalCohort
-        val newRoles = LegacyAdministrationProfiles { preferences.store }
+        val newRoles = LegacyAdministrationProfiles(preferences)
         val restored = startup(DataStoreSettings(data, newRoles), newRoles)
         assertEquals(originalCohort, restored.cohort)
         assertEquals(listOf(old, removed, added), restored.settings.profiles)
         assertEquals(setOf(old.id), newRoles.grants(restored.settings.profiles, targets, restored.cohort, newRoles.removed()))
+    }
+
+    @Test fun ordinaryVpnIsImportedAndReopenedDuringPhysicalDirectoryFailure() = runBlocking {
+        val root = temporary.newFolder().toPath()
+        val main = Files.createDirectory(root.resolve("vps_directory.xml"))
+        val backup = Files.createDirectory(root.resolve("vps_directory.xml.bak"))
+        val directory = VpsDirectoryStore(main, root.resolve("established"))
+        val roles = LegacyAdministrationProfiles(directory)
+        val data = newDataStore()
+        val store = DataStoreSettings(data, roles)
+        val secrets = object : SecretStore {
+            val values = mutableMapOf<String, InvitationSecret>()
+            override suspend fun put(ref: String, keys: InvitationSecret) { values[ref] = keys }
+            override suspend fun get(ref: String) = values[ref] ?: throw SecretUnavailable()
+            override suspend fun delete(ref: String) { values.remove(ref) }
+        }
+        val repository = SettingsRepository(store, secrets) { false }
+        assertTrue(startup(store, roles).cohort.isEmpty())
+        val qr = parseServerQr(testInvitation("8.8.4.4"))
+        assertEquals(null, directory.prepareInvitation(qr))
+        val (saved, targets, identical) = repository.readInvitationPlanState(qr)
+        val input = ImportInvitation("New VPN", qr, InvitationOrigin.MY_SERVERS)
+        val plan = planInvitation(input, qr, saved, targets, emptySet(), null, identical)
+        assertTrue(plan.vpn)
+        assertFalse(plan.admin)
+        val credential = UUID.randomUUID().toString()
+        repository.commitInvitation(plan, qr, credential)
+        val reopened = startup(DataStoreSettings(data, roles), roles)
+        assertEquals(listOf(old.id, removed.id, credential), reopened.settings.profiles.map { it.id })
+        assertEquals(qr.invitation, secrets.get(credential).invitation)
+        assertTrue(Files.isDirectory(main) && Files.isDirectory(backup))
+        assertTrue(reopened.cohort.isEmpty())
     }
 
     private suspend fun startup(store: SettingsStore, roles: LegacyAdministrationProfiles): Started {
@@ -125,35 +159,18 @@ class LegacyAdministrationStartupTest {
 
     private data class Started(val settings: SavedSettings, val cohort: Set<String>)
 
-    private class DirectoryPreferences {
+    private class DirectoryPreferences : VpsDirectoryState {
         val values = mutableMapOf<String, Any>()
         var failReads = false
         var failWrites = false
         var commitCalls = 0
 
-        private val updates = mutableMapOf<String, Any>()
-        private val editor = Proxy.newProxyInstance(SharedPreferences.Editor::class.java.classLoader,
-            arrayOf(SharedPreferences.Editor::class.java)) { proxy, method, args ->
-            when (method.name) {
-                "putStringSet", "putBoolean" -> proxy.also { updates[args[0] as String] = args[1] }
-                "commit" -> {
-                    commitCalls++
-                    if (!failWrites) values.putAll(updates)
-                    updates.clear()
-                    !failWrites
-                }
-                else -> error(method.name)
-            }
-        } as SharedPreferences.Editor
-
-        val store = Proxy.newProxyInstance(SharedPreferences::class.java.classLoader,
-            arrayOf(SharedPreferences::class.java)) { _, method, args ->
-            if (failReads) throw SecurityException("test directory unavailable")
-            when (method.name) {
-                "getStringSet", "getBoolean" -> values[args[0] as String] ?: args[1]
-                "edit" -> editor
-                else -> error(method.name)
-            }
-        } as SharedPreferences
+        override fun read() = if (failReads) null else values.toMap()
+        override fun update(change: (MutableMap<String, Any>) -> Unit): Boolean {
+            commitCalls++
+            if (failWrites || failReads || values.removedAdministrationIds() == null) return false
+            change(values)
+            return true
+        }
     }
 }

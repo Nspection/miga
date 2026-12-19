@@ -127,20 +127,22 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                                      onReplaceInvitation: (String) -> Unit,
                                      canEditProfiles: Boolean) {
     val context = LocalContext.current
-    val store = remember { context.getSharedPreferences("vps_directory", 0) }
+    val store = remember { VpsDirectoryStore(context) }
     val passwords = remember { ProtectedFiles(context.applicationContext, "vps-ssh", "miga_vps_ssh_v1") }
     var rows by remember {
-        mutableStateOf(readVpsRows(store.getString("servers", "[]") ?: "[]"))
+        mutableStateOf(readVpsRows(store.read()?.get("servers") as? String ?: "[]"))
     }
-    fun save(next: List<Vps>) {
-        saveSshDirectory(store, JSONArray(next.map { it.json() }).toString())
+    fun save(next: List<Vps>, names: Map<String, String> = emptyMap()) {
+        saveSshDirectory(store, JSONArray(next.map { it.json() }).toString(), names)
         rows = next
     }
     model.removedServer.value?.let { identity ->
         LaunchedEffect(identity) {
-            save(rows.map { if (it.identity == identity) it.copy(identity = null, verified = false) else it })
-            model.removedServer.value = null
-            onSelect(null)
+            try {
+                save(rows.map { if (it.identity == identity) it.copy(identity = null, verified = false) else it })
+                model.removedServer.value = null
+                onSelect(null)
+            } catch (error: IllegalStateException) { model.report(error) }
         }
     }
     model.removalMessage.value?.let { text ->
@@ -257,10 +259,16 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     val directoryProfiles by model.vpnDirectoryProfiles.collectAsState()
     val status by model.status.collectAsState()
     val removedProfileIds = directoryProfiles.removed
+    LaunchedEffect(model) {
+        while (true) {
+            model.refreshAdministrationExclusions()
+            delay(1500)
+        }
+    }
     LaunchedEffect(directoryProfiles.targets, status.phase, status.servers.keys) {
         model.recoverLegacyAdministrationGrants()
     }
-    var aliases by remember { mutableStateOf(store.all.filterKeys { it.startsWith("name:") }) }
+    var aliases by remember { mutableStateOf(store.read().orEmpty().filterKeys { it.startsWith("name:") }) }
     var renaming by remember { mutableStateOf<String?>(null) }
     val cards = administrationCards(rows, directoryProfiles.profiles, directoryProfiles.identities, removedProfileIds,
         directoryProfiles.grants).map { card ->
@@ -348,10 +356,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             confirmButton = { TextButton(enabled = name.trim().length in 1..80, onClick = {
                 val keys = card.ssh.map { it.id } + card.id
                 val changes = keys.associate { "name:$it" to name.trim() }
-                store.edit().apply { changes.forEach { (key, value) -> putString(key, value) } }.apply()
-                aliases = aliases + changes
-                save(rows.map { if (it.id in keys) it.copy(name = name.trim()) else it })
-                renaming = null
+                try {
+                    save(rows.map { if (it.id in keys) it.copy(name = name.trim()) else it }, changes)
+                    aliases = aliases + changes
+                    renaming = null
+                } catch (error: IllegalStateException) { model.report(error) }
             }) { Text("Сохранить") } },
             dismissButton = { TextButton({ renaming = null }) { Text("Отмена") } })
     }
@@ -374,10 +383,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     active.endpoint?.confirmedIdentity == route.identity && active.endpoint.id == route.endpoint.id
                 is AdministrationRoute.Vpn -> !detached && active.permits(null) && MigaVpnService.current === route.service &&
                     model.vpnDirectoryProfiles.value.targets[route.target.profileId] == route.target &&
-                    route.target.profileId in card.grantIds
+                    route.target.profileId in card.grantIds && model.allowsAdministration(route.target.profileId)
                 is AdministrationRoute.Direct -> {
                     val snapshot = Snapshot.takeSnapshot()
-                    try { snapshot.enter { active.permits(null) && model.directAdministration[card.id] === route } }
+                    try { snapshot.enter { active.permits(null) && model.directAdministration[card.id] === route } &&
+                        model.allowsAdministration(route.target.profileId) }
                     finally { snapshot.dispose() }
                 }
             }

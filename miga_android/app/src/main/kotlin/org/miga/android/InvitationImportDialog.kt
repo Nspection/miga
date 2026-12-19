@@ -27,13 +27,19 @@ internal fun InvitationImportDialog(
     var choicesOpen by remember(input) { mutableStateOf(false) }
     var working by remember(input) { mutableStateOf(false) }
     var error by remember(input) { mutableStateOf<String?>(null) }
+    var storageUnavailable by remember(input) { mutableStateOf(false) }
+    var previewAttempt by remember(input) { mutableIntStateOf(0) }
     var uncertain by remember(input) { mutableStateOf(false) }
     var agreed by remember(input) { mutableStateOf(recovery?.effects) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(input, choice) {
+    LaunchedEffect(input, choice, previewAttempt) {
         try {
             plan = model.prepareInvitation(input, choice)
         } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: AdministrationExclusionsUnavailable) {
+            storageUnavailable = true
+            error = failure.message
+        }
         catch (failure: Exception) { error = failure.message ?: "Не удалось проверить приглашение." }
     }
     val current = plan
@@ -92,6 +98,12 @@ internal fun InvitationImportDialog(
                         finally { working = false }
                     }
                 }, Modifier.heightIn(min = 48.dp), enabled = !working) { Text("Закрыть импорт") }
+            } else if (current == null && storageUnavailable) {
+                TextButton({
+                    error = null
+                    storageUnavailable = false
+                    previewAttempt++
+                }, Modifier.heightIn(min = 48.dp)) { Text("Повторить") }
             } else if (current?.empty == true || current == null && error != null) {
                 TextButton({
                     if (recovery == null || current == null) onClose()
@@ -130,7 +142,7 @@ internal fun InvitationImportDialog(
                 }) { Text(if (error != null) "Повторить" else if (continuing) "Продолжить" else "Импортировать") }
         },
         dismissButton = {
-            if (current?.empty != true && (current != null || error == null)) {
+            if (current?.empty != true && (current != null || error == null || storageUnavailable)) {
                 TextButton(onClose, Modifier.heightIn(min = 48.dp), enabled = !working) {
                     Text(if (error != null && agreed != null) "Позже" else "Отмена")
                 }

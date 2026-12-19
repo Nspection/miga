@@ -1,68 +1,72 @@
 package org.miga.android
 
-import android.content.SharedPreferences
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.util.UUID
 
-internal const val vpsDirectoryPreferences = "vps_directory"
-
-internal class LegacyAdministrationProfiles(private val preferences: () -> SharedPreferences) {
+internal class LegacyAdministrationProfiles(private val directory: VpsDirectoryState) {
     fun load(stored: StoredSettings, settings: SavedSettings): Set<String> {
         val frozen = stored.legacyAdministrationProfiles
         if (!frozen.isNullOrEmpty()) return frozen
-        return optional {
-            readSnapshot() ?: if (frozen == null) {
-                val initial = eligible(settings)
-                if (preferences().edit().putStringSet(legacyAdminProfilesKey, initial).commit()) initial else emptySet()
-            } else emptySet()
-        }.orEmpty()
+        val values = directory.read() ?: return emptySet()
+        if (legacyAdminProfilesKey in values) return readSnapshot(values)
+        if (frozen != null) return emptySet()
+        val initial = eligible(settings)
+        if (!directory.update { it.putIfAbsent(legacyAdminProfilesKey, initial) }) return emptySet()
+        return directory.read()?.let(::readSnapshot).orEmpty()
     }
 
     fun freezeForSave(stored: StoredSettings): Set<String> {
         val frozen = stored.legacyAdministrationProfiles
         if (!frozen.isNullOrEmpty()) return frozen
         // The DataStore write captures existing profiles before it can persist new credentials.
-        return optional { readSnapshot() ?: frozen ?: eligible(stored.decode()) }.orEmpty()
+        val values = directory.read() ?: return emptySet()
+        if (legacyAdminProfilesKey in values) return readSnapshot(values)
+        return frozen ?: eligible(stored.decode())
     }
 
-    fun removed(): Set<String>? = optional {
-        val values: Set<*> = preferences().getStringSet(removedAdminProfilesKey, null).orEmpty()
-        check(values.all { it is String && isUuid(it) })
-        values.filterIsInstance<String>().toSet()
+    fun removed(): Set<String>? = directory.read()?.removedAdministrationIds()
+
+    fun hasGrant(key: String): Boolean = directory.read()?.get(key) == true
+
+    fun rememberGrant(key: String, profileId: String): Boolean = directory.update {
+        check(profileId !in checkNotNull(it.removedAdministrationIds()))
+        it[key] = true
     }
-
-    fun hasGrant(key: String): Boolean = optional { preferences().getBoolean(key, false) } == true
-
-    fun rememberGrant(key: String): Boolean = optional { preferences().edit().putBoolean(key, true).commit() } == true
 
     fun grants(profiles: List<ServerProfile>, targets: Map<String, VpnAdminTarget>, cohort: Set<String>,
                removed: Set<String>?): Set<String> {
-        if (removed == null) return emptySet()
+        val values = directory.read() ?: return emptySet()
+        if (removed == null || removed != values.removedAdministrationIds()) return emptySet()
         return profiles.mapNotNullTo(HashSet()) { profile ->
             val target = targets[profile.id] ?: return@mapNotNullTo null
             profile.id.takeIf {
-                it !in removed && (isBoundClientId(target.clientId) || hasGrant(target.profileGrantKey(profile)) ||
-                    (profile.canRecoverLegacyAdministration(cohort, removed) && hasGrant(target.grantKey)))
+                it !in removed && (isBoundClientId(target.clientId) || values[target.profileGrantKey(profile)] == true ||
+                    (profile.canRecoverLegacyAdministration(cohort, removed) && values[target.grantKey] == true))
             }
         }
     }
 
-    private fun readSnapshot() = preferences().getStringSet(legacyAdminProfilesKey, null)?.let(::checkedLegacyProfiles)
+    private fun readSnapshot(values: Map<String, Any>) =
+        (values[legacyAdminProfilesKey] as? Set<*>)?.let(::checkedLegacyProfiles).orEmpty()
 
     private fun eligible(settings: SavedSettings) = settings.profiles.filterNot { it.requiresInvitation }
         .mapTo(HashSet()) { it.adminCredentialKey }
 
-    private inline fun <T> optional(block: () -> T): T? = try {
-        block()
-    } catch (cancelled: CancellationException) { throw cancelled }
-    catch (_: IOException) { null }
-    catch (_: IllegalStateException) { null }
-    catch (_: IllegalArgumentException) { null }
-    catch (_: SecurityException) { null }
-    catch (_: ClassCastException) { null }
+}
+
+internal class AdministrationExclusionsUnavailable :
+    IllegalStateException("Не удалось прочитать исключения администрирования. Восстановите список и повторите импорт.")
+
+internal fun requireAdministrationExclusions(current: Set<String>?, expected: Set<String>? = null): Set<String> {
+    if (current == null || expected != null && current != expected) throw AdministrationExclusionsUnavailable()
+    return current
+}
+
+internal fun Map<String, Any>.removedAdministrationIds(): Set<String>? {
+    val value = this[removedAdminProfilesKey] ?: return emptySet()
+    if (value !is Set<*> || value.any { it !is String || !isUuid(it) }) return null
+    return value.filterIsInstance<String>().toSet()
 }
 
 internal fun checkedLegacyProfiles(values: Set<*>): Set<String> {
