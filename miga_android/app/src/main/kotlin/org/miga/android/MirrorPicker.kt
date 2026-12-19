@@ -23,6 +23,16 @@ internal data class MirrorOption(val id: String, val name: String, val host: Str
     val label get() = if (name.isBlank()) host else "$name · $host"
 }
 
+internal class CardMirrorChoice(initial: String? = null) {
+    var owner by mutableStateOf(initial)
+        private set
+    val canConnect get() = owner == null
+    fun canChoose(id: String) = canConnect || owner == id
+    fun set(id: String, choosing: Boolean) {
+        if (canChoose(id)) owner = id.takeIf { choosing }
+    }
+}
+
 internal fun mirrorRetryAction(options: List<MirrorOption>, selectedId: String?,
                               retry: ((String) -> Unit)?): (() -> Unit)? {
     if (retry == null || selectedId.isNullOrBlank() || options.singleOrNull { it.id == selectedId } == null) return null
@@ -33,8 +43,8 @@ internal fun mirrorRetryAction(options: List<MirrorOption>, selectedId: String?,
 @Composable
 internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, administration: Boolean = false,
                           enabled: Boolean = true, error: String? = null, retry: ((String) -> Unit)? = null,
+                          choosing: Boolean = false, onChoosing: (Boolean) -> Unit = {},
                           onChange: (String?) -> Unit) {
-    var choosing by remember(selectedId) { mutableStateOf(false) }
     val active = selectedId != null || choosing
     val selected = options.firstOrNull { it.id == selectedId }
     var query by remember { mutableStateOf<String?>(null) }
@@ -42,7 +52,7 @@ internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, admi
     var pending by remember(selectedId) { mutableStateOf<MirrorOption?>(null) }
     val visible = options.filter { it.label.contains(query.orEmpty().trim(), ignoreCase = true) }
     fun toggle(value: Boolean) {
-        choosing = value
+        if (administration) onChoosing(value && selectedId == null)
         expanded = false
         query = null
         if (!administration || !value && selectedId != null) onChange(if (value) "" else null)

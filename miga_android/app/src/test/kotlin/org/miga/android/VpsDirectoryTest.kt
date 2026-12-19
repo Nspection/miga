@@ -96,6 +96,39 @@ class VpsDirectoryTest {
         assertEquals("Подключиться", InvitationSshForm.CONNECT.action)
     }
 
+    @Test fun incompleteMirrorChoiceBlocksCardRetryAndOtherInvitationsUntilResolved() {
+        val choice = CardMirrorChoice()
+        assertEquals(true, choice.canConnect)
+        choice.set("ssh", true)
+        assertEquals(false, choice.canConnect)
+        assertEquals(true, choice.canChoose("ssh"))
+        assertEquals(false, choice.canChoose("grant"))
+        choice.set("grant", false)
+        assertEquals(false, choice.canConnect)
+        val restored = CardMirrorChoice(choice.owner)
+        assertEquals(false, restored.canConnect)
+        restored.set("ssh", false)
+        assertEquals(true, restored.canConnect)
+        restored.set("grant", true)
+        assertEquals(false, restored.canConnect)
+        restored.set("grant", false)
+        assertEquals(true, restored.canConnect)
+    }
+
+    @Test fun firstOwnerLoginInheritsTheAdministrativeMirrorOnly() {
+        val profile = ServerProfile("grant", "VPS", "8.8.8.8", 1024, 1027, "secret",
+            adminMirrorId = "mirror-b", vpnMirrorId = "vpn-only")
+        val identity = VpnIdentity(profile.address, "key")
+        val card = AdministrationCard(identity.cardId, identity, emptyList(), listOf(profile), setOf(profile.id))
+        assertEquals("mirror-b", card.newOwnerLogin().adminMirrorId)
+        val other = profile.copy(id = "other", adminMirrorId = null)
+        val multiple = card.copy(profiles = listOf(profile, other), grantIds = setOf(profile.id, other.id))
+        assertEquals("mirror-b", multiple.newOwnerLogin(profile.id).adminMirrorId)
+        assertEquals(null, multiple.newOwnerLogin(other.id).adminMirrorId)
+        assertEquals("", multiple.newOwnerLogin().adminMirrorId)
+        assertEquals(null, card.copy(grantIds = emptySet()).newOwnerLogin().adminMirrorId)
+    }
+
     @Test fun invitedOwnerUsesSeparateSshPortAndOnlyBindsAfterMatchingHostAndKey() {
         val profile = ServerProfile("vpn", "VPS", "192.0.2.1", 1024, 1027, "secret")
         val identity = VpnIdentity(profile.address, "key")

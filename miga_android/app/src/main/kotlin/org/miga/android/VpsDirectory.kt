@@ -220,7 +220,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         val next = rows.withServiceStatus(row, session.identity, pin)
         if (next !== rows) save(next)
     }
+    val mirrorChoice = rememberSaveable(selectedId, saver = androidx.compose.runtime.saveable.Saver<CardMirrorChoice, String>(
+        save = { it.owner.orEmpty() }, restore = { CardMirrorChoice(it.takeIf(String::isNotEmpty)) }
+    )) { CardMirrorChoice() }
     fun checkService(row: Vps, fallback: (() -> Unit)? = null) {
+        if (!mirrorChoice.canConnect) return
         if (SshSessionService.changedHost(context, row.id) != null) {
             replacePassword = false
             verifying = row
@@ -301,6 +305,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     }
     var siteDetails by rememberSaveable(selectedId) { mutableStateOf(false) }
     var serviceDetails by rememberSaveable(selectedId) { mutableStateOf(false) }
+    var loginGrantId by remember(selectedId) { mutableStateOf<String?>(null) }
     var invitationLogin by remember(selectedId) { mutableStateOf<InvitationSshForm?>(null) }
     val credentials = rows.find { it.id == edit }
     var savingCredentials by remember(edit) { mutableStateOf(false) }
@@ -399,6 +404,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         val ssh = currentSsh(card.id, endpointId)
         var detached by rememberSaveable(card.id) { mutableStateOf(false) }
         fun isCurrent(route: AdministrationRoute): Boolean {
+            if (!mirrorChoice.canConnect) return false
             val snapshot = Snapshot.takeSnapshot()
             val active = try { snapshot.enter { currentSsh(card.id, endpointId) } }
             finally { snapshot.dispose() }
@@ -451,6 +457,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         var directConnecting by remember(card.id) { mutableStateOf(false) }
         var chooseDirect by remember(card.id) { mutableStateOf(false) }
         fun connectDirect(profile: ServerProfile) {
+            if (!mirrorChoice.canConnect) return
             if (currentSsh(card.id, endpointId).let { it.connection != null || it.checking } ||
                 card.ssh.any { SshSessionService.isRequested(it.id) } ||
                 opening != null || verifying != null || directConnecting || migaConnected) return
@@ -466,6 +473,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
         }
         fun useInvitation() {
+            if (!mirrorChoice.canConnect) return
             if (card.ssh.any { SshSessionService.changedHost(context, it.id) != null } ||
                 direct != null || access.route is AdministrationRoute.Vpn) return
             val available = card.grants.filterNot { it.requiresInvitation }
@@ -478,6 +486,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         LaunchedEffect(selectedId, opening) {
             if (!initial || opening != null) return@LaunchedEffect
             initial = false
+            if (!mirrorChoice.canConnect) return@LaunchedEffect
             if (!sshHasConnection && changedHost == null && opening == null && verifying == null && !detached) {
                 if (row != null && row.pin.isNotBlank()) {
                     authenticating[row.id] = row
@@ -619,12 +628,13 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 if (row == null) card.grants.forEach { profile -> key(profile.id) {
                     var failure by remember { mutableStateOf<String?>(null) }
                     fun reconnect(id: String?) {
-                        if (directConnecting || working) return
+                        if (!mirrorChoice.canChoose(profile.id) || directConnecting || working) return
                         working = true
                         failure = null
                         scope.launch {
                             try {
                                 if (profile.adminMirrorId != id) model.saveProfileMirror(profile, id, true)
+                                mirrorChoice.set(profile.id, false)
                                 detached = false
                                 model.connectHiddenAdministration(profile.id, checkNotNull(card.identity))
                             } catch (cancelled: CancellationException) { throw cancelled }
@@ -634,11 +644,14 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     }
                     if (card.grants.size > 1) VpsHint(profile.name)
                     MirrorPicker(saved.vpnMirrorOptions(profile.id, profile.address, true, directoryProfiles.identities),
-                        profile.adminMirrorId, administration = true, enabled = !working && !directConnecting && !vpn.busy && pendingAction == null,
+                        profile.adminMirrorId, administration = true, choosing = mirrorChoice.owner == profile.id,
+                        onChoosing = { mirrorChoice.set(profile.id, it) },
+                        enabled = mirrorChoice.canChoose(profile.id) && !working && !directConnecting && !vpn.busy && pendingAction == null,
                         error = failure, retry = ::reconnect, onChange = ::reconnect)
                 } }
                 if (row != null) key(row.id) {
                     MirrorPicker(saved.sshMirrorOptions(row, directoryProfiles.identities), row.adminMirrorId, administration = true,
+                        choosing = mirrorChoice.owner == row.id, onChoosing = { mirrorChoice.set(row.id, it) },
                         enabled = !directConnecting && opening == null && verifying == null && !vpn.busy && !working &&
                             pendingAction == null && !removingBusy && !savingCredentials,
                         error = rowOutcome?.takeIf { row.adminMirrorId != null && it.startsWith("SSH недоступен") },
@@ -648,6 +661,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                             try {
                                 next.resolveMirror(saved, directoryProfiles.identities)
                                 save(rows.map { if (it.id == row.id) next else it })
+                                mirrorChoice.set(row.id, false)
                                 SshSessionService.disconnect(row.id)
                                 outcomes.remove(row.id)
                                 if (direct != null) model.disconnectHiddenAdministration(card.id)
@@ -666,10 +680,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                             else VpsButton({
                                 detached = false
                                 useInvitation()
-                            }, enabled = !directConnecting && opening == null && verifying == null) { Text("Подключиться по MIGA") }
+                            }, enabled = mirrorChoice.canConnect && !directConnecting && opening == null && verifying == null) { Text("Подключиться по MIGA") }
                         }
                         if (access.route != null) VpsButton({ scope.launch { vpn.refresh() } },
-                            enabled = !vpn.busy && opening == null && !directConnecting) { Text("Проверить состояние") }
+                            enabled = mirrorChoice.canConnect && !vpn.busy && opening == null && !directConnecting) { Text("Проверить состояние") }
                         VpsButton({ removing = card.id }, enabled = canEditProfiles && !directConnecting &&
                             opening == null && verifying == null && pendingAction == null && !removingBusy) {
                             Text(removeLocal, color = MaterialTheme.colorScheme.error)
@@ -690,7 +704,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         stopped && row.confirmedIdentity != null && row.confirmedIdentity == connection?.identity ->
                             VpsButton({ serviceAction = "start" }, primary = true) { Text("Запустить службу") }
                         updateAvailable -> VpsButton({ serviceAction = "update" }, primary = true) { Text("Обновить службу") }
-                        else -> VpsButton({ checkService(row) }, enabled = opening == null && verifying == null,
+                        else -> VpsButton({ checkService(row) }, enabled = mirrorChoice.canConnect && opening == null && verifying == null,
                             primary = true) { Text("Повторить") }
                     }
                 }
@@ -730,7 +744,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         var expanded by rememberSaveable(card.id) { mutableStateOf(false) }
         var addingDevice by remember(card.id, device, route) { mutableStateOf(false) }
         var removingGrant by remember(card.id, device) { mutableStateOf(false) }
-        val enabled = !working && !directConnecting && opening == null && verifying == null && !removingBusy
+        val enabled = mirrorChoice.canConnect && !working && !directConnecting && opening == null && verifying == null && !removingBusy
         if (addingDevice && device != null && route != null && device.canAdd(ready)) {
             var grant by remember { mutableStateOf(device.grants.singleOrNull()) }
             var destination by remember { mutableStateOf(device.destinations.singleOrNull().takeUnless { device.conflict }) }
@@ -836,10 +850,19 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 VpsPanel {
                     VpsTitle("SSH владельца")
                     VpsHint(card.address)
-                    val enabled = opening == null && verifying == null && !directConnecting
+                    val enabled = mirrorChoice.canConnect && opening == null && verifying == null && !directConnecting && !working
+                    fun beginLogin(form: InvitationSshForm) {
+                        if (!mirrorChoice.canConnect) return
+                        loginGrantId = when (route) {
+                            is AdministrationRoute.Direct -> route.target.profileId
+                            is AdministrationRoute.Vpn -> route.target.profileId
+                            else -> direct?.target?.profileId
+                        }
+                        invitationLogin = form
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        VpsButton({ invitationLogin = InvitationSshForm.CONNECT }, enabled = enabled) { Text("Подключиться по SSH") }
-                        VpsButton({ invitationLogin = InvitationSshForm.EDIT }, enabled = enabled) { Text("Реквизиты SSH") }
+                        VpsButton({ beginLogin(InvitationSshForm.CONNECT) }, enabled = enabled) { Text("Подключиться по SSH") }
+                        VpsButton({ beginLogin(InvitationSshForm.EDIT) }, enabled = enabled) { Text("Реквизиты SSH") }
                     }
                     VpsHint("Для управления по приглашению вводить пароль SSH не нужно.")
                 }
@@ -908,6 +931,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
         }
         fun recoverLifecycle(attempt: VpsLifecycleAttempt) {
+            if (!mirrorChoice.canConnect) return
             val target = card.ssh.firstOrNull(attempt::canRecover) ?: return
             val session = connections[target.id]
             if (session?.connected != true) {
@@ -980,7 +1004,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VpsHint("${row.user}@${row.host}:${row.port} · " + if (connection?.connected == true) "ключ проверен" else "нет сеанса")
                     if (card.ssh.size > 1) card.ssh.forEach { endpoint ->
                         VariantRow(endpoint.name, "${endpoint.user}@${endpoint.host}:${endpoint.port}",
-                            enabled = endpoint != row && opening == null && verifying == null) { endpointId = endpoint.id }
+                            enabled = mirrorChoice.canConnect && endpoint != row && opening == null && verifying == null) { endpointId = endpoint.id }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (sshHasConnection) VpsButton({
@@ -988,8 +1012,8 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                             detached = false
                             useInvitation()
                         }, enabled = opening == null) { Text("Отключить SSH") }
-                        else VpsButton({ replacePassword = false; verifying = row },
-                            enabled = opening == null && verifying == null && !directConnecting) {
+                        else VpsButton({ if (mirrorChoice.canConnect) { replacePassword = false; verifying = row } },
+                            enabled = mirrorChoice.canConnect && opening == null && verifying == null && !directConnecting) {
                             Text(if (changedHost != null) "Сверить отпечаток" else "Подключиться по SSH")
                         }
                         VpsButton({ edit = row.id }, enabled = opening == null && verifying == null &&
@@ -1152,7 +1176,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     } } }
     if (message.isNotEmpty() && !editingCredentials && !siteDetails) Text(message)
     if (selected != null) invitationLogin?.let { form ->
-        val draft = remember(selected.id, form) { selected.newOwnerLogin() }
+        val draft = remember(selected.id, form, loginGrantId) { selected.newOwnerLogin(loginGrantId) }
         SshLogin(draft, false, model, passwords, saved, adding = true, dismiss = { invitationLogin = null },
             invitation = form, saving = { savingCredentials = it }, validate = { candidate, identity ->
                 check(selected.identity == draft.identity) { "Сервер изменился" }
@@ -1298,8 +1322,16 @@ internal enum class InvitationSshForm(val fields: List<InvitationSshField>, val 
         InvitationSshField.MASKED_PASSWORD, InvitationSshField.KEEP_PASSWORD), "Подключиться")
 }
 
-internal fun AdministrationCard.newOwnerLogin() =
-    Vps(UUID.randomUUID().toString(), name, address, 22, "root", identity, verified = false)
+internal fun AdministrationCard.newOwnerLogin(grantId: String? = null): Vps {
+    val selected = grants.singleOrNull { it.id == grantId }
+    val choices = grants.map { it.adminMirrorId }.distinct()
+    val mirrorId = when {
+        selected != null -> selected.adminMirrorId
+        choices.size > 1 -> "" // Conflicting invitations require an explicit choice.
+        else -> choices.singleOrNull()
+    }
+    return Vps(UUID.randomUUID().toString(), name, address, 22, "root", identity, verified = false, adminMirrorId = mirrorId)
+}
 
 internal fun AdministrationCard.validateOwnerLogin(row: Vps, observed: VpnIdentity?, rows: List<Vps>) {
     check(identity != null && observed == identity && row.host == address) {
