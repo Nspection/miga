@@ -194,7 +194,8 @@ public partial class AdminPanel
             dialogs.ShowWarning("Сервер с таким адресом и пользователем SSH уже есть в списке.");
             return false;
         }
-        var next = user == previous.User ? previous : new ManagedServerEntry(previous.Name, previous.Host, user);
+        var next = user == previous.User ? previous : new ManagedServerEntry(previous.Name, previous.Host, user)
+            { ServerId = previous.ServerId, AdminMirrorId = previous.AdminMirrorId };
         SshPasswordStore.Credential? credential = null;
         if (existing == null || save && password.Length > 0)
         {
@@ -204,6 +205,8 @@ public partial class AdminPanel
                 if (!dialogs.ShowYesNo($"Для добавления реквизитов нужен успешный вход. Подключиться по SSH к {previous.Host}?", "Реквизиты SSH"))
                     return false;
                 using var check = CreateSshManager();
+                if (existing != null && check is SshManager transport)
+                    transport.ResolveMirror = () => ResolveMirror(existing);
                 if (check is SshManager manager)
                     manager.ConfirmHostKey = (address, old, fingerprint) => old == null && Dispatcher.Invoke(() =>
                         dialogs.ShowYesNo($"Сверьте SHA-256 для {address} с данными консоли VPS.\n{fingerprint}\nОтпечаток совпадает?", "Проверка ключа SSH"));
@@ -264,6 +267,8 @@ public partial class AdminPanel
             await config.SaveAsync(entries, removedProfileIds);
             created = null;
             savedEntries[server] = entry;
+            server.ServerId = entry.ServerId;
+            server.AdminMirrorId = entry.AdminMirrorId;
             bool dirty = server.IsDirty;
             server.ConnectionName = entry.Name;
             if (previous == null) server.ServerIp = entry.Host;

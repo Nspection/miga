@@ -178,6 +178,13 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--mirror-ssh"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-mirror-ssh-");
+                    await MirrorSshTests.RunAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--quick-vps"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-quick-vps-test-");

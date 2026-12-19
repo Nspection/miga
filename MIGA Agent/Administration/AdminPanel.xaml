@@ -1,4 +1,4 @@
-<UserControl x:Class="MIGA_Agent.AdminPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:helpers="clr-namespace:MIGA_Agent.Helpers">
+<UserControl x:Class="MIGA_Agent.AdminPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:mirror="clr-namespace:MIGA_Agent.Controls" xmlns:helpers="clr-namespace:MIGA_Agent.Helpers">
   <UserControl.Resources>
     <BooleanToVisibilityConverter x:Key="ShowWhenAuthorized"/>
     <Style x:Key="VpsCard" TargetType="Border">
@@ -228,6 +228,9 @@
                         </Style.Triggers></Style>
                       </TextBlock.Style>
                     </TextBlock>
+                    <mirror:MirrorPicker DataContext="{Binding SshActionServer}" IsEnabled="{Binding IsNotBusy}"
+                         Loaded="Mirror_Loaded" Unloaded="Mirror_Unloaded" IsVisibleChanged="Mirror_VisibilityChanged" DataContextChanged="Mirror_DataContextChanged"
+                         ModeChanged="Mirror_ModeChanged" SelectionApplied="Mirror_Applied" Retry="Mirror_Retry"/>
                     <WrapPanel IsEnabled="{Binding IsAvailable}" Margin="0,12,0,-8">
                       <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click" Style="{StaticResource VpsButton}"
                               Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"/>
@@ -442,6 +445,9 @@
               </StackPanel>
               </StackPanel>
               </StackPanel>
+              <mirror:MirrorPicker DataContext="{Binding SshActionServer}" IsEnabled="{Binding IsNotBusy}"
+                   Loaded="Mirror_Loaded" Unloaded="Mirror_Unloaded" IsVisibleChanged="Mirror_VisibilityChanged" DataContextChanged="Mirror_DataContextChanged"
+                   ModeChanged="Mirror_ModeChanged" SelectionApplied="Mirror_Applied" Retry="Mirror_Retry"/>
               <WrapPanel IsEnabled="{Binding IsAvailable}">
                 <Button DataContext="{Binding Ssh}" Content="Сохранить сервер" Click="SaveServer_Click"
                         Visibility="{Binding ShowSaveServer, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" Padding="12,6" Margin="0,0,8,0"/>

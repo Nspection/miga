@@ -58,9 +58,10 @@ public partial class AdminPanel : UserControl, IDisposable
         return await AdminConfigService.MatchesManagementAsync(savedEntries.Values, endpoint, readVpnFingerprint, SshManager.MatchesPinnedIdentity);
     }
     private static ManagedServerEntry Entry(ManagedServerViewModel server) =>
-        server.SavedLogin == server.ServerSshUser
-            ? new(server.ConnectionName, server.ServerIp, server.ServerSshUser, server.VerifiedManagement, server.SshCredentialId, server.AcceptedManagement, server.ManagementInspectionOnly)
-            : new(server.ConnectionName, server.ServerIp, server.SavedLogin, SshCredentialId: server.SshCredentialId);
+        (server.SavedLogin == server.ServerSshUser
+            ? new ManagedServerEntry(server.ConnectionName, server.ServerIp, server.ServerSshUser, server.VerifiedManagement, server.SshCredentialId, server.AcceptedManagement, server.ManagementInspectionOnly)
+            : new ManagedServerEntry(server.ConnectionName, server.ServerIp, server.SavedLogin, SshCredentialId: server.SshCredentialId))
+            with { ServerId = server.ServerId, AdminMirrorId = server.AdminMirrorId };
 
     public AdminPanel(IDialogService dialogs, Func<string, Task<bool>> importInvitation,
         AdminConfigService? config = null,
@@ -134,6 +135,8 @@ public partial class AdminPanel : UserControl, IDisposable
         {
             if (entry.AdminGrant != null && string.IsNullOrWhiteSpace(entry.User)) continue;
             var server = CreateServer(entry.SshCredentialId);
+            server.ServerId = entry.ServerId;
+            server.AdminMirrorId = entry.AdminMirrorId;
             server.ConnectionName = entry.Name;
             server.ServerIp = entry.Host;
             server.ServerSshUser = entry.User;
@@ -148,6 +151,8 @@ public partial class AdminPanel : UserControl, IDisposable
     private ManagedServerViewModel CreateServer(Guid? credentialId = null)
     {
         var server = new ManagedServerViewModel(dialogs, CreateSshManager(), importInvitation);
+        if (server.CardSshManager is SshManager manager)
+            manager.ResolveMirror = () => Dispatcher.Invoke(() => ResolveMirror(server));
         server.IsCardCurrent = () => VpsDetails.Content is ServerAdministrationCard card && ReferenceEquals(card.Ssh, server) && VpsDetails.IsVisible;
         if (CardPinCheck != null) server.VerifyCardPin = CardPinCheck;
         server.ConfigureSshPasswords(sshPasswords, credentialId);
@@ -312,6 +317,11 @@ public partial class AdminPanel : UserControl, IDisposable
                 card.SetDirectSession(null);
                 await server.ToggleSshCommand.ExecuteAsync(null);
                 if (!Current()) return;
+                if (server.AdminMirrorId != null && !server.IsSshConnected)
+                {
+                    if (server.LastMirrorError == null) card.AccessNotice = server.SshRowStatus;
+                    return;
+                }
                 if (!server.IsSshConnected)
                     card.AccessNotice = server.SshRowStatus + (card.Profiles.Count > 0 ? " Проверяем приглашение." : "");
             }
@@ -328,7 +338,7 @@ public partial class AdminPanel : UserControl, IDisposable
                 if (Current()) await RefreshCardStatusAsync(card);
             }
             if (Current() && card.ShowDashboard) await ReadServiceStatusAsync(card);
-            if (!Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
+            if (server?.AdminMirrorId != null || !Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
             var candidates = card.Profiles.Where(item => item.Profile.HiddenFromRoutes).ToArray();
             if (candidates.Length == 1)
                 await ConnectInvitationAsync(card, model, candidates[0], selection);
@@ -522,6 +532,11 @@ public partial class AdminPanel : UserControl, IDisposable
         bool CanToggle() => GetSshCard(server) is { IsAvailable: true, ShowSshSession: true } card &&
             ReferenceEquals(card.SshActionServer, server);
         if (!CanToggle()) return;
+        if (!server.IsSshConnected && server.MirrorChoiceRequired)
+        {
+            dialogs.ShowWarning("Выберите зеркало.");
+            return;
+        }
         if (!server.IsSshConnected && (server.IsDraft || server.IsDirty))
         {
             if (server.IsDraft && string.IsNullOrEmpty(server.ServerSshPassword))

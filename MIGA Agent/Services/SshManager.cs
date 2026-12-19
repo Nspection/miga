@@ -8,6 +8,8 @@ namespace MIGA_Agent.Services
 {
     internal sealed class SshHostIdentityChangedException : IOException { }
 
+    internal sealed class SshMirrorException(string message, Exception? cause = null) : IOException(message, cause) { }
+
     public class SshManager : ISshManager
     {
         private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(15);
@@ -15,6 +17,41 @@ namespace MIGA_Agent.Services
         private static readonly TimeSpan TransferTimeout = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan TransferIdleTimeout = TimeSpan.FromSeconds(30);
         private SshClient? _client;
+        private SshClient? _jump;
+        internal sealed class Mirror(string host, int port, string user, string password, string fingerprint, Func<SshClient>? clientFactory = null)
+        {
+            internal string Host => host;
+            internal int Port => port;
+            internal string Fingerprint => fingerprint;
+            internal SshClient CreateClient() => clientFactory?.Invoke() ?? new SshClient(host, port, user, password);
+        }
+        internal Func<Mirror?>? ResolveMirror { get; set; }
+        internal Func<string, int, string> HostKeyPath { get; init; } = PinPath;
+
+        private int OpenMirror(Mirror mirror, string host, int port)
+        {
+            _jump = mirror.CreateClient();
+            _jump.ConnectionInfo.Timeout = ConnectionTimeout;
+            _jump.KeepAliveInterval = ConnectionTimeout;
+            _jump.HostKeyReceived += (_, e) =>
+            {
+                e.CanTrust = false;
+                VerifyHostKey(HostKeyPath(mirror.Host, mirror.Port), mirror.Host, e.HostKey, mirror.Fingerprint);
+                e.CanTrust = true;
+            };
+            try
+            {
+                _jump.Connect();
+                var forward = new ForwardedPortLocal("127.0.0.1", 0, host, (uint)port);
+                _jump.AddForwardedPort(forward);
+                forward.Start();
+                return checked((int)forward.BoundPort);
+            }
+            catch (Exception error)
+            {
+                throw new SshMirrorException($"Проверьте доступ и ключ SSH зеркала {mirror.Host}.", error);
+            }
+        }
         private byte[]? _hostKey;
 
         public bool IsConnected => _client?.IsConnected == true;
@@ -77,32 +114,47 @@ namespace MIGA_Agent.Services
 
         public async Task ConnectAsync(string host, int port, string username, string password, string? expectedHostFingerprint = null)
         {
+            var mirror = ResolveMirror?.Invoke();
             await Task.Run(() =>
             {
-                _client?.Dispose();
-                _client = new SshClient(host, port, username, password);
-                _client.ConnectionInfo.Timeout = ConnectionTimeout;
-                _client.KeepAliveInterval = TimeSpan.FromSeconds(15);
-                _client.HostKeyReceived += (_, e) =>
+                Disconnect();
+                try
                 {
-                    string path = PinPath(host, port);
-                    e.CanTrust = false;
-                    VerifyHostKey(path, host, e.HostKey, expectedHostFingerprint);
-                    e.CanTrust = true;
-                    _hostKey = e.HostKey.ToArray();
-                };
-                _client.Connect();
+                    _client = mirror == null
+                        ? new SshClient(host, port, username, password)
+                        : new SshClient("127.0.0.1", OpenMirror(mirror, host, port), username, password);
+                    _client.ConnectionInfo.Timeout = ConnectionTimeout;
+                    _client.KeepAliveInterval = ConnectionTimeout;
+                    _client.HostKeyReceived += (_, e) =>
+                    {
+                        e.CanTrust = false;
+                        VerifyHostKey(HostKeyPath(host, port), host, e.HostKey, expectedHostFingerprint);
+                        e.CanTrust = true;
+                        _hostKey = e.HostKey.ToArray();
+                    };
+                    _client.Connect();
+                }
+                catch (Exception error)
+                {
+                    Disconnect();
+                    if (mirror != null && error is not (SshMirrorException or Renci.SshNet.Common.SshAuthenticationException or SshHostIdentityChangedException))
+                        throw new SshMirrorException($"Не удалось открыть SSH к {host} через {mirror.Host}. Проверьте переадресацию и доступность цели.", error);
+                    throw;
+                }
             });
         }
 
         public void Disconnect()
         {
-            _client?.Disconnect();
-            _client?.Dispose();
-            _client = null;
-            _hostKey = null;
+            try { _client?.Dispose(); }
+            finally
+            {
+                _client = null;
+                _hostKey = null;
+                _jump?.Dispose();
+                _jump = null;
+            }
         }
-
         public async Task<string> ExecuteCommandAsync(string command)
         {
             var connection = _client;

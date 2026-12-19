@@ -26,6 +26,10 @@ namespace MIGA_Agent.ViewModels
 
         private readonly IDialogService _dialogService;
         private readonly ISshManager _sshManager;
+        internal Guid ServerId { get; set; } = Guid.NewGuid();
+        internal Guid? AdminMirrorId { get; set; }
+        internal bool MirrorChoiceRequired { get; set; }
+        internal string? LastMirrorError { get; set; }
         private readonly Func<string, Task<bool>> _importInvitation;
         private string? connectedHost;
         private string? connectedUser;
@@ -369,6 +373,7 @@ namespace MIGA_Agent.ViewModels
                     return;
                 }
                 IsBusy = true;
+                LastMirrorError = null;
                 SshRowStatus = "Подключаемся по SSH…";
                 ManagementCheckStatus = "Права на управление не проверены";
                 var notification = _dialogService.ShowPersistent("Подключение по SSH");
@@ -399,7 +404,7 @@ namespace MIGA_Agent.ViewModels
                 }
                 catch (Exception error)
                 {
-                    for (Exception? cause = error; cause != null; cause = cause.InnerException)
+                    for (Exception? cause = error; cause != null && cause is not SshMirrorException; cause = cause.InnerException)
                         if (cause is SshHostIdentityChangedException)
                         {
                             InvalidateManagementBinding();
@@ -407,8 +412,17 @@ namespace MIGA_Agent.ViewModels
                         }
                         else if (cause is Renci.SshNet.Common.SshAuthenticationException && legacyManagement == null)
                             VerifiedManagement = null;
+                    var entered = ServerSshPassword;
+                    bool editing = IsEditingSshPassword, save = SaveSshPassword;
                     DisconnectSsh();
-                    SshRowStatus = NeedsSshVerification
+                    if (error is SshMirrorException)
+                    {
+                        LastMirrorError = error.Message;
+                        ServerSshPassword = entered;
+                        IsEditingSshPassword = editing;
+                        SaveSshPassword = save;
+                    }
+                    SshRowStatus = error is SshMirrorException ? error.Message : NeedsSshVerification
                         ? "Ключ SSH изменился. Автовход заблокирован. Введите пароль заново и сверьте отпечаток."
                         : "Не удалось подключиться по SSH";
                 }

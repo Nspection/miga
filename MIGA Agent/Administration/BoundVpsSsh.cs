@@ -89,6 +89,7 @@ internal sealed class BoundVpsSsh(ISshManager ssh,
             {
                 for (Exception? cause = error; cause is not null; cause = cause.InnerException)
                 {
+                    if (cause is SshMirrorException) return Result.CheckFailed;
                     if (cause is SshHostIdentityChangedException) return Result.BindingChanged;
                     if (cause is SshAuthenticationException) return Result.AuthenticationFailed;
                 }
