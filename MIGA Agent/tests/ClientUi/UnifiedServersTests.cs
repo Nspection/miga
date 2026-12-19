@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MIGA_Agent;
+using MIGA_Agent.Controls;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 using MIGA_Agent.ViewModels;
@@ -59,6 +60,7 @@ internal static class UnifiedServersTests
             Check(((FrameworkElement)window.FindName("VpnServersPane")).IsVisible, "VPN pane should be the first server view");
             Check(Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text.StartsWith("По приглашению", StringComparison.Ordinal)), "legacy VPN profile lost");
             Capture(window, "servers-vpn.png");
+            await CheckSshMirrorDependencyAsync(window, model.Servers.First(), admin, oldAdmin);
 
             Click((RadioButton)window.FindName("ManagedServersTab"));
             var host = (ContentControl)window.FindName("ManagedServersPane");
@@ -1122,6 +1124,57 @@ internal static class UnifiedServersTests
             var transport = DispatchProxy.Create<ISshManager, SimulatedSsh>();
             ((SimulatedSsh)(object)transport).Denied = denied;
             return new(dialogs, transport, _ => Task.FromResult(false)) { ServerIp = host, ServerSshUser = user, ServerSshPassword = "synthetic" };
+        }
+    }
+
+    private static async Task CheckSshMirrorDependencyAsync(MainWindow window, ServerTabViewModel target,
+        AdminConfigService admin, byte[] original)
+    {
+        var dialog = new InvitationSourceWindow(window, target);
+        try
+        {
+            dialog.Show();
+            var picker = Descendants(dialog).OfType<MirrorPicker>().Single();
+            async Task WaitAsync(FrameworkElement control)
+            {
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!control.IsEnabled && timeout.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10);
+                Check(control.IsEnabled, "SSH check did not finish");
+            }
+            await WaitAsync(picker);
+            var choice = new MirrorOption(new string('c', 32), "C", "c.invalid");
+            picker.Configure([choice], choice.Id);
+            Check(picker.ValidateChoice(), "independent VPN change was blocked");
+            var entries = await admin.LoadAsync();
+            entries[0] = entries[0] with { AdminMirrorId = target.ProfileId };
+            await admin.SaveAsync(entries);
+            var save = Descendants(dialog).OfType<Button>().Single(b => Equals(b.Content, "Сохранить"));
+            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync(save);
+            Check(target.MirrorProfileId == null && ((TextBlock)picker.FindName("Error")).Text.Contains("SSH"),
+                "saving after an SSH dependency appeared must warn and preserve direct VPN");
+            Check(await window.SshMirrorWarningAsync(choice.Id) == null, "unrelated SSH dependency blocked VPN");
+            var reopened = new InvitationSourceWindow(window, target);
+            try
+            {
+                reopened.Show();
+                var blocked = Descendants(reopened).OfType<MirrorPicker>().Single();
+                await WaitAsync(blocked);
+                blocked.Configure([choice], null);
+                var toggle = (ToggleButton)blocked.FindName("Switch");
+                toggle.IsChecked = true;
+                toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(((TextBlock)blocked.FindName("Error")).Text.Contains("SSH"),
+                    "VPN picker did not explain the SSH dependency");
+                blocked.Choose(choice);
+                Check(blocked.SelectedId == null && !blocked.ValidateChoice(), "SSH mirror allowed a second hop");
+            }
+            finally { reopened.Close(); }
+        }
+        finally
+        {
+            dialog.Close();
+            await File.WriteAllBytesAsync(admin.FilePath, original);
         }
     }
 

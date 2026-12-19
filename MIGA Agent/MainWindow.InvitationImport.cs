@@ -42,12 +42,32 @@ public partial class MainWindow
         }
     }
 
-    internal static IEnumerable<ServerTabViewModel> InvitationMirrors(InvitationImportPlan plan, IEnumerable<ServerTabViewModel> servers)
+    internal async Task<string?> SshMirrorWarningAsync(string? profileId)
+    {
+        if (string.IsNullOrEmpty(profileId)) return null;
+        try
+        {
+            return await EnsureAdminPanel().UsesSshMirrorAsync(profileId)
+                ? "Этот сервер используется как зеркало SSH. Сначала смените или отключите зеркало в управлении VPS."
+                : null;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return "Не удалось проверить список серверов SSH. Повторите выбор зеркала позже.";
+        }
+    }
+
+    private Task<string?> SshMirrorWarningAsync(InvitationImportPlan plan) =>
+        SshMirrorWarningAsync(plan.AddVpn && plan.RowIndex is int index
+            ? plan.Snapshot.Config.Servers[index].ProfileId : null);
+
+    internal static IEnumerable<ServerTabViewModel> InvitationMirrors(InvitationImportPlan plan,
+        IEnumerable<ServerTabViewModel> servers, string? sshWarning)
     {
         var rows = plan.Snapshot.Config.Servers;
         var target = plan.RowIndex is int index ? rows[index].ProfileId : null;
         if (plan.AddVpn && target != null &&
-            (rows.Any(s => s.MirrorProfileId == target || s.AdminMirrorProfileId == target) ||
+            (sshWarning != null || rows.Any(s => s.MirrorProfileId == target || s.AdminMirrorProfileId == target) ||
              servers.Any(s => s.MirrorProfileId == target || s.AdminMirrorProfileId == target)))
             return [];
 
@@ -59,11 +79,12 @@ public partial class MainWindow
     }
 
     internal static (bool Explicit, string? Id)? RetryInvitation(Window owner, InvitationImportPlan plan,
-        IEnumerable<ServerTabViewModel> servers, PendingInvitation pending, Exception error)
+        IEnumerable<ServerTabViewModel> servers, PendingInvitation pending, Exception error, string? sshWarning)
     {
         var picker = new MirrorPicker { Width = 238, HorizontalAlignment = HorizontalAlignment.Left };
-        picker.Configure(InvitationMirrors(plan, servers)
+        picker.Configure(InvitationMirrors(plan, servers, sshWarning)
             .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)), pending.MirrorId);
+        if (sshWarning != null && error.Message != sshWarning) picker.ShowError(sshWarning);
         bool unknown = error is UnconfirmedInvitationClaimException;
         string reason = error is IOException or InvalidDataException or InvalidOperationException
             ? error.Message : "Не удалось сохранить доступ.";
@@ -143,7 +164,9 @@ public partial class MainWindow
                 try
                 {
                     model.InvitationImports.Save(pending);
-                    string? mirrorCredential = mirror.Id == null ? null : InvitationMirrors(plan, model.Servers)
+                    var sshWarning = mirror.Id == null ? null : await SshMirrorWarningAsync(plan);
+                    if (sshWarning != null) throw new InvalidDataException(sshWarning);
+                    string? mirrorCredential = mirror.Id == null ? null : InvitationMirrors(plan, model.Servers, sshWarning)
                         .SingleOrDefault(s => s.ProfileId == mirror.Id)?.StoredCredentialId
                         ?? throw new InvalidDataException("Зеркало недоступно. Выберите другое.");
                     string access = identity.RequiresClaim
@@ -153,6 +176,8 @@ public partial class MainWindow
                         : value;
                     if (identity.DeviceBound && plan.AddAdministration)
                         await AdminInvitationClaim.VerifyBoundAsync(access, model.InvitationConfigPath, mirrorCredential, model.MaxProtocolVersion);
+                    if (mirror.Id != null && await SshMirrorWarningAsync(plan) is { } warning)
+                        throw new InvalidDataException(warning);
                     string? profile = await model.CommitInvitationAsync(plan, pending, access);
                     if (plan.AddAdministration && profile != null)
                     {
@@ -174,7 +199,7 @@ public partial class MainWindow
                     UnauthorizedAccessException or CryptographicException or JsonException or NotSupportedException or
                     System.ComponentModel.Win32Exception)
                 {
-                    var retry = RetryInvitation(owner, plan, model.Servers, pending, error);
+                    var retry = RetryInvitation(owner, plan, model.Servers, pending, error, await SshMirrorWarningAsync(plan));
                     if (retry == null)
                     {
                         if (error is UnconfirmedInvitationClaimException &&

@@ -23,9 +23,22 @@ internal sealed class MigaAddServerWindow : Window
         var id = target?.ProfileId;
         var options = rows?.Where(s => s.CanUseAsMirror && s.MirrorProfileId == null &&
             s != target && s.ProfileId != id && !string.Equals(s.ServerIp, target?.ServerIp, StringComparison.OrdinalIgnoreCase) &&
-            (id == null || !rows.Any(other => other.MirrorProfileId == id)))
+            (administration || id == null || !rows.Any(other => other.MirrorProfileId == id || other.AdminMirrorProfileId == id)))
             .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp));
         picker.Configure(options ?? [], administration ? target?.AdminMirrorProfileId : target?.MirrorProfileId);
+        if (!administration && id != null && owner is MainWindow main)
+        {
+            picker.Loaded += async (_, _) =>
+            {
+                picker.IsEnabled = false;
+                var warning = await main.SshMirrorWarningAsync(id);
+                picker.IsEnabled = true;
+                if (warning == null) return;
+                picker.IsEligible = _ => false;
+                if (picker.MirrorEnabled) picker.ShowError(warning);
+                picker.ModeChanged += (_, _) => { if (picker.MirrorEnabled) picker.ShowError(warning); };
+            };
+        }
         return picker;
     }
 

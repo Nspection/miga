@@ -51,9 +51,21 @@ internal sealed class InvitationSourceWindow : Window
             Padding = new Thickness(12, 5, 12, 5), Visibility = Visibility.Collapsed };
         picker.SelectionApplied += (_, _) => save.Visibility =
             !server.RequiresInvitation && server.MirrorProfileId != picker.SelectedId ? Visibility.Visible : Visibility.Collapsed;
-        save.Click += (_, _) =>
+        save.Click += async (_, _) =>
         {
             if (!picker.ValidateChoice()) return;
+            if (picker.SelectedId != null && owner is MainWindow main)
+            {
+                sources.IsEnabled = false;
+                var warning = await main.SshMirrorWarningAsync(server.ProfileId);
+                sources.IsEnabled = true;
+                if (!IsVisible) return;
+                if (warning != null)
+                {
+                    picker.ShowError(warning);
+                    return;
+                }
+            }
             server.MirrorProfileId = picker.SelectedId;
             DialogResult = true;
         };

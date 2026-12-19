@@ -36,8 +36,12 @@ internal static class InvitationMirrorRetryTests
             new ProtocolInvitation("target.invalid", 10000, 10001), "Target", true, true, 0, false, false, []);
         var pending = new PendingInvitation("id", "value", "Target", InvitationImportSource.MyServers,
             null, null, plan.Effects, SetMirror: true, MirrorId: "removed");
-        if (MainWindow.InvitationMirrors(plan, servers).Single().ProfileId != "available")
+        if (MainWindow.InvitationMirrors(plan, servers, null).Single().ProfileId != "available")
             throw new Exception("Target or chained mirror allowed during recovery");
+
+        if (MainWindow.InvitationMirrors(plan, servers, "SSH").Any() ||
+            MainWindow.InvitationMirrors(plan with { AddVpn = false }, servers, "SSH").Single().ProfileId != "available")
+            throw new Exception("SSH dependency must block VPN changes only");
 
         var owner = new Window { ShowInTaskbar = false, Width = 300, Height = 200 };
         owner.Show();
@@ -64,13 +68,33 @@ internal static class InvitationMirrorRetryTests
                     catch (Exception ex) { failure = ex; }
                     finally { if (dialog.IsVisible) dialog.Close(); }
                 }, DispatcherPriority.ApplicationIdle);
-                var result = MainWindow.RetryInvitation(owner, plan, servers, pending, error);
+                var result = MainWindow.RetryInvitation(owner, plan, servers, pending, error, null);
                 if (failure != null) throw failure;
                 if (result is not { Explicit: true, Id: "available" })
                     throw new Exception("Retry lost the replacement mirror");
             }
+            Exception? blockedFailure = null;
+            _ = owner.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = owner.OwnedWindows.OfType<MessageDialog>().Single();
+                try
+                {
+                    var text = (TextBlock)dialog.FindName("MessageTextBlock");
+                    var picker = ((StackPanel)text.Parent).Children.OfType<MirrorPicker>().Single();
+                    if (!picker.MirrorEnabled || picker.SelectedId != "available" ||
+                        !((TextBlock)picker.FindName("Error")).Text.Contains("SSH") || picker.ValidateChoice())
+                        throw new Exception("Retry allowed a previously valid mirror after an SSH dependency appeared");
+                }
+                catch (Exception ex) { blockedFailure = ex; }
+                finally { dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            if (MainWindow.RetryInvitation(owner, plan, servers, pending with { MirrorId = "available" },
+                new IOException("Disconnected"), "Зеркало SSH") != null)
+                throw new Exception("Cancelling retry changed the mirror");
+            if (blockedFailure != null) throw blockedFailure;
+
             config.Servers[1].AdminMirrorProfileId = "target";
-            if (MainWindow.InvitationMirrors(plan, servers).Any())
+            if (MainWindow.InvitationMirrors(plan, servers, null).Any())
                 throw new Exception("Reverse dependency allowed during recovery");
         }
         finally { owner.Close(); }
