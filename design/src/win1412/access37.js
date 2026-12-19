@@ -162,7 +162,7 @@
       field('activation','Срок активации, дней',d.activation,'number','min="1"');
     return heading(editing?'Изменить приглашение':'Создать приглашение',editing?'devices':'list',editing?'К устройствам':'К приглашениям')+
       `<fieldset ${a.pending?'disabled':''}>${row(field('name','Имя',d.name,'text','maxlength="256"'),field('limit','Количество',d.limit,'number','min="0" max="512"'),editing?'':primary('issue','Создать'))}
-      ${editing?note('Маршрут закреплён. Для смены создайте новое приглашение.'):link('expand',d.expanded?'⌃  Свернуть':'⌄  Дополнительно')}
+      ${editing?note('Маршрут закреплён. Для смены создайте новое приглашение.'):`<button type="button" class="a37-disclosure" data-do37="expand" aria-expanded="${d.expanded===true}">Дополнительно</button>`}
       ${editing||d.expanded?`<div class="a37-extra">
        ${note('Количество — общий предел одновременных подключений по всем протоколам. При 0 действует общий лимит сервера.')}
        ${row(check('forever','Бессрочно',d.forever),d.forever?'':field('days','Срок доступа, дней',d.days,'number','min="1"'))}

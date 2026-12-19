@@ -20,6 +20,12 @@ try {
     const {data}=await page.send('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:true});
     await writeFile(new URL('Windows-'+name+'.png',out),Buffer.from(data,'base64'));
   };
+  for (const theme of ['dark','light']) {
+    assert.deepEqual(await run(`start('create','','${theme}');type('name','Дом');
+      const state=()=>{const b=q('[data-do37=expand]');return [b.textContent,b.getAttribute('aria-expanded'),!!q('.a37-extra')]};
+      const first=state();click('expand');const second=state();click('expand');return [first,second,state(),a().draft.name]`),
+      [['Дополнительно','false',false],['Дополнительно','true',true],['Дополнительно','false',false],'Дом']);
+  }
   for(const theme of ['dark','light']) for(const screen of ['create','admin','mirror','devices','profile','pinned','router','import','mixed','maintenance']) {
     const result=await run(`start('${screen}','','${theme}');const e=q('.a37-dialog')||q('.a37-panel');return [!!e,e?.scrollWidth-e?.clientWidth,!!q('.a37 mirror-picker')]`);
     assert.deepEqual(result,[true,0,['profile','import'].includes(screen)],screen+' '+theme);

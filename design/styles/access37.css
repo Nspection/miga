@@ -37,3 +37,18 @@
 .a37 pre { padding:8px; background:var(--w-card-bg); white-space:pre-wrap }
 .a37-qr { text-align:center }
 .a37 summary { cursor:pointer; color:var(--w-accent); font-weight:600; margin:10px 0 6px }
+/* Match the disclosure in the VPS card. */
+.a37 .a37-disclosure {
+  display:flex; align-items:center; gap:11px; width:100%; min-height:38px;
+  padding:6px 9px; border:1px solid transparent; border-radius:8px;
+  background:transparent; color:var(--w-text); font:inherit; font-size:16px;
+  font-weight:600; cursor:pointer;
+}
+.a37 .a37-disclosure::before {
+  content:""; box-sizing:border-box; width:7px; height:7px; transform:rotate(-45deg);
+  border:solid var(--w-vps-secondary); border-width:0 2px 2px 0;
+}
+.a37 .a37-disclosure[aria-expanded="true"]::before { transform:rotate(45deg); margin-top:-3px }
+.a37 .a37-disclosure:hover { border-color:var(--w-outline); background:var(--w-hover) }
+.a37 .a37-disclosure:focus-visible { outline:none; border-color:var(--w-accent) }
+.a37 .a37-disclosure:focus-visible::before { border-color:var(--w-accent) }
