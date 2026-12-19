@@ -461,9 +461,9 @@ public partial class AdminPanel
     private async void ImportAdminInvitation_Click(object sender, RoutedEventArgs e)
     {
         if (!ready || Window.GetWindow(this) is not MainWindow owner) return;
-        if (new MigaAddServerWindow(owner, PickAdministrativeInvitationFile, administration: true).Read()
-            is (MigaAddServerWindow.Method.Import, string payload))
-            await owner.OpenUserPackageAsync(payload, InvitationImportSource.Administration);
+        var dialog = new MigaAddServerWindow(owner, PickAdministrativeInvitationFile, administration: true);
+        if (dialog.Read() is (MigaAddServerWindow.Method.Import, string payload))
+            await owner.OpenUserPackageAsync(payload, InvitationImportSource.Administration, mirror: (dialog.MirrorId != null, dialog.MirrorId));
     }
 
     private async Task RestoreRouteProfileAsync(object sender)
@@ -545,9 +545,11 @@ public partial class AdminPanel
                 target.Id != target.Profile.ProfileId || !ReferenceEquals(VpsDetails.Content, card)) return;
             if (task == "replace")
             {
-                if (new MigaAddServerWindow(main, PickAdministrativeInvitationFile, administration: true).Read()
-                    is not (MigaAddServerWindow.Method.Import, string value)) return;
-                await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, target.Id);
+                var dialog = new MigaAddServerWindow(main, PickAdministrativeInvitationFile, administration: true,
+                    replacement: target.Profile);
+                if (dialog.Read() is not (MigaAddServerWindow.Method.Import, string value)) return;
+                await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, target.Id,
+                    mirror: (true, dialog.MirrorId));
                 return;
             }
             await ImportPortsAsync(main, target);

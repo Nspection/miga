@@ -9,6 +9,23 @@ namespace MIGA_Agent;
 
 public partial class AdminPanel
 {
+    internal async Task<bool> AddVpsThroughProfileAsync(string profileId)
+    {
+        if (AdminModel is not { } model || !ready || !IsEnabled) return false;
+        var candidates = savedEntries.Values.Where(x => x.AdminMirrorId == null && !string.IsNullOrWhiteSpace(x.User)).ToList();
+        Guid? found = null;
+        foreach (var entry in candidates)
+        {
+            var matches = await model.FindVpsProfilesAsync(entry, SshManager.MatchesPinnedIdentity);
+            if (matches?.Any(m => m.Profile.ProfileId == profileId && m.Profile.MirrorProfileId == null) != true) continue;
+            if (found != null) return false;
+            found = entry.ServerId;
+        }
+        if (found == null || !ready || !IsEnabled || !savedEntries.Values.Any(e => e.ServerId == found)) return false;
+        AddVpsServer(found);
+        return true;
+    }
+
     private SshManager.Mirror? ResolveMirror(ManagedServerViewModel server)
     {
         if (server.MirrorChoiceRequired) throw new SshMirrorException("Выберите зеркало.");

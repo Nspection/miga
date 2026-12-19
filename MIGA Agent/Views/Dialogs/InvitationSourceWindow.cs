@@ -12,6 +12,7 @@ internal sealed class InvitationSourceWindow : Window
     internal InvitationSourceWindow(Window owner, ServerTabViewModel server)
     {
         Owner = owner;
+        DataContext = server;
         Title = server.InvitationMenuTitle;
         SizeToContent = SizeToContent.WidthAndHeight;
         ResizeMode = ResizeMode.NoResize;
@@ -19,6 +20,7 @@ internal sealed class InvitationSourceWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var sources = new StackPanel { Margin = new Thickness(16) };
+        var picker = MigaAddServerWindow.CreatePicker(owner, server);
         foreach (var (label, command) in new (string, ICommand)[]
         {
             ("Открыть файл…", server.ImportInvitationCommand),
@@ -37,11 +39,25 @@ internal sealed class InvitationSourceWindow : Window
             };
             button.Click += (_, _) =>
             {
+                if (!picker.ValidateChoice()) return;
                 _selected = command;
+                server.PendingMirrorSelection = (true, picker.SelectedId);
                 DialogResult = true;
             };
             sources.Children.Add(button);
         }
+        sources.Children.Add(picker);
+        var save = new Button { Content = "Сохранить", HorizontalAlignment = HorizontalAlignment.Right,
+            Padding = new Thickness(12, 5, 12, 5), Visibility = Visibility.Collapsed };
+        picker.SelectionApplied += (_, _) => save.Visibility =
+            !server.RequiresInvitation && server.MirrorProfileId != picker.SelectedId ? Visibility.Visible : Visibility.Collapsed;
+        save.Click += (_, _) =>
+        {
+            if (!picker.ValidateChoice()) return;
+            server.MirrorProfileId = picker.SelectedId;
+            DialogResult = true;
+        };
+        sources.Children.Add(save);
         Content = sources;
         PreviewKeyDown += (_, eventArgs) =>
         {
@@ -51,9 +67,17 @@ internal sealed class InvitationSourceWindow : Window
         };
     }
 
-    internal void Open()
+    internal async void Open()
     {
         if (ShowDialog() == true && _selected?.CanExecute(null) == true)
-            _selected.Execute(null);
+        {
+            try
+            {
+                if (_selected is CommunityToolkit.Mvvm.Input.IAsyncRelayCommand asyncCommand)
+                    await asyncCommand.ExecuteAsync(null);
+                else _selected.Execute(null);
+            }
+            finally { if (DataContext is ServerTabViewModel tab) tab.PendingMirrorSelection = default; }
+        }
     }
 }

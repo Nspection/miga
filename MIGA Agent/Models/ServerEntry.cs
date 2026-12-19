@@ -28,6 +28,15 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ProfileId { get; set; }
 
+        // Older clients reject an unknown transport instead of connecting directly.
+        [JsonPropertyName("transport")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MirrorTransport => MirrorProfileId is null ? null : "mirror";
+
+        [JsonPropertyName("mirror_profile_id")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MirrorProfileId { get; set; }
+
         [JsonPropertyName("credential_id")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? CredentialId { get; set; }

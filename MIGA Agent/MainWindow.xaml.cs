@@ -415,16 +415,27 @@ namespace MIGA_Agent.Views
         private async void AddVpnServer_Click(object sender, RoutedEventArgs e)
         {
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return;
-            switch (new MigaAddServerWindow(this).Read())
+            var add = new MigaAddServerWindow(this);
+            switch (add.Read())
             {
                 case (MigaAddServerWindow.Method.Import, string payload):
-                    await OpenUserPackageAsync(payload, InvitationImportSource.MyServers);
+                    await OpenUserPackageAsync(payload, InvitationImportSource.MyServers, mirror: (add.MirrorId != null, add.MirrorId));
                     break;
                 case (MigaAddServerWindow.Method.Ssh, _):
                     SetSection("Servers");
                     ManagedServersTab.IsChecked = true;
                     var panel = await ShowManagedServersAsync();
-                    if (ManagedServersPane.IsVisible) panel.AddVpsServer();
+                    if (!ManagedServersPane.IsVisible) break;
+                    if (add.MirrorId == null) panel.AddVpsServer();
+                    else
+                    {
+                        try
+                        {
+                            if (!await panel.AddVpsThroughProfileAsync(add.MirrorId))
+                                _dialogService.ShowError("Для зеркала требуется однозначно связанный сервер с проверенным SSH. Выберите его при добавлении VPS.");
+                        }
+                        catch (Exception) { _dialogService.ShowError("Не удалось проверить доступ SSH к зеркалу."); }
+                    }
                     break;
             }
         }
@@ -455,15 +466,16 @@ namespace MIGA_Agent.Views
         internal Task<bool> OpenUserPackageAsync(string payload) =>
             OpenUserPackageAsync(payload, InvitationImportSource.Exchange);
 
-        internal async Task<bool> OpenUserPackageAsync(string payload, InvitationImportSource source, string? replacementId = null)
+        internal async Task<bool> OpenUserPackageAsync(string payload, InvitationImportSource source, string? replacementId = null, (bool Explicit, string? Id) mirror = default)
         {
             if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully) return false;
             try
             {
                 var package = MigaIncomingData.Decode(payload);
                 if (package.PersonalInvitation is { } personal)
-                    return await OpenInvitationImportAsync(personal.Invitation!, personal.Name, source, replacementId);
+                    return await OpenInvitationImportAsync(personal.Invitation!, personal.Name, source, replacementId, mirror: mirror);
                 var owner = Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) ?? this;
+                if (mirror.Id != null) throw new InvalidDataException("Для подключения через зеркало выберите одно приглашение.");
                 var context = await model.ReadExchangeAsync();
                 var preview = PackageExchangeWindow.PreviewImport(owner, model, context, package);
                 if (preview == null) return false;

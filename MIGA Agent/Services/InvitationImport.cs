@@ -31,7 +31,7 @@ internal sealed record InvitationImportPlan(
 }
 
 internal sealed record PendingInvitation(string Id, string Value, string Name, InvitationImportSource Source,
-    string? Choice, string? ReplacementId, string Effects, bool Completed = false, string? CredentialId = null);
+    string? Choice, string? ReplacementId, string Effects, bool Completed = false, string? CredentialId = null, bool SetMirror = false, string? MirrorId = null);
 
 /// <summary>The journal contains a protected invitation and only the details required to resume an agreed import.</summary>
 internal sealed class InvitationImportJournal(string configPath)

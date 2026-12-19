@@ -76,6 +76,8 @@ namespace MIGA_Agent.ViewModels
             finally { IsBusy = false; }
         }
 
+        internal (bool Explicit, string? Id) PendingMirrorSelection { get; set; }
+
         internal async Task<bool> OpenInvitationImportAsync(string value)
         {
             if (Application.Current.MainWindow is not Views.MainWindow main)
@@ -83,7 +85,7 @@ namespace MIGA_Agent.ViewModels
                 await ApplyInvitationAsync(value);
                 return true;
             }
-            return await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, ProfileId ?? SharedId);
+            return await main.OpenUserPackageAsync(value, InvitationImportSource.Replacement, ProfileId ?? SharedId, PendingMirrorSelection);
         }
 
         public Task ApplyInvitationAsync(string value) => _stageInvitation(this, value);
@@ -206,6 +208,7 @@ namespace MIGA_Agent.ViewModels
             nameof(Enabled),
             nameof(HiddenFromRoutes),
             nameof(ProfileId),
+            nameof(MirrorProfileId),
             nameof(RequiresInvitation),
             nameof(ControlPortsStart),
             nameof(ControlPortsEnd)
@@ -284,6 +287,9 @@ namespace MIGA_Agent.ViewModels
 
         [ObservableProperty]
         private string? _profileId;
+
+        [ObservableProperty]
+        private string? _mirrorProfileId;
 
         private ServerProtocol _protocol;
 
@@ -390,6 +396,7 @@ namespace MIGA_Agent.ViewModels
                 HiddenFromRoutes = entry.HiddenFromRoutes;
                 Enabled = entry.Enabled && !HiddenFromRoutes;
                 ProfileId = entry.ProfileId;
+                MirrorProfileId = entry.MirrorProfileId;
                 CredentialId = entry.CredentialId;
                 SharedId = entry.SharedId;
                 _packageImportSources = entry.PackageImportSources?.ToList();
@@ -427,6 +434,7 @@ namespace MIGA_Agent.ViewModels
             HiddenFromRoutes = HiddenFromRoutes,
             LocalAdminOnly = LocalAdminOnly,
             ProfileId = ProfileId,
+            MirrorProfileId = MirrorProfileId,
             CredentialId = CredentialId,
             SharedId = SharedId,
             PackageImportSources = _packageImportSources?.ToList(),

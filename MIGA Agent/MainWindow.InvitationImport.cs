@@ -42,7 +42,7 @@ public partial class MainWindow
     }
 
     internal async Task<bool> OpenInvitationImportAsync(string value, string name, InvitationImportSource source,
-        string? replacementId = null, PendingInvitation? continuing = null)
+        string? replacementId = null, PendingInvitation? continuing = null, (bool Explicit, string? Id) mirror = default)
     {
         if (DataContext is not MainViewModel model || !model.Initialization.IsCompletedSuccessfully || _invitationImportOpen)
             return false;
@@ -51,7 +51,11 @@ public partial class MainWindow
         var owner = Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) ?? this;
         try
         {
+            if (continuing != null) mirror = (continuing.SetMirror, continuing.MirrorId);
             var identity = ProtocolInvitation.Parse(value);
+            if (mirror.Id != null && !model.Servers.Any(s => s.ProfileId == mirror.Id && s.CanUseForFullRouting &&
+                s.MirrorProfileId == null && !string.Equals(s.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Проверьте доступность зеркала. Нельзя выбрать сам сервер.");
             string importId = InvitationImportJournal.Id(identity);
             var old = model.InvitationImports.Read(importId);
             var adminConfig = _adminConfig ?? new AdminConfigService();
@@ -106,9 +110,11 @@ public partial class MainWindow
                 if (plan.IsEmpty || plan.Effects != approved) continue;
                 var pending = new PendingInvitation(importId, value, name, source, choice, replacementId, plan.Effects,
                     CredentialId: old is { Completed: false, CredentialId: not null } &&
-                        InvitationImportJournal.SameVpnInvitation(value, old.Value) ? old.CredentialId : null);
+                        InvitationImportJournal.SameVpnInvitation(value, old.Value) ? old.CredentialId : null, SetMirror: mirror.Explicit, MirrorId: mirror.Id);
                 try
                 {
+                    if (mirror.Id != null && (identity.RequiresClaim || identity.DeviceBound && plan.AddAdministration))
+                        throw new InvalidDataException("Для активации приглашения требуется служба с поддержкой зеркал.");
                     model.InvitationImports.Save(pending);
                     string access = identity.RequiresClaim
                         ? plan.HasInstalledAccess && !plan.AddAdministration

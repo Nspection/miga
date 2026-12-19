@@ -490,11 +490,14 @@ public partial class AdminPanel : UserControl, IDisposable
 
     private void Add_Click(object sender, RoutedEventArgs e) => AddVpsServer();
 
-    internal void AddVpsServer()
+    internal void AddVpsServer() => AddVpsServer(null);
+
+    private void AddVpsServer(Guid? mirrorId)
     {
         if (!ready || !IsEnabled || VpsDetails.Content is ServerAdministrationCard { Ssh.IsDraft: true }) return;
         var server = CreateServer();
         server.IsDraft = true;
+        server.AdminMirrorId = mirrorId;
         ShowDetails(GetSshCard(server));
     }
 

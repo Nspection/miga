@@ -181,6 +181,7 @@ internal static class Program
                 if (args is ["--mirror-ssh"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-mirror-ssh-");
+                    MirrorProfileTests.Run();
                     await MirrorSshTests.RunAsync(directory.FullName);
                     app.Shutdown();
                     return;

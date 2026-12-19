@@ -85,6 +85,7 @@ public static class ClientConfigCodec
                 config.Servers.Add(ReadServer(server, version));
                 if (!server.TryGetProperty("transport", out _)) continue;
                 string mode = ReadString(server, "transport", "auto");
+                if (mode == "mirror" && config.Servers[^1].MirrorProfileId != null) continue;
                 if (mode is not ("auto" or "v2" or "3.0")) throw Invalid();
                 if (useLegacyLimit && mode == "v2") config.MaxProtocolVersion = "2.1";
                 migrated = true;
@@ -207,12 +208,15 @@ public static class ClientConfigCodec
             if (!element.TryGetProperty("server_ports", out var ports) || ports.ValueKind != JsonValueKind.Object ||
                 !element.TryGetProperty("encryption", out var encryption) || encryption.ValueKind != JsonValueKind.Object) throw Invalid();
         }
+        string? mirrorId = element.TryGetProperty("mirror_profile_id", out _) ? ReadString(element, "mirror_profile_id", "") : null;
+        if (mirrorId != null && (legacy || ReadString(element, "transport", "") != "mirror")) throw Invalid();
         var result = new ServerEntry
         {
             Protocol = transport,
             Enabled = ReadBoolean(element, "enabled", true),
             HiddenFromRoutes = !legacy && ReadBoolean(element, "hidden_from_routes", false),
             LocalAdminOnly = !legacy && ReadBoolean(element, "local_admin_only", false),
+            MirrorProfileId = mirrorId,
             ServerIp = ReadString(element, "server_ip", ""),
             ConnectionName = ReadString(element, "connection_name", ""),
             ProfileId = legacy || !element.TryGetProperty("profile_id", out _) ? null : ReadString(element, "profile_id", ""),
@@ -262,13 +266,23 @@ public static class ClientConfigCodec
                 server.ControlPorts.Start is < 1 or > 65535 || server.ControlPorts.End < server.ControlPorts.Start ||
                 server.ControlPorts.End > 65535) throw Invalid();
             if (server.HiddenFromRoutes && server.Enabled) throw Invalid();
+            if (server.MirrorProfileId is { } mirror)
+            {
+                if (mirror.Length is 0 or > 128 || mirror.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_') ||
+                    mirror == server.ProfileId || server.RequiresInvitation) throw Invalid();
+                // Keep an orphan reference visible so the owner can repair it, never revert to direct.
+                var matches = config.Servers.Where(s => s?.ProfileId == mirror).Take(2).ToArray();
+                if (matches.Length > 1 || matches.Length == 1 && (matches[0].MirrorProfileId != null ||
+                    string.Equals(matches[0].ServerIp, server.ServerIp, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Нельзя выбрать сам сервер или цепочку зеркал.");
+            }
             if (server.SharedId is { } sharedId && (!Guid.TryParseExact(sharedId, "D", out var uuid) ||
                 uuid.ToString("D") != sharedId || !sharedIds.Add(sharedId))) throw Invalid();
             if (server.PackageImportSources is { } sources && (sources.Count > MaxRuleCount ||
                 sources.Any(id => !Guid.TryParseExact(id, "D", out var sourceId) || sourceId.ToString("D") != id || !importSources.Add(id)))) throw Invalid();
             if (server.RequiresInvitation)
             {
-                if (!string.IsNullOrEmpty(server.ProfileId) || server.CredentialId != null) throw Invalid();
+                if (!string.IsNullOrEmpty(server.ProfileId) || server.CredentialId != null || server.MirrorProfileId != null) throw Invalid();
             }
             else if (string.IsNullOrEmpty(server.ProfileId) || server.ProfileId.Length > 128 ||
                 server.ProfileId.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))) throw Invalid();

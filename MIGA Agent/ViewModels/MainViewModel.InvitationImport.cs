@@ -215,6 +215,7 @@ public partial class MainViewModel
                 _pendingInvitations[profileId] = value;
                 _pendingPortUpdates.Remove(profileId);
                 tab.SetInvitationForEditing(profileId, invitation);
+                if (operation.SetMirror) tab.MirrorProfileId = operation.MirrorId;
                 tab.ConnectionStatus = "Замена приглашения ожидает применения.";
                 UpdatePendingEdits();
                 return profileId;
@@ -263,6 +264,7 @@ public partial class MainViewModel
                 row.ControlPorts = new() { Start = invitation.FirstPort, End = invitation.LastPort };
                 row.Protocol = invitation.Protocol;
             }
+            if (operation.SetMirror) row.MirrorProfileId = operation.MirrorId;
             row.ProfileId ??= credential;
             row.CredentialId = row.ProfileId == credential ? null : credential;
             row.RequiresInvitation = false;
@@ -280,6 +282,7 @@ public partial class MainViewModel
                 else
                 {
                     edited.ProfileId = row.ProfileId;
+                    if (operation.SetMirror) edited.MirrorProfileId = row.MirrorProfileId;
                     edited.CredentialId = row.CredentialId;
                     edited.RequiresInvitation = false;
                     edited.LocalAdminOnly = row.LocalAdminOnly;
