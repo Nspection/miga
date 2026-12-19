@@ -1,4 +1,6 @@
 #include "V2Transport.h"
+#include "V3Transport.h"
+#include "MirrorTransport.h"
 #include "ProtocolProfiles.h"
 #include "TunnelRouteCache.h"
 #include <sodium.h>
@@ -6,6 +8,9 @@
 
 namespace miga::v2 {
 int RunProfileAdminSession(const char* profile, std::string_view fingerprintText, std::string_view clientText) {
+    return RunMirrorAdminSession(profile, fingerprintText, clientText, nullptr);
+}
+int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText, std::string_view clientText, const char* mirrorText) {
     using Json = nlohmann::json;
     WSADATA winsock{};
     if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) return 1;
@@ -20,13 +25,18 @@ int RunProfileAdminSession(const char* profile, std::string_view fingerprintText
     if (!Initialize() || !readHex(fingerprintText, fingerprint) || !readHex(clientText, initiator) ||
         !(std::string_view(profile).starts_with("miga2:") ? ParseInvitation(profile, invitation) :
           ProtocolProfiles::Load(profile, invitation))) return 1;
+    Invitation via;
+    IN_ADDR target{};
+    if (mirrorText && (!ParseInvitation(mirrorText,via) || via.serverKey == invitation.serverKey ||
+        InetPtonA(AF_INET,invitation.host.c_str(),&target)!=1 || !mirror::PublicTarget(ntohl(target.s_addr)))) return 1;
+    const auto& endpoint = mirrorText ? via.host : invitation.host;
     IN_ADDR ip{};
-    if (InetPtonA(AF_INET, invitation.host.c_str(), &ip) != 1) {
+    if (InetPtonA(AF_INET, endpoint.c_str(), &ip) != 1) {
         addrinfo hints{};
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_DGRAM;
         addrinfo* addresses = nullptr;
-        if (getaddrinfo(invitation.host.c_str(), nullptr, &hints, &addresses) != 0 || !addresses) return 1;
+        if (getaddrinfo(endpoint.c_str(), nullptr, &hints, &addresses) != 0 || !addresses) return 1;
         ip = reinterpret_cast<const sockaddr_in*>(addresses->ai_addr)->sin_addr;
         freeaddrinfo(addresses);
     }
@@ -44,6 +54,47 @@ int RunProfileAdminSession(const char* profile, std::string_view fingerprintText
     const DWORD timeout = 150;
     if (::bind(data.value, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0 ||
         setsockopt(data.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0) return 1;
+    if (mirrorText) {
+        if (ip.s_addr==target.s_addr) return 1;
+        auto entry = std::make_shared<V2Transport>(via,ip.s_addr,data.value);
+        auto outer = std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry);
+        runtime::MirrorTransport link(outer,data.value,ip.s_addr,target.s_addr,invitation.portStart);
+        link.create=[&](std::shared_ptr<mirror::Path> route) {
+            auto session = std::make_shared<V2Transport>(invitation,target.s_addr,data.value,
+                ProtocolV2Session::LoginMode::Challenge,std::move(route));
+            return session->MatchesAdminIdentity(fingerprint,initiator) ? session : nullptr;
+        };
+        link.SetMaximumPayload(path.mtu > 28 ? path.mtu - 28 : 0);
+        if (!link.Start(ntohl(path.path.source))) return 1;
+        std::jthread receiver([&](std::stop_token stop) {
+            Bytes buffer(65536), decoded;
+            std::string context;
+            while (!stop.stop_requested()) {
+                sockaddr_in peer{};
+                int length=sizeof(peer);
+                int size=recvfrom(data.value,reinterpret_cast<char*>(buffer.data()),int(buffer.size()),0,
+                                  reinterpret_cast<sockaddr*>(&peer),&length);
+                if (size>0 && peer.sin_addr.s_addr==ip.s_addr && link.AcceptsPort(ntohs(peer.sin_port)))
+                    link.Decode(buffer.data(),size,ntohs(peer.sin_port),true,decoded,context);
+            }
+        });
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(25);
+        while (!link.Details().adminReady) {
+            if (std::chrono::steady_clock::now()>=until) return 1;
+            std::this_thread::sleep_for(std::chrono::milliseconds(75));
+        }
+        std::cout << "ready" << std::endl;
+        char line[32+1+MaxAdminPayload+1]{};
+        while (std::cin.getline(line,sizeof(line))) {
+            const std::string_view request(line);
+            Id operation{};
+            if (request.size()<=33 || request[32]!=' ' || !readHex(request.substr(0,32),operation)) return 1;
+            auto reply=Json::parse(link.RequestSessionAdmin(operation,Bytes(request.begin()+33,request.end())),nullptr,false);
+            if (!reply.is_object()) reply=Json{{"error","operation_outcome_unknown"}};
+            std::cout << reply.dump() << std::endl;
+        }
+        return 0;
+    }
     ProtocolV2Session session(std::move(invitation), ip.S_un.S_addr, data.value);
     if (!session.MatchesAdminIdentity(fingerprint, initiator) || !session.Start(ntohl(path.path.source))) return 1;
     std::jthread receiver([&](std::stop_token stop) {

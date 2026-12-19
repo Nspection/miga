@@ -113,16 +113,18 @@ public partial class MainWindow
                         InvitationImportJournal.SameVpnInvitation(value, old.Value) ? old.CredentialId : null, SetMirror: mirror.Explicit, MirrorId: mirror.Id);
                 try
                 {
-                    if (mirror.Id != null && (identity.RequiresClaim || identity.DeviceBound && plan.AddAdministration))
-                        throw new InvalidDataException("Для активации приглашения требуется служба с поддержкой зеркал.");
+                    string? mirrorCredential = mirror.Id == null ? null : model.Servers.SingleOrDefault(s =>
+                        s.ProfileId == mirror.Id && s.CanUseForFullRouting && s.MirrorProfileId == null &&
+                        !ManagedServerEntry.SameHost(s.ServerIp,identity.Host))?.StoredCredentialId
+                        ?? throw new InvalidDataException("Зеркало недоступно. Выберите другое.");
                     model.InvitationImports.Save(pending);
                     string access = identity.RequiresClaim
                         ? plan.HasInstalledAccess && !plan.AddAdministration
                             ? AdminInvitationClaim.TryDerive(value) ?? throw new InvalidDataException("Не найден ключ привязки этого устройства.")
-                            : await AdminInvitationClaim.BindAsync(value, model.InvitationConfigPath)
+                            : await AdminInvitationClaim.BindAsync(value, model.InvitationConfigPath, mirrorCredential)
                         : value;
                     if (identity.DeviceBound && plan.AddAdministration)
-                        await AdminInvitationClaim.VerifyBoundAsync(access, model.InvitationConfigPath);
+                        await AdminInvitationClaim.VerifyBoundAsync(access, model.InvitationConfigPath, mirrorCredential);
                     string? profile = await model.CommitInvitationAsync(plan, pending, access);
                     if (plan.AddAdministration && profile != null)
                     {

@@ -181,6 +181,11 @@ public partial class AdminPanel
             if (isCurrent?.Invoke() == false) return null;
             var initiator = "vpn:" + candidate.ClientId;
             if (requiredInitiator != null && requiredInitiator != initiator) continue;
+            if (candidate.Profile.AdminMirrorProfileId != candidate.Profile.MirrorProfileId)
+            {
+                reasons.Add("для управления выбран другой путь подключения");
+                continue;
+            }
             if (!candidate.Profile.Enabled || candidate.Profile.ProfileId != candidate.Id)
             {
                 reasons.Add("профиль отключён");

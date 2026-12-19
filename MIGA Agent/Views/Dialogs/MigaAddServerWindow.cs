@@ -16,7 +16,7 @@ internal sealed class MigaAddServerWindow : Window
     private (Method Method, string? Payload)? selection;
     internal string? MirrorId { get; private set; }
 
-    internal static MirrorPicker CreatePicker(Window owner, ServerTabViewModel? target = null)
+    internal static MirrorPicker CreatePicker(Window owner, ServerTabViewModel? target = null, bool administration = false)
     {
         var picker = new MirrorPicker { Width = 238, HorizontalAlignment = HorizontalAlignment.Left };
         var rows = (owner.DataContext as MainViewModel)?.Servers;
@@ -25,7 +25,7 @@ internal sealed class MigaAddServerWindow : Window
             s != target && s.ProfileId != id && !string.Equals(s.ServerIp, target?.ServerIp, StringComparison.OrdinalIgnoreCase) &&
             (id == null || !rows.Any(other => other.MirrorProfileId == id)))
             .Select(s => new MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp));
-        picker.Configure(options ?? [], target?.MirrorProfileId);
+        picker.Configure(options ?? [], administration ? target?.AdminMirrorProfileId : target?.MirrorProfileId);
         return picker;
     }
 
@@ -84,7 +84,7 @@ internal sealed class MigaAddServerWindow : Window
             }
         };
         body.Children.Add(editor);
-        var picker = CreatePicker(owner, replacement);
+        var picker = CreatePicker(owner, replacement, administration);
         body.Children.Add(picker);
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var notifications = NotificationHost.Attach(this);

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "PacketTypes.h"
 #include <optional>
+#include <memory>
 #include <string>
 #include <vector>
 #include "Logger.h"
@@ -39,6 +40,8 @@ struct ServerConfig {
     const miga::runtime::ProtocolProvider* provider = nullptr;
     std::optional<std::string> controlVersion;
     std::string transportMode = "auto";
+    std::string mirrorId;
+    std::shared_ptr<const ServerConfig> mirror;
     uint16_t portStart = 10000;
     uint16_t portEnd = 15000;
 

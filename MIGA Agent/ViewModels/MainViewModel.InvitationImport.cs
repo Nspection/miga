@@ -270,7 +270,8 @@ public partial class MainViewModel
                 row.ControlPorts = new() { Start = invitation.FirstPort, End = invitation.LastPort };
                 row.Protocol = invitation.Protocol;
             }
-            if (operation.SetMirror) row.MirrorProfileId = operation.MirrorId;
+            if (operation.SetMirror && plan.AddVpn) row.MirrorProfileId = operation.MirrorId;
+            if (operation.SetMirror && plan.AddAdministration) row.AdminMirrorProfileId = operation.MirrorId;
             row.ProfileId ??= credential;
             row.CredentialId = row.ProfileId == credential ? null : credential;
             row.RequiresInvitation = false;
@@ -288,7 +289,8 @@ public partial class MainViewModel
                 else
                 {
                     edited.ProfileId = row.ProfileId;
-                    if (operation.SetMirror) edited.MirrorProfileId = row.MirrorProfileId;
+                    if (operation.SetMirror && plan.AddVpn) edited.MirrorProfileId = row.MirrorProfileId;
+                    if (operation.SetMirror && plan.AddAdministration) edited.AdminMirrorProfileId = row.AdminMirrorProfileId;
                     edited.CredentialId = row.CredentialId;
                     edited.RequiresInvitation = false;
                     edited.LocalAdminOnly = row.LocalAdminOnly;

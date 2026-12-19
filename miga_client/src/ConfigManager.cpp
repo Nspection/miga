@@ -150,7 +150,11 @@ bool ConfigManager::ParseServer(const json& serverJson, ServerConfig& server) {
     const auto protocol = serverJson.find("protocol");
     if (serverJson.contains("encryption") || serverJson.contains("server_ports") || protocol == serverJson.end())
         return false;
-    if (const auto mode = serverJson.find("transport"); mode != serverJson.end()) {
+    if (serverJson.contains("mirror_profile_id")) {
+        if (serverJson.value("transport", "") != "mirror" || !serverJson.at("mirror_profile_id").is_string()) return false;
+        server.mirrorId = serverJson.at("mirror_profile_id").get<std::string>();
+        if (server.mirrorId.empty() || serverJson.value("requires_invitation",false)) return false;
+    } else if (const auto mode = serverJson.find("transport"); mode != serverJson.end()) {
         if (!mode->is_string() || (*mode != "auto" && *mode != "v2" && *mode != "3.0")) return false;
         server.transportMode = mode->get<std::string>();
     }
@@ -279,6 +283,16 @@ bool ConfigManager::Load(const string& configPath) {
             newServers.push_back(move(server));
         }
 
+        for (auto& target : newServers) {
+            if (target.mirrorId.empty()) continue;
+            for (const auto& via : newServers) {
+                if (via.profileId != target.mirrorId) continue;
+                if (target.mirror || !via.mirrorId.empty() || via.serverIP == target.serverIP ||
+                    via.credentialId == target.credentialId || via.provider != target.provider) return false;
+                target.mirror = std::make_shared<ServerConfig>(via);
+            }
+            if (!target.mirror) return false;
+        }
         const auto routingMode = config.value("routing_mode", std::string("split"));
         auto fullProfileId = config.value("full_routing_profile_id", std::string());
         if ((routingMode != "split" && routingMode != "full") ||
@@ -357,7 +371,9 @@ void IPRule::Normalize() {
 }
 
 bool ServerConfig::SameTransport(const ServerConfig& other, bool negotiatedVersionMatches) const {
-    return provider == other.provider && transportMode == other.transportMode &&
+    return mirrorId == other.mirrorId && bool(mirror) == bool(other.mirror) &&
+        (!mirror || mirror->SameTransport(*other.mirror)) &&
+        provider == other.provider && transportMode == other.transportMode &&
         profileId == other.profileId && credentialId == other.credentialId &&
         serverIP == other.serverIP && portStart == other.portStart &&
         portEnd == other.portEnd && (negotiatedVersionMatches || controlVersion == other.controlVersion);

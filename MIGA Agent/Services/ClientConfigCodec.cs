@@ -217,6 +217,8 @@ public static class ClientConfigCodec
             HiddenFromRoutes = !legacy && ReadBoolean(element, "hidden_from_routes", false),
             LocalAdminOnly = !legacy && ReadBoolean(element, "local_admin_only", false),
             MirrorProfileId = mirrorId,
+            AdminMirrorProfileId = element.TryGetProperty("admin_mirror_profile_id", out _) ?
+                ReadString(element,"admin_mirror_profile_id","") : null,
             ServerIp = ReadString(element, "server_ip", ""),
             ConnectionName = ReadString(element, "connection_name", ""),
             ProfileId = legacy || !element.TryGetProperty("profile_id", out _) ? null : ReadString(element, "profile_id", ""),
@@ -266,7 +268,7 @@ public static class ClientConfigCodec
                 server.ControlPorts.Start is < 1 or > 65535 || server.ControlPorts.End < server.ControlPorts.Start ||
                 server.ControlPorts.End > 65535) throw Invalid();
             if (server.HiddenFromRoutes && server.Enabled) throw Invalid();
-            if (server.MirrorProfileId is { } mirror)
+            foreach (var mirror in new[] { server.MirrorProfileId, server.AdminMirrorProfileId }.OfType<string>())
             {
                 if (mirror.Length is 0 or > 128 || mirror.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_') ||
                     mirror == server.ProfileId || server.RequiresInvitation) throw Invalid();

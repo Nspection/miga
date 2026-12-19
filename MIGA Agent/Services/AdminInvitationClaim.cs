@@ -28,13 +28,13 @@ internal static class AdminInvitationClaim
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    internal static async Task VerifyBoundAsync(string value, string configPath)
+    internal static async Task VerifyBoundAsync(string value, string configPath, string? mirrorCredential = null)
     {
-        if (!await HasManagementAsync(value, (access, command) => SendAsync(configPath, access, command)))
+        if (!await HasManagementAsync(value, (access, command) => SendAsync(configPath, access, command, null, mirrorCredential)))
             throw CannotVerify();
     }
 
-    internal static async Task<string> BindAsync(string invitation, string configPath)
+    internal static async Task<string> BindAsync(string invitation, string configPath, string? mirrorCredential = null)
     {
         var key = ReadDeviceKey()!;
         var marker = Path.Combine(UserStateDirectory.ForConfig(configPath),
@@ -42,7 +42,7 @@ internal static class AdminInvitationClaim
         try
         {
             return await BindAsync(invitation, key, (value, command) =>
-                SendAsync(configPath, value, command, command.GetProperty("operation").GetString() == "claim" ? MarkClaim : null),
+                SendAsync(configPath, value, command, command.GetProperty("operation").GetString() == "claim" ? MarkClaim : null, mirrorCredential),
                 () => !File.Exists(marker));
         }
         finally { CryptographicOperations.ZeroMemory(key); }
@@ -55,11 +55,11 @@ internal static class AdminInvitationClaim
         }
     }
 
-    private static async Task<JsonElement> SendAsync(string configPath, string value, JsonElement command, Action? opened = null)
+    private static async Task<JsonElement> SendAsync(string configPath, string value, JsonElement command, Action? opened = null, string? mirrorCredential = null)
     {
         var identity = ProtocolInvitation.Parse(value);
         using var session = await DirectServerAdminSession.OpenAsync(configPath, "",
-            identity.ServerKeyFingerprint!, identity.ClientId!, value);
+            identity.ServerKeyFingerprint!, identity.ClientId!, value, mirrorCredential);
         opened?.Invoke();
         return await session.RequestAsync(Guid.NewGuid(), command, () => true);
     }

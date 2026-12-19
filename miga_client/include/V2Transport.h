@@ -9,14 +9,16 @@ class V2Transport final : public runtime::ClientSession {
     std::vector<Address6> local6_;
     static constexpr uint32_t Local6Base = 0xf0000000;
 public:
+    const std::shared_ptr<mirror::Path> relay;
     ProtocolV2Session native;
     bool HasAddress6(const Address6& local) const override {
         const auto it = std::find(local6_.begin(), local6_.end(), local);
         return it != local6_.end() && HasAddress(Local6Base + uint32_t(it - local6_.begin()));
     }
     V2Transport(Invitation invitation, uint32_t serverIp, SOCKET reservation,
-                ProtocolV2Session::LoginMode mode = ProtocolV2Session::LoginMode::Challenge)
-        : native(std::move(invitation), serverIp, reservation, mode) {}
+                ProtocolV2Session::LoginMode mode = ProtocolV2Session::LoginMode::Challenge,
+                std::shared_ptr<mirror::Path> path = {})
+        : relay(std::move(path)), native(std::move(invitation), serverIp, reservation, mode, false,0,1000,0,150,0,relay) {}
     bool Start(uint32_t local) override { return native.Start(local); }
     void Stop() override { native.Stop(); }
     void RequestResume() override { native.RequestResume(); }
@@ -52,6 +54,7 @@ public:
         return native.RequestSessionAdmin(operation, command);
     }
 };
+int RunMirrorAdminSession(const char*, std::string_view, std::string_view, const char*);
 int RunProfileAdminSession(const char*, std::string_view, std::string_view);
 extern const runtime::ProtocolProvider provider;
 }

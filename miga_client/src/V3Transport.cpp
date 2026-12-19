@@ -45,6 +45,7 @@ bool Transport::Suspended() const {
 
 void Transport::Transmit(const Bytes& bytes) {
     if (bytes.empty()) return;
+    if (legacy_ && legacy_->relay) { legacy_->relay->Transmit(true, port_.load(), bytes); return; }
     sockaddr_in target{};
     target.sin_family = AF_INET;
     target.sin_addr.s_addr = server_;

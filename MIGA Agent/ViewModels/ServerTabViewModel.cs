@@ -290,6 +290,7 @@ namespace MIGA_Agent.ViewModels
 
         [ObservableProperty]
         private string? _mirrorProfileId;
+        internal string? AdminMirrorProfileId { get; set; }
 
         private ServerProtocol _protocol;
 
@@ -397,6 +398,7 @@ namespace MIGA_Agent.ViewModels
                 Enabled = entry.Enabled && !HiddenFromRoutes;
                 ProfileId = entry.ProfileId;
                 MirrorProfileId = entry.MirrorProfileId;
+                AdminMirrorProfileId = entry.AdminMirrorProfileId;
                 CredentialId = entry.CredentialId;
                 SharedId = entry.SharedId;
                 _packageImportSources = entry.PackageImportSources?.ToList();
@@ -435,6 +437,7 @@ namespace MIGA_Agent.ViewModels
             LocalAdminOnly = LocalAdminOnly,
             ProfileId = ProfileId,
             MirrorProfileId = MirrorProfileId,
+            AdminMirrorProfileId = AdminMirrorProfileId,
             CredentialId = CredentialId,
             SharedId = SharedId,
             PackageImportSources = _packageImportSources?.ToList(),

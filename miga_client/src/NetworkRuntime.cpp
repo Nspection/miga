@@ -462,15 +462,17 @@ std::shared_ptr<Configuration> NetworkRuntime::Impl::Prepare(const std::vector<S
             transport = std::make_shared<Transport>();
             transport->id = ++nextServer;
             in_addr address{};
-            if (inet_pton(AF_INET, rules.serverIP.c_str(), &address) != 1) {
+            if (!rules.mirrorId.empty() && !rules.mirror) return {};
+            const auto& endpoint = rules.mirror ? rules.mirror->serverIP : rules.serverIP;
+            if (inet_pton(AF_INET, endpoint.c_str(), &address) != 1) {
                 if (dnsResolverReservedThrough || (previous && previous->dnsResolverReserveRange)) {
-                    const auto resolved = ResolveBootstrapIpv4(rules.serverIP);
+                    const auto resolved = ResolveBootstrapIpv4(endpoint);
                     if (resolved.empty()) { Error("tunnel_endpoint_dns_failed", WSAHOST_NOT_FOUND); return {}; }
                     address.s_addr = htonl(resolved.front());
                 } else {
                     addrinfo hint{}; hint.ai_family = AF_INET; hint.ai_socktype = SOCK_DGRAM;
                     addrinfo* resolved = nullptr;
-                    if (getaddrinfo(rules.serverIP.c_str(), nullptr, &hint, &resolved) != 0) return {};
+                    if (getaddrinfo(endpoint.c_str(), nullptr, &hint, &resolved) != 0) return {};
                     address = reinterpret_cast<sockaddr_in*>(resolved->ai_addr)->sin_addr;
                     freeaddrinfo(resolved);
                 }

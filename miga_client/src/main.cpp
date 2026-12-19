@@ -3,6 +3,7 @@
 #include "ServiceManager.h"
 #include "ProtocolProfiles.h"
 #include "ProtocolCatalog.h"
+#include "V2Transport.h"
 #include <string_view>
 #include <iostream>
 
@@ -29,6 +30,11 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--qr-camera")
         return ReadQrCamera();
 
+    if (argc == 4 && std::string_view(argv[1]) == "--mirror-admin-session") {
+        char mirror[4098]{}, input[4098]{};
+        if (!std::cin.getline(mirror, sizeof(mirror)) || !std::cin.getline(input, sizeof(input))) return 1;
+        return miga::v2::RunMirrorAdminSession(input, argv[2], argv[3], mirror);
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--invitation-admin-session") {
         char input[4098]{};
         if (!std::cin.getline(input, sizeof(input))) return 1;

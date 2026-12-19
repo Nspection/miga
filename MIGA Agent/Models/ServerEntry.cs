@@ -37,6 +37,10 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? MirrorProfileId { get; set; }
 
+        [JsonPropertyName("admin_mirror_profile_id")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? AdminMirrorProfileId { get; set; }
+
         [JsonPropertyName("credential_id")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? CredentialId { get; set; }

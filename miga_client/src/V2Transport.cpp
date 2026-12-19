@@ -1,5 +1,6 @@
 #include "V2Transport.h"
 #include "V3Transport.h"
+#include "MirrorTransport.h"
 #include "ProtocolProfiles.h"
 #include "ProtocolV2Packets.h"
 #include "ProtocolPortUpdate.h"
@@ -31,7 +32,7 @@ bool Parse(const std::string& text, runtime::ProfileInfo& result, std::string* c
     return true;
 }
 
-std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32_t destination, uintptr_t reservation) {
+std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules, uint32_t destination, uintptr_t reservation, std::shared_ptr<mirror::Path> path = {}) {
     miga::v2::Invitation invitation;
     if (!ProtocolProfiles::Load(rules.credentialId, invitation)) return {};
     const bool limitToV20 = rules.transportMode == "2.0";
@@ -43,7 +44,7 @@ std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32
     const bool legacy = !knownV21 && (rules.controlVersion == "2.0" ||
         confirmation == Session::LoginConfirmation::None || confirmation == Session::LoginConfirmation::LegacyUtc);
     const auto loginMode = legacy ? Session::LoginMode::LegacyUtc : Session::LoginMode::Challenge;
-    auto session = std::make_shared<V2Transport>(invitation, destination, reservation, loginMode);
+    auto session = std::make_shared<V2Transport>(invitation, destination, reservation, loginMode, std::move(path));
     if (limitToV20) session->native.LimitToV20();
     else if (!rules.controlVersion && !knownV21) {
         session->native.ConfigureLoginConfirmation(confirmation,
@@ -57,6 +58,23 @@ std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32
     if (rules.transportMode == "auto" || rules.transportMode == "3.0")
         return std::make_shared<v3::Transport>(invitation, destination, reservation, rules.credentialId, session, rules.transportMode == "3.0");
     return session;
+}
+std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32_t destination, uintptr_t reservation) {
+    if (!rules.mirror) return rules.mirrorId.empty() ? CreateSession(rules, destination, reservation) : nullptr;
+    in_addr target{};
+    if (inet_pton(AF_INET, rules.serverIP.c_str(), &target)!=1 || target.s_addr==destination ||
+        !mirror::PublicTarget(ntohl(target.s_addr))) return {};
+    Invitation targetIdentity, mirrorIdentity;
+    if (!ProtocolProfiles::Load(rules.credentialId, targetIdentity) ||
+        !ProtocolProfiles::Load(rules.mirror->credentialId, mirrorIdentity) ||
+        targetIdentity.serverKey == mirrorIdentity.serverKey) return {};
+    auto outer=CreateSession(*rules.mirror,destination,reservation);
+    if (!outer) return {};
+    auto link=std::make_shared<runtime::MirrorTransport>(outer,reservation,destination,target.s_addr,rules.portStart);
+    link->create=[rules,target,reservation](std::shared_ptr<mirror::Path> path) {
+        return CreateSession(rules,target.s_addr,reservation,std::move(path));
+    };
+    return link;
 }
 }
 

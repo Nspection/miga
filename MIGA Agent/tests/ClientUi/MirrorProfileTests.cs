@@ -21,6 +21,16 @@ internal static class MirrorProfileTests
         string direct = Encode();
         if (direct.Contains("mirror")) throw new Exception("Direct config changed");
         target.MirrorProfileId = "first";
+        var vpn = ClientConfigCodec.Decode(Encode(), out _).Servers.Last();
+        if (vpn.AdminMirrorProfileId != null || vpn.MirrorProfileId != "first")
+            throw new Exception("VPN mirror changed administration");
+        target.MirrorProfileId = null;
+        target.AdminMirrorProfileId = "first";
+        var admin = ClientConfigCodec.Decode(Encode(), out _).Servers.Last();
+        if (admin.AdminMirrorProfileId != "first" || admin.MirrorProfileId != null)
+            throw new Exception("Administration mirror changed VPN");
+        target.AdminMirrorProfileId = null;
+        target.MirrorProfileId = "first";
         string via = Encode();
         Reject(via.Replace("\"transport\":\"mirror\",", ""));
         Reject(via.Replace("\"mirror_profile_id\":\"first\",", ""));

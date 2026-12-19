@@ -16,7 +16,7 @@ internal sealed class DirectServerAdminSession : IDisposable
     internal bool IsAlive => Volatile.Read(ref disposed) == 0 && !process.HasExited;
 
     internal static async Task<DirectServerAdminSession> OpenAsync(string configPath, string credentialId,
-        string fingerprint, string clientId, string? suppliedInvitation = null)
+        string fingerprint, string clientId, string? suppliedInvitation = null, string? mirrorCredential = null)
     {
         string folder = Path.GetDirectoryName(Path.GetFullPath(configPath))!;
         var start = new ProcessStartInfo(Path.Combine(folder, "miga_client.exe"))
@@ -25,7 +25,7 @@ internal sealed class DirectServerAdminSession : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true,
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8
         };
-        foreach (string argument in new[] { "--invitation-admin-session", fingerprint, clientId })
+        foreach (string argument in new[] { mirrorCredential == null ? "--invitation-admin-session" : "--mirror-admin-session", fingerprint, clientId })
             start.ArgumentList.Add(argument);
         const string launchFailure = "Не удалось запустить miga_client.exe. Проверьте установку MIGA.";
         DirectServerAdminSession session;
@@ -39,8 +39,14 @@ internal sealed class DirectServerAdminSession : IDisposable
         }
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(mirrorCredential == null ? 15 : 30));
             var invitation = suppliedInvitation ?? await new ProfileService().ExportAsync(credentialId, timeout.Token);
+            if (mirrorCredential != null)
+            {
+                var via = await new ProfileService().ExportAsync(mirrorCredential, timeout.Token);
+                if (string.IsNullOrWhiteSpace(via) || via.IndexOfAny(['\r','\n']) >= 0) throw new InvalidDataException();
+                await session.process.StandardInput.WriteLineAsync(via.AsMemory(), timeout.Token);
+            }
             await session.process.StandardInput.WriteLineAsync(invitation.AsMemory(), timeout.Token);
             await session.process.StandardInput.FlushAsync(timeout.Token);
             await WaitForReadyAsync(session.process.StandardOutput, timeout.Token);
