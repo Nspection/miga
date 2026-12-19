@@ -132,6 +132,13 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
 #lab30 button:disabled {opacity:.45; cursor:default}
 #lab30 #start30 {background:#1263ac; color:white}
 #lab30 output {width:100%; color:#455f78}
+/* Review controls stay outside the two app surfaces. */
+#lab37 { gap: 8px; padding: 10px 12px; border: 1px solid #d8d0e7; background: #fff; border-radius: 9px; }
+#lab37 strong { margin-right: 6px; font-size: 13px; }
+#lab37 select, #lab37 button { font: 13px "Segoe UI",sans-serif; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid #c8bdd9; background: #fff; color: #201b2c; cursor: pointer; }
+#lab37 #open37 { background: #50368a; color: white; border-color: #50368a; font-weight: 600; }
+#lab37 #open37:hover { background: #36235f; }
+#status37 { color: #655d74; font-size: 12px; }
 
 </style>
   <style>
@@ -1729,6 +1736,48 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
 }
 
 </style>
+<style>
+/* MIGA-37. Inherit the Windows app's current theme and typography. */
+.a37 { font:14px/1.4 "Segoe UI",sans-serif; color:var(--w-text); overflow-wrap:anywhere }
+.a37-panel { min-height:0; overflow:auto; padding:0 8px 16px; scrollbar-color:var(--w-scroll-thumb) var(--w-scroll-track) }
+.a37.a37-dialog { width:min(540px,95%); max-height:94%; overflow:auto; text-align:left; padding:20px; color:var(--w-text) }
+.a37-caption,.a37-row,.a37-device,.a37-stats,.a37-choices { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 10px }
+.a37-caption,.a37-device,.a37-stats { justify-content:space-between }
+.a37 .a37-caption h2,.a37 h2 { font-size:18px; font-weight:600; margin:0; max-width:100% }
+.a37-caption button { font-size:21px; padding:0 8px }
+.a37 .a37-row .w1412-btn { min-height:34px }
+.a37 .w1412-btn.is-primary-quick { background:var(--w-primary); border-color:var(--w-primary); color:#fff }
+.w1412-app .a37 .w1412-btn.a37-link,.w1412-app .a37-link { border:0; color:var(--w-accent); background:transparent; padding:4px 6px; min-height:28px }
+.w1412-app .a37 .a37-link:hover,.w1412-app .a37-link:hover { text-decoration:underline; color:var(--w-accent) }
+.a37 fieldset { min-width:0; border:0; padding:0; margin:0 }
+.a37 fieldset:disabled { opacity:.65 }
+.a37 .a37-field { display:flex; flex-direction:column; gap:4px; max-width:100%; min-width:0; font-weight:600; font-size:13px }
+.a37-field:has([data-field37=name]),.a37-field:has([data-field37=deviceName]) { flex:1 1 180px }
+.a37-field :is(input,select) { height:35px; border-radius:4px; padding:5px 9px; font:14px "Segoe UI",sans-serif; color:var(--w-text); background:var(--w-input-bg); border:1px solid var(--w-input-border); min-width:0 }
+.a37-field [type=number] { width:128px }
+.a37-field [type=search] { width:min(100%,360px) }
+.a37 .a37-row:has(.a37-field) { align-items:end; gap:12px }
+.a37 .a37-check { display:inline-flex; align-items:center; gap:7px; min-height:34px; margin-right:10px }
+.a37-check input { accent-color:var(--w-primary); width:17px; height:17px; margin:0 }
+.a37-extra,.a37-choices { margin-top:8px }
+.a37-extra>.a37-field,.a37-dialog>.a37-field { width:fit-content; margin:8px 0 10px }
+.a37-note { color:var(--w-text-secondary); font-size:13px; margin:3px 0 }
+.a37-stats { background:var(--w-card-bg); border:1px solid var(--w-card-stroke); padding:6px 10px; border-radius:6px; font-size:13px; margin-bottom:4px }
+.a37-stats strong { margin-left:4px; font-size:15px }
+.a37-entry { display:grid; align-items:center; grid-template-columns:36px minmax(0,1fr) auto; gap:12px; padding:10px; width:100%; background:none; border:0; cursor:pointer; font:inherit; text-align:left; color:inherit; overflow-wrap:anywhere }
+.a37-entry:hover { background:var(--w-subtle) }
+.a37-end { text-align:right; font-size:13px }
+.a37-device,.a37-entry+.a37-entry { border-top:1px solid var(--w-card-stroke) }
+.a37-device { margin:6px 0; padding:8px 0 2px }
+.a37-device>.a37-row { margin:0 }
+.a37-status,.a37-warning { padding:8px 10px; margin:10px 0; background:var(--w-vps-tint); border-left:3px solid var(--w-accent); font-size:13px }
+.a37-status[role=alert],.a37 .a37-danger { color:var(--w-error); border-color:var(--w-error) }
+.a37-status[role=alert] { background:var(--w-card-bg) }
+.a37 pre { padding:8px; background:var(--w-card-bg); white-space:pre-wrap }
+.a37-qr { text-align:center }
+.a37 summary { cursor:pointer; color:var(--w-accent); font-weight:600; margin:10px 0 6px }
+
+</style>
 </head>
 <body>
   <header class="host-header">
@@ -1737,7 +1786,7 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
       <div>
         <div class="host-kicker">Интерактивные макеты</div>
         <h1>MIGA 1.4.12 — Windows и Android</h1>
-        <p>Рабочий макет интерфейса · master a3f49bc · MIGA-30, 31 и 32 · локальные тестовые данные</p>
+        <p>Рабочий макет интерфейса · master 1c0ee366 · MIGA-37 · локальные тестовые данные</p>
       </div>
     </div>
     <div class="host-meta" aria-label="Версии контрольной точки">
@@ -1745,7 +1794,7 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
       <span class="host-pill">Windows 1.4.12</span>
       <span class="host-pill">Android 1.4.12 · 43</span>
       <span class="host-pill">Linux server 1.4.4</span>
-      <span class="host-pill">a3f49bca…</span>
+      <span class="host-pill">1c0ee366…</span>
     </div>
   </header>
 
@@ -1765,6 +1814,16 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
     <div class="host-toolbar"><strong>MIGA-33 · Зеркало</strong>
 <label>Условия <select id="fault33"><option value="ok">Доступно</option><option value="none">Нет подходящих серверов</option><option value="offline">Первое подключение не удалось</option><option value="removed">Finland удалён</option><option value="old">Finland несовместим</option></select></label>
 <span>Тестовые серверы · Finland и Germany</span></div>
+    <section class="host-toolbar" id="lab37" aria-label="Макет MIGA-37">
+      <strong>MIGA-37 · Приглашения</strong>
+      <select id="view37" aria-label="Экран MIGA-37"><option value="create">Создать приглашение</option><option value="admin">Приглашения NewYork</option><option value="router">Роутер / AmneziaWG</option><option value="devices">Устройства</option><option value="mirror">Зеркало Finland</option><option value="import">Импорт</option><option value="profile">Профиль</option><option value="pinned">Закреплённое зеркало</option><option value="mixed">Совместная работа</option><option value="maintenance">Обслуживание</option></select>
+      <select id="fault37" aria-label="Условия MIGA-37"><option value="">Без ошибок</option><option value="offline">Finland недоступен</option><option value="denied">Нет прав</option><option value="qr">QR переполнен</option><option value="conflict">Конфликт параметров</option><option value="expired">Срок истёк</option><option value="none">Нет подходящих зеркал</option><option value="old">Несовместимая версия</option><option value="lost">Ответ потерян</option><option value="management">Нет управления</option><option value="stale">Доступ изменён</option><option value="file">Файл недоступен</option><option value="damaged">Данные повреждены</option><option value="dependencies">Зависимые профили</option><option value="capacity">Лимит цели</option><option value="transit">Лимит транзита</option><option value="stats">Нет статистики</option><option value="ports">Порт занят</option><option value="key">Ключ утерян</option><option value="partial">Неполный отзыв</option><option value="long">Много записей</option><option value="pause">Пауза</option></select>
+      <select id="theme37" aria-label="Тема макета"><option value="dark">Тёмная</option><option value="light">Светлая</option></select>
+      <button type="button" id="open37">Открыть</button>
+      <button type="button" id="restart37" hidden>Перезапуск Windows</button>
+      <button type="button" id="exit37" hidden>Выйти из MIGA-37</button>
+      <span role="status" id="status37"></span>
+    </section>
     <section id="lab30">
       <strong>MIGA-30 · Управление VPS</strong>
       <label>Управление <select id="access30">
@@ -2350,6 +2409,20 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 .admin-page.session-details {padding:0 11px 16px!important;gap:10px!important}
 .session-details&gt;.vps-btn,.session-details .vps-panel,.session-details .vps-btn {width:fit-content;max-width:100%}
 .session-details .vps-panel .bold {font-size:calc(16px * var(--font-scale));line-height:calc(24px * var(--font-scale))}
+
+/* MIGA-37 · приглашения, устройства и выдача доступа */
+.access37 {padding:12px;gap:10px;overflow-wrap:anywhere}
+.access37 .option-row {min-width:0;flex:1}
+.access37 .vps-btn, .access37 .vps-item, .access37 .grow {min-width:0;overflow-wrap:anywhere}
+.access37 .vps-input input {min-width:0;width:100%}
+.access37 .vps-hint {white-space:pre-line}
+.access37-metrics {display:flex;flex-wrap:wrap;justify-content:space-around;gap:8px;text-align:center}
+.access37-metrics strong {display:block;font-size:calc(21px * var(--font-scale));color:var(--primary)}
+.access37-metrics span {font-size:calc(12px * var(--font-scale))}
+.access37 .access37-action {min-height:42px;min-width:90px}
+.access37-code {white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.45;padding:12px;background:var(--surface-container);border-radius:9px;margin:0}
+.access37-qr {width:min(100%,260px);margin:auto;background:white;border-radius:10px;padding:8px}
+.access37-qr svg {display:block;width:100%;height:auto}
 
 .vpn-diagnostics &gt; div,
 .page-pad:has([data-act=&quot;exportButton&quot;]) &gt; .fs14,
@@ -2968,7 +3041,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
       const options = () =&gt; {
         list.replaceChildren();
         const query = input.value === label(this.choice) ? '' : input.value.trim().toLowerCase();
-        const available = fault() === 'none' ? [] : [...choices.keys()].filter(c =&gt; label(c).toLowerCase().includes(query)
+        const available = fault() === 'none' ? [] : [...choices.keys()].filter(c =&gt; (window.access37?.localMirrorAllowed(c,this) ?? true) &amp;&amp; label(c).toLowerCase().includes(query)
           &amp;&amp; !(c === fin &amp;&amp; ['removed','old'].includes(fault())));
         for (const id of available) {
           const row = document.createElement('button');
@@ -3052,6 +3125,13 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
         apply.hidden = true;
         this.message('Сохранено без замены приглашения');
       };
+      this.update = update;
+      this.remember37 = id =&gt; {
+        this.choice = id;
+        this.enabled = !!id;
+        saved.set(this.key,id);
+        update();
+      };
       update();
     }
     disconnectedCallback() { this.cleanup?.(); }
@@ -3062,6 +3142,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     if (!btn) return;
     const mode = btn.dataset.device ? 'device' : btn.matches('[data-testid=sv-admin-save],[data-act=ownerAddConfirm]') ? 'owner' : 'add';
     const picker = document.querySelector('mirror-picker[mode='+mode+']') || (mode === 'add' &amp;&amp; document.querySelector('mirror-picker[mode=edit]'));
+    if (picker?.hasAttribute('defer-check') &amp;&amp; btn.matches('[data-act=openImportText],[data-act=openFilePicker],[data-act=scanQrStart]')) return;
     if (picker &amp;&amp; !picker.check()) { picker.retry = btn; e.stopImmediatePropagation(); e.preventDefault(); }
   },true);
 })();
@@ -4715,6 +4796,19 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     const prior = profileById(base, input.replacement);
     const setChoices = (choices, conflict) =&gt; Object.assign(result, { choices, conflict });
     const separate = { id: 'separate', label: 'Добавить приглашение отдельно' };
+    if (input.disabled) throw Error('Доступ отключён или срок истёк. Обратитесь к администратору.');
+    if (input.access37 &amp;&amp; !administrative &amp;&amp; !result.target) {
+      if (prior) {
+        if (identity(prior).key !== input.key) return setChoices([separate], 'Это приглашение относится к другому VPS.');
+        if (global.miga37.fault() === 'dependencies' || grant(prior)) {
+          return setChoices([separate], 'Профиль используется для VPN, управления VPS или SSH. Сохраните его и добавьте отдельный профиль.');
+        }
+        if (choice !== 'separate') { result.target = prior; result.replace = !prior.requiresInvitation; }
+        return setChoices([{id:prior.id,label:'Заменить доступ и сохранить правила'},separate],
+          'Новое приглашение не отменит прежнее. Правила сохранятся.');
+      }
+      return result;
+    }
     if (prior &amp;&amp; (result.vpn || result.admin || administrative &amp;&amp; result.target?.id !== prior.id)) {
       if (!administrative &amp;&amp; prior.requiresInvitation &amp;&amp; !result.target) {
         if (prior.address === input.host) result.target = prior;
@@ -4759,6 +4853,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   const deferred = (p) =&gt; p.vpn &amp;&amp; p.replace;
   function describe(input, p) {
     const lines = [input.name, input.host + ':' + input.first + '–' + input.last];
+    if (input.access37) lines.push('Протокол — ' + input.access37.protocol, 'Доступны · ' + input.access37.allowed.join(', '));
     if (p.vpn) lines.push('', deferred(p) ? 'Подготовить замену VPN-доступа. Новый доступ вступит в силу после команды «Применить изменения».' : 'Добавить VPN-доступ в «Мои серверы».');
     if (p.admin) lines.push(p.replace || p.replaceAdmin ? 'Заменить выбранный доступ администратора. Действующий VPN сохранится.' : 'Добавить управление тем же VPS в «Администрирование».');
     if (input.claim) lines.push('', 'Одноразовый доступ привяжется к этому устройству.');
@@ -4797,6 +4892,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     const state = A.state, saved = clone(state.savedSettings), draft = clone(state.settings), t = p.target;
     const id = t?.id || M.model.rand('invite-profile'), ref = M.model.rand('invite-access');
     const fields = { address: input.host, firstPort: input.first, lastPort: input.last, secretRef: ref,
+      access37: input.access37 ? clone(input.access37) : null,
       mockInvitation: input.token, accessKey: input.key, accessClient: input.client, requiresInvitation: false };
     const edited = profileById(draft, id);
     if (deferred(p)) {
@@ -4850,6 +4946,16 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   ACT.confirmPersonalInvitation = () =&gt; {
     const m = A.ui.modal, input = m.input;
     if (!m.plan || m.working || A.ui.applying || empty(m.plan) || !hasChoice(m.plan, m.choice)) return;
+    if (input.access37 &amp;&amp; global.miga37.clientError()) {
+      m.error = global.miga37.clientError();
+      if (global.miga37.fault() === 'offline') A.ui.fault37 = '';
+      return;
+    }
+    const local = document.querySelector('mirror-picker[defer-check]');
+    if (!input.access37?.pinned &amp;&amp; local &amp;&amp; !local.check()) {
+      m.error = local.shadowRoot.getElementById('message').textContent;
+      return;
+    }
     const confirmed = decision(m.plan);
     prepare(m);
     if (!m.plan || decision(m.plan) !== confirmed) return;
@@ -4930,6 +5036,476 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     'Защищённые данные этой операции не удалось прочитать. Можно закрыть запись и попросить выдать новое приглашение.',
     C.textbtn('Позже', 'closeModal') + C.textbtn('Закрыть запись', 'removeUnavailableInvitation'));
   M.invitations = { open };
+})(window);
+
+// MIGA-37. Standalone design fixtures. No network, system clipboard or real keys.
+(function (global) {
+  'use strict';
+  const M = global.Miga, A = M.app, C = M.components, ACT = M.actions, MR = M.modalRenderers;
+  const { esc, clone, nowSec, rand, profileById } = M.model;
+  const protocols = ['MIGA 2.0', 'AmneziaWG 2.0', 'AmneziaWG 3.1'];
+  const mirrors = [{ name: 'Finland', address: '192.0.2.12' }, { name: 'Germany', address: '198.51.100.7' }];
+  const { vpsPanel: panel, vpsHint: hint, vpsTitle: title, vpsButton: button, vpsWarning: warning } = C;
+  const fault = () =&gt; A.ui.fault37 || '';
+  const card = () =&gt; A.resolveCard(A.ui.sshVpsId);
+  const admin = () =&gt; A.ensureAdmin(card().id);
+  const data = () =&gt; A.state.admins[card().id];
+  const selected = () =&gt; data().clients.find(r =&gt; r.id === admin().selectedId);
+  const awg = row =&gt; row.allowed?.filter(p =&gt; p !== protocols[0]) || [];
+  const live = row =&gt; !row.disabled &amp;&amp; (!row.expires_at || row.expires_at &gt; nowSec());
+  const status = row =&gt; row.disabled ? 'Отключено' : !live(row) ? 'Срок истёк' : row.one_time ? 'Ожидает активации' : 'Действует';
+  const expiry = row =&gt; row.expires_at ? 'До ' + new Date(row.expires_at * 1000).toLocaleDateString('ru') : 'Бессрочно';
+  const route = row =&gt; row.entry ? 'Через ' + row.entry.name : 'Напрямую';
+  const grouped = html =&gt; '&lt;div class=&quot;row wrap gap8&quot;&gt;' + html + '&lt;/div&gt;';
+  const error = text =&gt; text ? '&lt;div role=&quot;alert&quot; class=&quot;error-text fs14&quot;&gt;' + esc(text) + '&lt;/div&gt;' : '';
+  const screen = (heading, detail, key, body) =&gt; C.vpsHeader(heading, { detail, backAct:'adminInviteBack' }) +
+    '&lt;div class=&quot;scroll&quot; data-scroll37=&quot;' + esc(key) + '&quot;&gt;&lt;div class=&quot;admin-page access37&quot;&gt;' + body + '&lt;/div&gt;&lt;/div&gt;';
+  const option = (label, checked, act, value = '', radio = false, disabled = false) =&gt;
+    '&lt;button type=&quot;button&quot; class=&quot;option-row&quot; data-act=&quot;' + act + '&quot; data-value=&quot;' + esc(value) + '&quot;' +
+    (disabled ? ' disabled' : '') + '&gt;' + (radio ? C.radioHtml : C.checkboxHtml)(checked, 'noop', {}, {disabled}) + '&lt;span&gt;' + esc(label) + '&lt;/span&gt;&lt;/button&gt;';
+  const field = (label, value, name, numeric = false, disabled = false) =&gt; C.vpsInput(label, value,
+    'ui.admin.' + card().id + '.form.' + name, { focus: 'access37-' + name, disabled })
+    .replace('&lt;input ', numeric ? '&lt;input inputmode=&quot;numeric&quot; ' : '&lt;input ');
+  const issues = {
+    none:'Нет подходящих VPS. Добавьте совместимый сервер без встречного маршрута.',
+    old:'Версия сервера не поддерживает выбранные протоколы. Обновите MIGA и повторите проверку.',
+    denied:'Недостаточно прав на выбранном VPS. Проверьте учётную запись и повторите проверку.',
+    management:'Управление NewYork недоступно через Finland. Сначала восстановите управление. Автоматического перехода на SSH нет.',
+    offline:'Сервер не отвечает. Проверьте связь и повторите через тот же маршрут.',
+    conflict:'Параметры повторной операции изменились. Создайте приглашение отдельно.',
+    capacity:'На целевом VPS достигнут общий лимит подключений. Дождитесь свободного места.',
+    transit:'На Finland достигнут лимит транзитных подключений. Место на целевом VPS не занято.',
+    ports:'Порт уже занят сторонней службой. Выберите свободный порт. Настройки не изменены.',
+    pause:'VPN и транзит приостановлены. Управление доступно. Возобновите работу в разделе «Управление VPN».',
+    stale:'Доступ изменён с другого устройства. Обновите данные перед повтором.',
+    lost:'Ответ потерян. Проверьте результат прежнего запроса, чтобы не создать второй доступ.',
+    partial:'NewYork подтвердил операцию. Подтверждения Finland пока нет. Доступ не выдан.',
+    expired:'Срок доступа истёк. Продлите доступ или создайте новое приглашение.'
+  };
+  function summary(ad, d, owner) {
+    const paused = d.vpn?.paused || fault() === 'pause', unknown = fault() === 'stats';
+    const own = paused ? 0 : d.clients.reduce((n, r) =&gt; n + (live(r) &amp;&amp; r.id !== owner ? r.sessions : 0), 0);
+    const transit = paused ? 0 : d.transit || 0;
+    const stats = [['Собственные', own], ['Транзитные',transit], ['Всего',own+transit]];
+    let html = panel('&lt;div class=&quot;access37-metrics&quot;&gt;' + stats.map(([label,v]) =&gt;
+      '&lt;span&gt;&lt;strong&gt;' + (unknown ? '—' : v) + '&lt;/strong&gt;' + label + '&lt;/span&gt;').join('') + '&lt;/div&gt;' +
+      hint(unknown ? 'Нет данных · обновите статистику' : 'Активные подключения · лимит сервера ' + d.settings.max_sessions +
+        (d.transit != null ? ' · лимит транзита 3' : '') + ' · управление отдельно') +
+      (d.transit != null ? grouped([0,1,3].map(n =&gt; button('Транзит ' + n,'transit37',{n},{compact:true,primary:n===transit,disabled:paused})).join('')) : ''));
+    if (issues[fault()] &amp;&amp; fault()!=='pause') html += warning(issues[fault()]) + button('Повторить проверку', 'retry37');
+    if (d.vpn?.paused) html += warning(issues.pause);
+    const page = ad.page37 || 0, size = 8;
+    html += grouped(button('Создать приглашение','adminNewInvite',{}, {primary:true,disabled:ad.busy,cls:'grow'}) +
+      button('Обновить приглашения','adminRefreshClients',{}, {disabled:ad.busy,cls:'grow'}));
+    html += C.textbtn('Обслуживание','maintenance37');
+    if (!d.clients.length) return html + hint('Пока нет приглашений');
+    html += '&lt;div class=&quot;access37&quot; style=&quot;padding:0&quot;&gt;' + d.clients.slice(page*size,page*size+size).map((r,i) =&gt; {
+      const locked = r.id === owner || !r.name || ad.busy;
+      const line = r.name ? [r.role === 'admin' ? 'Администратор' : 'VPN', status(r), expiry(r)].join(' · ') + '\n' +
+        (r.allowed || [protocols[0]]).join(', ') + ' · ' + route(r) + '\n' +
+        (r.id === owner ? 'Ваш сеанс управления' : 'Подключено ' + (unknown ? 'Нет данных' : paused || !live(r) ? 0 : r.sessions) +
+        ' / ' + (r.limit || 'общий лимит') + (r.devices ? ' · Выдано ' + r.devices.filter(x=&gt;!x.revoked).length : '')) : 'Нет данных';
+      return C.vpsItem(r.name || r.id, line, (r.name || '?')[0].toUpperCase(), {green:i%2===0,act:'adminEditInvite',data:{card:card().id,id:r.id}})
+        .replace('&lt;button ', locked ? '&lt;button disabled ' : '&lt;button ');
+    }).join('') + '&lt;/div&gt;';
+    if (d.clients.length&gt;size) html += grouped(button('Назад','page37',{index:page-1},{disabled:!page}) +
+      hint((page+1)+' / '+Math.ceil(d.clients.length/size)) + button('Далее','page37',{index:page+1},{disabled:(page+1)*size&gt;=d.clients.length}));
+    return html;
+  }
+  ACT.page37 = ({index}) =&gt; { admin().page37 = Number(index); };
+  ACT.transit37 = ({n}) =&gt; { data().transit = Number(n); };
+  ACT.retry37 = () =&gt; { A.ui.fault37 = ''; admin().error = ''; };
+  function choices(f) {
+    let html = title('Разрешённые протоколы') + hint('Отметьте один или несколько. Выберите основной для первого подключения.');
+    const available = !card().legacy &amp;&amp; card().capabilities.adminClaim &amp;&amp; fault() !== 'old';
+    for (const p of protocols) {
+      const on = f.allowed.includes(p), disabled = p !== protocols[0] &amp;&amp; (!available || f.admin);
+      html += '&lt;div class=&quot;row gap4&quot;&gt;' + option(p,on,'protocol37',p,false,disabled) +
+        (on ? button(p===f.primary ? 'Основной' : 'Назначить','primary37',{value:p},{primary:p===f.primary,compact:true,cls:'access37-action'}) : '') + '&lt;/div&gt;';
+    }
+    if (!available) html += hint('Для AmneziaWG проверьте версию сервера и права на выдачу.');
+    if (!f.allowed.length) html += error('Выберите хотя бы один протокол.');
+    return html;
+  }
+  function mirrorForm(f) {
+    let html = option('Через зеркало', f.via, 'via37');
+    if (!f.via) return html;
+    if (f.entry) return html + C.vpsItem(f.entry.name, f.entry.address + ' · Изменить', '↗', {act:'selectMirror37'}) +
+      hint('Маршрут закрепится за приглашением. Для смены потребуется новое приглашение.');
+    const list = ['none','old','denied'].includes(fault()) ? [] :
+      mirrors.filter(x =&gt; x.address !== card().address &amp;&amp; x.name !== card().name &amp;&amp; (x.name+' '+x.address).toLowerCase().includes(f.search.trim().toLowerCase()));
+    return html + field('Имя или IP сервера',f.search,'search').replace('&lt;input ','&lt;input data-live=&quot;1&quot; ') +
+      (list.length ? list.map(x =&gt; C.vpsItem(x.name,x.address,'↗',{act:'selectMirror37',data:{value:x.name}})).join('') :
+        error(issues[fault()] || 'Ничего не найдено. Проверьте имя или IP сервера.'));
+  }
+  const form = () =&gt; admin().form;
+  ACT.via37 = () =&gt; { const f = form(); f.via = !f.via; f.entry = null; f.search = ''; };
+  ACT.selectMirror37 = ({value}) =&gt; { form().entry = mirrors.find(x =&gt; x.name === value); form().search = ''; };
+  ACT.protocol37 = ({value}) =&gt; {
+    const f = form();
+    f.allowed = f.allowed.includes(value) ? f.allowed.filter(p =&gt; p !== value) : [...f.allowed,value];
+    if (!f.allowed.includes(f.primary)) f.primary = f.allowed[0];
+  };
+  ACT.primary37 = ({value}) =&gt; { if (form().allowed.includes(value)) form().primary = value; };
+  ACT.toggle37 = ({value}) =&gt; { form()[value] = !form()[value]; };
+  ACT.adminToggleInviteAdmin = () =&gt; {
+    const f = form(); f.admin = !f.admin;
+    if (f.admin) Object.assign(f,{limit:'1',allowed:[protocols[0]],primary:protocols[0]});
+  };
+  function editor(c,ad,d,access,busy) {
+    if (ad.maintenance) return maintenance(ad,d);
+    const f = ad.form, row = selected();
+    if (ad.router) return renderRouter(ad,row);
+    if (!f.allowed) Object.assign(f,{allowed:row?.allowed || [protocols[0]],primary:row?.primary || protocols[0],
+      expanded:!!row || f.admin, timed:!!row?.expires_at, search:'', days:row?.expires_at ? String(Math.max(1,Math.ceil((row.expires_at-nowSec())/86400))) : '7',
+      activation:'1', via:false});
+    const pending = ad.pending37;
+    if (pending) return screen('Проверка выдачи',c.name,'pending',panel(title(esc(f.name)) + warning(issues[pending]) +
+      button('Проверить результат','resume37',{}, {primary:true}) + button('Отменить настройку','cancel37')));
+    const detail = row ? row.name+' · '+status(row) + ' · ' + expiry(row) : c.name;
+    let inner = field('Имя', f.name,'name') + field('Количество', f.limit,'limit',true,f.admin) +
+      hint('Одновременные подключения по всем протоколам, включая роутеры. 0 — общий лимит сервера.');
+    if (!row) inner += button('Дополнительные настройки ' + (f.expanded ? '⌃' : '⌄'),'toggle37',{value:'expanded'});
+    if (f.expanded) {
+      if (row) inner += hint((row.allowed || [protocols[0]]).join(', ') + ' · ' + route(row)) +
+        (row.entry ? hint('Чтобы сменить зеркало, выдайте новое приглашение и импортируйте его. Старое продолжит действовать до отзыва или истечения срока.') : '');
+      else inner += mirrorForm(f) + C.divider + choices(f);
+      if (access.caps.expiry) inner += C.divider + option('Ограничить срок доступа',f.timed,'toggle37','timed') +
+        (f.timed ? field('Срок доступа в днях',f.days,'days',true) : hint('Бессрочно'));
+      if (!row) inner += option('Администратор',f.admin,'adminToggleInviteAdmin','',false,!access.caps.adminClaim) +
+        (f.admin ? field('Срок активации в днях',f.activation,'activation',true) +
+          hint('Одноразовый доступ для одного устройства. Управление только через MIGA.') :
+          hint(access.caps.adminClaim ? 'Только VPN. Управление VPS не предоставляется.' : 'Обновите MIGA для одноразовых приглашений администратора.'));
+    }
+    if (issues[fault()] &amp;&amp; !['lost'].includes(fault())) inner += warning(fault()==='partial' &amp;&amp; row ? 'Отзыв ещё не подтверждён на Finland.' : issues[fault()]) + button('Повторить проверку','retry37');
+    inner += error(ad.error) + button(row ? 'Сохранить' : 'Создать','adminSaveInvite',{cardId:c.id},
+      {primary:true,disabled:busy || !f.allowed.length});
+    if (row) {
+      inner += button(row.disabled ? 'Включить доступ' : 'Отключить доступ','confirm37',{op:'toggle'}, {disabled:!row.disabled &amp;&amp; !live(row)});
+      if (awg(row).length) inner += button('Роутер / AmneziaWG','router37',{}, {disabled:!live(row)});
+    }
+    let body = panel(inner);
+    if (row) body += devices(row) + panel(button('Новое приглашение','adminNewInvite',{cardId:c.id}) +
+      (row.role === 'user' ? button('Новое приглашение администратора','adminStartAdminInvite',{cardId:c.id},{disabled:!access.caps.adminClaim}) : '') +
+      button('Отключить сеансы','adminInviteDisconnect',{cardId:c.id,id:row.id}) +
+      button('&lt;span class=&quot;danger&quot;&gt;' + (row.one_time ? 'Отозвать до активации' : 'Удалить приглашение') + '&lt;/span&gt;','adminInviteRevoke',{cardId:c.id,id:row.id}));
+    return screen(row ? 'Параметры доступа' : 'Создать приглашение',detail,row?.id || 'create',body);
+  }
+
+  function stop(row) {
+    row.sessions = 0;
+    data().sessions = data().sessions.filter(s =&gt; s.client_id !== row.id);
+    row.devices?.forEach(x =&gt; x.active = false);
+  }
+  function devices(row) {
+    if (!row.devices) return '';
+    const page=admin().devicePage || 0, size=5;
+    return panel('&lt;div data-devices37&gt;'+title('Устройства')+'&lt;/div&gt;' + hint('Выдано ' + row.devices.filter(x =&gt; !x.revoked).length + ' · Подключено ' +
+      (fault()==='stats' ? 'Нет данных' : row.sessions)) + row.devices.slice(page*size,page*size+size).map((x,index) =&gt; {
+      const i=page*size+index;
+      const allowed = x.external ? [x.protocol] : row.allowed;
+      const active = live(row) &amp;&amp; x.active &amp;&amp; !x.revoked;
+      return C.divider + title(esc(x.name)) + hint(esc(allowed.join(', ') + ' · ' + route(row) + ' · ' + expiry(row))) +
+        hint(x.revoked ? 'Отозвано' : fault()==='stats' ? 'Нет данных' :
+          (active ? 'Подключено · ' + x.protocol : 'Нет подключения') + '\nПоследняя активность · ' + (x.last || 'Нет данных') +
+          '\nПолучено ' + (x.down || '—') + ' · Отправлено ' + (x.up || '—')) +
+        (!x.revoked ? grouped(button('Перевыпустить','confirm37',{op:'renew',i},{disabled:!live(row)}) +
+          button('Отозвать','confirm37',{op:'revoke',i})) : '');
+    }).join('') + (row.devices.length&gt;size ? grouped(
+      button('Назад','devicePage37',{page:page-1},{disabled:!page}) +
+      hint((page+1)+' / '+Math.ceil(row.devices.length/size)) +
+      button('Далее','devicePage37',{page:page+1},{disabled:(page+1)*size&gt;=row.devices.length})) : ''));
+  }
+  ACT.devicePage37 = ({page}) =&gt; { admin().devicePage=Number(page); };
+  ACT.confirm37 = ({op,i}) =&gt; {
+    const row = selected();
+    const details = {
+      toggle:row.disabled ? ['Включить доступ?', 'Отозванные ключи останутся недействительными.'] :
+        ['Отключить доступ?', 'Все подключения по приглашению будут прерваны.'],
+      renew:['Перевыпустить доступ?', 'Прежний ключ и все его копии перестанут работать. Потребуется повторный импорт.'],
+      revoke:['Отозвать устройство?', 'Все копии ключа станут недействительными. Остальные устройства продолжат работу. Общее приглашение позволит добавить устройство снова.'],
+      lower:['Уменьшить количество?', 'Сейчас подключено ' + row.sessions + '. Все сеансы этого приглашения будут завершены. Повторно смогут подключиться до ' + form().limit + ' устройств.']
+    };
+    A.openModal({kind:'action37',op,i,details:details[op]});
+  };
+  MR.action37 = () =&gt; C.dialog(...A.ui.modal.details,C.textbtn('Отмена','closeModal') + C.textbtn('Подтвердить','apply37'));
+  ACT.apply37 = () =&gt; {
+    const {op,i} = A.ui.modal, row = selected(), x = row.devices?.[i];
+    A.closeModal();
+    if (issues[fault()] &amp;&amp; fault() !== 'expired') { admin().error = issues[fault()]; return; }
+    if (op==='toggle') {
+      if (!row.disabled) stop(row);
+      else if (row.expires_at &amp;&amp; row.expires_at&lt;=nowSec()) { admin().error = 'Сначала продлите доступ.'; return; }
+      row.disabled = !row.disabled;
+    } else if (op==='lower') ACT.adminSaveInvite({cardId:card().id,confirmed:true});
+    else if (x &amp;&amp; !x.revoked) {
+      if (x.active) row.sessions = Math.max(0,row.sessions-1);
+      x.active = false;
+      if (op==='revoke') x.revoked = true;
+      else if (x.external) issueRouter(row,x);
+      else { x.last = ''; x.down = ''; x.up = ''; A.toast('Ключ заменён. Импортируйте приглашение заново.'); }
+    }
+  };
+  ACT.resume37 = () =&gt; { admin().pending37 = null; ACT.retry37(); ACT.adminSaveInvite({cardId:card().id}); };
+  ACT.cancel37 = () =&gt; { admin().pending37 = null; ACT.retry37(); A.toast('Настройка отменена. Введённые данные сохранены.'); };
+  function save(c,ad,d,access,confirmed,serverError) {
+    const f = ad.form, row = selected(), name = f.name.trim(), limit = Number(f.limit);
+    ad.error = '';
+    if (!name || name.length &gt; 256) ad.error = 'Введите имя от 1 до 256 символов.';
+    else if (!/^\d+$/.test(f.limit) || !Number.isSafeInteger(limit) || limit&gt;d.settings.max_sessions) ad.error = 'Укажите количество от 0 до ' + d.settings.max_sessions + '.';
+    else if (f.via &amp;&amp; !f.entry) ad.error = 'Выберите зеркало по имени или IP.';
+    else if (!f.allowed.length || !f.allowed.includes(f.primary)) ad.error = 'Выберите основной протокол.';
+    else if (f.timed &amp;&amp; (!/^\d+$/.test(f.days) || +f.days&lt;1 || +f.days&gt;36500)) ad.error = 'Проверьте срок доступа в днях.';
+    else if (f.admin &amp;&amp; !row &amp;&amp; (!access.caps.adminClaim || !/^\d+$/.test(f.activation) || +f.activation&lt;1 || +f.activation&gt;36500)) ad.error = 'Проверьте права и срок активации.';
+    else if (!row &amp;&amp; ['lost','partial'].includes(fault())) { ad.pending37 = fault(); return; }
+    else if (issues[fault()] &amp;&amp; fault()!=='expired') ad.error = issues[fault()];
+    else if (row &amp;&amp; limit &amp;&amp; limit &lt; row.sessions &amp;&amp; !confirmed) { ACT.confirm37({op:'lower'}); return; }
+    else ad.error = serverError();
+    if (ad.error) return;
+    const expires_at = !f.timed ? 0 : row?.expires_at &amp;&amp; String(Math.ceil((row.expires_at-nowSec())/86400))===f.days ?
+      row.expires_at : nowSec()+Number(f.days)*86400;
+    if (row) {
+      if (confirmed) stop(row);
+      Object.assign(row,{name,limit,expires_at});
+      ACT.adminInviteBack(); A.toast('Приглашение сохранено'); return;
+    }
+    const id = rand('inv');
+    const token = (f.admin ? 'miga3:claim-' : f.entry || awg(f).length ? 'miga3:access-' : 'miga2:new-') + id;
+    const created = { id,name,limit,expires_at,role:f.admin?'admin':'user',one_time:f.admin,activation:f.admin?f.activation:null,
+      allowed:f.allowed,primary:f.primary,entry:f.entry,token,sessions:0,devices:[],revision:1 };
+    d.clients.unshift(created); ad.page37 = 0;
+    ACT.adminInviteBack();
+    A.openModal({kind:'shareAccess',issued:true,issuedForAdmin:f.admin,invitation:token,message:'',row37:created});
+  }
+  function issued(row) {
+    return hint(esc(row.name + ' · ' + route(row) + ' · ' + expiry(row))) + hint(esc(row.allowed.join(', ') + ' · Основной — ' + row.primary)) +
+      (row.one_time ? hint('Срок активации в днях — ' + esc(row.activation)) : '') +
+      (awg(row).length ? button('Роутер / AmneziaWG','openRouter37',{id:row.id}) : '');
+  }
+  ACT.openRouter37 = ({id}) =&gt; { A.closeModal(); ACT.adminEditInvite({card:card().id,id}); ACT.router37(); };
+  ACT.router37 = () =&gt; {
+    const row = selected(), versions = awg(row);
+    if (versions.length &amp;&amp; live(row)) admin().router = { name:'Keenetic', protocol:versions[0] };
+  };
+  ACT.version37 = ({value}) =&gt; { admin().router.protocol = value; };
+  function issueRouter(row, x) {
+    const tag = rand('device');
+    const address = row.entry?.address || card().address;
+    data().ip37 ??= 10;
+    x.ip ??= '10.24.0.' + data().ip37++;
+    const config = ['# MIGA DEMO · '+x.protocol,'[Interface]','PrivateKey = DEMO-'+tag,'Address = '+x.ip+'/32',
+      '[Peer]','PublicKey = DEMO','AllowedIPs = 0.0.0.0/0','Endpoint = '+address+':41000'].join('\n');
+    admin().router = { name:x.name,protocol:x.protocol,config,mode:'file' };
+  }
+  ACT.issue37 = () =&gt; {
+    const row = selected(), r = admin().router;
+    if (!r || r.config || !live(row) || !awg(row).includes(r.protocol)) return;
+    if (!r.name.trim()) { r.error='Введите название устройства.'; return; }
+    if (issues[fault()]) { r.error=issues[fault()]; return; }
+    const x = {name:r.name.trim(),protocol:r.protocol,external:true,active:false};
+    row.devices.push(x); issueRouter(row,x);
+  };
+  ACT.format37 = ({value}) =&gt; { Object.assign(admin().router,{mode:value,message:''}); };
+  ACT.export37 = () =&gt; {
+    const r = admin().router;
+    if (r.mode==='text') { A.clipboard = r.config; r.message='Текст скопирован'; }
+    else if (fault()==='file') { r.message='Не удалось сохранить файл. Выберите другую папку или скопируйте текст.'; A.ui.fault37=''; }
+    else { A.ui.file37 = r.config; r.message='Файл .conf сохранён'; }
+  };
+  function renderRouter(ad,row) {
+    const r = ad.router;
+    let body = warning('В файле, тексте и QR есть закрытый ключ. Передавайте его только владельцу устройства. Все копии дают один доступ.');
+    if (issues[fault()]) body += warning(issues[fault()]) + button('Повторить проверку','retry37');
+    if (!r.config) {
+      body += panel(C.vpsInput('Устройство',r.name,'ui.admin.'+card().id+'.router.name') +
+        title('Версия') + awg(row).map(v=&gt;option(v,r.protocol===v,'version37',v,true)).join('') +
+        hint('Отдельный ключ и IP. Общий лимит подключений сохраняется.') + error(r.error) +
+        button('Выдать доступ','issue37',{}, {primary:true}));
+    } else {
+      const mode = r.mode;
+      const svg = fault()==='qr' ? null : global.MigaDesign.invitationQR.svg(r.config);
+      body += panel(title(esc(r.name)) + hint(esc(r.protocol+' · '+route(row))) +
+        grouped([['file','Файл'],['text','Текст'],['qr','QR']].map(([id,label])=&gt;button(label,'format37',{value:id},{primary:id===mode,cls:'grow'})).join('')) +
+        (mode==='qr' ? svg ? '&lt;div class=&quot;access37-qr&quot;&gt;'+svg+'&lt;/div&gt;' : warning('Конфигурация не помещается в QR. Сохраните файл или скопируйте полный текст.') :
+          (mode==='text' ? '&lt;pre class=&quot;access37-code&quot;&gt;'+esc(r.config)+'&lt;/pre&gt;' : '') + button(mode==='file'?'Сохранить .conf':'Копировать текст','export37')) +
+        (r.message ? hint(r.message) : '') + hint('Выдача однократная. После закрытия для восстановления понадобится перевыпуск.')) +
+        panel(title('Keenetic') + hint('Импортируйте .conf в подключениях VPN совместимой версии KeeneticOS. В политике доступа выберите подключение и назначьте устройства. Правила MIGA не переносятся. Прямой выход при сбое зависит от политики роутера. При смене маршрута импортируйте новый .conf.'));
+    }
+    return screen('Роутер / AmneziaWG',row.name,r.config?'export':'router',body);
+  }
+
+  function read(token) {
+    for (const c of A.state.cards) {
+      const row = A.state.admins[c.id]?.clients.find(r=&gt;r.token===token);
+      if (row) return {token,name:c.name,host:row.entry?.address || c.address,key:c.identity?.publicKey || c.id,client:row.id,
+        first:41000,last:41003,adminOneTime:row.one_time,disabled:!live(row),
+        access37:{allowed:row.allowed,protocol:row.primary,pinned:!!row.entry}};
+    }
+    return null;
+  }
+  function profile(p) {
+    const access = p.access37;
+    if (!access) return '';
+    const message = clientError();
+    return C.variantPanel('&lt;div class=&quot;stack gap4 pad12&quot;&gt;' + title('Протокол VPN') +
+      access.allowed.map(v=&gt;option(v,access.protocol===v,'choose37',v,true,A.ui.applying)).join('') +
+      hint('При смене протокола правила и DNS сохраняются.') +
+      (A.ui.demo37 ? C.textbtn('Посмотреть назначения','mixed37') : '') +
+      (message ? error(message) + button('Повторить','retryClient37') : '') + '&lt;/div&gt;');
+  }
+  function clientError() {
+    return ({
+      offline:'Нет соединения. Повторите позже. Для другого маршрута получите и импортируйте новое приглашение.',
+      expired:'Срок истёк. Обратитесь к администратору.',
+      stale:'Доступ изменён. Заново выберите профиль.',
+      damaged:'Данные приглашения повреждены. Доступ не изменён.',
+      old:'Обновите MIGA. Эта версия не поддерживает приглашение.',
+      denied:'Доступ запрещён. Обратитесь к администратору.',
+      pause:'VPN временно приостановлен.',
+      capacity:'Достигнут лимит подключений.',
+      transit:'Нет свободных подключений. Повторите позже.'
+    })[fault()];
+  }
+  ACT.choose37 = ({value}) =&gt; {
+    const p = profileById(A.state.settings,A.ui.serverDetailsId);
+    if (p?.access37?.allowed.includes(value)) p.access37.protocol = value;
+  };
+  ACT.retryClient37 = () =&gt; { A.ui.fault37=''; A.toast('Проверка завершена. Маршрут сохранён.'); };
+  // Test controls simulate an outage on the target while other routes remain active.
+  ACT.mixed37 = () =&gt; A.openModal({kind:'mixed37',stopped:fault()==='offline'});
+  ACT.target37 = () =&gt; { A.ui.modal.stopped=!A.ui.modal.stopped; };
+  ACT.rules37 = () =&gt; { A.closeModal(); ACT.openProfileRoutes({id:A.ui.serverDetailsId}); };
+  MR.mixed37 = () =&gt; {
+    const off = A.ui.modal.stopped;
+    return C.dialog('Выборочный режим', [
+      ['Telegram','Finland · MIGA 2.0'],['YouTube','Finland → NewYork · AmneziaWG 3.1'],
+      ['Браузер','Germany · AmneziaWG 2.0'],['Остальное','Напрямую']
+    ].map(([app,via],i)=&gt;panel(title(app)+hint(via)+(i===1 &amp;&amp; off ? error('Трафик заблокирован') : ''))).join('') +
+      button(off ? 'Восстановить NewYork' : 'Остановить NewYork','target37') + button('Открыть правила','rules37'),
+      C.textbtn('Закрыть','closeModal'));
+  };
+  ACT.maintenance37 = () =&gt; { admin().maintenance=true; admin().invitationEditor=true; };
+  function maintenance(ad,d) {
+    const paused = d.vpn.paused;
+    return screen('Обслуживание',card().name,'services',
+      panel(hint('Управление доступно даже при паузе VPN. Сторонние службы и настройки AmneziaWG сохранятся.') +
+        button(paused?'Возобновить VPN':'Приостановить VPN','service37',{op:'pause'},{primary:true}) +
+        button('Сменить порты','service37',{op:'ports'}) + button('Откат версии','service37',{op:'rollback'}) +
+        button('Удаление MIGA','service37',{op:'remove'}) +
+        (ad.serviceMessage ? hint(ad.serviceMessage) : '') + error(ad.error) +
+        (issues[fault()] &amp;&amp; fault()!=='pause' ? warning(issues[fault()])+button('Повторить проверку','retry37') : '')) +
+      [1,2].map(n=&gt;panel(title(protocols[n])+hint(ad.services?.[n] || (paused?'Пауза':'Работает')) +
+        grouped(['Установить','Обновить','Проверить','Восстановить'].map((label,i)=&gt;button(label,'service37',{op:'module',n,i})).join('')))).join(''));
+  }
+  ACT.service37 = ({op,n,i,confirmed}) =&gt; {
+    const ad=admin(), d=data();
+    ad.error=''; ad.serviceMessage='';
+    if (op==='rollback') { ad.error='Откат остановлен. Прежняя версия не поддерживает выданные ограничения. Сохраните резервную копию и восстановите совместимую версию.'; return; }
+    if (op==='module') {
+      if (issues[fault()]) return;
+      ad.services ??= {};
+      ad.services[n] = ['Установлена','Обновлена','Проверена','Восстановлена'][i] + ' · miga'+n+' · UDP '+(n==='1'?51821:51831);
+      return;
+    }
+    if (op==='pause' &amp;&amp; d.vpn.paused) { d.vpn.paused=false; ACT.retry37(); ad.serviceMessage='VPN возобновлён для действующих доступов.'; return; }
+    if (!confirmed) {
+      const detail = {
+        pause:['Приостановить VPN?', 'Собственные и транзитные сеансы завершатся. Управление сохранится.'],
+        ports:['Сменить порты?', 'Если изменится внешний вход, импортируйте обновление и новый .conf на роутере.'],
+        remove:['Удалить MIGA?', 'Будут удалены службы MIGA, выданные доступы и правила транзита. Сторонние подключения сохранятся.']
+      };
+      A.openModal({kind:'maintenance37',op,detail:detail[op]}); return;
+    }
+    if (fault()==='offline' &amp;&amp; op==='remove') { ad.error='Очистка на Finland не подтверждена. Восстановите связь и повторите.'; return; }
+    if (issues[fault()]) return;
+    if (op==='ports') { ad.serviceMessage='Порты согласованы. Внешний вход сохранён.'; return; }
+    d.vpn.paused=true;
+    d.clients.forEach(stop);
+    if (d.transit!=null) d.transit=0;
+    if (op==='remove') {
+      d.clients=[]; card().serviceActive=false; card().ready=false;
+      ACT.adminInviteBack(); ACT.closeServerAdmin(); A.toast('MIGA удалена. Сторонние службы сохранены.');
+    }
+  };
+  ACT.applyMaintenance37 = () =&gt; { const op=A.ui.modal.op; A.closeModal(); ACT.service37({op,confirmed:true}); };
+  MR.maintenance37 = () =&gt; C.dialog(...A.ui.modal.detail,C.textbtn('Отмена','closeModal')+C.textbtn('Подтвердить','applyMaintenance37'));
+  function open(view,condition='') {
+    const api = global.MigaDesign.api, theme = clone(A.state.theme);
+    api.setScenario('admin-server');
+    A.state.theme = theme; A.ui.fault37 = condition;
+    const c = card(), d = data(), mirror = view==='mirror';
+    c.name = mirror ? 'Finland' : 'NewYork';
+    c.address = mirror ? mirrors[0].address : '192.0.2.40';
+    c.identity = {host:c.address,publicKey:'demo-'+c.name};
+    const row = {id:'demo37',name:'Дом',role:'user',limit:3,sessions:2,one_time:false,token:'miga3:access-demo37',
+      expires_at:condition==='expired'?nowSec()-86400:0,allowed:protocols,primary:protocols[0],entry:mirrors[0],
+      devices:[
+        {name:'Телефон',protocol:protocols[0],active:true,down:'82 МБ',up:'14 МБ',last:'сейчас'},
+        {name:'Ноутбук',protocol:protocols[2],active:true,down:'210 МБ',up:'32 МБ',last:'минуту назад'},
+        {name:'Keenetic',protocol:protocols[1],external:true,active:false,down:'1,4 ГБ',up:'71 МБ',last:'вчера в 21:10'}
+      ]};
+    if (condition==='expired') { row.sessions=0; row.devices.forEach(x=&gt;x.active=false); }
+    if (mirror) {
+      d.transit=1;
+      d.clients.push({...d.clients[1],name:'Семья',sessions:3,id:'family'});
+    } else d.clients.unshift(row);
+    if (condition==='long') {
+      for(let i=0;i&lt;24;i++) d.clients.push({id:'long-'+i,name:'Семейное подключение №'+i+' · '+ 'Рабочее устройство '.repeat(4),role:'user',sessions:0,limit:1});
+      d.clients.push({id:'client-5d8'});
+      for(let i=1;i&lt;=15;i++) row.devices.push({name:'Клиент №'+i+' · '+'Длинное имя '.repeat(5),protocol:protocols[1],external:true,active:false});
+    }
+    if (condition==='pause') d.vpn.paused=true;
+    if (view==='maintenance') ACT.maintenance37();
+    else if (view==='create') {
+      ACT.adminNewInvite({});
+      if (['none','old','offline','denied','lost','partial','management'].includes(condition))
+        Object.assign(form(),{expanded:true,allowed:[protocols[0]],primary:protocols[0],via:true,search:'',entry:['none','old','denied'].includes(condition)?null:mirrors[0]});
+    } else if (view==='devices' || view==='router') {
+      ACT.adminEditInvite({card:c.id,id:row.id});
+      if (view==='router' &amp;&amp; condition!=='key' &amp;&amp; live(row)) {
+        ACT.router37();
+        if (['qr','file'].includes(condition)) { ACT.issue37(); if (condition==='qr') ACT.format37({value:'qr'}); }
+      }
+      if (condition==='key') admin().error='Закрытый ключ Keenetic больше недоступен. Выберите «Перевыпустить» у устройства.';
+      if (condition==='partial') { row.disabled=true; stop(row); admin().error='NewYork заблокировал доступ. Отзыв на Finland не подтверждён. Повторите проверку.'; }
+    } else if (['profile','pinned','import','mixed'].includes(view)) {
+      api.goPage('servers');
+      A.ui.demo37 = row.token; A.clipboard=row.token;
+      if (view==='import' &amp;&amp; condition!=='dependencies') ACT.addConnection();
+      else {
+        const pinned = view==='pinned' || view==='mixed';
+        const direct = {...row,id:'direct37',entry:null,token:'miga3:access-direct37'};
+        d.clients.push(direct);
+        for (const s of [A.state.savedSettings,A.state.settings]) {
+          const p=s.profiles.find(x=&gt;x.id===M.model.P.nl);
+          const inv = read(pinned ? row.token : direct.token);
+          if (view==='mixed') inv.access37.protocol=protocols[2];
+          Object.assign(p,{name:inv.name,address:inv.host,firstPort:inv.first,lastPort:inv.last,access37:inv.access37,
+            accessKey:inv.key,accessClient:inv.client,mockInvitation:inv.token});
+        }
+        ACT.openServerDetails({id:M.model.P.nl});
+        if (view==='mixed') ACT.mixed37();
+        if (condition==='dependencies') ACT.editInvitation({id:M.model.P.nl});
+      }
+    }
+    M.render();
+    if (view==='devices' &amp;&amp; (!condition || ['stats','long'].includes(condition))) {
+      const target=document.querySelector('[data-devices37]'), scroll=target?.closest('.scroll');
+      if (scroll) scroll.scrollTop=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-16;
+    }
+  }
+  function setFault(value) {
+    A.ui.fault37 = value;
+    if (A.ui.adminScreen) {
+      const ad = admin();
+      ad.error = '';
+      if (ad.router) { ad.router.error=''; ad.router.message=''; }
+      if (ad.form?.via &amp;&amp; ['none','old','denied'].includes(value)) ad.form.entry=null;
+    }
+    if (A.ui.modal?.kind==='mixed37') A.ui.modal.stopped=value==='offline';
+    M.render();
+  }
+  global.miga37 = {open,setFault,read,summary,editor,save,profile,issued,clientError,fault,stop};
 })(window);
 
 
@@ -5088,6 +5664,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     let body = C.variantPanel('&lt;div class=&quot;pad12 stack gap8&quot;&gt;' + C.tf('Название сервера', name, 'ui.nameDraft', { maxlength: 80, action: 'serverNameInput', id: 'server-name', error: blank || !!A.ui.nameError, disabled: locked }) +
       '&lt;div id=&quot;name-actions&quot; style=&quot;display:contents&quot;&gt;' + (A.ui.nameError ? '&lt;div class=&quot;error-text&quot; role=&quot;alert&quot;&gt;' + esc(A.ui.nameError) + '&lt;/div&gt;' : '') + nameControl() + '&lt;/div&gt;' +
       '&lt;div class=&quot;fs12 muted&quot;&gt;' + esc(profile.address) + '&lt;/div&gt;&lt;div class=&quot;split-row&quot; style=&quot;padding:0&quot;&gt;&lt;span class=&quot;split-label&quot;&gt;Активный&lt;/span&gt;' + C.switchHtml(profile.enabled, 'toggleProfileEnabled', { id: profile.id }, { disabled: locked, aria: 'Активный сервер' }) + '&lt;/div&gt;&lt;/div&gt;');
+    body += global.miga37.profile(profile);
     body += '&lt;div class=&quot;variant-panel&quot;&gt;' + C.variantRow({ label: 'Правила маршрутизации', detail: 'Правил: ' + count, leadingIcon: 'routes', act: 'openProfileRoutes', data: { id: profile.id } }) + C.divider + C.variantRow({ label: 'Поделиться приглашением', disabled: locked || profile.requiresInvitation, leadingIcon: 'share', act: 'shareProfile', data: { id: profile.id } }) + C.divider + C.variantRow({ label: profile.requiresInvitation ? 'Добавить приглашение' : 'Изменить приглашение', disabled: locked, act: 'editInvitation', data: { id: profile.id } }) + (card ? C.divider + C.variantRow({ label: 'Управление VPS', disabled: locked, act: 'openAdminProfile', data: { id: profile.id } }) : '') + '&lt;/div&gt;';
     body += '&lt;div&gt;&lt;button type=&quot;button&quot; class=&quot;textbtn&quot; data-act=&quot;openMoreProfileActions&quot; ' + (locked ? 'disabled' : '') + '&gt;Дополнительные действия&lt;/button&gt;&lt;/div&gt;';
     if (A.ui.profileMore) body += '&lt;div class=&quot;menu-pop&quot; style=&quot;position:relative;left:0;top:0;width:100%&quot;&gt;&lt;button type=&quot;button&quot; class=&quot;menu-item&quot; data-act=&quot;openDeleteProfileFromDetails&quot;&gt;Удалить подключение с этого устройства&lt;/button&gt;&lt;/div&gt;';
@@ -5497,6 +6074,8 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   }
   function parsedInvitation(text) {
     const t = String(text || '').trim();
+    const access = global.miga37.read(t);
+    if (access) return access;
     const local = /^miga2:design\/([0-9a-z-]+)\/([0-9.]+)\/(\d+)\/(\d+)$/.exec(t);
     if (local) {
       const [, id, address, first, last] = local;
@@ -5597,7 +6176,9 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
       C.vpsButton('Сканировать QR', 'scanQrStart', {}, { full: true, disabled: ui.busy || A.ui.applying || !s }) +
       C.vpsButton('Выбрать изображение QR', 'openFilePicker', { purpose: 'qrImage' }, { full: true, disabled: ui.busy || A.ui.applying || !s }) + '&lt;/div&gt;';
     if (!administration &amp;&amp; !target) html += C.vpsButton('Новый сервер', 'newOwnerServerFromInvite', {}, { full: true, disabled: ui.busy || A.ui.applying });
-    html += '&lt;mirror-picker mode=&quot;' + (target ? 'edit' : 'add') + '&quot; target=&quot;' + esc(target?.id || '') + '&quot;&gt;&lt;/mirror-picker&gt;';
+    const incoming = A.ui.modal?.kind === 'personalInvitation' ? A.ui.modal.input : null;
+    if (administration || !(incoming ? incoming.access37?.pinned : target?.access37?.pinned))
+      html += '&lt;mirror-picker defer-check mode=&quot;' + (target ? 'edit' : 'add') + '&quot; target=&quot;' + esc(target?.id || '') + '&quot;&gt;&lt;/mirror-picker&gt;';
     if (ui.message) html += '&lt;div class=&quot;fs14&quot;&gt;' + esc(ui.message) + '&lt;/div&gt;';
     html += '&lt;/div&gt;&lt;/div&gt;';
     return html;
@@ -5736,7 +6317,14 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   ACT.openFilePicker = (d) =&gt; { A.openModal({ kind: 'filePicker', purpose: d.purpose }); };
   ACT.filePickerClose = () =&gt; { A.closeModal(); };
   function selectableFiles(purpose) {
-    const samples = model.FILE_SAMPLES[purpose] || [];
+    const samples = [...(model.FILE_SAMPLES[purpose] || [])];
+    // The MIGA-37 fixtures are deliberately absent from ordinary import scenarios.
+    if (A.ui.demo37 &amp;&amp; ['invite','import','qrImage'].includes(purpose)) {
+      const suffix = purpose === 'qrImage' ? '.png' : '.miga';
+      for (const [name, value] of [['NewYork',A.ui.demo37],['NewYork-direct','miga3:access-direct37']]) {
+        if (global.miga37.read(value)) samples.unshift({name:name+suffix,valid:true,value,subtitle:'Приглашение MIGA'});
+      }
+    }
     return purpose === 'import' || purpose === 'invite'
       ? samples.concat(A.state.virtualExchangeFiles || []) : samples;
   }
@@ -5805,6 +6393,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     const row = pack.servers.length === 1 &amp;&amp; !pack.settings &amp;&amp; !pack.routing &amp;&amp; !pack.rules.length ? pack.servers[0] : null;
     if (row?.invitation &amp;&amp; !row.routesOnly &amp;&amp; !(row.apps?.length || row.domains?.length || row.ips?.length)) {
       const source = parsedInvitation(row.invitation);
+      if (!source) { A.closeModal(); inviteContextMessage('Не удалось подтвердить приглашение.'); return; }
       const editor = A.ui.editor, replacing = A.ui.editingId || null;
       const origin = replacing ? 'REPLACEMENT' : editor === 'ADD_ADMIN' ? 'ADMINISTRATION' : editor === 'ADD' ? 'MY_SERVERS' : 'EXCHANGE';
       const key = source.key || (source.token === 'miga2:demo-finland-2026' ? 'demo-fin-public-key' : source.host);
@@ -5919,10 +6508,16 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   MR.portUpdate = () =&gt; { const m = A.ui.modal, u = m.update; return C.dialog('Подписанное обновление портов', '&lt;div&gt;' + esc(u.host + ' · UDP ' + u.oldFirst + '–' + u.oldLast + ' → ' + u.first + '–' + u.last) + '&lt;/div&gt;', '&lt;div class=&quot;stack gap4&quot; style=&quot;align-items:stretch&quot;&gt;' + m.targets.map((id) =&gt; { const p = A.state.settings.profiles.find((x) =&gt; x.id === id); return p ? C.textbtn('Применить к «' + esc(p.name) + '»', 'portUpdateApply', { id }) : ''; }).join('') + C.textbtn('Отмена', 'closeModal') + '&lt;/div&gt;', { cls: 'wide' }); };
 
   // -------------------------- SHARE / QR / CAMERA --------------------------
-  MR.shareAccess = () =&gt; { const m = A.ui.modal; return C.dialog('Поделиться доступом', '&lt;div class=&quot;qr-box&quot;&gt;' + C.qrSvg(m.invitation) + '&lt;/div&gt;&lt;div class=&quot;fs14&quot;&gt;' + (m.issued ? (m.issuedForAdmin ? 'Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует.' : 'Выдано приглашение для VPN.') : 'Копия использует тот же лимит подключений и действует до отзыва общего доступа.') + '&lt;/div&gt;' + (m.message ? '&lt;div class=&quot;fs14&quot;&gt;' + esc(m.message) + '&lt;/div&gt;' : '') + C.textbtn('Копировать текст', 'shareCopy') + C.textbtn('Сохранить файл .miga', 'shareSaveFile') + C.textbtn('Сохранить изображение', 'shareSaveImage') + C.textbtn('Отправить', 'shareSend'), C.textbtn('Закрыть', 'closeShareAccess'), { cls: 'wide' }); };
+  MR.shareAccess = () =&gt; { const m = A.ui.modal; const p = m.id &amp;&amp; model.profileById(A.state.settings,m.id);
+    if (m.id &amp;&amp; (!p || p.mockInvitation &amp;&amp; p.mockInvitation !== m.invitation || global.miga37.fault()==='stale'))
+      return C.dialog('Доступ изменён','Заново выберите профиль.', C.textbtn('Закрыть','closeShareAccess'));
+    return C.dialog('Поделиться доступом', (m.row37 ? global.miga37.issued(m.row37) : '') +
+      (global.miga37.fault()==='qr' ? C.vpsWarning('Приглашение не помещается в QR. Выберите файл или текст.') :
+        '&lt;div class=&quot;qr-box&quot;&gt;' + C.qrSvg(m.invitation) + '&lt;/div&gt;') + '&lt;div class=&quot;fs14&quot;&gt;' + (m.issued ? (m.issuedForAdmin ? 'Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует.' : 'Выдано приглашение для VPN.') : 'Второе устройство получит свой ключ и IP. Лимит подключений общий.') + '&lt;/div&gt;' + (m.message ? '&lt;div class=&quot;fs14&quot;&gt;' + esc(m.message) + '&lt;/div&gt;' : '') + C.textbtn('Копировать текст', 'shareCopy') + C.textbtn('Сохранить файл .miga', 'shareSaveFile') + (global.miga37.fault()==='qr' ? '' : C.textbtn('Сохранить изображение', 'shareSaveImage')) + C.textbtn('Отправить', 'shareSend'), C.textbtn('Закрыть', 'closeShareAccess'), { cls: 'wide' }); };
   ACT.shareCopy = () =&gt; { const m = A.ui.modal; A.clipboard = m.invitation; m.message = 'Приглашение скопировано'; };
   ACT.shareSaveFile = () =&gt; {
     const m = A.ui.modal, files = A.state.virtualExchangeFiles ??= [];
+    if (global.miga37.fault()==='file') { m.message='Не удалось сохранить файл. Повторите или скопируйте текст.'; A.ui.fault37=''; return; }
     const name = 'invitation.miga', index = files.findIndex((file) =&gt; file.name === name);
     const file = { name, value: m.invitation, savedExchangeFile: true };
     if (index &lt; 0) files.push(file);
@@ -5938,7 +6533,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   ACT.scanQrStart = () =&gt; { inviteContextMessage(''); if (A.state.flags.cameraUnavailable) { inviteContextMessage('Камера недоступна. Используйте файл, текст или изображение QR.'); return; } A.openModal({ kind: 'cameraPermission' }); };
   ACT.cameraDeny = () =&gt; { A.closeModal(); inviteContextMessage('Камера недоступна. Используйте файл, текст или изображение QR.'); };
   ACT.cameraAllow = () =&gt; { A.openModal({ kind: 'qrScanner', scanned: false, value: 'miga2:demo-sweden-2026' }); };
-  ACT.qrScanNow = () =&gt; { if (A.ui.modal) { A.ui.modal.scanned = true; A.ui.modal.value = 'miga2:demo-sweden-2026'; } };
+  ACT.qrScanNow = () =&gt; { if (A.ui.modal) { A.ui.modal.scanned = true; A.ui.modal.value = A.ui.demo37 || 'miga2:demo-sweden-2026'; } };
   ACT.qrUseResult = () =&gt; { const m = A.ui.modal; if (m &amp;&amp; m.scanned) recognizeInvitation(m.value); };
   MR.cameraPermission = () =&gt; C.dialog('Разрешить доступ к камере?', '&lt;div&gt;MIGA использует камеру только для сканирования QR-кода приглашения. Системный запрос Android · имитация.&lt;/div&gt;', C.textbtn('Запретить', 'cameraDeny') + C.textbtn('Разрешить', 'cameraAllow'));
   MR.qrScanner = () =&gt; { const m = A.ui.modal; return '&lt;div class=&quot;modal-layer&quot; data-modal-backdrop=&quot;1&quot;&gt;&lt;div class=&quot;dialog wide&quot; role=&quot;dialog&quot; aria-modal=&quot;true&quot;&gt;&lt;h2 class=&quot;dialog-title&quot;&gt;Сканировать QR&lt;/h2&gt;&lt;div class=&quot;dialog-body&quot;&gt;&lt;div style=&quot;height:170px;border-radius:12px;background:linear-gradient(135deg,#152b42,#254e6d);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden&quot;&gt;' + (m.scanned ? '&lt;div class=&quot;qr-box&quot; style=&quot;width:112px;height:112px;padding:4px&quot;&gt;' + C.qrSvg(m.value) + '&lt;/div&gt;' : '&lt;div style=&quot;color:#d9f1ff;text-align:center;padding:20px&quot;&gt;&lt;div style=&quot;width:150px;height:90px;border:2px solid #8de1ff;border-radius:12px;margin:0 auto 8px&quot;&gt;&lt;/div&gt;Наведите камеру на QR-код сервера&lt;/div&gt;') + '&lt;/div&gt;' + (m.scanned ? '&lt;div class=&quot;fs14&quot;&gt;Распознано приглашение MIGA · имитация камеры&lt;/div&gt;' : '&lt;div class=&quot;fs14&quot;&gt;Наведите камеру на QR-код сервера&lt;/div&gt;') + '&lt;/div&gt;&lt;div class=&quot;dialog-actions&quot;&gt;' + C.textbtn('Отмена', 'closeModal') + (m.scanned ? C.textbtn('Использовать', 'qrUseResult') : C.btn('Считать QR', 'qrScanNow', {}, { cls: 'filled' })) + '&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;'; };
@@ -7061,7 +7656,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     if (ad.settingsDraft == null) ad.settingsDraft = model.clone(data.settings);
     const tabs = ['Приглашения', 'Сеансы', 'Проверка', 'Настройки', ...(access.caps.ports ? ['Порты'] : [])];
     const tab = Math.min(ad.tab || 0, tabs.length - 1);
-    if (ad.invitationEditor) return renderAdminInvitationEditor(card, ad, data, access, busy);
+    if (ad.invitationEditor) return global.miga37.editor(card, ad, data, access, busy);
     let h = C.vpsHeader('Управление сервером', { backAct: 'closeServerAdmin', detail: card.name + ' · ' + adminAccessText(card) });
     h += '&lt;div class=&quot;scroll&quot;&gt;&lt;div class=&quot;admin-page' + (tab === 1 ? ' session-details' : '') + '&quot; style=&quot;padding:10px 12px 16px;gap:10px&quot;&gt;';
     // dropdown tab switcher
@@ -7070,9 +7665,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     if (ad.error) h += '&lt;div class=&quot;error-text fs14&quot;&gt;' + esc(ad.error) + '&lt;/div&gt;';
     if (!access.route) { h += C.vpsWarning('Нет подключения к серверу'); h += C.vpsButton('Назад', 'closeServerAdmin'); return h + '&lt;/div&gt;&lt;/div&gt;'; }
     if (tab === 0) {
-      h += '&lt;div class=&quot;row wrap gap8&quot;&gt;&lt;button type=&quot;button&quot; class=&quot;vps-btn primary grow&quot; data-act=&quot;adminNewInvite&quot; ' + (busy ? 'disabled' : '') + '&gt;Новое приглашение&lt;/button&gt;&lt;button type=&quot;button&quot; class=&quot;vps-btn grow&quot; data-act=&quot;adminRefreshClients&quot; ' + (busy ? 'disabled' : '') + '&gt;Обновить приглашения&lt;/button&gt;&lt;/div&gt;';
-      if (!data.clients.length) h += '&lt;div class=&quot;vps-hint&quot;&gt;Пока нет приглашений&lt;/div&gt;';
-      data.clients.forEach((row, i) =&gt; { const role = row.role === 'admin' ? 'Администратор' : 'VPN', limit = String(row.limit) === '0' ? 'общий' : String(row.limit); const enabled = !busy &amp;&amp; row.id !== accessClientId(card); let rowHtml = '&lt;button type=&quot;button&quot; class=&quot;row gap8&quot; style=&quot;width:100%;min-height:74px;border:0;background:transparent;text-align:left;padding:10px 2px;color:inherit&quot; data-act=&quot;adminEditInvite&quot; data-card=&quot;' + esc(card.id) + '&quot; data-id=&quot;' + esc(row.id) + '&quot; ' + (!enabled ? 'disabled' : '') + '&gt;&lt;span class=&quot;vps-item-icon ' + (i % 2 === 0 ? 'green' : '') + '&quot; style=&quot;border-radius:12px;width:38px;height:38px&quot;&gt;' + esc((row.name || '?')[0].toUpperCase()) + '&lt;/span&gt;&lt;span class=&quot;grow stack gap4&quot;&gt;&lt;span class=&quot;fs15 medium&quot; style=&quot;display:block&quot;&gt;' + esc(row.name) + '&lt;/span&gt;&lt;span class=&quot;row gap4&quot;&gt;&lt;span class=&quot;fs12 muted&quot; style=&quot;background:var(--surface-container);border-radius:6px;padding:2px 6px&quot;&gt;' + role + '&lt;/span&gt;&lt;span class=&quot;fs13 muted&quot; style=&quot;overflow-wrap:anywhere&quot;&gt; · ' + esc(row.id) + '&lt;/span&gt;&lt;/span&gt;' + (row.one_time ? '&lt;span class=&quot;fs13 muted&quot;&gt;Ожидает активации&lt;/span&gt;' : '') + (row.expires_at ? '&lt;span class=&quot;fs13 muted&quot;&gt;До ' + esc(new Date(row.expires_at * 1000).toISOString().slice(0, 16).replace('T', ' ')) + '&lt;/span&gt;' : '') + '&lt;/span&gt;&lt;span class=&quot;fs13 muted&quot; style=&quot;max-width:104px;text-align:right&quot;&gt;Сеансов ' + (row.sessions || 0) + ' / ' + limit + '&lt;/span&gt;' + (enabled ? '&lt;span class=&quot;muted fs20&quot;&gt;›&lt;/span&gt;' : '') + '&lt;/button&gt;'; h += rowHtml + C.divider; });
+      h += global.miga37.summary(ad,data,accessClientId(card));
     } else if (tab === 1) {
       h += C.vpsTitle('Сеансы · ' + data.sessions.length) + (access.sessionId ? '&lt;div class=&quot;vps-hint&quot;&gt;Ваш сеанс · ' + esc(access.sessionId) + '&lt;/div&gt;' : '') + C.vpsButton('Обновить сеансы', 'adminRefreshSessions', { cardId: card.id }, { disabled: busy });
       if (!data.sessions.length) h += '&lt;div class=&quot;fs14&quot;&gt;Открытых сеансов нет.&lt;/div&gt;';
@@ -7093,18 +7686,6 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     return h;
   }
   function accessClientId(card) { return card.id === 'card-fin' ? 'cl-own-7f91a20c' : 'cl-own-reserve'; }
-  function renderAdminInvitationEditor(card, ad, data, access, busy) {
-    const selected = data.clients.find((r) =&gt; r.id === ad.selectedId) || null, form = ad.form || (ad.form = { name: '', limit: '1', days: '7', admin: false });
-    let h = C.vpsHeader(selected ? 'Параметры доступа' : 'Приглашение', { backAct: 'adminInviteBack' });
-    h += '&lt;div class=&quot;scroll&quot;&gt;&lt;div class=&quot;admin-page&quot; style=&quot;padding:12px;gap:10px&quot;&gt;&lt;div class=&quot;vps-panel&quot;&gt;&lt;div class=&quot;vps-title&quot;&gt;' + (selected ? 'Изменить приглашение' : 'Новое приглашение') + '&lt;/div&gt;' + (selected ? '&lt;div class=&quot;vps-hint&quot;&gt;ID ' + esc(selected.id) + '&lt;/div&gt;' : '') + C.vpsInput('Имя', form.name || '', 'ui.admin.' + card.id + '.form.name', { disabled: busy }) + '&lt;div class=&quot;vps-hint&quot;&gt;Устройство или получатель&lt;/div&gt;' + C.vpsInput('Лимит сеансов', form.limit || '', 'ui.admin.' + card.id + '.form.limit', { disabled: busy }) + '&lt;div class=&quot;vps-hint&quot;&gt;0 — общий лимит сервера&lt;/div&gt;' + (access.caps.expiry ? C.vpsInput(selected ? 'Новый срок в днях (пусто — без изменений)' : 'Срок в днях', form.days || '', 'ui.admin.' + card.id + '.form.days', { disabled: busy }) : '');
-    if (ad.error) h += '&lt;div class=&quot;error-text fs14&quot;&gt;' + esc(ad.error) + '&lt;/div&gt;';
-    const pendingClaim = selected &amp;&amp; selected.one_time, ordinary = selected &amp;&amp; selected.role === 'user';
-    if (ordinary) h += '&lt;div class=&quot;fs14&quot;&gt;Права этого VPN-приглашения не изменятся. Для управления выдайте отдельное приглашение на одно устройство.&lt;/div&gt;' + C.vpsButton('Новое приглашение администратора', 'adminStartAdminInvite', { cardId: card.id }, { disabled: busy || !access.caps.adminClaim }) + (!access.caps.adminClaim ? '&lt;div class=&quot;fs14&quot;&gt;Обновите сервер MIGA для выдачи одноразовых приглашений.&lt;/div&gt;' : '');
-    else if (pendingClaim) h += '&lt;div class=&quot;fs14&quot;&gt;Приглашение ещё не активировано. Чтобы отменить выдачу, отзовите его. Для VPN выдайте новое.&lt;/div&gt;';
-    else h += '&lt;button type=&quot;button&quot; class=&quot;option-row&quot; data-act=&quot;adminToggleInviteAdmin&quot; data-card=&quot;' + esc(card.id) + '&quot; ' + (busy ? 'disabled' : '') + '&gt;' + C.checkboxHtml(!!form.admin, 'noop') + '&lt;span&gt;Администратор&lt;/span&gt;&lt;/button&gt;';
-    h += '&lt;div class=&quot;fs12&quot;&gt;' + (form.admin &amp;&amp; !selected &amp;&amp; access.caps.adminClaim ? 'Доступ к VPN и управлению MIGA для одного устройства.' : form.admin &amp;&amp; !selected ? 'Сервер не поддерживает привязку к устройству. Обновите MIGA перед передачей доступа.' : form.admin ? 'Доступ к VPN и управлению установленной MIGA.' : 'Доступ только к VPN.') + '&lt;/div&gt;' + C.vpsButton(selected ? 'Сохранить' : 'Выдать приглашение', 'adminSaveInvite', { cardId: card.id }, { primary: true, full: true, disabled: busy || (form.admin &amp;&amp; !selected &amp;&amp; !access.caps.adminClaim) }) + (selected &amp;&amp; selected.id !== accessClientId(card) ? C.vpsButton('Новое приглашение', 'adminNewInvite', { cardId: card.id }, { disabled: busy }) + C.vpsButton('Отключить сеансы', 'adminInviteDisconnect', { cardId: card.id, id: selected.id }, { disabled: busy }) + C.vpsButton(pendingClaim ? 'Отозвать до активации' : 'Отозвать', 'adminInviteRevoke', { cardId: card.id, id: selected.id }, { disabled: busy }) : '') + '&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;';
-    return h;
-  }
 
   // ------------------------------ SITE UI --------------------------------
   function renderSite(card) {
@@ -7238,7 +7819,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   ACT.vpsUpdateConfirm = () =&gt; { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); const id = model.rand('upd'); ad.vpnUpdatePending = id; ad.vpnUpdateNote = 'Сервер устанавливает MIGA. После перезапуска проверьте результат.'; A.closeModal(); A.after(() =&gt; { if (ad.vpnUpdatePending) { ad.vpnUpdateNote = 'Установка подтверждена. MIGA 1.4.4'; ad.vpnUpdatePending = null; if (A.ui.sshVpsId === c.id) M.render(); } }, 1300); };
   ACT.closeServiceDetails = () =&gt; { A.ui.serviceDetails = false; };
   ACT.openServiceDetails = () =&gt; { A.ui.serviceDetails = true; A.ui.adminScreen = false; const c = selectedCard(); if (c) { const ad = adminState(c.id); ad.details = ''; } };
-  ACT.openServerAdmin = (d) =&gt; { const c = selectedCard() || A.card(d.id); if (!c) return; A.ui.sshVpsId = c.id; A.ui.adminScreen = true; A.ui.serviceDetails = false; A.ui.siteOpen = false; const ad = adminState(c.id); ad.tab = 0; ad.invitationEditor = false; ad.tabMenu = false; ad.error = ''; A.ensureAdmin(c.id); };
+  ACT.openServerAdmin = (d) =&gt; { const c = selectedCard() || A.card(d.id); if (!c) return; A.ui.sshVpsId = c.id; A.ui.adminScreen = true; A.ui.serviceDetails = false; A.ui.siteOpen = false; const ad = adminState(c.id); ad.tab = 0; ad.router=null; ad.maintenance=false; ad.invitationEditor = false; ad.tabMenu = false; ad.error = ''; A.ensureAdmin(c.id); };
   ACT.closeServerAdmin = () =&gt; { const c = selectedCard(); if (c) { const ad = adminState(c.id); const s = A.state.admins[c.id].settings; if (ad.settingsDraft &amp;&amp; (ad.settingsDraft.dns_server !== s.dns_server || ad.settingsDraft.log_level !== s.log_level || String(ad.settingsDraft.max_sessions) !== String(s.max_sessions))) { A.openModal({ kind: 'adminDiscard', cardId: c.id }); return; } } A.ui.adminScreen = false; A.ui.adminScreen = false; };
   ACT.adminDiscardStay = () =&gt; A.closeModal();
   ACT.adminDiscardConfirm = () =&gt; { const m = A.ui.modal; if (m) { const ad = adminState(m.cardId); ad.settingsDraft = model.clone(A.state.admins[m.cardId].settings); } A.closeModal(); A.ui.adminScreen = false; };
@@ -7253,24 +7834,21 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   ACT.adminTab = (d) =&gt; { const ad = adminState(d.card); ad.tab = Number(d.index); ad.tabMenu = false; ad.error = ''; ad.details = ''; ad.resultPanel = 0; const data = A.state.admins[d.card]; if (ad.tab === 1) { /* sessions already local */ } if (ad.tab === 3) ad.settingsDraft = model.clone(data.settings); if (ad.tab === 4) ad.portsDraft = { first: String(data.control_ports.control_ports[0]), last: String(data.control_ports.control_ports[1]), checked: false, details: '' }; };
   ACT.adminRefreshClients = () =&gt; { const ad = adminState(selectedCard().id); ad.busy = true; A.after(() =&gt; { ad.busy = false; ad.error = ''; M.render(); }, 280); };
   ACT.adminNewInvite = (d) =&gt; { const id = d.cardId || selectedCard().id, ad = adminState(id); ad.invitationEditor = true; ad.selectedId = null; ad.form = { name: '', limit: '1', days: '7', admin: false }; ad.error = ''; };
-  ACT.adminEditInvite = (d) =&gt; { const ad = adminState(d.card); const row = A.state.admins[d.card].clients.find((x) =&gt; x.id === d.id); if (!row) return; ad.selectedId = row.id; ad.form = { name: row.name, limit: String(row.limit), days: '', admin: row.role === 'admin' }; ad.invitationEditor = true; ad.error = ''; };
-  ACT.adminInviteBack = () =&gt; { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; };
-  ACT.adminToggleInviteAdmin = (d) =&gt; { const ad = adminState(d.card); ad.form.admin = !ad.form.admin; };
+  ACT.adminEditInvite = (d) =&gt; { const ad = adminState(d.card); const row = A.state.admins[d.card].clients.find((x) =&gt; x.id === d.id); if (!row) return; ad.devicePage=0; ad.selectedId = row.id; ad.form = { name: row.name, limit: String(row.limit), days: '', admin: row.role === 'admin' }; ad.invitationEditor = true; ad.error = ''; };
+  ACT.adminInviteBack = () =&gt; { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); if (ad.maintenance) { ad.maintenance=false; ad.invitationEditor=false; ad.error=''; return; } if (ad.router) { ad.router = null; return; } if (ad.pending37) { ACT.cancel37(); return; } ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; };
   ACT.adminStartAdminInvite = (d) =&gt; { const ad = adminState(d.card); const oldName = ad.form.name || ''; ad.selectedId = null; ad.form = { name: oldName, limit: '1', days: '7', admin: true }; ad.error = ''; };
   ACT.adminSaveInvite = (d) =&gt; {
-    const c = A.card(d.cardId); if (!c) return; const ad = adminState(c.id), data = A.state.admins[c.id], access = accessFor(c), f = ad.form || {}; const selected = data.clients.find((r) =&gt; r.id === ad.selectedId) || null;
-    const name = String(f.name || '').trim(), limit = Number(f.limit); if (!name || name.length &gt; 256) { ad.error = 'Проверьте имя приглашения'; return; } if (!Number.isInteger(limit) || limit &lt; 0) { ad.error = 'Проверьте лимит сеансов'; return; }
-    if (f.admin &amp;&amp; !selected &amp;&amp; !access.caps.adminClaim) { ad.error = 'Сервер не поддерживает привязку к устройству. Обновите MIGA перед передачей доступа.'; return; }
-    const serverCode = takeServerError(); if (serverCode) { ad.error = adminErrorText(serverCode); return; }
-    if (selected) { selected.name = name; selected.limit = limit; selected.role = f.admin ? 'admin' : 'user'; const days = parseInt(f.days, 10); if (f.days &amp;&amp; Number.isFinite(days) &amp;&amp; days &gt; 0) selected.expires_at = model.nowSec() + days * 86400; ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; A.toast('Приглашение сохранено'); return; }
-    const isAdmin = !!f.admin; const token = isAdmin ? 'miga3:claim-' + model.rand('adm') : 'miga2:new-' + model.rand('inv');
-    const row = { id: 'cl-' + model.rand('new'), name, role: isAdmin ? 'admin' : 'user', limit, sessions: 0, expires_at: f.days ? model.nowSec() + Math.max(1, parseInt(f.days, 10) || 7) * 86400 : 0, one_time: isAdmin &amp;&amp; !!access.caps.adminClaim, revision: 1 };
-    data.clients.unshift(row); ad.error = ''; ad.invitationEditor = false; ad.selectedId = null; ad.form = { name: '', limit: '1', days: '7', admin: false }; A.openModal({ kind: 'shareAccess', invitation: token, issued: true, issuedForAdmin: isAdmin, message: '' });
+    const c = A.card(d.cardId);
+    if (!c) return;
+    global.miga37.save(c, adminState(c.id), A.state.admins[c.id], accessFor(c), d.confirmed, () =&gt; {
+      const code = takeServerError();
+      return code ? adminErrorText(code) : '';
+    });
   };
   ACT.adminInviteDisconnect = (d) =&gt; { A.openModal({ kind: 'adminInviteDisconnect', cardId: d.cardId, id: d.id }); };
-  ACT.adminInviteDisconnectDo = () =&gt; { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { A.closeModal(); ad.error = adminErrorText(code); return; } ad.error = ''; data.sessions = data.sessions.filter((x) =&gt; x.client_id !== m.id); const cl = data.clients.find((x) =&gt; x.id === m.id); if (cl) cl.sessions = 0; A.closeModal(); };
+  ACT.adminInviteDisconnectDo = () =&gt; { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { A.closeModal(); ad.error = adminErrorText(code); return; } ad.error = ''; data.sessions = data.sessions.filter((x) =&gt; x.client_id !== m.id); const cl = data.clients.find((x) =&gt; x.id === m.id); if (cl) global.miga37.stop(cl); A.closeModal(); };
   ACT.adminInviteRevoke = (d) =&gt; { A.openModal({ kind: 'adminInviteRevoke', cardId: d.cardId, id: d.id }); };
-  ACT.adminInviteRevokeDo = () =&gt; { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { ad.error = adminErrorText(code); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); return; } ad.error = ''; data.clients = data.clients.filter((x) =&gt; x.id !== m.id); data.sessions = data.sessions.filter((x) =&gt; x.client_id !== m.id); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); };
+  ACT.adminInviteRevokeDo = () =&gt; { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { ad.error = adminErrorText(code); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); return; } ad.error = ''; data.clients = data.clients.filter((x) =&gt; x.id !== m.id); ad.page37 = 0; data.sessions = data.sessions.filter((x) =&gt; x.client_id !== m.id); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); };
   ACT.adminRefreshSessions = (d) =&gt; { const ad = adminState(d.cardId); ad.busy = true; A.after(() =&gt; { ad.busy = false; M.render(); }, 260); };
   ACT.adminAskDisconnectSession = (d) =&gt; { A.openModal({ kind: 'adminSessionDisconnect', cardId: d.cardId, id: d.id }); };
   ACT.adminSessionDisconnectDo = () =&gt; { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { ad.error = adminErrorText(code); A.closeModal(); return; } ad.error = ''; data.sessions = data.sessions.filter((x) =&gt; x.id !== m.id); A.closeModal(); };
@@ -7353,7 +7931,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   MR.vpsUpdateConfirm = () =&gt; { const m = A.ui.modal; return C.dialog(m.label + '?', '&lt;div&gt;Сервер проверит официальный комплект. Ключи, настройки и приглашения сохранятся. Сеансы прервутся.&lt;/div&gt;', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'vpsUpdateConfirm')); };
   MR.adminDiscard = () =&gt; C.dialog('Отменить изменения настроек?', '', C.textbtn('Продолжить редактирование', 'adminDiscardStay') + C.textbtn('Отменить изменения', 'adminDiscardConfirm'));
   MR.adminInviteDisconnect = () =&gt; C.dialog('Отключить сеансы для выбранного приглашения?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminInviteDisconnectDo'));
-  MR.adminInviteRevoke = () =&gt; { const m = A.ui.modal, row = A.state.admins[m.cardId].clients.find((x) =&gt; x.id === m.id); return C.dialog(row &amp;&amp; row.one_time ? 'Отменить выдачу администратора? Это приглашение больше нельзя будет активировать.' : 'Отозвать выбранное приглашение?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminInviteRevokeDo')); };
+  MR.adminInviteRevoke = () =&gt; { const m = A.ui.modal, row = A.state.admins[m.cardId].clients.find((x) =&gt; x.id === m.id); return C.dialog(row &amp;&amp; row.one_time ? 'Отменить выдачу администратора? Это приглашение больше нельзя будет активировать.' : 'Удалить приглашение?', 'Все устройства потеряют доступ. Активные подключения завершатся.', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminInviteRevokeDo')); };
   MR.adminSessionDisconnect = () =&gt; C.dialog('Отключить выбранный сеанс?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminSessionDisconnectDo'));
   MR.adminSyncTime = () =&gt; C.dialog('Запустить синхронизацию часов на сервере?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminSyncTimeDo'));
   MR.adminChangePorts = () =&gt; C.dialog('Сменить управляющие порты после проверки нового входа?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminChangePortsDo'));
@@ -7831,7 +8409,20 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     if (!rootEl) return;
     const ae = document.activeElement; const focus = (opts &amp;&amp; opts.focus) || (ae &amp;&amp; ae.getAttribute &amp;&amp; ae.getAttribute('data-focus')); let selStart = null, selEnd = null;
     if (ae &amp;&amp; typeof ae.selectionStart === 'number' &amp;&amp; ae.tagName !== 'BUTTON') { selStart = ae.selectionStart; selEnd = ae.selectionEnd; }
+    const mirror = rootEl.querySelector('mirror-picker[defer-check]');
+    if (mirror &amp;&amp; A.ui.invite &amp;&amp; mirror.draft === A.ui.invite) {
+      A.ui.invite.local = { choice: mirror.choice, enabled: mirror.enabled, failed: mirror.failed };
+    }
+    const previous = rootEl.querySelector('[data-scroll37]');
+    const scroll = previous?.scrollTop;
     rootEl.innerHTML = renderHost();
+    const current = rootEl.querySelector('[data-scroll37]');
+    if (current &amp;&amp; previous &amp;&amp; current.dataset.scroll37 === previous.dataset.scroll37) current.scrollTop = scroll;
+    const next = rootEl.querySelector('mirror-picker[defer-check]');
+    if (next) {
+      next.draft = A.ui.invite;
+      if (next.draft.local) { Object.assign(next, next.draft.local); next.update(); }
+    }
     // Drafts (including not-yet-applied settings) live in one in-memory model. Persist the
     // same model after each render so reload keeps the draft; Apply is still an explicit step.
     A.persist();
@@ -7874,7 +8465,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     A.setPath(path, val);
     if (!isChange &amp;&amp; el.dataset.action &amp;&amp; ACT[el.dataset.action]) { const r = ACT[el.dataset.action](el.dataset, el, e); if (r === false) return; }
     if (isChange &amp;&amp; el.dataset.change &amp;&amp; ACT[el.dataset.change]) ACT[el.dataset.change](el.dataset, el, e);
-    if (el.dataset.live) M.render(); else if (isChange) M.render();
+    if (el.dataset.live || (isChange &amp;&amp; !el.closest('[data-scroll37]'))) M.render();
   }
   document.addEventListener('input', (e) =&gt; { const t = e.target.closest('[data-bind]'); if (t) handleBoundInput(t, e, false); });
   document.addEventListener('change', (e) =&gt; {
@@ -7922,6 +8513,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     if (ui.conflictPrompt) { ui.conflictPrompt = false; M.render(); return; }
     if (ui.exitPrompt) { ui.exitPrompt = false; M.render(); return; }
     if (ui.splitPrompt) { ui.splitPrompt = false; M.render(); return; }
+    if (ui.adminScreen &amp;&amp; A.ui.admin[A.ui.sshVpsId]?.invitationEditor) { ACT.adminInviteBack(); M.render(); return; }
     if (ui.adminScreen) { ACT.closeServerAdmin(); M.render(); return; }
     if (ui.siteOpen) { ACT.siteBack(); M.render(); return; }
     if (ui.serviceDetails) { ui.serviceDetails = false; M.render(); return; }
@@ -13024,7 +13616,9 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 
   function invitationsView(state) {
     let body;
-    if (state.adminSection !== 'clients') {
+    if (state.access37 && state.adminSection === 'clients' && M.win1412servers.selectedRecord(state)?.demo37) {
+      body = root.access37.clients();
+    } else if (state.adminSection !== 'clients') {
       body = M.win1412serversview ? M.win1412serversview.adminSectionView(state) : '';
     } else if (M.win1412adminaccessview && M.win1412adminaccess && M.win1412adminaccess.hasModern(state)) {
       body = M.win1412adminaccessview.clientsView(state);
@@ -13112,6 +13706,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
       </div>
       ${boundaryOverlay(state, theme)}
       ${alertOverlay(state)}
+      ${state.access37 ? root.access37.overlays() : ''}
       ${M.win1412serversview ? M.win1412serversview.overlays(state) : ''}
       ${M.win1412adminaccessview ? M.win1412adminaccessview.overlays(state) : ''}
       ${M.win1412admindiagnostics ? M.win1412admindiagnostics.overlays(state) : ''}
@@ -13171,6 +13766,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
         <span class="w1412-vpn-info"><span class="w1412-vpn-name" data-testid="vpn-row-name-${id}">${esc(p.name)}</span>
           <span class="w1412-vpn-address" data-testid="vpn-row-address-${id}">${esc(p.serverIp)} · ${esc(row.status)}</span></span>
       </button>
+      ${state.access37 && p.access37 ? root.access37.shortcut(p) : ''}
       <label class="w1412-check w1412-sv-vpn-check"><input type="checkbox" data-change="1412-sv-vpn-enabled" data-id="${id}" data-testid="vpn-row-enabled-${id}" ${p.enabled ? 'checked' : ''} ${p.isBusy ? 'disabled' : ''}> Активен</label>
       <button type="button" class="w1412-btn w1412-sv-row-share" data-action="1412-sv-vpn-action" data-act="share" data-id="${id}"
         data-testid="vpn-row-share-${id}" title="Поделиться доступом" ${row.canShare ? '' : 'disabled'}>Поделиться</button>
@@ -18658,6 +19254,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
   }
 
   M.win1412 = {
+    render,
     init,
     getState: state,
     getPlatform: function () { return stateHolder.platform; },
@@ -18774,7 +19371,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
       const options = () => {
         list.replaceChildren();
         const query = input.value === label(this.choice) ? '' : input.value.trim().toLowerCase();
-        const available = fault() === 'none' ? [] : [...choices.keys()].filter(c => label(c).toLowerCase().includes(query)
+        const available = fault() === 'none' ? [] : [...choices.keys()].filter(c => (window.access37?.localMirrorAllowed(c,this) ?? true) && label(c).toLowerCase().includes(query)
           && !(c === fin && ['removed','old'].includes(fault())));
         for (const id of available) {
           const row = document.createElement('button');
@@ -18858,6 +19455,13 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
         apply.hidden = true;
         this.message('Сохранено без замены приглашения');
       };
+      this.update = update;
+      this.remember37 = id => {
+        this.choice = id;
+        this.enabled = !!id;
+        saved.set(this.key,id);
+        update();
+      };
       update();
     }
     disconnectedCallback() { this.cleanup?.(); }
@@ -18868,6 +19472,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     if (!btn) return;
     const mode = btn.dataset.device ? 'device' : btn.matches('[data-testid=sv-admin-save],[data-act=ownerAddConfirm]') ? 'owner' : 'add';
     const picker = document.querySelector('mirror-picker[mode='+mode+']') || (mode === 'add' && document.querySelector('mirror-picker[mode=edit]'));
+    if (picker?.hasAttribute('defer-check') && btn.matches('[data-act=openImportText],[data-act=openFilePicker],[data-act=scanQrStart]')) return;
     if (picker && !picker.check()) { picker.retry = btn; e.stopImmediatePropagation(); e.preventDefault(); }
   },true);
 })();
@@ -19173,6 +19778,657 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
   document.getElementById('scenarioSelect').addEventListener('change', () => {
     if (window.device30.active) window.device30.stop();
   }, true);
+})();
+
+</script>
+<script>
+// MIGA-37. Local, inert examples only. No networking, filesystem, clipboard or real credentials.
+(() => {
+  'use strict';
+  const M = window.MigaDesign, app = M.win1412, S = M.win1412servers;
+  const state = app.getState, esc = M.win1412view.esc;
+  const protocols = ['MIGA 2.0', 'AmneziaWG 2.0', 'AmneziaWG 3.1'];
+  const hosts = ['NewYork','Finland','Germany'], ips = ['203.0.113.10','192.0.2.12','198.51.100.7'];
+  const model = () => state()?.access37;
+  const server = () => S.selectedRecord(state())?.demo37;
+  const target = () => server().name;
+  const awg = r => r.allow.filter(n => n !== 0);
+  const allowed = r => r.allow.map(n => protocols[n]).join(' · ');
+  const route = r => r.via ? r.via + ' → ' + r.host : 'Напрямую';
+  const term = r => r.expired ? 'Срок истёк' : r.days ? 'До ' + r.until : 'Бессрочно';
+  const until = days => new Date(Date.now() + days*86400000).toLocaleDateString('ru-RU');
+  const count = r => r.devices.filter(d => d.active).length;
+  const limits = r => r.limit || 'общий';
+  const problem = code => model().fault === code;
+  const button = (id,label,kind='',disabled=false) =>
+    `<button type="button" class="w1412-btn ${kind}" data-do37="${id}" ${disabled?'disabled':''}>${label}</button>`;
+  const primary = (id,label,disabled) => button(id,label,'is-primary-quick',disabled);
+  const link = (id,label) => button(id,label,'a37-link');
+  const row = (...items) => `<div class="a37-row">${items.join('')}</div>`;
+  const note = text => `<div class="a37-note">${text}</div>`;
+  const warning = text => `<div class="a37-warning">${text}</div>`;
+  const status = () => model().message ? `<div class="a37-status" role="${model().error?'alert':'status'}">${esc(model().message)}</div>` : '';
+  const field = (key,label,value,type='text',opts='') => `<label class="a37-field">${label}<input type="${type}" data-field37="${key}" value="${esc(value)}" autocomplete="off" ${opts}></label>`;
+  const check = (id,label,checked,disabled=false) => `<label class="a37-check"><input type="checkbox" data-field37="${id}" ${checked?'checked':''} ${disabled?'disabled':''}>${label}</label>`;
+  const select = (key,label,options,value) => `<label class="a37-field">${label}<select data-field37="${key}">${options.map(([id,name])=>`<option value="${id}" ${id===value?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`;
+  const protocolSelect = (key,label,list,value) => select(key,label,list.map(n=>[n,protocols[n]]),value);
+  const heading = (label,back='list',caption='К приглашениям') => row(link(back,'‹ '+caption),`<h2>${label}</h2>`);
+  const pager = (n,index) => n<=5 ? '' : row(button('prev','‹ Назад','',!index),`Страница ${index+1} из ${Math.ceil(n/5)}`,button('next','Далее ›','',index+1>=n/5));
+  function device(id,name,n,active) {
+    return {id,name,n,active,revoked:false,revision:1,activity:active?'только что':'12 мин назад',ip:'10.8.0.'+(10+id)};
+  }
+  function invite(host,name,id,via='',allow=[0],limit=1) {
+    return {id,host,name,via,allow,limit,main:allow[0],enabled:true,days:0,activation:7,devices:[]};
+  }
+  function seed(name) {
+    const a = invite(name,'Дом',1,name==='NewYork'?'Finland':'',[0,1,2],3);
+    a.devices.push(device(1,'Ноутбук',0,true),device(2,'Keenetic Racer',2,false),device(3,'Телефон',1,false));
+    const b = invite(name,'Работа',2,'',[0],0);
+    b.devices.push(device(4,'Планшет',0,true));
+    const c = invite(name,'Администратор',3);
+    c.role=true; c.claimed=true;
+    const d = invite(name,'Гости',4,name==='NewYork'?'Germany':'',[1,2],3);
+    d.days=30; d.until=until(d.days);
+    if(name==='Finland') for(let i=0;i<3;i++) b.devices.push(device(5+i,'Устройство '+(i+1),0,true));
+    return {name,rows:[a,b,c,d],limit:32,paused:false};
+  }
+  function start(screen='admin',fault='',theme='dark') {
+    const st=app.loadScenario('servers-dark');
+    Object.assign(st,{section:'invitations',serversTab:'admin',adminView:'section',adminSection:'clients'});
+    const records=st.serversAdmin.records;
+    records.forEach((r,i)=>{
+      Object.assign(r,{displayName:hosts[i],host:ips[i],listLabelOverride:ips[i]+' · SSH владельца',demo37:seed(hosts[i])});
+    });
+    st.serversAdmin.selectedId=records[screen==='mirror'?1:0].id;
+    S.syncServerContext(st);
+    const a=st.access37={screen,fault,page:'list',index:0,serial:100};
+    const r=a.current=server().rows[0];
+    if (screen==='mirror') a.transit=0;
+    if (fault==='expired') {r.expired=true; r.devices.forEach(d=>d.active=false);}
+    if (fault==='pause') server().paused=true;
+    if (fault==='long') {
+      for(let i=5;i<20;i++) {
+        server().rows.push(i===19?{id:i,unknown:true}:invite(target(),'Офис '+i+' · '+'Длинное название '.repeat(9),i));
+        r.devices.push(device(20+i,'Клиент '+i+' · '+'Длинное название '.repeat(9),i%3,false));
+      }
+    }
+    if(st.tunnel.profiles.length===2) st.tunnel.profiles.push({...structuredClone(st.tunnel.profiles[1]),id:'profile-germany',profileId:'a'.repeat(32),manualRules:[],manualRuleCount:0});
+    const profiles=M.win1412tunnel.routeClientProfiles(st.tunnel);
+    for(const [i,p] of profiles.slice(0,3).entries()) {
+      const grant=i===0 ? r : invite(hosts[i],hosts[i],i+10,'',i===1?[0]:[1]);
+      if (i===0 && screen==='profile') grant.via='';
+      Object.assign(p,{name:hosts[i],serverIp:ips[hosts.indexOf(grant.via||grant.host)],access37:grant,protocol37:i===0&&screen==='mixed'?2:grant.main});
+      p.connectionStatus=protocols[p.protocol37];
+    }
+    M.win1412model.rememberNetwork(st,true);
+    a.profile=profiles[0];
+    a.incoming=r;
+    if(['profile','pinned','import','mixed'].includes(screen)) {
+      Object.assign(st,{section:'servers',serversTab:'vpn',adminView:'list'});
+      a.dialog=screen==='import'?'source':screen==='mixed'?'mixed':'profile';
+    } else if(screen==='create') create();
+    else if(screen==='router') router();
+    else if(['devices','maintenance'].includes(screen)) a.page=screen;
+    st.themePreference=theme;
+    render();
+  }
+  function render(keep=false) {
+    const selector=model().dialog?'.a37-dialog':'.a37-panel';
+    const y=keep?document.querySelector(selector)?.scrollTop:0;
+    app.render();
+    const pane=document.querySelector(selector);
+    if(pane) pane.scrollTop=y||0;
+    if(model().message) pane?.querySelector('.a37-status')?.scrollIntoView({block:'center'});
+  }
+  function say(message,error=false) {
+    Object.assign(model(),{message,error});
+  }
+  function fail(message) { say(message,true); }
+  function move(page) {
+    Object.assign(model(),{page,index:0,dialog:null,confirm:null,media:null,format:null,search:'',pending:null});
+    say('');
+  }
+  function create() {
+    move('create');
+    model().draft={...invite(target(),'',0),limit:'1',days:'7',forever:true};
+  }
+  function router() {
+    const a=model();
+    move('router');
+    a.draft={deviceName:'Keenetic',version:awg(a.current)[0]};
+    if(problem('key')) { a.page='devices'; fail('Закрытый ключ утерян. Выберите «Перевыпустить» у устройства.'); }
+  }
+  function stats() {
+    const s=server(),a=model(), unknown=problem('stats');
+    const own=s.paused?0:s.rows.reduce((n,r)=>n+(r.unknown?0:count(r)),0);
+    const transit=s.paused?0:s.name==='Finland'?a.transit??0:0;
+    const metric=(title,n)=>`<span>${title} <strong>${unknown?'Нет данных':n}</strong></span>`;
+    return `<div class="a37-stats">${metric('Собственные',own)}${metric('Транзитные',transit)}${metric('Всего',own+transit)}
+      ${link('limit','Общий лимит · '+s.limit)}</div>`+
+      (s.name==='Finland'?row(note('Транзитных мест · 3'),link('activity','Обновить активность')):'')+
+      (a.limitOpen?row(field('max','Максимум подключений',a.draft.max,'number','min="1" max="512"'),button('saveLimit','Сохранить лимит сервера')):'');
+  }
+  function stateLabel(r) {
+    return r.deleted?'Удалено':r.revoked?'Отозвано':r.expired?'Срок истёк':!r.enabled?'Отключено':r.role&&!r.claimed?'Ожидает активации':'Действует';
+  }
+  const green = r => !r.deleted && !r.revoked && !r.expired && r.enabled;
+  function list() {
+    const s=server(),a=model();
+    return row(primary('create','Создать приглашение'),button('refresh','Обновить приглашения'),link('maintenance','Обслуживание'))+
+      stats()+status()+(s.paused?warning('VPN и транзит приостановлены. Управление доступно. ' + link('pause','Возобновить')):'')+
+      s.rows.slice(a.index*5,a.index*5+5).map(r=>{
+        const title=r.unknown?'ID '+r.id:esc(r.name);
+        const info=r.unknown?'Сведения недоступны':`${r.role?'Администратор · ':''}${route(r)} · ${term(r)} · ${stateLabel(r)}`;
+        return `<button type="button" class="a37-entry" data-do37="open:${r.id}">
+          <span class="w1412-inv-icon">${esc((r.name||'?')[0].toUpperCase())}</span>
+          <span><b>${title}</b>${note(info)}${r.unknown?'':note(allowed(r))}</span>
+          <span class="a37-end">${r.unknown||problem('stats')?'Нет данных':`Подключения ${s.paused?0:count(r)} / ${limits(r)}${note('Устройств · '+r.devices.filter(d=>!d.revoked).length)}`}</span>
+        </button>`;
+      }).join('')+pager(s.rows.length,a.index);
+  }
+  function candidates() {
+    const d=model().draft;
+    const q=d.query.toLowerCase();
+    const items=state().serversAdmin.records.filter(r=>r.demo37&&r.displayName!==target() && !problem('none') && !problem('old'));
+    return items.filter(r=>(r.displayName+' '+r.host).toLowerCase().includes(q))
+      .map(r=>button('via:'+hosts.indexOf(r.displayName),r.displayName+' · '+r.host,'a37-choice')).join('') ||
+      note(!items.length?(problem('old')?'Обновите MIGA на зеркале. Выбранные версии не поддерживаются.':'Нет подходящих VPS. Добавьте совместимый сервер без цепочки зеркал.'):'Ничего не найдено');
+  }
+  function editor(editing) {
+    const a=model(),d=a.draft;
+    const extra = editing ? '' : row(...protocols.map((p,n)=>check('protocol'+n,p,d.allow.includes(n),d.role&&n===0)))+
+      (d.allow.length>1?protocolSelect('main','Основной протокол',d.allow,d.main):'')+
+      row(check('mirror','Через зеркало',!!d.mirror),d.via?link('chooseAgain',d.via+' · Сменить'):'')+
+      (d.mirror&&!d.via?field('query','Имя или IP зеркала',d.query,'search')+'<div class="a37-choices">'+candidates()+'</div>':'')+
+      row(check('role','Администратор',d.role,problem('denied')||!d.allow.includes(0)))+
+      (d.role?note('Одноразовое приглашение на одно устройство. Управление и удаление MIGA доступны только через MIGA.'):
+        !d.allow.includes(0)?note('AmneziaWG даёт только VPN-доступ.'):problem('denied')?note('Нет прав на выдачу приглашения администратора.'):'')+
+      field('activation','Срок активации, дней',d.activation,'number','min="1"');
+    return heading(editing?'Изменить приглашение':'Создать приглашение',editing?'devices':'list',editing?'К устройствам':'К приглашениям')+
+      `<fieldset ${a.pending?'disabled':''}>${row(field('name','Имя',d.name,'text','maxlength="256"'),field('limit','Количество',d.limit,'number','min="0" max="512"'),editing?'':primary('issue','Создать'))}
+      ${editing?note('Маршрут закреплён. Для смены создайте новое приглашение.'):link('expand',d.expanded?'⌃  Свернуть':'⌄  Дополнительно')}
+      ${editing||d.expanded?`<div class="a37-extra">
+       ${note('Количество — общий предел одновременных подключений по всем протоколам. При 0 действует общий лимит сервера.')}
+       ${row(check('forever','Бессрочно',d.forever),d.forever?'':field('days','Срок доступа, дней',d.days,'number','min="1"'))}
+       ${extra}</div>`:''}
+      ${editing?primary('save','Сохранить изменения'):''}</fieldset>`+status()+pending();
+  }
+  function pending() {
+    return model().pending?row(primary('reconcile','Проверить результат'),button('undo','Отменить настройку')):'';
+  }
+  function devices() {
+    const a=model(),r=a.current;
+    if(r.unknown) return heading('ID '+r.id)+note('Получен только идентификатор. Сведения недоступны.')+button('refresh','Обновить');
+    const active=green(r),statsLost=problem('stats');
+    const access=`<b>${stateLabel(r)}</b> · ${term(r)} · ${route(r)} · подключений ${statsLost?'нет данных':server().paused?0:count(r)} / ${limits(r)}`;
+    return heading(esc(r.name))+access+note(allowed(r)+' · основной '+protocols[r.main])+
+      row(button('edit','Изменить'),button('toggle',r.enabled?'Отключить':'Включить','',r.expired||r.revoked),
+        awg(r).length?button('router','Роутер / AmneziaWG','',!active):'',
+        active&&!r.role?button('share','Поделиться'):'',link('more','Действия ⋯'))+
+      (a.more?row(button('disconnect','Отключить текущие сеансы…','',!count(r)),
+        !r.role?button('promote','Пригласить администратора…'):'',
+        button('revoke','Отозвать доступ…','',r.revoked),button('delete','Удалить приглашение…','a37-danger')):'')+
+      status()+(r.cleanup?row(warning('Доступ на цели заблокирован. '+r.via+' ещё не подтвердил очистку транзита.'),button('finish','Продолжить очистку')):'')+
+      (r.via?note('Зеркало закреплено. Для другого маршрута создайте и импортируйте новое приглашение, для Keenetic — новый .conf. '+link('create','Создать приглашение')):'')+
+      (r.devices.length?r.devices.slice(a.index*5,a.index*5+5).map(d=>{
+        const label=d.revoked?'Ключ отозван':!active?'Нет доступа':statsLost?'Нет данных':d.active&&!server().paused?protocols[d.n]+' · активно':'Нет подключения';
+        const traffic=statsLost?'Нет данных':d.activity?`Активность · ${d.activity} · получено 28 МБ · отправлено 4 МБ`:'Активности ещё не было';
+        return `<div class="a37-device"><div><b>${esc(d.name)}</b> · ${label}
+          ${note(d.ip+' · '+(d.n?protocols[d.n]+' · ':'')+traffic)}</div>
+          ${d.revoked?'':row(d.n?link('reissue:'+d.id,'Перевыпустить'):'',link('drop:'+d.id,'Отозвать'))}</div>`;
+      }).join(''):note('Нет выданных устройств.'))+pager(r.devices.length,a.index);
+  }
+  function routerForm() {
+    const a=model(),d=a.draft,r=a.current;
+    if(!green(r)) return heading('Роутер / AmneziaWG','devices','К устройствам')+warning(stateLabel(r)+'. Перед выдачей проверьте срок и включите доступ.');
+    return heading('Роутер / AmneziaWG','devices','К устройствам')+note(esc(r.name)+' · '+route(r)+' · '+term(r))+
+      `<fieldset ${a.pending?'disabled':''}>${row(field('deviceName','Имя устройства',d.deviceName,'text','maxlength="256"'),protocolSelect('version','Версия',awg(r),d.version))}
+      ${note('Отдельные ключ и IP. Устройство займёт одно место из общего лимита при подключении.')}
+      ${warning('Файл, текст и QR содержат один закрытый ключ. Передавайте его только владельцу устройства. Скопировать его можно только сейчас.')}
+      ${primary('issueRouter','Выдать конфигурацию')}</fieldset>`+status()+pending();
+  }
+  function exportView() {
+    const a=model(),r=a.shared||a.current,d=a.external;
+    const summary=d?esc(d.name)+' · '+protocols[d.n]+' · '+d.ip+' · '+route(r):
+      esc(r.name)+' · '+allowed(r)+' · '+term(r);
+    const text=d?`Демонстрация · ${protocols[d.n]} · №${d.id}–${d.revision}\n[Interface]\nAddress = ${d.ip}/32\nPrivateKey = [скрыт]\n[Peer]\nEndpoint = ${ips[hosts.indexOf(r.via||r.host)]}:${d.n===1?51820:51831}`:'Демонстрация MIGA · №'+r.id;
+    return (a.dialog?'':heading(d?'Конфигурация готова':'Приглашение готово','devices','К устройствам'))+
+      (a.invalid?status():`<b>${summary}</b>`+
+      (d?warning('Закрытый ключ присутствует в файле, тексте и QR. Все копии дают один доступ. После закрытия потребуется перевыпуск.'):
+        note(r.role?'Одноразовое приглашение администратора. Используйте только на одном устройстве.':'Другое устройство получит свои ключи и IP. Лимит подключений общий. Персональные ключи не передаются.'))+
+      row(primary('file',d?'Сохранить .conf…':'Сохранить .miga…'),button('text','Текст'),button('qr','QR-код'),!d&&!r.role?button('package','Пакет с доступом'):'')+
+      status()+(a.media==='qr'?`<div class="a37-qr">${M.invitationQR.svg(text)}</div>`:
+        a.media==='text'?`<pre>${esc(text)}</pre>${button('copy','Скопировать') }`:
+        a.media==='file'||a.media==='package'?row(note('Загрузки / MIGA-'+(d?'device-'+d.id+'.conf':a.media==='package'?'user.miga':'invite.miga')),button('write','Сохранить'),link('cancelSave','Отмена')):'')+
+      (d?`<details><summary>Как подключить Keenetic</summary>Сохраните .conf. В разделе других подключений Keenetic импортируйте файл без правок в совместимый клиент ${protocols[d.n]}. Включите подключение и назначьте его нужным устройствам в политике доступа. Правила MIGA не переносятся. При сбое выход в интернет зависит от политики роутера.</details>`:
+        !a.dialog?row(button('import','Открыть в MIGA'),awg(r).length?button('router','Роутер / AmneziaWG'):'',button('create','Создать ещё')):''));
+  }
+  function maintenance() {
+    const a=model();
+    return heading('Обслуживание')+note('Управление через MIGA сохраняется при паузе VPN.')+
+      row(button('pause',server().paused?'Возобновить VPN':'Приостановить VPN'),button('ports','Сменить порты…'),button('rollback','Откат версии…'),button('remove','Удаление MIGA…'))+
+      status()+[1,2].map(n=>`<div class="a37-device"><div><b>${protocols[n]}</b>${note(a.services?.[n]||'Работает')}</div>${row(...['Установить','Обновить','Проверить','Восстановить'].map((op,i)=>link('service:'+n+':'+i,op)))}</div>`).join('')+
+      note('Сторонние интерфейсы, порты и маршруты AmneziaWG не изменяются.');
+  }
+  function clients() {
+    const a=model(),s=server();
+    if(a.host!==s.name) {
+      if(a.host) move('list');
+      a.host=s.name;
+    }
+    const views={list,create:()=>editor(false),edit:()=>editor(true),devices,router:routerForm,export:exportView,maintenance};
+    return `<div class="w1412-clients-root"><div class="a37 a37-panel" data-page37="${a.page}">${views[a.page]()}</div></div>`;
+  }
+  function picker(p) {
+    return `<mirror-picker mode="${p?'edit':'add'}" target="${esc(p?.id||'import37')}"></mirror-picker>`;
+  }
+  function profileView() {
+    const a=model(),p=a.profile,r=p.access37;
+    return note(esc(p.name)+' · '+term(r))+
+      (r.allow.length>1?protocolSelect('protocol','Протокол',r.allow,p.protocol37):note(protocols[p.protocol37]))+
+      (!r.via?picker(p):'')+status()+
+      row(primary('connect',a.error?'Повторить':'Подключиться'),button('replace','Заменить приглашение'),button('shareProfile','Поделиться','',!!r.role))+
+      note('При переключении сохранятся правила, DNS и защита от прямого выхода.')+
+      link('mixed','Посмотреть назначения');
+  }
+  function source() {
+    const a=model(),p=a.replacing?a.profile:null;
+    return row(button('read:file','Из файла'),button('read:text','Ввести текст'),button('read:camera','Камера'),button('read:qr','Изображение QR'),button('read:package','Пакет'))+
+      (p?.access37.via?'':picker(p))+status();
+  }
+  function preview() {
+    const a=model(),r=a.incoming;
+    const conflict=problem('dependencies')&&(r.via||!r.allow.includes(0));
+    return `<b>${r.host} · ${term(r)}</b>`+note(allowed(r)+' · основной '+protocols[r.main])+
+      (!r.via?picker(a.replacing?a.profile:null):'')+
+      (conflict?warning('Этот профиль используют как зеркало для VPN «Работа», управления Germany и SSH. Замена прервёт их соединения.'):
+        note(a.replacing?'Правила и имя сохранятся. Предыдущее приглашение останется действующим до отзыва.':
+          r.role?'Приглашение администратора активируется на одном устройстве.':'Доступ к VPN. Ключи устройства не передаются.'))+
+      status()+row(primary(conflict?'separate':'accept',conflict?'Создать отдельный профиль':a.error?'Повторить':a.replacing?'Заменить':'Добавить'),link('source','‹ Назад'));
+  }
+  function mixed() {
+    return [['Telegram','Finland','MIGA 2.0'],['YouTube','Finland → NewYork','AmneziaWG 3.1'],['Браузер','Germany','AmneziaWG 2.0'],['Остальное','Напрямую','']]
+      .map(([title,via,p],i)=>`<div class="a37-device"><b>${title}</b><div>${via}${note(p)}</div>${i===1&&model().stopped?warning('Трафик заблокирован'):''}</div>`).join('')+
+      row(button('stopTarget',model().stopped?'Восстановить NewYork':'Остановить NewYork'),link('rules','Открыть правила'))+status();
+  }
+  function overlays() {
+    const a=model(),c=a.confirm;
+    if(!a.dialog&&!c) return '';
+    const views={source:['Добавить сервер',source],profile:['Профиль VPN',profileView],preview:['Приглашение MIGA',preview],
+      share:['Поделиться',exportView],mixed:['Выборочный режим',mixed]};
+    const [title,body]=c?[c.title,()=>warning(c.text)+row(primary('yes',c.action),button('no','Отмена'))]:views[a.dialog];
+    return `<div class="w1412-boundary-backdrop w1412-sv-dialog-backdrop"><div role="dialog" aria-modal="true" aria-label="${title}" class="w1412-boundary-dialog w1412-sv-dialog a37 a37-dialog">
+      <div class="a37-caption"><h2>${title}</h2>${link(c?'no':'close','<span aria-label="Закрыть">×</span>')}</div>${body()}</div></div>`;
+  }
+  function ask(id,title,text,action) { model().confirm={id,title,text,action}; }
+  function checkOperation(action,via) {
+    const a=model();
+    const reasons={
+      denied:`У текущей учётной записи нет прав на ${via||target()}. Восстановите права и повторите.`,
+      management:`Сначала восстановите управление ${target()}. Прямое подключение SSH не выполнено.`,
+      conflict:'Параметры исходного запроса изменились. Начните новую выдачу. Доступ не изменён.',
+      old:'Обновите MIGA на сервере для выбранных протоколов и ограничений.',
+      ports:'Порт и интерфейс заняты сторонней AmneziaWG. Свободный диапазон не найден. Изменений нет.',
+      capacity:'На цели достигнут общий лимит подключений.',
+      transit:'На зеркале исчерпан лимит транзита.'
+    };
+    if(reasons[a.fault]) { fail(reasons[a.fault]); return false; }
+    if(problem('lost') || (via==='Finland' && problem('offline'))) {
+      a.pending=action;
+      if(a.draft) a.draft.expanded=false;
+      fail(`${via||target()} не отвечает. Результат операции пока неизвестен. Проверьте его перед повтором.`);
+      return false;
+    }
+    return true;
+  }
+  function save(editing,confirmed) {
+    const a=model(),d=a.draft;
+    if(!d.name.trim()) return fail('Введите имя.');
+    if(!/^\d+$/.test(d.limit)||+d.limit>512) return fail('Количество — целое число от 0 до 512.');
+    if((!d.forever&&(!/^\d+$/.test(d.days)||+d.days<1||+d.days>365000))||!/^\d+$/.test(d.activation)||+d.activation<1) return fail('Укажите срок в целых днях от 1.');
+    if(!d.allow.length) {d.expanded=true; return fail('Выберите хотя бы один протокол.');}
+    if(d.mirror&&!d.via) {d.expanded=true; return fail('Выберите подходящее зеркало.');}
+    if(d.role&&+d.limit!==1) return fail('Для администратора укажите количество 1.');
+    if(editing&&!confirmed&&+d.limit&&+d.limit<count(a.current))
+      return ask('reduce','Снизить лимит?',`Завершатся подключения сверх нового лимита. Сейчас активно ${count(a.current)}, останется ${d.limit}.`,'Снизить лимит');
+    if(!checkOperation(editing?'save':'issue',d.via)) return;
+    const days=d.forever?0:+d.days;
+    if(editing) {
+      const r=a.current;
+      Object.assign(r,{name:d.name.trim(),limit:+d.limit,days,until:until(days),expired:false});
+      if(r.limit) r.devices.filter(x=>x.active).slice(r.limit).forEach(x=>x.active=false);
+      move('devices');
+      say('Изменения сохранены.');
+    } else {
+      const r=invite(target(),d.name.trim(),++a.serial,d.via,d.allow,+d.limit);
+      Object.assign(r,{main:d.main,role:d.role,days,until:until(days),activation:d.activation});
+      server().rows.unshift(r);
+      a.current=r;
+      showExport();
+    }
+  }
+  function showExport(device=null) {
+    move('export');
+    Object.assign(model(),{external:device,shared:null,invalid:false});
+  }
+  function consumeFault() { model().fault=''; }
+  function readSource(method) {
+    const a=model(),r=a.incoming;
+    a.local=localSnapshot();
+    if(problem('damaged')||problem('old')||problem('conflict')||problem('file')&&method==='file') {
+      fail(problem('file')?'Нет доступа к файлу. Выберите другой способ.':'Не удалось подтвердить формат, протоколы или маршрут. Доступ не активирован. Профиль не изменён.');
+      consumeFault();
+      return;
+    }
+    if(r.via) a.local=null;
+    a.dialog='preview';
+  }
+  function connect(r) {
+    const a=model();
+    const errors={offline:'Сервер недоступен. Повторите попытку. Для другого маршрута получите и импортируйте новое приглашение.',
+      denied:'Сервер запретил подключение.',expired:'Срок доступа истёк. Обратитесь к администратору.',
+      capacity:'Достигнут общий лимит подключений.',transit:'Нет свободных подключений.',pause:'Доступ временно приостановлен.',lost:'Ответ потерян. Повторите проверку без новой активации.'};
+    if(!green(r)||errors[a.fault]) {
+      fail(errors[a.fault]||stateLabel(r));
+      if(problem('offline')||problem('lost')) consumeFault();
+      return false;
+    }
+    return true;
+  }
+  function accept(separate) {
+    const a=model(),r=a.incoming,profiles=state().tunnel.profiles;
+    const pick=document.querySelector('.a37 mirror-picker');
+    if(pick&&!pick.check()) return fail('Проверьте выбранное зеркало.');
+    if(!connect(r)) return;
+    if(r.role&&r.claimed) return fail('Приглашение администратора уже активировано.');
+    if(r.role) r.claimed=true;
+    const id='demo-'+ ++a.serial;
+    const p=!separate&&a.replacing?a.profile:{...structuredClone(a.profile),name:r.host+(separate?' · отдельный':''),id,manualRules:[],manualRuleCount:0};
+    Object.assign(p,{access37:r,protocol37:r.main,connectionStatus:protocols[r.main],serverIp:ips[hosts.indexOf(r.via||r.host)],profileId:id.padEnd(32,'0'),storedCredentialId:id});
+    if(!profiles.includes(p)) profiles.push(p);
+    for(const list of [state().tunnel.persistedProfiles,state().tunnel.appliedProfiles]) {
+      const index=list.findIndex(x=>x.id===p.id);
+      if(index<0) list.push(structuredClone(p));
+      else list[index]=structuredClone(p);
+    }
+    a.profile=p;
+    a.dialog='profile';
+    a.rememberChoice=r.via?'':pick?.choice||'';
+    a.replacing=false;
+    say('Доступ сохранён. Правила других профилей не изменились.');
+  }
+  function run(id,confirmed=false) {
+    const [action,param,option]=id.split(':'),a=model(),s=server(),r=a.current,d=a.draft;
+    const dev=r.devices?.find(x=>x.id===+param);
+    say('');
+    switch(action) {
+      case 'yes': {const op=a.confirm.id; a.confirm=null; return run(op,true);}
+      case 'no': a.confirm=null; break;
+      case 'close': a.dialog=null; a.media=null; a.shared=null; a.replacing=false; break;
+      case 'list': case 'devices': case 'maintenance': move(action); a.more=false; break;
+      case 'open': a.current=s.rows.find(x=>x.id===+param); move('devices'); a.more=false; break;
+      case 'refresh': if(problem('stats')) consumeFault(); say('Обновлено только что.'); break;
+      case 'activity': a.transit=({0:1,1:3,3:0})[a.transit??0]; break;
+      case 'limit': a.limitOpen=!a.limitOpen; a.draft={max:s.limit}; break;
+      case 'saveLimit':
+        if(!/^\d+$/.test(d.max)||d.max<1||d.max>512) return fail('Укажите общий лимит от 1 до 512.');
+        if(!confirmed&&+d.max<s.limit) return ask(id,'Изменить общий лимит?','Лишние подключения будут завершены.','Изменить');
+        s.limit=+d.max; a.limitOpen=false; break;
+      case 'prev': a.index--; break;
+      case 'next': a.index++; break;
+      case 'create': return create();
+      case 'edit': move('edit'); a.draft={...r,forever:!r.days,days:r.days||'7'}; break;
+      case 'expand': d.expanded=!d.expanded; break;
+      case 'via': d.via=hosts[+param]; break;
+      case 'chooseAgain': d.via=''; d.query=''; break;
+      case 'issue': case 'save': return save(action==='save',confirmed);
+      case 'reduce': return save(true,true);
+      case 'reconcile': {
+        const op=a.pending;
+        a.pending=null;
+        if(problem('lost')||problem('offline')) consumeFault();
+        return run(op,true);
+      }
+      case 'undo': a.pending=null; say('Настройка отменена. После восстановления очистим только изменения этой операции.'); break;
+      case 'router': return router();
+      case 'issueRouter': {
+        if(!d.deviceName.trim()) return fail('Введите имя устройства.');
+        if(!green(r)) return fail('Срок истёк или приглашение отключено. Проверьте доступ.');
+        if(!checkOperation(id,r.via)) return;
+        const x=device(++a.serial,d.deviceName.trim(),d.version,false);
+        x.activity='';
+        r.devices.unshift(x);
+        return showExport(x);
+      }
+      case 'more': a.more=!a.more; break;
+      case 'promote':
+        if(!confirmed) return ask(id,'Выдать отдельное приглашение?','Администратор получит одноразовый доступ MIGA. Текущий VPN сохранится.','Продолжить');
+        create(); Object.assign(a.draft,{role:true,name:r.name,expanded:true}); break;
+      case 'disconnect': case 'toggle': case 'delete': case 'revoke': {
+        const resume=action==='toggle'&&!r.enabled;
+        const title=({disconnect:'Отключить текущие сеансы',toggle:resume?'Включить доступ':'Отключить доступ',delete:'Удалить приглашение',revoke:'Отозвать доступ'})[action];
+        const text=resume?'Отозванные и заменённые ключи останутся недействительны.':action==='disconnect'?'Подключения завершатся. Повторный вход останется доступен.':'Все текущие подключения завершатся. Новые входы по этому приглашению будут заблокированы.';
+        if(!confirmed) return ask(id,title+'?',text,title);
+        if(problem('denied')||problem('conflict')) return fail('Права или сведения об устройстве изменились. Обновите список перед повтором.');
+        if(action==='toggle') r.enabled=resume;
+        if(action==='delete') r.deleted=true;
+        if(action==='revoke') r.revoked=true;
+        for(const x of r.devices) { x.active=false; if(r.revoked||r.deleted) x.revoked=true; }
+        if((problem('partial')||problem('offline'))&&r.via&&!green(r)) {r.cleanup=true;break;}
+        if(r.deleted) return run('finish');
+        say('Изменения сохранены.'); break;
+      }
+      case 'finish': r.cleanup=false; consumeFault();
+        if(r.deleted) {s.rows=s.rows.filter(x=>x!==r);move('list');}
+        say('Изменения подтверждены. Очистка завершена.'); break;
+      case 'reissue':
+        if(!confirmed) return ask(id,'Перевыпустить ключ?','Все прежние копии перестанут работать. Импортируйте новый .conf на Keenetic.','Перевыпустить');
+        if(!green(r)) return fail('Сначала включите доступ и проверьте срок.');
+        if(problem('denied')||problem('offline')) return fail('Не удалось подтвердить замену. Старый ключ сохранён.');
+        dev.revision++; dev.active=false; dev.activity=''; return showExport(dev);
+      case 'drop':
+        if(problem('denied')) return fail('Нет прав на отзыв устройства.');
+        if(!confirmed) return ask(id,'Отозвать устройство?','Все копии его ключа перестанут работать. Другие устройства сохранят доступ. Действующее общее приглашение позволяет запросить новый ключ.','Отозвать');
+        dev.revoked=true;dev.active=false; break;
+      case 'share': case 'shareProfile':
+        Object.assign(a,{dialog:'share',media:null,external:null,shared:action==='share'?r:a.profile.access37,invalid:false}); break;
+      case 'file': case 'text': case 'qr': case 'copy': case 'package': case 'write':
+        if(problem('stale')) {a.invalid=true;a.media=null;return fail('Доступ изменился. Закройте окно и заново выберите профиль.');}
+        if(action==='qr'&&problem('qr')) {a.media=null;return fail('Данные не помещаются в QR-код. Сохраните файл или скопируйте полный текст.');}
+        if(action==='write'&&problem('file')) return fail('Нет прав на запись. Выберите другую папку или скопируйте текст.');
+        if(action==='copy') return say('Текст скопирован в буфер макета.');
+        if(action==='write') {a.media=null;return say('Файл сохранён в макете.');}
+        a.media=action;break;
+      case 'cancelSave': a.media=null; say('Сохранение отменено. Доступ сохранён.'); break;
+      case 'import': case 'replace': case 'source':
+        if(action==='import') {a.incoming=r; Object.assign(state(),{section:'servers',serversTab:'vpn',adminView:'list'});}
+        if(action==='replace') {a.replacing=true; a.incoming=a.profile.access37.via?invite(a.profile.access37.host,'Личный',++a.serial):invite(a.profile.access37.host,'Дом',++a.serial,'Finland',[0,1,2]);}
+        a.dialog='source';break;
+      case 'read': return readSource(param);
+      case 'accept': case 'separate': return accept(action==='separate');
+      case 'connect':
+        if(connect(a.profile.access37)) say('Подключено · '+protocols[a.profile.protocol37]);
+        break;
+      case 'mixed': a.dialog='mixed'; break;
+      case 'stopTarget': a.stopped=!a.stopped; say(a.stopped?'Остальные подключения работают. Прямой обход заблокирован.':'Назначения восстановлены.'); break;
+      case 'rules': a.dialog=null; state().section='routes'; break;
+      case 'service':
+        if(problem('ports')) return fail('Порт UDP 51820 и интерфейс awg0 заняты. Нет свободного диапазона. Изменений нет.');
+        a.services??={};
+        a.services[param]=['Установлена','Обновлена','Проверена','Восстановлена'][+option];
+        say('Выбран свободный интерфейс miga'+param+' и порт '+(+param===1?'51821':'51831')+'. Остальные подключения сохранены.');break;
+      case 'pause':
+        if(!confirmed&&!s.paused) return ask(id,'Приостановить VPN?','Собственные и транзитные подключения всех протоколов завершатся. Управление сохранится.','Приостановить');
+        s.paused=!s.paused; if(!s.paused) consumeFault();
+        say(s.paused?'VPN приостановлен.':'VPN возобновлён для действующих доступов.'); break;
+      case 'ports':
+        if(!confirmed) return ask(id,'Сменить порты?','При смене внешнего входа потребуется импорт обновления и нового .conf для роутера.','Сменить');
+        if(problem('ports')||problem('offline')) return fail('Не удалось согласовать порты на обоих серверах. Старый маршрут сохранён.');
+        say('Порты согласованы. Точка входа сохранена.');break;
+      case 'rollback': return fail('Откат остановлен. Прежняя версия не поддерживает ограничения для «Дом» и «Гости». Сохраните резервную копию и восстановите совместимую версию.');
+      case 'remove':
+        if(!confirmed) return ask(id,'Полностью удалить MIGA?','Будут удалены службы MIGA, её доступы и правила транзита. Сторонняя AmneziaWG сохранится.','Удалить');
+        if(problem('offline')) return fail('Не подтверждена очистка транзита на Finland. Повторите после восстановления связи.');
+        s.rows=[];s.paused=true;s.removed=true; say('MIGA удалена. Сторонние подключения сохранены.');break;
+    }
+  }
+  function localSnapshot() {
+    const pick=document.querySelector('.a37 mirror-picker');
+    return pick?{choice:pick.choice,enabled:pick.enabled}:null;
+  }
+  function restoreMirror(value) {
+    const pick=document.querySelector('.a37 mirror-picker');
+    if(!pick||!value) return;
+    pick.choice=value.choice;
+    pick.enabled=value.enabled;
+    pick.update?.();
+  }
+  document.addEventListener('click',e=>{
+    const a=model();
+    if(!a||app.getPlatform()!=='windows') return;
+    const node=e.target.closest('[data-do37],[data-action]');
+    if(!node) return;
+    let id=node.dataset.do37;
+    const p=S.findProfile(state(),node.dataset.id);
+    if(node.dataset.action==='1412-sv-open-add-server') id='source';
+    if(p?.access37 && node.dataset.action==='1412-sv-vpn-action'&&['share','invitation'].includes(node.dataset.act)) {
+      if(node.dataset.act==='share'&&p.access37.role) {
+        e.stopImmediatePropagation();
+        state().serversAdmin.rowMenu=null;
+        a.profile=p;
+        a.dialog='profile';
+        fail('Доступ администратора привязан к устройству. Выдайте отдельное приглашение.');
+        return render();
+      }
+      a.profile=p;
+      id=node.dataset.act==='share'?'shareProfile':'profile';
+    }
+    if(!id) return;
+    e.stopImmediatePropagation();
+    if(a.pending && !['reconcile','undo','yes','no'].includes(id)) {
+      fail('Сначала проверьте результат или отмените настройку.');
+      return render();
+    }
+    state().serversAdmin.rowMenu=null;
+    const old=localSnapshot();
+    if(id==='connect') {
+      const pick=document.querySelector('.a37 mirror-picker');
+      if(pick&&!pick.check()) return;
+    }
+    if(id.startsWith('profile:')) {a.profile=S.findProfile(state(),id.split(':')[1]);a.dialog='profile';say('');}
+    else run(id);
+    render(['expand','via','more','toggle','text','file','qr','copy','write','limit','activity'].includes(id.split(':')[0]));
+    if(a.dialog==='preview'||id==='connect'||id.startsWith('read:')) restoreMirror(old);
+    if(a.dialog==='profile' && a.rememberChoice!==undefined) {
+      const pick=document.querySelector('.a37 mirror-picker');
+      pick?.remember37(a.rememberChoice);
+      delete a.rememberChoice;
+    }
+  },true);
+  document.addEventListener('input',e=>{
+    const key=e.target.dataset.field37,a=model();
+    if(!a||!key) return;
+    const el=e.target,d=a.draft;
+    if(key==='protocol') {
+      a.profile.protocol37=+el.value;
+      a.profile.connectionStatus=protocols[+el.value];
+      say('Выбран '+protocols[+el.value]+'. Правила сохранены.');
+    } else if(key.startsWith('protocol')) {
+      const n=+key.at(-1);
+      d.allow=el.checked?[...d.allow,n].sort():d.allow.filter(x=>x!==n);
+      if(!d.allow.includes(d.main)) d.main=d.allow[0];
+    } else if(el.type==='checkbox') {
+      d[key]=el.checked;
+      if(key==='mirror') {d.via='';d.query='';}
+    } else if(el.tagName==='SELECT') d[key]=+el.value;
+    else {
+      d[key]=el.value;
+      if(key==='query') document.querySelector('.a37-choices').innerHTML=candidates();
+      return;
+    }
+    const old=localSnapshot();
+    render(true);
+    restoreMirror(old);
+  },true);
+  document.addEventListener('keydown',e=>{
+    const a=model();
+    if(!a||app.getPlatform()!=='windows'||e.key!=='Escape'||(!a.dialog&&!a.confirm)) return;
+    if(e.composedPath().some(x=>x.tagName==='MIRROR-PICKER')) return;
+    e.stopImmediatePropagation();
+    run(a.confirm?'no':'close');
+    render();
+  },true);
+  window.access37={
+    start,clients,overlays,
+    localMirrorAllowed(id,element) {
+      if(!model()) return true;
+      const name=id==='vps-fi'?'Finland':'Germany';
+      const current=element.getAttribute('target');
+      const p=state().tunnel.profiles.find(p=>p.access37?.host===name);
+      if(p?.id===current||p?.access37.via||!p?.access37.allow.includes(0)) return false;
+      return S.findRecord(state(),current)?.displayName!==name;
+    },
+    shortcut:p=>link('profile:'+esc(p.id),protocols[p.protocol37]),
+    setFault(fault) {
+      const a=model();
+      if(!a) return;
+      const old=localSnapshot();
+      a.fault=fault;
+      if(problem('stale')&&a.dialog==='share') {
+        a.invalid=true;
+        a.media=null;
+        fail('Доступ изменился. Закройте окно и заново выберите профиль.');
+      }
+      render(true);
+      restoreMirror(old);
+    },
+    restart() {
+      const a=model();
+      if(!a) return;
+      if(a.external&&a.page==='export') {move('devices'); fail('Закрытый ключ больше недоступен. Перевыпустите ключ устройства.');}
+      else say(a.pending?'Проверьте результат незавершённой операции.':'Профили и выбранные протоколы сохранены.');
+      render();
+    }
+  };
+})();
+
+</script>
+<script>
+// The controls belong to the design viewer, outside both applications.
+(() => {
+  const get = name => document.getElementById(name + '37');
+  const started = new Set();
+  const platform = () => document.getElementById('platformAndroid').getAttribute('aria-selected') === 'true' ? 'android' : 'windows';
+  function refresh() {
+    get('restart').hidden = platform() !== 'windows' || !started.has('windows');
+    get('exit').hidden = !started.size;
+    get('status').textContent = started.has(platform()) ? 'Тестовые данные · без подключения к VPS' : '';
+  }
+  document.querySelectorAll('.platform-switch button').forEach(b => b.addEventListener('click',refresh));
+  get('restart').onclick = () => window.access37.restart();
+  get('fault').onchange = () => {
+    if (!started.has(platform())) return;
+    const api = platform() === 'android' ? document.querySelector('[data-testid=android-frame]').contentWindow.miga37 : window.access37;
+    api.setFault(get('fault').value);
+  };
+  get('open').onclick = () => {
+    const android = document.getElementById('platformAndroid').getAttribute('aria-selected') === 'true';
+    const view = get('view').value, fault = get('fault').value, theme = get('theme').value;
+    const phone = document.querySelector('[data-testid=android-frame]').contentWindow;
+    if (android ? !phone.miga37 : !window.access37) {
+      get('status').textContent = 'Дождитесь загрузки макета и повторите.';
+      return;
+    }
+    if (android) {
+      phone.MigaDesign.api.setTheme(theme.toUpperCase());
+      phone.miga37.open(view, fault);
+    } else {
+      window.access37.start(view, fault, theme);
+    }
+    started.add(platform());
+    refresh();
+  };
+  get('exit').onclick = () => location.reload();
 })();
 
 </script>

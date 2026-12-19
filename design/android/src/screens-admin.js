@@ -165,7 +165,7 @@
     if (ad.settingsDraft == null) ad.settingsDraft = model.clone(data.settings);
     const tabs = ['Приглашения', 'Сеансы', 'Проверка', 'Настройки', ...(access.caps.ports ? ['Порты'] : [])];
     const tab = Math.min(ad.tab || 0, tabs.length - 1);
-    if (ad.invitationEditor) return renderAdminInvitationEditor(card, ad, data, access, busy);
+    if (ad.invitationEditor) return global.miga37.editor(card, ad, data, access, busy);
     let h = C.vpsHeader('Управление сервером', { backAct: 'closeServerAdmin', detail: card.name + ' · ' + adminAccessText(card) });
     h += '<div class="scroll"><div class="admin-page' + (tab === 1 ? ' session-details' : '') + '" style="padding:10px 12px 16px;gap:10px">';
     // dropdown tab switcher
@@ -174,9 +174,7 @@
     if (ad.error) h += '<div class="error-text fs14">' + esc(ad.error) + '</div>';
     if (!access.route) { h += C.vpsWarning('Нет подключения к серверу'); h += C.vpsButton('Назад', 'closeServerAdmin'); return h + '</div></div>'; }
     if (tab === 0) {
-      h += '<div class="row wrap gap8"><button type="button" class="vps-btn primary grow" data-act="adminNewInvite" ' + (busy ? 'disabled' : '') + '>Новое приглашение</button><button type="button" class="vps-btn grow" data-act="adminRefreshClients" ' + (busy ? 'disabled' : '') + '>Обновить приглашения</button></div>';
-      if (!data.clients.length) h += '<div class="vps-hint">Пока нет приглашений</div>';
-      data.clients.forEach((row, i) => { const role = row.role === 'admin' ? 'Администратор' : 'VPN', limit = String(row.limit) === '0' ? 'общий' : String(row.limit); const enabled = !busy && row.id !== accessClientId(card); let rowHtml = '<button type="button" class="row gap8" style="width:100%;min-height:74px;border:0;background:transparent;text-align:left;padding:10px 2px;color:inherit" data-act="adminEditInvite" data-card="' + esc(card.id) + '" data-id="' + esc(row.id) + '" ' + (!enabled ? 'disabled' : '') + '><span class="vps-item-icon ' + (i % 2 === 0 ? 'green' : '') + '" style="border-radius:12px;width:38px;height:38px">' + esc((row.name || '?')[0].toUpperCase()) + '</span><span class="grow stack gap4"><span class="fs15 medium" style="display:block">' + esc(row.name) + '</span><span class="row gap4"><span class="fs12 muted" style="background:var(--surface-container);border-radius:6px;padding:2px 6px">' + role + '</span><span class="fs13 muted" style="overflow-wrap:anywhere"> · ' + esc(row.id) + '</span></span>' + (row.one_time ? '<span class="fs13 muted">Ожидает активации</span>' : '') + (row.expires_at ? '<span class="fs13 muted">До ' + esc(new Date(row.expires_at * 1000).toISOString().slice(0, 16).replace('T', ' ')) + '</span>' : '') + '</span><span class="fs13 muted" style="max-width:104px;text-align:right">Сеансов ' + (row.sessions || 0) + ' / ' + limit + '</span>' + (enabled ? '<span class="muted fs20">›</span>' : '') + '</button>'; h += rowHtml + C.divider; });
+      h += global.miga37.summary(ad,data,accessClientId(card));
     } else if (tab === 1) {
       h += C.vpsTitle('Сеансы · ' + data.sessions.length) + (access.sessionId ? '<div class="vps-hint">Ваш сеанс · ' + esc(access.sessionId) + '</div>' : '') + C.vpsButton('Обновить сеансы', 'adminRefreshSessions', { cardId: card.id }, { disabled: busy });
       if (!data.sessions.length) h += '<div class="fs14">Открытых сеансов нет.</div>';
@@ -197,18 +195,6 @@
     return h;
   }
   function accessClientId(card) { return card.id === 'card-fin' ? 'cl-own-7f91a20c' : 'cl-own-reserve'; }
-  function renderAdminInvitationEditor(card, ad, data, access, busy) {
-    const selected = data.clients.find((r) => r.id === ad.selectedId) || null, form = ad.form || (ad.form = { name: '', limit: '1', days: '7', admin: false });
-    let h = C.vpsHeader(selected ? 'Параметры доступа' : 'Приглашение', { backAct: 'adminInviteBack' });
-    h += '<div class="scroll"><div class="admin-page" style="padding:12px;gap:10px"><div class="vps-panel"><div class="vps-title">' + (selected ? 'Изменить приглашение' : 'Новое приглашение') + '</div>' + (selected ? '<div class="vps-hint">ID ' + esc(selected.id) + '</div>' : '') + C.vpsInput('Имя', form.name || '', 'ui.admin.' + card.id + '.form.name', { disabled: busy }) + '<div class="vps-hint">Устройство или получатель</div>' + C.vpsInput('Лимит сеансов', form.limit || '', 'ui.admin.' + card.id + '.form.limit', { disabled: busy }) + '<div class="vps-hint">0 — общий лимит сервера</div>' + (access.caps.expiry ? C.vpsInput(selected ? 'Новый срок в днях (пусто — без изменений)' : 'Срок в днях', form.days || '', 'ui.admin.' + card.id + '.form.days', { disabled: busy }) : '');
-    if (ad.error) h += '<div class="error-text fs14">' + esc(ad.error) + '</div>';
-    const pendingClaim = selected && selected.one_time, ordinary = selected && selected.role === 'user';
-    if (ordinary) h += '<div class="fs14">Права этого VPN-приглашения не изменятся. Для управления выдайте отдельное приглашение на одно устройство.</div>' + C.vpsButton('Новое приглашение администратора', 'adminStartAdminInvite', { cardId: card.id }, { disabled: busy || !access.caps.adminClaim }) + (!access.caps.adminClaim ? '<div class="fs14">Обновите сервер MIGA для выдачи одноразовых приглашений.</div>' : '');
-    else if (pendingClaim) h += '<div class="fs14">Приглашение ещё не активировано. Чтобы отменить выдачу, отзовите его. Для VPN выдайте новое.</div>';
-    else h += '<button type="button" class="option-row" data-act="adminToggleInviteAdmin" data-card="' + esc(card.id) + '" ' + (busy ? 'disabled' : '') + '>' + C.checkboxHtml(!!form.admin, 'noop') + '<span>Администратор</span></button>';
-    h += '<div class="fs12">' + (form.admin && !selected && access.caps.adminClaim ? 'Доступ к VPN и управлению MIGA для одного устройства.' : form.admin && !selected ? 'Сервер не поддерживает привязку к устройству. Обновите MIGA перед передачей доступа.' : form.admin ? 'Доступ к VPN и управлению установленной MIGA.' : 'Доступ только к VPN.') + '</div>' + C.vpsButton(selected ? 'Сохранить' : 'Выдать приглашение', 'adminSaveInvite', { cardId: card.id }, { primary: true, full: true, disabled: busy || (form.admin && !selected && !access.caps.adminClaim) }) + (selected && selected.id !== accessClientId(card) ? C.vpsButton('Новое приглашение', 'adminNewInvite', { cardId: card.id }, { disabled: busy }) + C.vpsButton('Отключить сеансы', 'adminInviteDisconnect', { cardId: card.id, id: selected.id }, { disabled: busy }) + C.vpsButton(pendingClaim ? 'Отозвать до активации' : 'Отозвать', 'adminInviteRevoke', { cardId: card.id, id: selected.id }, { disabled: busy }) : '') + '</div></div></div>';
-    return h;
-  }
 
   // ------------------------------ SITE UI --------------------------------
   function renderSite(card) {
@@ -342,7 +328,7 @@
   ACT.vpsUpdateConfirm = () => { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); const id = model.rand('upd'); ad.vpnUpdatePending = id; ad.vpnUpdateNote = 'Сервер устанавливает MIGA. После перезапуска проверьте результат.'; A.closeModal(); A.after(() => { if (ad.vpnUpdatePending) { ad.vpnUpdateNote = 'Установка подтверждена. MIGA 1.4.4'; ad.vpnUpdatePending = null; if (A.ui.sshVpsId === c.id) M.render(); } }, 1300); };
   ACT.closeServiceDetails = () => { A.ui.serviceDetails = false; };
   ACT.openServiceDetails = () => { A.ui.serviceDetails = true; A.ui.adminScreen = false; const c = selectedCard(); if (c) { const ad = adminState(c.id); ad.details = ''; } };
-  ACT.openServerAdmin = (d) => { const c = selectedCard() || A.card(d.id); if (!c) return; A.ui.sshVpsId = c.id; A.ui.adminScreen = true; A.ui.serviceDetails = false; A.ui.siteOpen = false; const ad = adminState(c.id); ad.tab = 0; ad.invitationEditor = false; ad.tabMenu = false; ad.error = ''; A.ensureAdmin(c.id); };
+  ACT.openServerAdmin = (d) => { const c = selectedCard() || A.card(d.id); if (!c) return; A.ui.sshVpsId = c.id; A.ui.adminScreen = true; A.ui.serviceDetails = false; A.ui.siteOpen = false; const ad = adminState(c.id); ad.tab = 0; ad.router=null; ad.maintenance=false; ad.invitationEditor = false; ad.tabMenu = false; ad.error = ''; A.ensureAdmin(c.id); };
   ACT.closeServerAdmin = () => { const c = selectedCard(); if (c) { const ad = adminState(c.id); const s = A.state.admins[c.id].settings; if (ad.settingsDraft && (ad.settingsDraft.dns_server !== s.dns_server || ad.settingsDraft.log_level !== s.log_level || String(ad.settingsDraft.max_sessions) !== String(s.max_sessions))) { A.openModal({ kind: 'adminDiscard', cardId: c.id }); return; } } A.ui.adminScreen = false; A.ui.adminScreen = false; };
   ACT.adminDiscardStay = () => A.closeModal();
   ACT.adminDiscardConfirm = () => { const m = A.ui.modal; if (m) { const ad = adminState(m.cardId); ad.settingsDraft = model.clone(A.state.admins[m.cardId].settings); } A.closeModal(); A.ui.adminScreen = false; };
@@ -357,24 +343,21 @@
   ACT.adminTab = (d) => { const ad = adminState(d.card); ad.tab = Number(d.index); ad.tabMenu = false; ad.error = ''; ad.details = ''; ad.resultPanel = 0; const data = A.state.admins[d.card]; if (ad.tab === 1) { /* sessions already local */ } if (ad.tab === 3) ad.settingsDraft = model.clone(data.settings); if (ad.tab === 4) ad.portsDraft = { first: String(data.control_ports.control_ports[0]), last: String(data.control_ports.control_ports[1]), checked: false, details: '' }; };
   ACT.adminRefreshClients = () => { const ad = adminState(selectedCard().id); ad.busy = true; A.after(() => { ad.busy = false; ad.error = ''; M.render(); }, 280); };
   ACT.adminNewInvite = (d) => { const id = d.cardId || selectedCard().id, ad = adminState(id); ad.invitationEditor = true; ad.selectedId = null; ad.form = { name: '', limit: '1', days: '7', admin: false }; ad.error = ''; };
-  ACT.adminEditInvite = (d) => { const ad = adminState(d.card); const row = A.state.admins[d.card].clients.find((x) => x.id === d.id); if (!row) return; ad.selectedId = row.id; ad.form = { name: row.name, limit: String(row.limit), days: '', admin: row.role === 'admin' }; ad.invitationEditor = true; ad.error = ''; };
-  ACT.adminInviteBack = () => { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; };
-  ACT.adminToggleInviteAdmin = (d) => { const ad = adminState(d.card); ad.form.admin = !ad.form.admin; };
+  ACT.adminEditInvite = (d) => { const ad = adminState(d.card); const row = A.state.admins[d.card].clients.find((x) => x.id === d.id); if (!row) return; ad.devicePage=0; ad.selectedId = row.id; ad.form = { name: row.name, limit: String(row.limit), days: '', admin: row.role === 'admin' }; ad.invitationEditor = true; ad.error = ''; };
+  ACT.adminInviteBack = () => { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); if (ad.maintenance) { ad.maintenance=false; ad.invitationEditor=false; ad.error=''; return; } if (ad.router) { ad.router = null; return; } if (ad.pending37) { ACT.cancel37(); return; } ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; };
   ACT.adminStartAdminInvite = (d) => { const ad = adminState(d.card); const oldName = ad.form.name || ''; ad.selectedId = null; ad.form = { name: oldName, limit: '1', days: '7', admin: true }; ad.error = ''; };
   ACT.adminSaveInvite = (d) => {
-    const c = A.card(d.cardId); if (!c) return; const ad = adminState(c.id), data = A.state.admins[c.id], access = accessFor(c), f = ad.form || {}; const selected = data.clients.find((r) => r.id === ad.selectedId) || null;
-    const name = String(f.name || '').trim(), limit = Number(f.limit); if (!name || name.length > 256) { ad.error = 'Проверьте имя приглашения'; return; } if (!Number.isInteger(limit) || limit < 0) { ad.error = 'Проверьте лимит сеансов'; return; }
-    if (f.admin && !selected && !access.caps.adminClaim) { ad.error = 'Сервер не поддерживает привязку к устройству. Обновите MIGA перед передачей доступа.'; return; }
-    const serverCode = takeServerError(); if (serverCode) { ad.error = adminErrorText(serverCode); return; }
-    if (selected) { selected.name = name; selected.limit = limit; selected.role = f.admin ? 'admin' : 'user'; const days = parseInt(f.days, 10); if (f.days && Number.isFinite(days) && days > 0) selected.expires_at = model.nowSec() + days * 86400; ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; A.toast('Приглашение сохранено'); return; }
-    const isAdmin = !!f.admin; const token = isAdmin ? 'miga3:claim-' + model.rand('adm') : 'miga2:new-' + model.rand('inv');
-    const row = { id: 'cl-' + model.rand('new'), name, role: isAdmin ? 'admin' : 'user', limit, sessions: 0, expires_at: f.days ? model.nowSec() + Math.max(1, parseInt(f.days, 10) || 7) * 86400 : 0, one_time: isAdmin && !!access.caps.adminClaim, revision: 1 };
-    data.clients.unshift(row); ad.error = ''; ad.invitationEditor = false; ad.selectedId = null; ad.form = { name: '', limit: '1', days: '7', admin: false }; A.openModal({ kind: 'shareAccess', invitation: token, issued: true, issuedForAdmin: isAdmin, message: '' });
+    const c = A.card(d.cardId);
+    if (!c) return;
+    global.miga37.save(c, adminState(c.id), A.state.admins[c.id], accessFor(c), d.confirmed, () => {
+      const code = takeServerError();
+      return code ? adminErrorText(code) : '';
+    });
   };
   ACT.adminInviteDisconnect = (d) => { A.openModal({ kind: 'adminInviteDisconnect', cardId: d.cardId, id: d.id }); };
-  ACT.adminInviteDisconnectDo = () => { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { A.closeModal(); ad.error = adminErrorText(code); return; } ad.error = ''; data.sessions = data.sessions.filter((x) => x.client_id !== m.id); const cl = data.clients.find((x) => x.id === m.id); if (cl) cl.sessions = 0; A.closeModal(); };
+  ACT.adminInviteDisconnectDo = () => { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { A.closeModal(); ad.error = adminErrorText(code); return; } ad.error = ''; data.sessions = data.sessions.filter((x) => x.client_id !== m.id); const cl = data.clients.find((x) => x.id === m.id); if (cl) global.miga37.stop(cl); A.closeModal(); };
   ACT.adminInviteRevoke = (d) => { A.openModal({ kind: 'adminInviteRevoke', cardId: d.cardId, id: d.id }); };
-  ACT.adminInviteRevokeDo = () => { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { ad.error = adminErrorText(code); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); return; } ad.error = ''; data.clients = data.clients.filter((x) => x.id !== m.id); data.sessions = data.sessions.filter((x) => x.client_id !== m.id); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); };
+  ACT.adminInviteRevokeDo = () => { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { ad.error = adminErrorText(code); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); return; } ad.error = ''; data.clients = data.clients.filter((x) => x.id !== m.id); ad.page37 = 0; data.sessions = data.sessions.filter((x) => x.client_id !== m.id); ad.selectedId = null; ad.invitationEditor = false; A.closeModal(); };
   ACT.adminRefreshSessions = (d) => { const ad = adminState(d.cardId); ad.busy = true; A.after(() => { ad.busy = false; M.render(); }, 260); };
   ACT.adminAskDisconnectSession = (d) => { A.openModal({ kind: 'adminSessionDisconnect', cardId: d.cardId, id: d.id }); };
   ACT.adminSessionDisconnectDo = () => { const m = A.ui.modal, data = A.state.admins[m.cardId], ad = adminState(m.cardId); const code = takeServerError(); if (code) { ad.error = adminErrorText(code); A.closeModal(); return; } ad.error = ''; data.sessions = data.sessions.filter((x) => x.id !== m.id); A.closeModal(); };
@@ -457,7 +440,7 @@
   MR.vpsUpdateConfirm = () => { const m = A.ui.modal; return C.dialog(m.label + '?', '<div>Сервер проверит официальный комплект. Ключи, настройки и приглашения сохранятся. Сеансы прервутся.</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'vpsUpdateConfirm')); };
   MR.adminDiscard = () => C.dialog('Отменить изменения настроек?', '', C.textbtn('Продолжить редактирование', 'adminDiscardStay') + C.textbtn('Отменить изменения', 'adminDiscardConfirm'));
   MR.adminInviteDisconnect = () => C.dialog('Отключить сеансы для выбранного приглашения?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminInviteDisconnectDo'));
-  MR.adminInviteRevoke = () => { const m = A.ui.modal, row = A.state.admins[m.cardId].clients.find((x) => x.id === m.id); return C.dialog(row && row.one_time ? 'Отменить выдачу администратора? Это приглашение больше нельзя будет активировать.' : 'Отозвать выбранное приглашение?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminInviteRevokeDo')); };
+  MR.adminInviteRevoke = () => { const m = A.ui.modal, row = A.state.admins[m.cardId].clients.find((x) => x.id === m.id); return C.dialog(row && row.one_time ? 'Отменить выдачу администратора? Это приглашение больше нельзя будет активировать.' : 'Удалить приглашение?', 'Все устройства потеряют доступ. Активные подключения завершатся.', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminInviteRevokeDo')); };
   MR.adminSessionDisconnect = () => C.dialog('Отключить выбранный сеанс?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminSessionDisconnectDo'));
   MR.adminSyncTime = () => C.dialog('Запустить синхронизацию часов на сервере?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminSyncTimeDo'));
   MR.adminChangePorts = () => C.dialog('Сменить управляющие порты после проверки нового входа?', '', C.textbtn('Отмена', 'closeModal') + C.textbtn('Подтвердить', 'adminChangePortsDo'));

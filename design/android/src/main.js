@@ -113,7 +113,20 @@
     if (!rootEl) return;
     const ae = document.activeElement; const focus = (opts && opts.focus) || (ae && ae.getAttribute && ae.getAttribute('data-focus')); let selStart = null, selEnd = null;
     if (ae && typeof ae.selectionStart === 'number' && ae.tagName !== 'BUTTON') { selStart = ae.selectionStart; selEnd = ae.selectionEnd; }
+    const mirror = rootEl.querySelector('mirror-picker[defer-check]');
+    if (mirror && A.ui.invite && mirror.draft === A.ui.invite) {
+      A.ui.invite.local = { choice: mirror.choice, enabled: mirror.enabled, failed: mirror.failed };
+    }
+    const previous = rootEl.querySelector('[data-scroll37]');
+    const scroll = previous?.scrollTop;
     rootEl.innerHTML = renderHost();
+    const current = rootEl.querySelector('[data-scroll37]');
+    if (current && previous && current.dataset.scroll37 === previous.dataset.scroll37) current.scrollTop = scroll;
+    const next = rootEl.querySelector('mirror-picker[defer-check]');
+    if (next) {
+      next.draft = A.ui.invite;
+      if (next.draft.local) { Object.assign(next, next.draft.local); next.update(); }
+    }
     // Drafts (including not-yet-applied settings) live in one in-memory model. Persist the
     // same model after each render so reload keeps the draft; Apply is still an explicit step.
     A.persist();
@@ -156,7 +169,7 @@
     A.setPath(path, val);
     if (!isChange && el.dataset.action && ACT[el.dataset.action]) { const r = ACT[el.dataset.action](el.dataset, el, e); if (r === false) return; }
     if (isChange && el.dataset.change && ACT[el.dataset.change]) ACT[el.dataset.change](el.dataset, el, e);
-    if (el.dataset.live) M.render(); else if (isChange) M.render();
+    if (el.dataset.live || (isChange && !el.closest('[data-scroll37]'))) M.render();
   }
   document.addEventListener('input', (e) => { const t = e.target.closest('[data-bind]'); if (t) handleBoundInput(t, e, false); });
   document.addEventListener('change', (e) => {
@@ -204,6 +217,7 @@
     if (ui.conflictPrompt) { ui.conflictPrompt = false; M.render(); return; }
     if (ui.exitPrompt) { ui.exitPrompt = false; M.render(); return; }
     if (ui.splitPrompt) { ui.splitPrompt = false; M.render(); return; }
+    if (ui.adminScreen && A.ui.admin[A.ui.sshVpsId]?.invitationEditor) { ACT.adminInviteBack(); M.render(); return; }
     if (ui.adminScreen) { ACT.closeServerAdmin(); M.render(); return; }
     if (ui.siteOpen) { ACT.siteBack(); M.render(); return; }
     if (ui.serviceDetails) { ui.serviceDetails = false; M.render(); return; }

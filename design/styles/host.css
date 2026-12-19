@@ -123,3 +123,10 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
 #lab30 button:disabled {opacity:.45; cursor:default}
 #lab30 #start30 {background:#1263ac; color:white}
 #lab30 output {width:100%; color:#455f78}
+/* Review controls stay outside the two app surfaces. */
+#lab37 { gap: 8px; padding: 10px 12px; border: 1px solid #d8d0e7; background: #fff; border-radius: 9px; }
+#lab37 strong { margin-right: 6px; font-size: 13px; }
+#lab37 select, #lab37 button { font: 13px "Segoe UI",sans-serif; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid #c8bdd9; background: #fff; color: #201b2c; cursor: pointer; }
+#lab37 #open37 { background: #50368a; color: white; border-color: #50368a; font-weight: 600; }
+#lab37 #open37:hover { background: #36235f; }
+#status37 { color: #655d74; font-size: 12px; }

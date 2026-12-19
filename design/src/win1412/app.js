@@ -623,6 +623,7 @@
   }
 
   M.win1412 = {
+    render,
     init,
     getState: state,
     getPlatform: function () { return stateHolder.platform; },

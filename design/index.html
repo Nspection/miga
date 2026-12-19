@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="styles/routing1412.css">
   <link rel="stylesheet" href="styles/download-site.css">
 <link rel="stylesheet" href="styles/device30.css">
+<link rel="stylesheet" href="styles/access37.css">
 </head>
 <body>
   <header class="host-header">
@@ -19,7 +20,7 @@
       <div>
         <div class="host-kicker">Интерактивные макеты</div>
         <h1>MIGA 1.4.12 — Windows и Android</h1>
-        <p>Рабочий макет интерфейса · master a3f49bc · MIGA-30, 31 и 32 · локальные тестовые данные</p>
+        <p>Рабочий макет интерфейса · master 1c0ee366 · MIGA-37 · локальные тестовые данные</p>
       </div>
     </div>
     <div class="host-meta" aria-label="Версии контрольной точки">
@@ -27,7 +28,7 @@
       <span class="host-pill">Windows 1.4.12</span>
       <span class="host-pill">Android 1.4.12 · 43</span>
       <span class="host-pill">Linux server 1.4.4</span>
-      <span class="host-pill">a3f49bca…</span>
+      <span class="host-pill">1c0ee366…</span>
     </div>
   </header>
 
@@ -47,6 +48,16 @@
     <div class="host-toolbar"><strong>MIGA-33 · Зеркало</strong>
 <label>Условия <select id="fault33"><option value="ok">Доступно</option><option value="none">Нет подходящих серверов</option><option value="offline">Первое подключение не удалось</option><option value="removed">Finland удалён</option><option value="old">Finland несовместим</option></select></label>
 <span>Тестовые серверы · Finland и Germany</span></div>
+    <section class="host-toolbar" id="lab37" aria-label="Макет MIGA-37">
+      <strong>MIGA-37 · Приглашения</strong>
+      <select id="view37" aria-label="Экран MIGA-37"><option value="create">Создать приглашение</option><option value="admin">Приглашения NewYork</option><option value="router">Роутер / AmneziaWG</option><option value="devices">Устройства</option><option value="mirror">Зеркало Finland</option><option value="import">Импорт</option><option value="profile">Профиль</option><option value="pinned">Закреплённое зеркало</option><option value="mixed">Совместная работа</option><option value="maintenance">Обслуживание</option></select>
+      <select id="fault37" aria-label="Условия MIGA-37"><option value="">Без ошибок</option><option value="offline">Finland недоступен</option><option value="denied">Нет прав</option><option value="qr">QR переполнен</option><option value="conflict">Конфликт параметров</option><option value="expired">Срок истёк</option><option value="none">Нет подходящих зеркал</option><option value="old">Несовместимая версия</option><option value="lost">Ответ потерян</option><option value="management">Нет управления</option><option value="stale">Доступ изменён</option><option value="file">Файл недоступен</option><option value="damaged">Данные повреждены</option><option value="dependencies">Зависимые профили</option><option value="capacity">Лимит цели</option><option value="transit">Лимит транзита</option><option value="stats">Нет статистики</option><option value="ports">Порт занят</option><option value="key">Ключ утерян</option><option value="partial">Неполный отзыв</option><option value="long">Много записей</option><option value="pause">Пауза</option></select>
+      <select id="theme37" aria-label="Тема макета"><option value="dark">Тёмная</option><option value="light">Светлая</option></select>
+      <button type="button" id="open37">Открыть</button>
+      <button type="button" id="restart37" hidden>Перезапуск Windows</button>
+      <button type="button" id="exit37" hidden>Выйти из MIGA-37</button>
+      <span role="status" id="status37"></span>
+    </section>
     <section id="lab30">
       <strong>MIGA-30 · Управление VPS</strong>
       <label>Управление <select id="access30">
@@ -108,5 +119,7 @@
 <script src="src/mirror33.js"></script>
 <script src="src/device30.js"></script>
 <script src="review/lab30.js"></script>
+<script src="src/win1412/access37.js"></script>
+<script src="review/lab37.js"></script>
 </body>
 </html>

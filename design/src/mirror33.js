@@ -88,7 +88,7 @@
       const options = () => {
         list.replaceChildren();
         const query = input.value === label(this.choice) ? '' : input.value.trim().toLowerCase();
-        const available = fault() === 'none' ? [] : [...choices.keys()].filter(c => label(c).toLowerCase().includes(query)
+        const available = fault() === 'none' ? [] : [...choices.keys()].filter(c => (window.access37?.localMirrorAllowed(c,this) ?? true) && label(c).toLowerCase().includes(query)
           && !(c === fin && ['removed','old'].includes(fault())));
         for (const id of available) {
           const row = document.createElement('button');
@@ -172,6 +172,13 @@
         apply.hidden = true;
         this.message('Сохранено без замены приглашения');
       };
+      this.update = update;
+      this.remember37 = id => {
+        this.choice = id;
+        this.enabled = !!id;
+        saved.set(this.key,id);
+        update();
+      };
       update();
     }
     disconnectedCallback() { this.cleanup?.(); }
@@ -182,6 +189,7 @@
     if (!btn) return;
     const mode = btn.dataset.device ? 'device' : btn.matches('[data-testid=sv-admin-save],[data-act=ownerAddConfirm]') ? 'owner' : 'add';
     const picker = document.querySelector('mirror-picker[mode='+mode+']') || (mode === 'add' && document.querySelector('mirror-picker[mode=edit]'));
+    if (picker?.hasAttribute('defer-check') && btn.matches('[data-act=openImportText],[data-act=openFilePicker],[data-act=scanQrStart]')) return;
     if (picker && !picker.check()) { picker.retry = btn; e.stopImmediatePropagation(); e.preventDefault(); }
   },true);
 })();

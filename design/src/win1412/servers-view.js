@@ -43,6 +43,7 @@
         <span class="w1412-vpn-info"><span class="w1412-vpn-name" data-testid="vpn-row-name-${id}">${esc(p.name)}</span>
           <span class="w1412-vpn-address" data-testid="vpn-row-address-${id}">${esc(p.serverIp)} · ${esc(row.status)}</span></span>
       </button>
+      ${state.access37 && p.access37 ? root.access37.shortcut(p) : ''}
       <label class="w1412-check w1412-sv-vpn-check"><input type="checkbox" data-change="1412-sv-vpn-enabled" data-id="${id}" data-testid="vpn-row-enabled-${id}" ${p.enabled ? 'checked' : ''} ${p.isBusy ? 'disabled' : ''}> Активен</label>
       <button type="button" class="w1412-btn w1412-sv-row-share" data-action="1412-sv-vpn-action" data-act="share" data-id="${id}"
         data-testid="vpn-row-share-${id}" title="Поделиться доступом" ${row.canShare ? '' : 'disabled'}>Поделиться</button>

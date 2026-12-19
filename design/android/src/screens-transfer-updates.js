@@ -45,6 +45,8 @@
   }
   function parsedInvitation(text) {
     const t = String(text || '').trim();
+    const access = global.miga37.read(t);
+    if (access) return access;
     const local = /^miga2:design\/([0-9a-z-]+)\/([0-9.]+)\/(\d+)\/(\d+)$/.exec(t);
     if (local) {
       const [, id, address, first, last] = local;
@@ -145,7 +147,9 @@
       C.vpsButton('Сканировать QR', 'scanQrStart', {}, { full: true, disabled: ui.busy || A.ui.applying || !s }) +
       C.vpsButton('Выбрать изображение QR', 'openFilePicker', { purpose: 'qrImage' }, { full: true, disabled: ui.busy || A.ui.applying || !s }) + '</div>';
     if (!administration && !target) html += C.vpsButton('Новый сервер', 'newOwnerServerFromInvite', {}, { full: true, disabled: ui.busy || A.ui.applying });
-    html += '<mirror-picker mode="' + (target ? 'edit' : 'add') + '" target="' + esc(target?.id || '') + '"></mirror-picker>';
+    const incoming = A.ui.modal?.kind === 'personalInvitation' ? A.ui.modal.input : null;
+    if (administration || !(incoming ? incoming.access37?.pinned : target?.access37?.pinned))
+      html += '<mirror-picker defer-check mode="' + (target ? 'edit' : 'add') + '" target="' + esc(target?.id || '') + '"></mirror-picker>';
     if (ui.message) html += '<div class="fs14">' + esc(ui.message) + '</div>';
     html += '</div></div>';
     return html;
@@ -284,7 +288,14 @@
   ACT.openFilePicker = (d) => { A.openModal({ kind: 'filePicker', purpose: d.purpose }); };
   ACT.filePickerClose = () => { A.closeModal(); };
   function selectableFiles(purpose) {
-    const samples = model.FILE_SAMPLES[purpose] || [];
+    const samples = [...(model.FILE_SAMPLES[purpose] || [])];
+    // The MIGA-37 fixtures are deliberately absent from ordinary import scenarios.
+    if (A.ui.demo37 && ['invite','import','qrImage'].includes(purpose)) {
+      const suffix = purpose === 'qrImage' ? '.png' : '.miga';
+      for (const [name, value] of [['NewYork',A.ui.demo37],['NewYork-direct','miga3:access-direct37']]) {
+        if (global.miga37.read(value)) samples.unshift({name:name+suffix,valid:true,value,subtitle:'Приглашение MIGA'});
+      }
+    }
     return purpose === 'import' || purpose === 'invite'
       ? samples.concat(A.state.virtualExchangeFiles || []) : samples;
   }
@@ -353,6 +364,7 @@
     const row = pack.servers.length === 1 && !pack.settings && !pack.routing && !pack.rules.length ? pack.servers[0] : null;
     if (row?.invitation && !row.routesOnly && !(row.apps?.length || row.domains?.length || row.ips?.length)) {
       const source = parsedInvitation(row.invitation);
+      if (!source) { A.closeModal(); inviteContextMessage('Не удалось подтвердить приглашение.'); return; }
       const editor = A.ui.editor, replacing = A.ui.editingId || null;
       const origin = replacing ? 'REPLACEMENT' : editor === 'ADD_ADMIN' ? 'ADMINISTRATION' : editor === 'ADD' ? 'MY_SERVERS' : 'EXCHANGE';
       const key = source.key || (source.token === 'miga2:demo-finland-2026' ? 'demo-fin-public-key' : source.host);
@@ -467,10 +479,16 @@
   MR.portUpdate = () => { const m = A.ui.modal, u = m.update; return C.dialog('Подписанное обновление портов', '<div>' + esc(u.host + ' · UDP ' + u.oldFirst + '–' + u.oldLast + ' → ' + u.first + '–' + u.last) + '</div>', '<div class="stack gap4" style="align-items:stretch">' + m.targets.map((id) => { const p = A.state.settings.profiles.find((x) => x.id === id); return p ? C.textbtn('Применить к «' + esc(p.name) + '»', 'portUpdateApply', { id }) : ''; }).join('') + C.textbtn('Отмена', 'closeModal') + '</div>', { cls: 'wide' }); };
 
   // -------------------------- SHARE / QR / CAMERA --------------------------
-  MR.shareAccess = () => { const m = A.ui.modal; return C.dialog('Поделиться доступом', '<div class="qr-box">' + C.qrSvg(m.invitation) + '</div><div class="fs14">' + (m.issued ? (m.issuedForAdmin ? 'Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует.' : 'Выдано приглашение для VPN.') : 'Копия использует тот же лимит подключений и действует до отзыва общего доступа.') + '</div>' + (m.message ? '<div class="fs14">' + esc(m.message) + '</div>' : '') + C.textbtn('Копировать текст', 'shareCopy') + C.textbtn('Сохранить файл .miga', 'shareSaveFile') + C.textbtn('Сохранить изображение', 'shareSaveImage') + C.textbtn('Отправить', 'shareSend'), C.textbtn('Закрыть', 'closeShareAccess'), { cls: 'wide' }); };
+  MR.shareAccess = () => { const m = A.ui.modal; const p = m.id && model.profileById(A.state.settings,m.id);
+    if (m.id && (!p || p.mockInvitation && p.mockInvitation !== m.invitation || global.miga37.fault()==='stale'))
+      return C.dialog('Доступ изменён','Заново выберите профиль.', C.textbtn('Закрыть','closeShareAccess'));
+    return C.dialog('Поделиться доступом', (m.row37 ? global.miga37.issued(m.row37) : '') +
+      (global.miga37.fault()==='qr' ? C.vpsWarning('Приглашение не помещается в QR. Выберите файл или текст.') :
+        '<div class="qr-box">' + C.qrSvg(m.invitation) + '</div>') + '<div class="fs14">' + (m.issued ? (m.issuedForAdmin ? 'Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует.' : 'Выдано приглашение для VPN.') : 'Второе устройство получит свой ключ и IP. Лимит подключений общий.') + '</div>' + (m.message ? '<div class="fs14">' + esc(m.message) + '</div>' : '') + C.textbtn('Копировать текст', 'shareCopy') + C.textbtn('Сохранить файл .miga', 'shareSaveFile') + (global.miga37.fault()==='qr' ? '' : C.textbtn('Сохранить изображение', 'shareSaveImage')) + C.textbtn('Отправить', 'shareSend'), C.textbtn('Закрыть', 'closeShareAccess'), { cls: 'wide' }); };
   ACT.shareCopy = () => { const m = A.ui.modal; A.clipboard = m.invitation; m.message = 'Приглашение скопировано'; };
   ACT.shareSaveFile = () => {
     const m = A.ui.modal, files = A.state.virtualExchangeFiles ??= [];
+    if (global.miga37.fault()==='file') { m.message='Не удалось сохранить файл. Повторите или скопируйте текст.'; A.ui.fault37=''; return; }
     const name = 'invitation.miga', index = files.findIndex((file) => file.name === name);
     const file = { name, value: m.invitation, savedExchangeFile: true };
     if (index < 0) files.push(file);
@@ -486,7 +504,7 @@
   ACT.scanQrStart = () => { inviteContextMessage(''); if (A.state.flags.cameraUnavailable) { inviteContextMessage('Камера недоступна. Используйте файл, текст или изображение QR.'); return; } A.openModal({ kind: 'cameraPermission' }); };
   ACT.cameraDeny = () => { A.closeModal(); inviteContextMessage('Камера недоступна. Используйте файл, текст или изображение QR.'); };
   ACT.cameraAllow = () => { A.openModal({ kind: 'qrScanner', scanned: false, value: 'miga2:demo-sweden-2026' }); };
-  ACT.qrScanNow = () => { if (A.ui.modal) { A.ui.modal.scanned = true; A.ui.modal.value = 'miga2:demo-sweden-2026'; } };
+  ACT.qrScanNow = () => { if (A.ui.modal) { A.ui.modal.scanned = true; A.ui.modal.value = A.ui.demo37 || 'miga2:demo-sweden-2026'; } };
   ACT.qrUseResult = () => { const m = A.ui.modal; if (m && m.scanned) recognizeInvitation(m.value); };
   MR.cameraPermission = () => C.dialog('Разрешить доступ к камере?', '<div>MIGA использует камеру только для сканирования QR-кода приглашения. Системный запрос Android · имитация.</div>', C.textbtn('Запретить', 'cameraDeny') + C.textbtn('Разрешить', 'cameraAllow'));
   MR.qrScanner = () => { const m = A.ui.modal; return '<div class="modal-layer" data-modal-backdrop="1"><div class="dialog wide" role="dialog" aria-modal="true"><h2 class="dialog-title">Сканировать QR</h2><div class="dialog-body"><div style="height:170px;border-radius:12px;background:linear-gradient(135deg,#152b42,#254e6d);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden">' + (m.scanned ? '<div class="qr-box" style="width:112px;height:112px;padding:4px">' + C.qrSvg(m.value) + '</div>' : '<div style="color:#d9f1ff;text-align:center;padding:20px"><div style="width:150px;height:90px;border:2px solid #8de1ff;border-radius:12px;margin:0 auto 8px"></div>Наведите камеру на QR-код сервера</div>') + '</div>' + (m.scanned ? '<div class="fs14">Распознано приглашение MIGA · имитация камеры</div>' : '<div class="fs14">Наведите камеру на QR-код сервера</div>') + '</div><div class="dialog-actions">' + C.textbtn('Отмена', 'closeModal') + (m.scanned ? C.textbtn('Использовать', 'qrUseResult') : C.btn('Считать QR', 'qrScanNow', {}, { cls: 'filled' })) + '</div></div></div>'; };

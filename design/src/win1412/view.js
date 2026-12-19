@@ -248,7 +248,9 @@
 
   function invitationsView(state) {
     let body;
-    if (state.adminSection !== 'clients') {
+    if (state.access37 && state.adminSection === 'clients' && M.win1412servers.selectedRecord(state)?.demo37) {
+      body = root.access37.clients();
+    } else if (state.adminSection !== 'clients') {
       body = M.win1412serversview ? M.win1412serversview.adminSectionView(state) : '';
     } else if (M.win1412adminaccessview && M.win1412adminaccess && M.win1412adminaccess.hasModern(state)) {
       body = M.win1412adminaccessview.clientsView(state);
@@ -336,6 +338,7 @@
       </div>
       ${boundaryOverlay(state, theme)}
       ${alertOverlay(state)}
+      ${state.access37 ? root.access37.overlays() : ''}
       ${M.win1412serversview ? M.win1412serversview.overlays(state) : ''}
       ${M.win1412adminaccessview ? M.win1412adminaccessview.overlays(state) : ''}
       ${M.win1412admindiagnostics ? M.win1412admindiagnostics.overlays(state) : ''}
