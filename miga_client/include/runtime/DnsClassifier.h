@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RuntimeConfig.h"
+#include <unordered_set>
 #include "../PacketBufferPool.h"
 
 namespace miga::runtime {
@@ -60,7 +61,8 @@ private:
     struct QueryState { std::shared_ptr<Group> group; size_t server; std::shared_ptr<const Ticket> ticket; };
     struct Translation { uint32_t ip; Clock::time_point expires; };
     struct Dynamic { Clock::time_point expires; std::string question; };
-    std::optional<uint16_t> Allocate(Clock::time_point now);
+    std::optional<uint16_t> Allocate(Clock::time_point now, bool auxiliary);
+    std::unordered_set<uint16_t> auxiliaryIds_;
     void ResetIds();
     std::deque<uint16_t> freeIds_;
     uint64_t overflows_ = 0;

@@ -303,10 +303,87 @@ void DnsTests() {
     assert(assigned.size() == 1 && assigned.front().route.serverId == 1);
     config.servers[1].rules.staticIPRule.ipRanges = {{0xcb0071fe, 0xcb0071fe}};
     config.Index();
-    auto requests = dns.Query(DnsPacket(1234, false), config, "chrome.exe", pool, now);
-    assert(requests.size() == 2);
+    auto pinned = dns.Query(DnsPacket(1234, false), config, "chrome.exe", pool, now);
     auto other = dns.Query(DnsPacket(1234, false), config, "unrelated.exe", pool, now);
     assert(other.size() == 1 && other[0].route.kind == FlowRoute::Kind::Direct);
+    config.servers[0].rules.domainRules = {"example.com"};
+    config.Index();
+    {
+        // A competing IP rule requires the second profile only for a domain decision.
+        DnsClassifier busy;
+        auto client = DnsPacket(111, false);
+        for (int i = 0; i < 8191; ++i) {
+            auto work = busy.Query(client, config, {}, pool, now);
+            assert(work.size() == 2 && work[0].route.serverId == 1 && work[1].route.serverId == 2);
+            assert(busy.Response(DnsPacket(work[0].ticket->id, true, {0xcb0071fe}), 1, config, now));
+        }
+        auto firstMain = busy.Query(DnsPacket(112, false), config, {}, pool, now);
+        auto secondMain = busy.Query(DnsPacket(113, false), config, {}, pool, now);
+        fprintf(stderr, "MIGA-28 process exits=%zu, after 8191 silent helpers primary tickets=%d,%d\n",
+            pinned.size(), int(bool(firstMain.front().ticket)), int(bool(secondMain.front().ticket)));
+        assert(pinned.size() == 1 && pinned.front().route.serverId == 1);
+        assert(firstMain.front().ticket && secondMain.front().ticket &&
+            firstMain.front().route.serverId == 1 && secondMain.front().route.serverId == 1);
+        assert(firstMain.front().ticket->id == 16382 && secondMain.front().ticket->id == 16383);
+        auto response2 = busy.Response(DnsPacket(secondMain.front().ticket->id, true), 1, config, now);
+        auto response1 = busy.Response(DnsPacket(firstMain.front().ticket->id, true), 1, config, now);
+        assert(response2 && Read16(response2->bytes->data() + 28) == 113);
+        assert(response1 && Read16(response1->bytes->data() + 28) == 112);
+        assert(!busy.TakeOverflows());
+        std::vector<DnsClassifier::Output> errors;
+        busy.Poll(config, now + std::chrono::seconds(31), errors);
+        assert(errors.empty() && !busy.Pending());
+    }
+    {
+        // Leave one optional lookup among 8191 primaries, then force its
+        // eviction. Its late reply must neither install a translation nor
+        // unlock its ID before the original wire deadline.
+        DnsClassifier full;
+        const auto client = DnsPacket(201, false);
+        auto pair = full.Query(client, config, {}, pool, now);
+        assert(pair.size() == 2);
+        assert(full.Response(DnsPacket(pair.front().ticket->id, true, {0xcb0071fe}), 1, config, now));
+        for (int i = 0; i < 8192; ++i) {
+            auto pinnedQuery = full.Query(client, config, "chrome.exe", pool, now);
+            assert(pinnedQuery.size() == 1 && pinnedQuery[0].ticket && pinnedQuery[0].route.serverId == 1);
+        }
+        assert(!full.Response(DnsPacket(pair[1].ticket->id, true, {0xcb007101}), 2, config, now));
+        assert(!full.Translate(0xcb0071fe, 2, now));
+        ++config.version;
+        full.Reconfigure(config);
+        for (int i = 8194; i < 65536; ++i) {
+            auto work = full.Query(client, config, "chrome.exe", pool, now);
+            assert(work.front().ticket && work.front().ticket->id == i);
+            assert(full.Failed(work.front().ticket));
+        }
+        assert(!full.Query(client, config, "chrome.exe", pool, now).front().ticket);
+        auto next = full.Query(client, config, "chrome.exe", pool, now + std::chrono::seconds(31));
+        assert(next.front().ticket);
+        fprintf(stderr, "MIGA-28 evicted helper ignored; wire ID lease across reload and recovery passed\n");
+    }
+    {
+        auto three = config;
+        Server neutral;
+        neutral.transport = std::make_shared<Transport>();
+        neutral.transport->id = 3;
+        neutral.transport->session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, 0, INVALID_SOCKET);
+        miga::v2::ProtocolV2SessionTestAccess::Ready(Native(neutral.transport->session), 20003);
+        three.servers.push_back(neutral);
+        three.Index();
+        DnsClassifier limited;
+        auto request = limited.Query(DnsPacket(555, false), three, {}, pool, now);
+        assert(request.size() == 2 && request[0].route.serverId == 1 && request[1].route.serverId == 2);
+        auto& primary = three.servers.front().transport->session;
+        auto saved = std::exchange(primary, {});
+        auto unavailable = limited.Query(DnsPacket(556, false), three, "chrome.exe", pool, now);
+        primary = saved;
+        assert(unavailable.size() == 1 && !unavailable.front().ticket && !unavailable.front().packet.address.Outbound &&
+            (unavailable.front().packet.bytes->at(31) & 15) == 2);
+    }
+    auto both = dns.Query(DnsPacket(1234, false), config, "CHROME.EXE", pool, now);
+    assert(both.size() == 1 && both.front().route.serverId == 1);
+    auto requests = dns.Query(DnsPacket(1234, false), config, "unrelated.exe", pool, now);
+    assert(requests.size() == 2);
     const auto primaryId = Read16(requests[0].packet.bytes->data() + 28);
     const auto secondaryId = Read16(requests[1].packet.bytes->data() + 28);
     assert(primaryId != secondaryId);
@@ -316,7 +393,8 @@ void DnsTests() {
     assert(!dns.Response(DnsPacket(secondaryId, true, {0xcb007120, 0xcb007121}), 2, config, now));
     auto response = dns.Response(DnsPacket(primaryId, true, {0xcb007110, 0xcb007111}), 1, config, now);
     assert(response && Read16(response->bytes->data() + 28) == 1234);
-    assert(!dns.Select(config, "unrelated.exe", 0xcb007110, now));
+    assert(dns.Select(config, "unrelated.exe", 0xcb007110, now) == config.ById(1));
+    config.servers[0].rules.domainRules.clear();
     assert(dns.Select(config, "CHROME.EXE", 0xcb007110, now)->transport->id == 1);
     assert(dns.Translate(0xcb007110, 2, now) == 0xcb007120);
     assert(dns.Translate(0xcb007111, 2, now) == 0xcb007121);
@@ -364,7 +442,10 @@ void DnsTests() {
     auto malformed = DnsPacket(1, false);
     (*malformed.bytes)[40] = 0xc0; (*malformed.bytes)[41] = 12;
     DnsMessage parsed; assert(!parsed.Read(malformed));
-    auto second = dns.Query(DnsPacket(1234, false), config, "chrome.exe", pool, now);
+    config.servers[0].rules.domainRules = {"example.com"};
+    config.Index();
+    auto second = dns.Query(DnsPacket(1234, false), config, {}, pool, now);
+    assert(second.size() == 2);
     assert(Read16(second[0].packet.bytes->data() + 28) != primaryId);
     auto primaryFirst = dns.Response(DnsPacket(Read16(second[0].packet.bytes->data() + 28), true,
         {0xcb007180, 0xcb007181}), 1, config, now);
@@ -373,6 +454,8 @@ void DnsTests() {
         {0xcb007190}), 2, config, now + std::chrono::seconds(20)));
     assert(dns.Translate(0xcb007181, 2, now + std::chrono::seconds(30)) == 0xcb007190);
     assert(!dns.Translate(0xcb007181, 2, now + std::chrono::seconds(61)));
+    config.servers[0].rules.domainRules.clear();
+    config.Index();
     auto pending = dns.Query(DnsPacket(2468, false), config, "chrome.exe", pool, now);
     const auto oldId = Read16(pending[0].packet.bytes->data() + 28);
     config.servers[1].rules.processRules.push_back("chrome.exe");
@@ -388,10 +471,12 @@ void DnsTests() {
     assert(!dns.Response(DnsPacket(oldId, true, {0xcb007201}), 1, config, now));
     assert(!dns.Translate(0xcb007181, 2, now + std::chrono::seconds(30)));
     const auto late = now + std::chrono::seconds(31);
-    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007181}), 1, config, late));
+    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007182}), 1, config, late));
     dns.Cleanup(late);
-    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007181}), 1, config, late));
-    assert(!dns.Select(config, "unrelated.exe", 0xcb007181, late));
+    assert(!dns.Response(DnsPacket(oldId, true, {0xcb007182}), 1, config, late));
+    // The earlier domain response taught .129; .130 appeared only in the stale reply.
+    assert(dns.Select(config, "unrelated.exe", 0xcb007181, late) == config.ById(2));
+    assert(!dns.Select(config, "unrelated.exe", 0xcb007182, late));
     assert(dns.Response(DnsPacket(7777, true, {0xcb007201}), 0, config, now));
     assert(dns.Select(config, "other.exe", 0xcb007201, now)->transport->id == 2);
     assert(dns.Select(config, "unrelated.exe", 0xcb007201, now)->transport->id == 1);
@@ -1293,10 +1378,10 @@ struct NetworkRuntimeTests {
         query.address.Timestamp = 202;
         Receive(*runtime, query);
         Pump(*runtime);
-        assert(submissions.size() == before + 6 && Read32(submissions[before + 4].data() + 16) == 0xc6336401);
+        assert(submissions.size() == before + 5 && Read32(submissions[before + 4].data() + 16) == 0xc6336401);
         runtime->dns.Cleanup(Clock::now() + std::chrono::seconds(31));
         reply(1, submissions[before + 4], 0xcb007141);
-        assert(submissions.size() == before + 6);
+        assert(submissions.size() == before + 5);
         assert(!runtime->dns.Select(*rules, "unrelated.exe", 0xcb007141, Clock::now()));
 
         query = DnsPacket(4567, false);
@@ -1311,22 +1396,22 @@ struct NetworkRuntimeTests {
         assert(runtime->directory.Find(query.view.tuple, query.address.Timestamp, false, Clock::now())->owner->process == owner);
         Receive(*runtime, query);
         Pump(*runtime);
-        assert(submissions.size() == before + 7);
+        assert(submissions.size() == before + 6);
         runtime->diagnostics.Configure(owner, 1, false);
         Receive(*runtime, query);
         Pump(*runtime);
-        assert(submissions.size() == before + 9);
-        reply(1, submissions[before + 6], 0xcb007142);
-        assert(submissions.size() == before + 10 && Read16(submissions.back().data() + 28) == 4567);
+        assert(submissions.size() == before + 8);
+        reply(1, submissions[before + 5], 0xcb007142);
+        assert(submissions.size() == before + 9 && Read16(submissions.back().data() + 28) == 4567);
         assert(!runtime->dns.Select(*rules, "unrelated.exe", 0xcb007142, Clock::now()));
-        reply(2, submissions[before + 7], 0xcb007143);
-        assert(submissions.size() == before + 11 && Read16(submissions.back().data() + 28) == 4567);
+        reply(2, submissions[before + 6], 0xcb007143);
+        assert(submissions.size() == before + 10 && Read16(submissions.back().data() + 28) == 4567);
         assert(runtime->dns.Select(*rules, "unrelated.exe", 0xcb007143, Clock::now()) == rules->ById(2));
         Receive(*runtime, query);
         Pump(*runtime);
-        assert(submissions.size() == before + 13);
-        reply(2, submissions[before + 11], 0xcb007144, true);
-        assert(submissions.size() == before + 13);
+        assert(submissions.size() == before + 12);
+        reply(2, submissions[before + 10], 0xcb007144, true);
+        assert(submissions.size() == before + 12);
     }
     static void BootstrapDnsTests(Logger& logger, ConfigManager& source) {
         assert(Impl::BootstrapHosts("# comment\r\n198.18.0.1 vps.example\r\n::1 vps.example\r\n"
