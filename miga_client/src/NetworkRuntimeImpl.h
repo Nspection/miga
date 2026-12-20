@@ -50,6 +50,7 @@ struct NetworkRuntime::Impl {
         uint64_t readyGeneration = 0;
         bool readyQueued = false;
         bool retryQueued = false;
+        bool finalClassification = false;
     };
     struct Prepared {
         std::shared_ptr<Configuration> config;

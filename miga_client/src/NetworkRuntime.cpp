@@ -831,7 +831,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
     const auto packet = candidate;
     auto current = config;
     const auto request = ++nextRequest;
-    if (!classifierCommands.TryPush([this, packet, current, request, key] {
+    if (!classifierCommands.TryPush([this, packet, current, request, key, finalPass = group.finalClassification] {
         auto active = published.load();
         if (!active || active->version != current->version) {
             networkCommands.Push([this, key, request, version = current->version] {
@@ -899,6 +899,13 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 }
             }
         }
+        if (!owner && finalPass && !synthetic && !packet.view.tuple.ipv6) {
+            if (const auto* server = dns.Select(*current, {}, packet.view.tuple.remoteIp, now, &decision.reason)) {
+                decision.ownerIndependent = true;
+                decision.route = {FlowRoute::Kind::Tunnel, server->transport->id,
+                    dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now)};
+            }
+        }
         if (!owner && packet.view.tuple.ipv6 && current->processes.empty()) {
             decision.ownerIndependent = true;
             if (const auto* server = dns.Select6(*current, {}, packet.view.tuple.remote6, now, &decision.reason))
@@ -936,6 +943,7 @@ void NetworkRuntime::Impl::RemoveWaiting(const FlowKey& key) {
 }
 
 Packet NetworkRuntime::Impl::Take(Waiting& group) {
+    group.finalClassification = false;
     Packet packet = std::move(group.packets.front()); group.packets.pop_front();
     if (packet.view.syn) --group.synCount;
     --pendingPackets; pendingBytes -= packet.bytes->size(); return packet;
@@ -957,11 +965,15 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         first.stages.Switch(PacketStages::ClassifierQueue, finished);
         first.stages.Switch(PacketStages::FlowQueue, Clock::now());
     }
+    if (group.finalClassification && !decision.owner && decision.ownerIndependent &&
+        directory.Find(first.view.tuple, first.address.Timestamp, first.view.syn, Clock::now())) {
+        Request(key);
+        return;
+    }
     if (!decision.ownerIndependent) {
         const auto latest = directory.Find(first.view.tuple, first.address.Timestamp, first.view.syn, Clock::now());
         if (!decision.owner || !latest || latest->owner != decision.owner->owner) {
             if (measure) {
-                first.failure = latest ? "owner_changed" : "owner_missing";
                 first.stages.Switch(PacketStages::Owner, Clock::now());
             }
             if (latest) Request(key);
@@ -1018,7 +1030,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         }
     } else {
         if (!flows.Commit(first.view, first.address.Timestamp, decision, Clock::now(),
-            measure ? &first.failure : nullptr)) {
+            &first.failure)) {
             if (measure) first.stages.Switch(PacketStages::FlowQueue, Clock::now());
             return;
         }
@@ -1108,7 +1120,22 @@ void NetworkRuntime::Impl::ExpireWaiting() {
         while (packetBudget && !group.packets.empty() && now >= group.packets.front().received + std::chrono::seconds(5)) {
             --packetBudget;
             group.request = ++nextRequest; group.outstanding = false;
+            auto& head = group.packets.front();
+            // Only a known owner or mandatory route gets a final asynchronous pass.
+            // Invalidate any outstanding result before retrying the same generation.
+            if (!group.finalClassification && !group.readyGeneration && !head.failure &&
+                (directory.Find(head.view.tuple, head.address.Timestamp, head.view.syn, now) ||
+                 (!head.view.tuple.ipv6 && config->Static(head.view.tuple.remoteIp)))) {
+                group.finalClassification = true;
+                Request(key);
+                break;
+            }
+            const bool unresolved = group.finalClassification && !group.readyGeneration;
             auto packet = Take(group);
+            if (unresolved || packet.failure) {
+                Drop(packet.view.tuple.protocol == 6 ? "tcp_generation_unresolved" : "classification_unresolved", packet.failure);
+                continue;
+            }
             if (SyntheticAddress(packet.view.tuple.remoteIp)) {
                 Drop("synthetic_resolution_timeout");
                 continue;
@@ -1130,6 +1157,8 @@ void NetworkRuntime::Impl::ExpireWaiting() {
             } else Drop(result.reason);
         }
         if (group.packets.empty()) RemoveWaiting(key);
+        else if (group.finalClassification)
+            waitingDeadlines.Set(key, now + std::chrono::milliseconds(100));
         else {waitingDeadlines.Set(key, group.packets.front().received + std::chrono::seconds(5)); Request(key);}
     }
 }
