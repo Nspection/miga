@@ -71,3 +71,15 @@
 
 .w1412-sv-dialog:has([data-change="1412-sv-confirm-option"]) :is(.w1412-sv-confirm-message,.w1412-sv-confirm-options) { color:inherit }
 .w1412-sv-dialog:has([data-change="1412-sv-confirm-option"]) .w1412-sv-confirm-card { background:var(--w-input-bg); border-color:var(--w-input-border); color:inherit }
+
+.a39-summary,.a39-metrics { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px }
+.a39-summary { margin-bottom:10px }
+.a39-summary>.a37-stats { flex:1 1 285px; min-width:0; margin:0; padding:0; border:none; background:none }
+.a39-metrics { gap:4px 12px }
+.a39-metrics span { overflow-wrap:anywhere }
+
+.a37-panel[data-page37="list"] { display:flex; flex-direction:column; flex:1; padding-bottom:0 }
+.a39-list { min-height:95px; overflow:auto; flex:1; scrollbar-color:var(--w-scroll-thumb) var(--w-scroll-track) }
+.a39-actions { display:flex; gap:8px; max-width:100%; align-items:stretch }
+.a39-actions button { min-width:0; overflow-wrap:anywhere }
+.a39-footer { display:flex; align-items:center; justify-content:space-between; margin-top:12px; gap:8px; flex-wrap:wrap }

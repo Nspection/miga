@@ -1,6 +1,13 @@
 // The controls belong to the design viewer, outside both applications.
 (() => {
   const get = name => document.getElementById(name + '37');
+  for (const [key,label] of Object.entries({
+    transit390:'Транзит · 0', transit391:'Транзит · 1', transit393:'Транзит · 3',
+    twins39:'Одноимённые устройства', wait39:'Долгая автопроверка', peer39:'Второй сервер недоступен', pending39:'Незавершённая выдача', lost39:'Нет ответа после выдачи',
+    failed39:'Сбой после резерва', erased39:'Одноразовый ключ утерян', cert39:'Ошибка сертификата', clock39:'Расходятся часы',
+    changed39:'Сменился ключ сервера', missing39:'Нет списка устройств', page39:'Список неполный',
+    settings39:'Нет настроек', empty39:'Пустой список', self39:'Текущий канал управления', refresh39:'Сбой обновления списка'
+  })) get('fault').add(new Option(label,key));
   const started = new Set();
   const platform = () => document.getElementById('platformAndroid').getAttribute('aria-selected') === 'true' ? 'android' : 'windows';
   const desktopViews = [

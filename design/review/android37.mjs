@@ -96,7 +96,7 @@ try {
     await fits();
     await open('mirror');
     for(const n of [0,1,3,0]) {
-      await click('transit37','[data-n="'+n+'"]');
+      await run('w.miga37.setFault("transit39'+n+'")');
       assert.equal(await run('return q(".access37-metrics span:last-child strong").textContent'),String(n+5));
     }
     await open('pinned');

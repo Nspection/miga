@@ -17,7 +17,7 @@ try {
     for (const theme of ['dark','light']) for (const view of ['mirror']) {
       await page.eval(`view37.value='${view}'; theme37.value='${theme}'; open37.click()`);
       await delay(100);
-      if(platform==='Windows')await page.eval(`document.querySelector('[data-do37="activity"]').click()`);
+      await page.eval(`fault37.value='transit391';fault37.onchange()`);
       const info=await page.eval(`(()=>{const d='${platform}'==='Android'?document.querySelector('iframe').contentDocument:document;const c=d.querySelector('[data-transit-row]');if(!c)return d.body.innerText.slice(-220);c.scrollIntoView({block:'nearest'});return 'ok'})()`);
       console.log(platform,info);
       await delay(200);

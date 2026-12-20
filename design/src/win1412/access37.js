@@ -1,6 +1,7 @@
 // MIGA-37. Local, inert examples only. No networking, filesystem, clipboard or real credentials.
 (() => {
   'use strict';
+  const R=window.recovery39;
   const M = window.MigaDesign, app = M.win1412, S = M.win1412servers;
   const state = app.getState, esc = M.win1412view.esc;
   const protocols = ['MIGA', 'AmneziaWG 2.0', 'AmneziaWG 3.1'];
@@ -64,7 +65,7 @@
     S.syncServerContext(st);
     const a=st.access37={screen,fault,page:'list',index:0,serial:100};
     const r=a.current=server().rows[0];
-    if (screen==='mirror') a.transit=0;
+    if (screen==='mirror') a.transit=/^transit39[013]$/.test(fault)?Number(fault.at(-1)):0;
     if (fault==='expired') {r.expired=true; r.devices.forEach(d=>d.active=false);}
     if (fault==='pause') server().paused=true;
     if (fault==='long') {
@@ -112,6 +113,11 @@
     else if(screen==='router') router();
     else if(['devices','maintenance'].includes(screen)) a.page=screen;
     if(screen==='awgPorts') Object.assign(st,{section:'servers',adminView:'section',adminSection:'ports'});
+    if(['admin','mirror','devices'].includes(screen)){
+      if(fault==='twins39') r.devices=['Windows','Windows','Android','Android'].map((name,i)=>device(i+1,name,i<2));
+      if(fault==='empty39' && screen!=='devices') server().rows=[];
+      if(fault==='pending39') {r.pending39=true;r.devices=[];}
+    }
     st.themePreference=theme;
     render();
     if(screen==='awgPorts') document.querySelector('[data-awg-ports]')?.scrollIntoView({block:'nearest'});
@@ -147,25 +153,29 @@
     const own=s.paused?0:s.rows.reduce((n,r)=>n+(r.unknown||r.targetIp?0:count(r)),0);
     const transit=s.paused?0:s.name==='Finland'?a.transit??0:0;
     const metric=(title,n)=>`<span>${title} <strong>${unknown?'Нет данных':n}</strong></span>`;
-    return `<div class="a37-stats">${metric('Собственные',own)}${metric('Транзитные',transit)}${metric('Всего',own+transit)}
-      ${link('limit','Общий лимит · '+s.limit)}</div>`+
-      (s.name==='Finland'?row(note('Транзитных мест · 3'),link('activity','Обновить активность')):'')+
+    return `<div class="a37-stats"><div class="a39-metrics">${metric('Собственные',own)}${metric('Транзитные',transit)}${metric('Всего',own+transit)}
+      </div></div>`;
+  }
+  function limitsFooter(s,a) {
+    return '<div class="a39-footer"><span>Общий лимит · '+s.limit+'</span>'+button('limit',a.limitOpen?'Свернуть':'Настроить')+'</div>'+
       (a.limitOpen?row(field('max','Максимум подключений',a.draft.max,'number','min="1" max="512"'),button('saveLimit','Сохранить лимит сервера')):'');
   }
   function stateLabel(r) {
-    return r.deleted?'Удалено':r.revoked?'Отозвано':r.expired?'Срок истёк':!r.enabled?'Отключено':r.role&&!r.claimed?'Ожидает активации':'Действует';
+    return r.pending39?'Настройка не завершена':r.deleted?'Удалено':r.revoked?'Отозвано':r.expired?'Срок истёк':!r.enabled?'Отключено':r.role&&!r.claimed?'Ожидает активации':'Действует';
   }
   const green = r => !r.deleted && !r.revoked && !r.expired && r.enabled;
   function list() {
     const s=server(),a=model();
-    return row(primary('create','Создать приглашение'),button('refresh','Обновить приглашения'),link('maintenance','Обслуживание'))+
-      stats()+status()+(s.paused?warning('VPN и транзит приостановлены. Управление доступно. ' + link('pause','Возобновить')):'')+
+    return '<div class="a39-summary"><div class="a39-actions">'+primary('create','Создать приглашение')+button('refresh','Обновить приглашения')+'</div>'+stats()+'</div><div class="a39-list">'+status()+
+      (R.queue(s,a.fault)?warning(esc(R.queue(s,a.fault))):'')+
+      (R.warnings[a.fault]?warning(R.warnings[a.fault]):'')+
+      (!s.rows.length?note('Пока нет приглашений'):'')+(s.paused?warning('VPN и транзит приостановлены. Управление доступно.'):'')+
       s.rows.slice(a.index*5,a.index*5+5).map(r=>{
-        if(r.targetIp) return `<div class="a37-entry" data-transit-row>
+        if(r.targetIp) return `<button class="a37-entry" data-do37="open:${r.id}" data-transit-row>
           <span class="w1412-inv-icon">${esc(r.name[0])}</span>
           <span><b>${esc(r.name)} — Зеркало ${esc(r.targetIp)}</b>${note(stateLabel(r))}${note(protocols[r.protocol])}</span>
           <span class="a37-end">${problem('stats')?'Нет данных':`Подключения ${s.paused?0:a.transit??0} / ${limits(r)}`}</span>
-        </div>`;
+        </button>`;
         const title=r.unknown?'ID '+r.id:esc(r.name);
         const info=r.unknown?'Сведения недоступны':`${r.role?'Администратор · ':''}${route(r)} · ${term(r)} · ${stateLabel(r)}`;
         return `<button type="button" class="a37-entry" data-do37="open:${r.id}">
@@ -173,7 +183,7 @@
           <span><b>${title}</b>${note(info)}${r.unknown?'':note(protocols[r.protocol])}</span>
           <span class="a37-end">${r.unknown||problem('stats')?'Нет данных':`Подключения ${s.paused?0:count(r)} / ${limits(r)}${note('Устройств · '+r.devices.filter(d=>!d.revoked).length)}`}</span>
         </button>`;
-      }).join('')+pager(s.rows.length,a.index);
+      }).join('')+pager(s.rows.length,a.index)+'</div>'+limitsFooter(s,a);
   }
   const mirrorLabel = name => name ? name+' · '+ips[hosts.indexOf(name)] : '';
   function mirrorField(d) {
@@ -240,7 +250,7 @@
       (d.role?note('Одноразовое приглашение на одно устройство. Управление и удаление MIGA доступны только через MIGA.'):
         problem('denied')?note('Нет прав на выдачу приглашения администратора.'):'');
     return heading(editing?'Изменить приглашение':'Создать приглашение',editing?'devices':'list',editing?'К устройствам':'К приглашениям')+
-      `<fieldset ${a.pending?'disabled':''}>${row(field('name','Имя',d.name,'text','maxlength="256"'),field('limit','Количество',d.limit,'number','min="0" max="512"'+(d.role?' disabled':'')),editing?'':primary('issue','Создать'))}
+      `<fieldset ${a.pending?'disabled':''}>${row(field('name','Имя',d.name,'text',''),field('limit','Количество',d.limit,'number','min="0" max="512"'+(d.role?' disabled':'')),editing?'':primary('issue','Создать'))}
       ${editing?note('Для смены маршрута или протокола создайте новое приглашение.'):`<button type="button" class="a37-disclosure" data-do37="expand" aria-expanded="${d.expanded===true}">Дополнительно</button>`}
       ${editing||d.expanded?`<div class="a37-extra">
        ${note('Количество — предел одновременных подключений по приглашению. При 0 действует общий лимит сервера.')}
@@ -254,10 +264,17 @@
       ${editing?primary('save','Сохранить изменения'):''}</fieldset>`+status()+pending();
   }
   function pending() {
+    const p=model().progress39;
+    if(p) return p.waiting?button('stop39','Отмена'):p.renew?primary('renew39','Перевыпустить'):
+      row(primary('reconcile','Проверить результат'),p.cancel?button('undo','Отменить настройку'):'');
     return model().pending?row(primary('reconcile','Проверить результат'),button('undo','Отменить настройку')):'';
   }
   function devices() {
     const a=model(),r=a.current;
+    if(r.targetIp||r.pending39) return heading(esc(r.name))+
+      note((r.targetIp?'Finland → NewYork · '+r.targetIp:route(r))+' · '+protocols[r.protocol])+
+      warning(r.pending39?'Настройка не завершена. Доступ ещё не выдан.':'На зеркале можно отключить только этот маршрут.')+
+      button('remove39',R.label(r),'a37-danger')+status();
     if(r.unknown) return heading('ID '+r.id)+note('Получен только идентификатор. Сведения недоступны.')+button('refresh','Обновить');
     const active=green(r),statsLost=problem('stats');
     const access=`<b>${stateLabel(r)}</b> · ${term(r)} · ${route(r)} · подключений ${statsLost?'нет данных':server().paused?0:count(r)} / ${limits(r)}`;
@@ -267,16 +284,19 @@
         active&&!r.role?button('share','Поделиться'):'',link('more','Действия ⋯'))+
       (a.more?row(button('disconnect','Отключить текущие сеансы…','',!count(r)),
         !r.role?button('promote','Пригласить администратора…'):'',
-        button('revoke','Отозвать доступ…','',r.revoked),button('delete','Удалить приглашение…','a37-danger')):'')+
-      status()+(r.cleanup?row(warning('Доступ на цели заблокирован. '+r.via+' ещё не подтвердил очистку транзита.'),button('finish','Продолжить очистку')):'')+
+        r.via?'':button('revoke','Отозвать доступ…','',r.revoked)+button('delete','Удалить приглашение…','a37-danger')):'')+
+      (r.via?row(button('remove39',R.label(r),'a37-danger')):'')+status()+
+      (problem('missing39')?warning(R.warnings.missing39):deviceBody());
+    function deviceBody(){return (r.cleanup?row(warning('Доступ на цели заблокирован. '+r.via+' ещё не подтвердил очистку транзита.'),button('finish','Продолжить очистку')):'')+
       (r.via?note('Зеркало закреплено. Для другого маршрута создайте и импортируйте новое приглашение, для Keenetic — новый .conf. '+link('create','Создать приглашение')):'')+
       (r.devices.length?r.devices.slice(a.index*5,a.index*5+5).map(d=>{
         const label=d.revoked?'Ключ отозван':!active?'Нет доступа':statsLost?'Нет данных':d.active&&!server().paused?protocols[r.protocol]+' · активно':'Нет подключения';
         const traffic=statsLost?'Нет данных':d.activity?`Активность · ${d.activity} · получено 28 МБ · отправлено 4 МБ`:'Активности ещё не было';
         return `<div class="a37-device"><div><b>${esc(d.name)}</b> · ${label}
-          ${note(d.ip+' · '+traffic)}</div>
+          ${note(esc(r.name)+' · №'+d.id+' · '+d.ip+' · '+traffic)}</div>
           ${d.revoked?'':row(awg(r)?link('reissue:'+d.id,'Перевыпустить'):'',link('drop:'+d.id,'Отозвать'))}</div>`;
       }).join(''):note('Нет выданных устройств.'))+pager(r.devices.length,a.index);
+  }
   }
   function routerForm() {
     const a=model(),d=a.draft,r=a.current;
@@ -293,6 +313,7 @@
       esc(r.name)+' · '+protocols[r.protocol]+' · '+term(r);
     const text=d?`Демонстрация · ${protocols[r.protocol]} · №${d.id}–${d.revision}\n[Interface]\nAddress = ${d.ip}/32\nPrivateKey = [скрыт]\n[Peer]\nEndpoint = ${ips[hosts.indexOf(r.via||r.host)]}:${r.protocol===1?51820:51831}`:'Демонстрация MIGA · №'+r.id;
     return (a.dialog?'':heading(d?'Конфигурация готова':'Приглашение готово','devices','К устройствам'))+
+      (r.issued39&&!d&&!a.dialog?note(r.via?r.via+' и '+r.host+' подтвердили выдачу.':r.host+' · проверка пройдена.'):'')+
       (a.invalid?status():`<b>${summary}</b>`+
       (d?warning('Закрытый ключ присутствует в файле, тексте и QR. Все копии дают один доступ. После закрытия потребуется перевыпуск.'):
         note(r.role?'Одноразовое приглашение администратора. Используйте только на одном устройстве.':'Другое устройство получит свои ключи и IP. Лимит подключений общий. Персональные ключи не передаются.'))+
@@ -392,6 +413,16 @@
     if(d.role&&+d.limit!==1) return fail('Для администратора укажите количество 1.');
     if(editing&&!confirmed&&+d.limit&&+d.limit<count(a.current))
       return ask('reduce','Снизить лимит?',`Завершатся подключения сверх нового лимита. Сейчас активно ${count(a.current)}, останется ${d.limit}.`,'Снизить лимит');
+    const reason=R.check(d.name,target(),d.via,a.fault);
+    if(reason) return fail(reason);
+    if(!editing && (a.progress39=R.progress(a.fault,d.via,target()))) {
+      a.pending='issue';
+      say(a.progress39.message);
+      if(a.progress39.waiting||problem('lost39')) setTimeout(()=>{
+        if(model()===a&&a.pending==='issue'&&a.draft===d&&server()?.name===a.host){run('reconcile');render();}
+      },2000);
+      return;
+    }
     if(!checkOperation(editing?'save':'issue',d.via)) return;
     const days=d.timed?+d.days:0;
     if(editing) {
@@ -403,6 +434,7 @@
     } else {
       const r=invite(target(),d.name.trim(),++a.serial,d.via,d.protocol,+d.limit);
       Object.assign(r,{role:d.role,days,until:until(days)});
+      r.issued39=true;
       server().rows.unshift(r);
       a.current=r;
       showExport();
@@ -476,8 +508,14 @@
       case 'close': a.dialog=null; a.media=null; a.shared=null; a.replacing=false; break;
       case 'list': case 'devices': case 'maintenance': move(action); a.more=false; break;
       case 'open': a.current=s.rows.find(x=>x.id===+param); move('devices'); a.more=false; break;
-      case 'refresh': if(problem('stats')) consumeFault(); say('Обновлено только что.'); break;
-      case 'activity': a.transit=({0:1,1:3,3:0})[a.transit??0]; break;
+      case 'remove39':
+        if(R.blocked[a.fault]) return fail(R.blocked[a.fault]);
+        if(!confirmed) return ask(id,R.label(r)+'?',esc(r.name)+' · '+R.detail(r),R.label(r));
+        if(r.targetIp) a.transit=0;
+        move('list');
+        say(R.remove(s,s.rows,r,target(),a.fault));
+        return;
+      case 'refresh': if(R.warnings[a.fault]) return fail(R.warnings[a.fault]); if(problem('stats')) consumeFault(); say('Обновлено только что.'); break;
       case 'limit': a.limitOpen=!a.limitOpen; a.draft={max:s.limit}; break;
       case 'saveLimit':
         if(!/^\d+$/.test(d.max)||d.max<1||d.max>512) return fail('Укажите общий лимит от 1 до 512.');
@@ -493,13 +531,20 @@
       case 'via': d.via=hosts[+param]; break;
       case 'issue': case 'save': return save(action==='save',confirmed);
       case 'reduce': return save(true,true);
+      case 'stop39': a.pending=a.progress39=null; say('Проверка остановлена. Доступ не создан.'); return;
+      case 'renew39':
+        if(!confirmed) return ask(id,'Перевыпустить ключ?','Прежний ключ перестанет работать. Срок и количество останутся прежними.','Перевыпустить');
+        return run('reconcile');
       case 'reconcile': {
+        if(a.progress39){a.progress39=null;consumeFault();}
         const op=a.pending;
         a.pending=null;
         if(problem('lost')||problem('offline')) consumeFault();
         return run(op,true);
       }
-      case 'undo': a.pending=null; say('Настройка отменена. После восстановления очистим только изменения этой операции.'); break;
+      case 'undo':
+        if(a.progress39&&!confirmed) return ask(id,'Отменить настройку?',R.detail({pending39:true}),'Отменить настройку');
+        a.progress39=null; a.pending=null; say('Настройка отменена. После восстановления очистим только изменения этой операции.'); break;
       case 'router': if(awg(r)) return router(); break;
       case 'issueRouter': {
         if(!awg(r)) return fail('Для роутера требуется приглашение AmneziaWG.');
@@ -533,13 +578,13 @@
         if(r.deleted) {s.rows=s.rows.filter(x=>x!==r);move('list');}
         say('Изменения подтверждены. Очистка завершена.'); break;
       case 'reissue':
-        if(!confirmed) return ask(id,'Перевыпустить ключ?','Все прежние копии перестанут работать. Импортируйте новый .conf на Keenetic.','Перевыпустить');
+        if(!confirmed) return ask(id,'Перевыпустить ключ?',esc(r.name+' · '+dev.name+' · №'+dev.id+' · '+dev.ip)+'. Все прежние копии перестанут работать. Потребуется повторный импорт.','Перевыпустить');
         if(!green(r)) return fail('Сначала включите доступ и проверьте срок.');
         if(problem('denied')||problem('offline')) return fail('Не удалось подтвердить замену. Старый ключ сохранён.');
         dev.revision++; dev.active=false; dev.activity=''; return showExport(dev);
       case 'drop':
         if(problem('denied')) return fail('Нет прав на отзыв устройства.');
-        if(!confirmed) return ask(id,'Отозвать устройство?','Все копии его ключа перестанут работать. Другие устройства сохранят доступ. Действующее общее приглашение позволяет запросить новый ключ.','Отозвать');
+        if(!confirmed) return ask(id,'Отозвать устройство?',esc(r.name+' · '+dev.name+' · №'+dev.id+' · '+dev.ip)+'. Все копии его ключа перестанут работать. Другие устройства сохранят доступ. Действующее общее приглашение позволяет запросить новый ключ.','Отозвать');
         dev.revoked=true;dev.active=false; break;
       case 'share': case 'shareProfile':
         Object.assign(a,{dialog:'share',media:null,external:null,shared:action==='share'?r:a.profile.access37,invalid:false}); break;
@@ -617,7 +662,7 @@
     if(!id) return;
     e.stopImmediatePropagation();
     if(id==='backupSsh'&&!a.sshRoute&&!document.querySelector('[data-ssh37] mirror-picker').check()) return;
-    if(a.pending && !['reconcile','undo','yes','no'].includes(id)) {
+    if(a.pending && !['stop39','renew39','reconcile','undo','yes','no'].includes(id)) {
       fail('Сначала проверьте результат или отмените настройку.');
       return render();
     }
@@ -629,7 +674,7 @@
     }
     if(id.startsWith('profile:')) {a.profile=S.findProfile(state(),id.split(':')[1]);a.dialog='profile';say('');}
     else run(id);
-    render(['expand','mirror','via','more','toggle','text','file','qr','copy','write','limit','activity'].includes(id.split(':')[0]));
+    render(['expand','mirror','via','more','toggle','text','file','qr','copy','write','limit'].includes(id.split(':')[0]));
     if(id==='mirror'&&a.draft.mirror&&(problem('none')||problem('old'))) showChoices(document.getElementById('a37-query'));
     if(a.dialog==='preview'||id==='connect'||id.startsWith('read:')) restoreMirror(old);
     if(a.dialog==='profile' && a.rememberChoice!==undefined) {
@@ -689,6 +734,9 @@
       if(!a) return;
       const old=localSnapshot();
       a.fault=fault;
+      if(/^transit39[013]$/.test(fault)) a.transit=Number(fault.at(-1));
+      if(!fault && a.progress39 && !a.progress39.renew) run('reconcile');
+      else if(!fault && server()?.queue39?.length) say(R.sync(server()));
       if(problem('stale')&&a.dialog==='share') {
         a.invalid=true;
         a.media=null;
@@ -701,6 +749,7 @@
       const a=model();
       if(!a) return;
       if(a.external&&a.page==='export') {move('devices'); fail('Закрытый ключ больше недоступен. Перевыпустите ключ устройства.');}
+      else if(a.progress39) say(a.progress39.message);
       else say(a.pending?'Проверьте результат незавершённой операции.':'Профили и правила сохранены.');
       render();
     }
