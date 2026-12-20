@@ -58,6 +58,7 @@ class MultiTunnelEngine(
     private val packetClockNanos: () -> Long = System::nanoTime,
     strictFullMode: Boolean = false,
     private val exchangeEcho: ((DirectEcho) -> ByteArray?)? = null,
+    private val udpObserver: ConnectionOwnerResolver? = null,
 ) : Closeable {
     // The strict full-tunnel option predates 2.2 and explicitly denies IPv6.
     // Keep ::/0 captured by VpnService so the OS cannot bypass this policy.
@@ -71,17 +72,23 @@ class MultiTunnelEngine(
         data class In(val id: String, val generation: Long, val datagram: ReceivedDatagram, val receivedAtNanos: Long) : Event
         data class DirectIn(val generation: Long, val bytes: ByteArray) : Event
         data class Resolved(val key: FlowKey, val request: Request, val uid: Int) : Event
+        class Checked(val batch: ReplyBatch, val uid: Int) : Event
         data class EchoIn(val bytes: ByteArray) : Event
     }
     private data class Active(val server: ServerTransport, val reader: Thread)
     private data class DirectActive(val stack: DirectPacketStack, val generation: Long)
     private data class AuxiliaryPort(val profileId: String, val generation: Long, var observed: Boolean = false)
     private data class Pin(val id: String?, val generation: Long, var seen: Long, val uid: Int,
-                           val syn: Long?, var checked: Long, var capturedThrough: Long, val actualIp: IpAddress? = null)
+                           val syn: Long?, var checked: Long, var capturedThrough: Long, val actualIp: IpAddress? = null,
+                           var udpPort: Int = 0, var socketClosed: Boolean = false)
     private class Request(val packet: Event.Out) {
         var tail = ArrayDeque<Event.Out>()
     }
     private data class ServerFlow(val id: String, val generation: Long, val wire: FlowKey)
+    private class ReplyBatch(val key: FlowKey, val flow: ServerFlow, val pin: Pin, val started: Long) {
+        val packets = ArrayList<Pair<ByteArray, Long>>()
+    }
+    private class Watch(val pin: Pin, val started: Long, var misses: Int = 0)
     private sealed interface Target {
         data class Server(val value: ServerTransport) : Target
         data class Direct(val value: DirectActive) : Target
@@ -123,12 +130,22 @@ class MultiTunnelEngine(
     private val dnsRouting = DnsRouting(clock, dnsRules, dnsProfileId)
     private val pins = LinkedHashMap<FlowKey, Pin>(16, .75f, true)
     private val wireToOriginal = HashMap<ServerFlow, FlowKey>()
+    private val retiredUdp = LinkedHashMap<ServerFlow, Long>()
+    private var overflowUntil: LongArray? = null
+    private var nextUdpPort = 49152
+    private val checking = mutableMapOf<ServerFlow, ReplyBatch>()
+    private var pendingReplies = 0
+    private val watches = LinkedHashMap<FlowKey, Watch>()
+    private val observerThread = udpObserver?.let {
+        java.util.concurrent.ScheduledThreadPoolExecutor(1) { task -> Thread(task, "miga-udp-watch") }
+    }
+    private var scheduled = false
     private val unknown = LinkedHashMap<FlowKey, Long>(16, .75f, true)
     private val auxiliaryPorts = HashMap<Int, AuxiliaryPort>()
     private val retiredAuxiliaryPorts = LinkedHashMap<Int, Long>()
     private val queue = ArrayBlockingQueue<Event>(queueCapacity)
     // Lookup completions must not evict a TUN packet from a full data queue.
-    private val completedOwners = ArrayBlockingQueue<Event.Resolved>(128)
+    private val completedOwners = ArrayBlockingQueue<Event>(128)
     private val available = Semaphore(0)
 
     private fun offerPacket(event: Event): Boolean {
@@ -336,6 +353,7 @@ class MultiTunnelEngine(
             when (event) {
                 is Event.Out -> outgoing(event)
                 is Event.Resolved -> finishOwner(event)
+                is Event.Checked -> finishReplies(event)
                 is Event.In -> incoming(event)
                 is Event.DirectIn -> incomingDirect(event)
                 is Event.EchoIn -> {
@@ -480,9 +498,9 @@ class MultiTunnelEngine(
                 }
                 if (unknown[key]?.let { now >= it && now - it < 50 } == true) return
                 pin == null || (syn != null && syn != pin.syn) ||
-                    // In split mode a packet already captured before the previous
-                    // UID result cannot inherit it, even within one clock tick.
-                    (key.protocol == 17 && (serviceDns || now != pin.checked ||
+                    // A platform socket observer can detect replacement even after
+                    // the previous response in the same tick. Never call it on TUN.
+                    (key.protocol == 17 && (udpObserver != null || serviceDns || now != pin.checked ||
                         (allowDirect && event.sequence <= pin.capturedThrough)))
             }
             if (needsOwner) return resolveOwner(key, event)
@@ -563,9 +581,11 @@ class MultiTunnelEngine(
             .coerceAtMost(TunnelPacketLimits.TUNNEL_MAX_MSS)
         if (maxMss < 1) return
         val clamped = packet.clampMssForSend(maxMss) ?: return
-        val actualIp = synchronized(lock) { pins[key]?.actualIp }
-        val payload = if (actualIp != null && actualIp != key.destination)
+        val pin = synchronized(lock) { pins[key] } ?: return
+        val actualIp = pin.actualIp
+        val translated = if (actualIp != null && actualIp != key.destination)
             PacketRewrite.address(packet.copy(bytes = clamped), actualIp, true) else clamped
+        val payload = if (pin.udpPort != 0) udpPort(translated, packet.headerLength, pin.udpPort, source = true) else translated
         if (fullProfileId == null && packet.protocol == 6 && key.destinationPort == 53 && key.destinationIp == DNS_ADDRESS) {
             val generations = synchronized(lock) { active.mapValues { it.value.server.generation } }
             val observation = dnsRouting.observeTcpChecked(packet, true, server.generation,
@@ -589,6 +609,7 @@ class MultiTunnelEngine(
                 if (packet.protocol == 6) server.transport.deferTcp(payload)
                 throw error
             }
+            if (udpObserver != null && key.protocol == 17 && pin.uid >= 0) watch(key, pin, now)
             if (packet.protocol == 6 && packet.bytes[packet.headerLength + 13].toInt() and 2 != 0 &&
                 key.destinationPort == 53 && key.destinationIp == DNS_ADDRESS &&
                 key.sourceIp == VPN_ADDRESS) synchronized(lock) {
@@ -692,6 +713,8 @@ class MultiTunnelEngine(
                     is Target.Server -> Pin(target.value.profileId, target.value.generation, now, uid, syn, request?.receivedAtMillis ?: now, capturedSequence, mappedIp)
                     is Target.Direct -> Pin(null, target.value.generation, now, uid, syn, request?.receivedAtMillis ?: now, capturedSequence)
                 }
+                if (pin.id != null && uid >= 0 && key.protocol == 17 && !allocateUdp(key, pin, now))
+                    return@synchronized null
                 val wire = serverFlow(key, pin)
                 if (wire != null) {
                     val previous = wireToOriginal[wire]
@@ -774,9 +797,15 @@ class MultiTunnelEngine(
         val maxMss = (TunnelPacketLimits.MAX_INNER_PACKET - packet.headerLength - packet.transportHeaderLength)
             .coerceAtMost(TunnelPacketLimits.TUNNEL_MAX_MSS)
         val clamped = if (maxMss > 0) packet.clampMssForSend(maxMss) else null
-        val payload = if (clamped != null && key != wireKey)
+        if (clamped == null) { update(event.id, event.generation) { it.copy(malformed = it.malformed + 1) }; return }
+        val translated = if (key.destination != wireKey.destination)
             PacketRewrite.address(packet.copy(bytes = clamped), key.destination, false) else clamped
-        if (payload == null) { update(event.id, event.generation) { it.copy(malformed = it.malformed + 1) }; return }
+        val payload = if (key.sourcePort != wireKey.sourcePort)
+            udpPort(translated, packet.headerLength, key.sourcePort, source = false) else translated
+        if (udpObserver != null && fullProfileId == null && key.protocol == 17) {
+            checkReply(flow, key, payload, now, udpObserver)
+            return
+        }
         val stillOwned = synchronized(lock) {
             val pin = livePin(key, now)
             if (active[event.id]?.server?.generation != event.generation || pin == null ||
@@ -807,12 +836,161 @@ class MultiTunnelEngine(
     private fun serverFlow(key: FlowKey, pin: Pin): ServerFlow? = pin.id?.let {
         val address = pin.actualIp
         val wire = if (address != null && address != key.destination) key.copy(destination = address) else key
-        ServerFlow(it, pin.generation, wire)
+        ServerFlow(it, pin.generation, if (pin.udpPort == 0) wire else wire.copy(sourcePort = pin.udpPort))
+    }
+
+    // Only validated, complete UDP packets reach this point. The IP header
+    // stays unchanged; the UDP checksum covers the translated port in both families.
+    private fun udpPort(bytes: ByteArray, header: Int, port: Int, source: Boolean): ByteArray = bytes.copyOf().also {
+        Ipv4Packet.put16(it, if (source) header else header + 2, port)
+        Checksum.writeTransport(it, header, 17)
+    }
+
+    private fun allocateUdp(key: FlowKey, pin: Pin, now: Long): Boolean {
+        val expired = retiredUdp.entries.iterator()
+        while (expired.hasNext() && expired.next().value <= now) expired.remove()
+        val original = serverFlow(key, pin) ?: return false
+        if (availablePort(original, now)) return true
+        // A replacement socket must not inherit a live or recently retired
+        // reverse tuple. Keep one translation for its entire lifetime.
+        repeat(16384) {
+            val port = nextUdpPort
+            nextUdpPort = if (port == 65535) 49152 else port + 1
+            val candidate = original.copy(wire = original.wire.copy(sourcePort = port))
+            if (availablePort(candidate, now)) {
+                pin.udpPort = port
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun availablePort(flow: ServerFlow, now: Long): Boolean {
+        if (flow in wireToOriginal || flow in checking) return false
+        // A replacement connection to the same profile can reuse an external address.
+        val key = flow.copy(generation = 0)
+        return key !in retiredUdp && (overflowUntil?.get(key.hashCode() and 65535) ?: 0) <= now
+    }
+
+    private fun releaseWire(key: FlowKey, pin: Pin) {
+        val flow = serverFlow(key, pin) ?: return
+        wireToOriginal.remove(flow)
+        if (key.protocol != 17 || pin.uid < 0) return
+        watches.remove(key)
+        retiredUdp[flow.copy(generation = 0)] = clock.elapsedMillis() + 120_000
+        if (retiredUdp.size > 8192) {
+            // On overflow retain the deadline in a bounded table. A hash collision
+            // can require another port but cannot release an old port too early.
+            val oldest = retiredUdp.keys.first()
+            val deadlines = overflowUntil ?: LongArray(65536).also { overflowUntil = it }
+            val slot = oldest.hashCode() and 65535
+            deadlines[slot] = maxOf(deadlines[slot], retiredUdp.remove(oldest)!!)
+        }
+    }
+
+    // Android exposes the UID but no socket cookie. Check for an observable
+    // gap while waiting for a response, never rotating a live port on a timer.
+    private fun watch(key: FlowKey, pin: Pin, now: Long) = synchronized(lock) {
+        if (!running.get() || pins[key] !== pin) return@synchronized
+        if (key !in watches && watches.size >= 64) return@synchronized
+        watches[key] = Watch(pin, now)
+        if (!scheduled) scheduleWatch()
+    }
+
+    private fun scheduleWatch() {
+        if (watches.isEmpty() || !running.get()) { scheduled = false; return }
+        scheduled = true
+        observerThread?.schedule(::observeSockets, 100, TimeUnit.MILLISECONDS)
+    }
+
+    private fun observeSockets() {
+        val samples = synchronized(lock) { watches.entries.take(8).map { it.key to it.value } }
+        for ((key, watch) in samples) {
+            if (!running.get()) return
+            val uid = try { udpObserver?.ownerUid(key) } catch (_: Exception) { null }
+            synchronized(lock) {
+                if (watches[key] !== watch) return@synchronized
+                watches.remove(key)
+                if (uid == -1) watch.misses++ else watch.misses = 0
+                if (watch.misses >= 2 || (uid != null && uid >= 0 && uid != watch.pin.uid)) {
+                    // Only the packet worker retires a flow. An observation that
+                    // races a newer send cannot invalidate its replacement.
+                    watch.pin.socketClosed = true
+                } else if (clock.elapsedMillis() - watch.started in 0 until 5000L) {
+                    watches[key] = watch
+                }
+            }
+        }
+        synchronized(lock) { scheduleWatch() }
+    }
+
+    // Coalesce a bounded burst into one asynchronous owner check. The packet
+    // worker alone consumes the batch and writes accepted replies to the TUN.
+    private fun checkReply(flow: ServerFlow, key: FlowKey, bytes: ByteArray, now: Long, observer: ConnectionOwnerResolver) {
+        val pending = checking[flow]
+        if (pendingReplies >= 128 || (pending?.packets?.size ?: 0) >= 64) {
+            queueDrops.incrementAndGet()
+            return
+        }
+        if (pending != null) {
+            pending.packets.add(bytes to decodedAt[0])
+            pendingReplies++
+            return
+        }
+        val pin = synchronized(lock) { pins[key] } ?: return
+        val batch = ReplyBatch(key, flow, pin, now)
+        batch.packets.add(bytes to decodedAt[0])
+        checking[flow] = batch
+        pendingReplies++
+        try {
+            ownerWorkers.execute {
+                val uid = try { observer.ownerUid(key) } catch (_: Exception) { -1 }
+                if (running.get()) try {
+                    completedOwners.put(Event.Checked(batch, uid))
+                    available.release()
+                } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            }
+        } catch (_: RejectedExecutionException) {
+            checking.remove(flow)
+            pendingReplies--
+            queueDrops.incrementAndGet()
+        }
+    }
+
+    private fun finishReplies(result: Event.Checked) {
+        val batch = result.batch
+        val flow = batch.flow
+        if (!checking.remove(flow, batch)) return
+        pendingReplies -= batch.packets.size
+        val now = clock.elapsedMillis()
+        val accepted = synchronized(lock) {
+            val pin = livePin(batch.key, now)
+            if (pin !== batch.pin || wireToOriginal[flow] != batch.key || now - batch.started !in 0 until 1000L) false
+            else if (pin.uid != result.uid) {
+                if (result.uid >= 0) removePin(batch.key)
+                false
+            } else {
+                watches.remove(batch.key)
+                pin.seen = now
+                true
+            }
+        }
+        if (!accepted) {
+            update(flow.id, flow.generation) { it.copy(unknownFlow = it.unknownFlow + batch.packets.size) }
+            return
+        }
+        for ((payload, received) in batch.packets) {
+            if (!running.get() || synchronized(lock) { batch.pin.socketClosed || pins[batch.key] !== batch.pin }) return
+            decodedAt[0] = received
+            val delay = try { submitToTun(payload) } catch (_: Exception) { onFatal(); return }
+            update(flow.id, flow.generation) { it.copy(received = it.received + 1,
+                inboundDelay = it.inboundDelay.record(delay), lastReplyMillis = now, unansweredSinceMillis = 0) }
+        }
     }
 
     private fun removePin(key: FlowKey) {
         val pin = pins.remove(key) ?: return
-        serverFlow(key, pin)?.let { wireToOriginal.remove(it) }
+        releaseWire(key, pin)
     }
 
     private fun removePins(predicate: (FlowKey, Pin) -> Boolean) {
@@ -820,14 +998,14 @@ class MultiTunnelEngine(
         while (iterator.hasNext()) {
             val (key, pin) = iterator.next()
             if (predicate(key, pin)) {
-                serverFlow(key, pin)?.let { wireToOriginal.remove(it) }
+                releaseWire(key, pin)
                 iterator.remove()
             }
         }
     }
 
     private fun expired(pin: Pin, now: Long): Boolean =
-        now < pin.seen || now - pin.seen >= flowTtlMillis
+        pin.socketClosed || now < pin.seen || now - pin.seen >= flowTtlMillis
 
     private fun livePin(key: FlowKey, now: Long): Pin? {
         val pin = pins[key] ?: return null
@@ -842,7 +1020,7 @@ class MultiTunnelEngine(
             if (!iterator.hasNext()) return
             val (key, pin) = iterator.next()
             if (!expired(pin, now)) return
-            serverFlow(key, pin)?.let { wireToOriginal.remove(it) }
+            releaseWire(key, pin)
             iterator.remove()
         }
     }
@@ -859,9 +1037,11 @@ class MultiTunnelEngine(
             val stack = direct
             active.clear(); serverSnapshot = emptyMap(); direct = null; pins.clear(); wireToOriginal.clear(); unknown.clear()
             auxiliaryPorts.clear(); retiredAuxiliaryPorts.clear()
+            watches.clear(); retiredUdp.clear(); overflowUntil = null
             dnsRouting?.clear()
             servers to stack
         }
+        observerThread?.shutdownNow()
         ownerWorkers.shutdownNow()
         echoWorkers.shutdownNow()
         val errors = mutableListOf<Throwable>()
@@ -878,6 +1058,7 @@ class MultiTunnelEngine(
         }
         queue.clear()
         completedOwners.clear()
+        if (worker?.isAlive != true) checking.clear()
         if (errors.isNotEmpty()) throw IOException("Multi-server tunnel cleanup failed").also { failure ->
             errors.forEach(failure::addSuppressed)
         }

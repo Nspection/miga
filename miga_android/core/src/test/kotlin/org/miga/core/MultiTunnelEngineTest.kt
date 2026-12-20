@@ -347,6 +347,100 @@ class MultiTunnelEngineTest {
     @Test fun changedPolicyRejectsTcpDirectAba() = policyDuringLookup(6, 41, true)
     @Test fun changedPolicyRejectsTcpVpnAba() = policyDuringLookup(6, 42, true)
 
+    private fun delayedVpnReply(ipv6: Boolean, sameUid: Boolean = false, silent: Boolean = false) {
+        val device = Device()
+        val vpn = Transport()
+        val uid = AtomicInteger(41)
+        val missing = CountDownLatch(2)
+        val stats = LinkedBlockingQueue<TunnelStats>()
+        val observer = ConnectionOwnerResolver {
+            uid.get().also { if (it < 0) missing.countDown() }
+        }
+        val engine = MultiTunnelEngine(device, observer, mapOf(41 to "a", 42 to "a"), "a",
+            { 1000L }, { _, _, s -> stats.add(s) }, { _, _ -> }, allowDirect = true, udpObserver = observer)
+        val source = 32403
+        fun request() = if (ipv6) packet6(1, 17, source) else packet(1, 2, source, 443)
+        fun reply(port: Int) = if (ipv6) packet6(1, 17, port, true) else packet(2, 1, 443, port)
+        fun send(): Int {
+            device.input.add(request())
+            val encoded = assertNotNull(vpn.output.poll(2, TimeUnit.SECONDS))
+            val parsed = assertNotNull(Ipv4Packet.parse(codec.decode(encoded, 6000)))
+            return parsed.sourcePort
+        }
+        fun receive(port: Int) {
+            vpn.input.add(ReceivedDatagram(codec.encode(reply(port), 6000), 1, 6000))
+        }
+        engine.start()
+        try {
+            engine.attach(server("a", 1, vpn, 1, 6000))
+            val old = send()
+            assertEquals(source, old)
+            if (sameUid) {
+                uid.set(-1)
+                assertTrue(missing.await(2, TimeUnit.SECONDS))
+                uid.set(41)
+            } else uid.set(42)
+            if (!silent) {
+                val fresh = send()
+                assertNotEquals(old, fresh)
+                assertEquals(fresh, send()) // keep a live socket stable
+                receive(fresh)
+                assertContentEquals(reply(source), device.output.poll(2, TimeUnit.SECONDS))
+            }
+            receive(old)
+            awaitStat(stats) { it.unknownFlow > 0 }
+            assertTrue(device.output.isEmpty())
+        } finally { engine.close() }
+    }
+
+    @Test fun lateVpnReplyChangedUid() = delayedVpnReply(false)
+    @Test fun lateVpnReplyChangedUidV6() = delayedVpnReply(true)
+    @Test fun lateVpnReplyReopenedSocket() = delayedVpnReply(false, sameUid = true)
+    @Test fun lateVpnReplySilentOwner() = delayedVpnReply(false, silent = true)
+
+    @Test fun lateVpnReplyCannotSurviveAnInFlightOwnerCheck() {
+        val device = Device()
+        val vpn = Transport()
+        val uid = AtomicInteger(41)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stats = LinkedBlockingQueue<TunnelStats>()
+        val observer = ConnectionOwnerResolver {
+            val captured = uid.get()
+            if (captured == 41) {
+                entered.countDown()
+                release.await()
+            }
+            captured
+        }
+        val engine = MultiTunnelEngine(device, { uid.get() }, mapOf(41 to "a", 42 to "a"), "a",
+            { 1000L }, { _, _, s -> stats.add(s) }, { _, _ -> }, allowDirect = true, udpObserver = observer)
+        fun send(): Int {
+            device.input.add(packet(1, 2, 32403, 443))
+            val bytes = assertNotNull(vpn.output.poll(2, TimeUnit.SECONDS))
+            return assertNotNull(Ipv4Packet.parse(codec.decode(bytes, 6000))).sourcePort
+        }
+        fun reply(port: Int, marker: Int) {
+            val bytes = packet(2, 1, 443, port, payload = byteArrayOf(marker.toByte()))
+            vpn.input.add(ReceivedDatagram(codec.encode(bytes, 6000), 1, 6000))
+        }
+        engine.start()
+        try {
+            engine.attach(server("a", 1, vpn, 1, 6000))
+            reply(send(), 1)
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            uid.set(42)
+            val fresh = send()
+            assertNotEquals(32403, fresh)
+            release.countDown()
+            awaitStat(stats) { it.unknownFlow > 0 }
+            reply(fresh, 2)
+            val actual = assertNotNull(device.output.poll(2, TimeUnit.SECONDS))
+            assertContentEquals(packet(2, 1, 443, 32403, payload = byteArrayOf(2)), actual)
+            assertTrue(device.output.isEmpty())
+        } finally { release.countDown(); engine.close() }
+    }
+
     @Test fun newSynRechecksUid() = checkOwnerChange(6)
     @Test fun udpRechecksUid() = checkOwnerChange(17)
     @Test fun temporaryUnknownRetriesPromptly() = checkOwnerChange(17, -1)
