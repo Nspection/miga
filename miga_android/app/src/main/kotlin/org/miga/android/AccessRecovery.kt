@@ -57,9 +57,16 @@ internal suspend fun reconcileAccess(context: Context, model: MigaViewModel, loc
             if (other != null && other.flag("found")) {
                 check(row.matchesPeer(other, host))
                 remote.stopAccess(other, !row.flag("issued"))
-                val here = local.accessCommand("inspect", query, false)
-                val there = remote.accessCommand("inspect", query, false)
-                check(here.flag("revoked") && there.flag("revoked"))
+                suspend fun inspectRevoked(): Pair<JSONObject, JSONObject> {
+                    val here = local.accessCommand("inspect", query, false)
+                    val there = remote.accessCommand("inspect", query, false)
+                    check(here.flag("found") && there.flag("found") && here.flag("revoked") && there.flag("revoked"))
+                    check(here.opt("id") == row.opt("id") && here.opt("binding") == row.opt("binding") &&
+                        here.opt("mode") == (if (row.isTransit) "mirror" else "target") && row.matchesPeer(there, host))
+                    check(!here.isNull("pending") && !there.isNull("pending"))
+                    return here to there
+                }
+                val (here, there) = inspectRevoked()
                 if (!here.flag("pending") && !there.flag("pending")) return@withEntry JSONObject().put("ok", true)
                 if ((!here.flag("pending") || !there.isNull("proof")) &&
                     (!there.flag("pending") || !here.isNull("proof"))) {
@@ -69,7 +76,8 @@ internal suspend fun reconcileAccess(context: Context, model: MigaViewModel, loc
                     }
                     if (here.flag("pending")) confirm(local, there)
                     if (there.flag("pending")) confirm(remote, here)
-                    return@withEntry JSONObject().put("ok", true)
+                    val (afterLocal, afterRemote) = inspectRevoked()
+                    return@withEntry JSONObject().put("ok", !afterLocal.flag("pending") && !afterRemote.flag("pending"))
                 }
             }
             val receipt = mirror.accessCommand("receipt", query, false)
@@ -103,9 +111,9 @@ internal class AccessJournal(context: Context, private val key: String) {
     private val cleanupFolder = "access-cleanup/$ref"
     private val cleanupDir = java.io.File(context.noBackupFilesDir, cleanupFolder)
     private val cleanup = ProtectedFiles(context, cleanupFolder, "miga_access_drafts_v1")
-    fun defer(attempt: JSONObject) {
+    fun defer(attempt: JSONObject, binding: String?) {
         val id = attempt.getString("id")
-        val record = JSONObject().put("id", id).put("mirror", attempt.getString("mirror"))
+        val record = JSONObject().put("id", id).put("mirror", attempt.getString("mirror")).put("binding", binding)
             .put("address", attempt.getJSONObject("params").getString("mirror_ip"))
         cleanup.put(id, "$key/$id", record.toString(), true)
     }
@@ -126,21 +134,62 @@ internal suspend fun checkDeferredCleanup(context: Context, model: MigaViewModel
     val peer = entries.singleOrNull { it.id == record.getString("mirror") && it.address == record.getString("address") }
         ?: return false
     val id = UUID.fromString(record.getString("id")).toString().replace("-", "")
-    val query = JSONObject().put("id", id)
     return optionalAccess {
-        val target = local.accessCommand("inspect", query, false)
-        check(target.flag("found") && target.flag("revoked") && target.opt("id") == id &&
-            target.opt("mode") == "target" && target.opt("mirror_ip") == peer.address)
         withEntry(context, model, peer) { remote ->
-            val entry = remote.accessCommand("inspect", query, false)
-            check(entry.opt("found") is Boolean)
-            if (entry.flag("found")) {
-                check(entry.opt("id") == id && entry.opt("mode") == "mirror" &&
-                    entry.opt("target_ip") == host && entry.opt("mirror_ip") == peer.address)
-                check(entry.opt("issued") == false || entry.opt("issued") == 0)
-                remote.stopAccess(entry, true)
+            val complete = verifyCancelledReservation(id, host, peer.address, record.opt("binding") as? String) {
+                onMirror, op, payload ->
+                val side = if (onMirror) remote else local
+                side.accessCommand(op, payload, mutation = op != "inspect")
             }
-            JSONObject().put("ok", true)
+            JSONObject().put("ok", complete)
         }.flag("ok")
     } == true
 }
+
+// A successful cancel is local. Only fresh, matching tombstones establish that
+// both servers have released the route, even when confirm itself returned OK.
+internal suspend fun verifyCancelledReservation(
+    id: String, host: String, address: String, expectedBinding: String?,
+    call: suspend (onMirror: Boolean, op: String, payload: JSONObject) -> JSONObject
+): Boolean = optionalAccess {
+    fun query() = JSONObject().put("id", id)
+    fun JSONObject.zero(key: String) = opt(key) == false || opt(key) == 0
+    suspend fun inspect(peer: Boolean): JSONObject {
+        val row = call(peer, "inspect", query())
+        check(row.opt("found") is Boolean)
+        if (row.flag("found")) {
+            check(row.opt("id") == id && row.opt("target_ip") == host && row.opt("mirror_ip") == address)
+            check(row.opt("mode") == (if (peer) "mirror" else "target"))
+            check(row.zero("issued"))
+        }
+        return row
+    }
+    val target = inspect(false)
+    check(target.flag("found") && target.flag("revoked"))
+    val binding = target.opt("binding") as? String
+    if (expectedBinding != null) check(binding == expectedBinding)
+    val entry = inspect(true)
+    if (!entry.flag("found")) return@optionalAccess target.zero("pending")
+    check(binding != null && binding.matches(Regex("[0-9a-f]{64}")) && entry.opt("binding") == binding)
+    if (!entry.flag("revoked")) {
+        check(entry.zero("revoked"))
+        try {
+            call(true, "cancel", query().put("revision", entry.getLong("revision")))
+        } catch (failure: AdministrationError) {
+            if (failure.code != "mirror_cleanup_pending") throw failure
+        }
+    }
+    suspend fun tombstone(peer: Boolean) = inspect(peer).also {
+        check(it.flag("found") && it.flag("revoked") && it.opt("binding") == binding)
+    }
+    val here = tombstone(false)
+    val there = tombstone(true)
+    suspend fun confirm(peer: Boolean, proof: JSONObject) {
+        val signed = proof.opt("proof") as? String
+        check(!signed.isNullOrEmpty())
+        call(peer, "confirm", query().put("proof", signed))
+    }
+    if (here.flag("pending")) confirm(false, there)
+    if (there.flag("pending")) confirm(true, here)
+    tombstone(false).zero("pending") && tombstone(true).zero("pending")
+} == true

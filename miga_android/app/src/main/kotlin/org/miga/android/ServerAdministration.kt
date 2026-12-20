@@ -238,6 +238,7 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "router_required" -> "Для перевыпуска выберите роутер."
     "access_incomplete" -> "Выдача не завершена. Повторите с теми же параметрами или отмените настройку в списке."
     "access_already_issued" -> "Приглашение уже выдано. Нажмите «Повторить», чтобы получить его. Доступ сохранён."
+    "setup_cleanup_pending" -> "На цели настройка отменена. Ждём подтверждения очистки зеркала."
     "setup_cancelled" -> "Настройка отменена. Введённые данные сохранены."
     "mirror_update_required" -> "Обновите MIGA на зеркале. Лимит не изменён."
     "mirror_limit" -> "На зеркале недостаточно мест. Уменьшите количество или увеличьте лимит зеркала."
@@ -547,8 +548,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     LaunchedEffect(access.route?.initiator) {
         if (access.route != null) perform { loadClients() }
     }
-    LaunchedEffect(access.route?.initiator, invitationEditor, tab, entries) {
-        if (access.route == null || invitationEditor || tab != 0) return@LaunchedEffect
+    LaunchedEffect(access.route?.initiator, invitationEditor, tab, entries, state.savedAttempt) {
+        if (access.route == null || tab != 0) return@LaunchedEffect
         var delayMs = 5000L
         while (true) {
             val tasks = withContext(Dispatchers.IO) { journal.deferred() }
@@ -880,10 +881,15 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                     throw AdministrationError("access_already_issued")
                                 controller.stopAccess(current, true)
                             }
-                            withContext(Dispatchers.IO) { journal.clear() }
+                            val queued = current.flag("found") && !attempt.isNull("mirror")
+                            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                if (queued) journal.defer(attempt, current.opt("binding") as? String)
+                                journal.clear()
+                            }
                             state.savedAttempt = null
                             form.attempt = null
-                            error = "Настройка отменена. Введённые данные сохранены."
+                            error = if (queued) "На цели настройка отменена. Ждём подтверждения очистки зеркала."
+                                else "Настройка отменена. Введённые данные сохранены."
                             loadClients()
                         }
                     }) { Text("Отменить настройку") }
@@ -951,12 +957,19 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 if (row.has("revision")) fields.put("revision", row.getLong("revision"))
                                 if (extended) {
                                     controller.stopAccess(row, incomplete)
-                                    if (state.savedAttempt?.optString("id")?.replace("-", "") == row.getString("id")) {
-                                        withContext(Dispatchers.IO) { journal.clear() }
+                                    val saved = state.savedAttempt
+                                    val matches = saved?.optString("id")?.replace("-", "") == row.getString("id")
+                                    val queued = matches && incomplete && !transit && row.peerIp != null
+                                    if (matches) {
+                                        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                            if (queued) journal.defer(checkNotNull(saved), row.opt("binding") as? String)
+                                            journal.clear()
+                                        }
                                         state.savedAttempt = null
                                     }
                                     val done = if (incomplete) "Настройка отменена" else if (transit) "Транзит закрыт" else "Доступ отозван"
                                     state.notice = when {
+                                        queued -> "На цели настройка отменена. Ждём подтверждения очистки зеркала."
                                         row.peerIp == null -> "$done."
                                         reconcileAccess(context, model, controller, card.address, row, entries) ->
                                             "$done. Оба сервера подтвердили очистку."

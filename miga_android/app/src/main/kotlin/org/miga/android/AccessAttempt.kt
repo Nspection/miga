@@ -13,7 +13,7 @@ private val rejectedReservation = setOf("mirror_limit", "port_in_use", "certific
 internal suspend fun runAccessAttempt(
     operation: UUID, params: JSONObject, resumed: Boolean, status: JSONObject, remote: JSONObject?,
     begin: suspend () -> Unit, clear: suspend () -> Unit,
-    deferCleanup: suspend () -> Unit,
+    deferCleanup: suspend (String?) -> Unit,
     call: suspend (peer: Boolean, op: String, payload: JSONObject, request: UUID?) -> JSONObject
 ): JSONObject {
     val id = operation.toString().replace("-", "")
@@ -65,20 +65,30 @@ internal suspend fun runAccessAttempt(
         val target = inspect(false)
         // A definite refusal of reserve cannot be turned into an unknown local
         // result just because the same credentials no longer allow mirror reads.
-        if (reject && remote != null && target.flag("found") && !target.flag("issued")) {
-            cancelPending(false, target)
+        suspend fun finishMirrorCancellation(): Boolean {
+            val binding = target.opt("binding") as? String
             var checked = false
             try {
-                checked = optionalAccess {
-                    val entry = inspect(true)
-                    cancelPending(true, entry)
-                    true
-                } == true
+                checked = verifyCancelledReservation(id, target.optString("target_ip"), checkNotNull(mirror), binding) {
+                    peer, op, payload ->
+                    val request = when (op) {
+                        "cancel" -> phase("cancel/$peer/" + payload.getLong("revision"))
+                        "confirm" -> phase("confirm/$peer")
+                        else -> null
+                    }
+                    call(peer, op, payload, request)
+                }
             } finally {
-                if (!checked) deferCleanup()
+                if (!checked) deferCleanup(binding)
             }
+            return checked
+        }
+        if (remote != null && target.flag("found") && !target.flag("issued") && (reject || target.flag("revoked"))) {
+            cancelPending(false, target)
+            val checked = finishMirrorCancellation()
             clear()
-            throw ReservationRejected(checkNotNull(rejection), !checked)
+            if (rejection != null) throw ReservationRejected(rejection, !checked)
+            throw AdministrationError(if (checked) "setup_cancelled" else "setup_cleanup_pending")
         }
         val entry = if (remote != null) inspect(true) else null
         if (target.flag("issued") && !target.flag("revoked")) {
@@ -90,8 +100,10 @@ internal suspend fun runAccessAttempt(
         if (target.flag("revoked") || entry?.flag("revoked") == true || reject) {
             // Cancel the target first using its current revision. A concurrent commit wins.
             cancelPending(false, target)
-            if (entry != null) cancelPending(true, entry)
+            if (entry != null && !target.flag("found") && entry.flag("found")) throw AdministrationError("access_incomplete")
+            val checked = entry == null || !target.flag("found") || finishMirrorCancellation()
             clear()
+            if (!checked) throw AdministrationError("setup_cleanup_pending")
             if (!reject) throw AdministrationError("setup_cancelled")
             return false
         }

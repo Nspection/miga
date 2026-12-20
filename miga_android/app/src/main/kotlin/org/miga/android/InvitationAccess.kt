@@ -86,7 +86,7 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
                 rememberAttempt(attempt)
             },
             clear = { clear() },
-            deferCleanup = { withContext(NonCancellable + Dispatchers.IO) { journal.defer(attempt) } }
+            deferCleanup = { binding -> withContext(NonCancellable + Dispatchers.IO) { journal.defer(attempt, binding) } }
         ) { peer, op, payload, request ->
             val side = if (peer) checkNotNull(entry) else controller
             side.accessCommand(op, payload, mutation = request != null, operationId = request)

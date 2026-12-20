@@ -17,6 +17,7 @@ class AccessAttemptTest {
     private var cleared = false
     private var started = false
     private var target = false
+    private var revoked = false
     private var mirror = false
     private var issued = false
     private var portBusy = false
@@ -65,14 +66,15 @@ class AccessAttemptTest {
                 "inspect" -> {
                     if (unavailable) throw IOException()
                     if (peer && peerDenied) throw AdministrationError("permission_denied")
-                    JSONObject().put("found", if (peer) mirror else target).put("id", id)
+                    JSONObject().put("found", if (peer) mirror else target || revoked).put("id", id)
                         .put("mode", if (peer) "mirror" else "target").put("issued", issued)
-                        .put("revision", 7).put("mirror_ip", "1.1.1.1")
+                        .put("revision", 7).put("mirror_ip", "1.1.1.1").put("target_ip", "2.2.2.2")
+                        .put("revoked", !peer && revoked).put("pending", 0).put("binding", "a".repeat(64))
                 }
                 "cancel" -> {
                     assertFalse(issued)
                     assertEquals(7, payload.getInt("revision"))
-                    if (peer) mirror = false else target = false
+                    if (peer) mirror = false else { target = false; revoked = true }
                     JSONObject().put("ok", true)
                 }
                 else -> error(op)
@@ -93,7 +95,7 @@ class AccessAttemptTest {
         assertThrows(AdministrationError::class.java) { run() }
         assertTrue(cleared)
         assertFalse(target)
-        assertEquals(listOf("target.inspect", "target.cancel", "mirror.inspect"), calls.takeLast(3))
+        assertEquals(listOf("target.inspect", "target.cancel", "target.inspect", "mirror.inspect"), calls.takeLast(4))
     }
 
     private fun checkDeniedInspection(code: String) {
@@ -105,7 +107,7 @@ class AccessAttemptTest {
         assertTrue(deferred)
         assertTrue(cleared)
         assertFalse(target)
-        assertEquals(listOf("target.inspect", "target.cancel", "mirror.inspect"), calls.takeLast(3))
+        assertEquals(listOf("target.inspect", "target.cancel", "target.inspect", "mirror.inspect"), calls.takeLast(4))
     }
 
     @Test fun mirrorPausedBeforeReserve() = checkDeniedInspection("vpn_paused")
