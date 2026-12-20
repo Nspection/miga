@@ -1056,7 +1056,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 if (access.accessV1) state.awgPorts?.let { current ->
                     var v2 by remember(current) { mutableStateOf(current.v2.toString()) }
                     var v31 by remember(current) { mutableStateOf(current.v31.toString()) }
-                    var proposal by remember(current, v2, v31, access.route) { mutableStateOf<Pair<AwgPorts, String>?>(null) }
+                    var proposal by remember(current, v2, v31, access.route) { mutableStateOf<Pair<AwgPorts, JSONObject>?>(null) }
                     VpsPanel {
                         VpsTitle("Порты AmneziaWG")
                         VpsHint("Сейчас 2.0 — ${current.v2}, 3.1 — ${current.v31}")
@@ -1066,18 +1066,35 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             val desired = AwgPorts(v2.toIntOrNull() ?: 0, v31.toIntOrNull() ?: 0)
                             val result = controller.accessCommand("check_ports", desired.params(), false)
                             check(AwgPorts.read(result) == desired)
-                            proposal = desired to ("Приглашений — " + result.metric("invitations") + ", устройств — " + result.metric("affected"))
+                            proposal = desired to result
                         } }, enabled = !busy && (v2.toIntOrNull() != current.v2 || v31.toIntOrNull() != current.v31)) {
                             Text("Применить")
                         }
                     }
-                    proposal?.let { (next, affected) ->
+                    proposal?.let { (next, impact) ->
+                        val affected = "Приглашений — " + impact.metric("invitations") + ", устройств — " + impact.metric("affected")
                         AlertDialog(onDismissRequest = { proposal = null }, title = { Text("Изменить порты AmneziaWG?") },
                             text = { Text("2.0 — ${current.v2} → ${next.v2}\n3.1 — ${current.v31} → ${next.v31}\n" +
-                                "$affected. Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.") },
+                                "$affected. Прямые приглашения и файлы .conf со старым портом могут перестать работать. В MIGA выдайте новое приглашение или перевыпустите конфигурацию нужного роутера. Подключения через зеркало сохранятся.") },
                             confirmButton = { TextButton({
                                 proposal = null
-                                run { state.awgPorts = AwgPorts.read(controller.accessCommand("set_ports", next.params(current))) }
+                                run {
+                                    val fields = next.params(current)
+                                    (impact.opt("impact_token") as? String)?.let { fields.put("expected_impact", it) }
+                                    try {
+                                        state.awgPorts = AwgPorts.read(controller.accessCommand("set_ports", fields))
+                                    } catch (failure: AdministrationError) {
+                                        if (failure.code != "revision_conflict") throw failure
+                                        val latest = AwgPorts.read(controller.accessCommand("ports", mutation = false))
+                                        state.awgPorts = latest
+                                        if (latest == current) {
+                                            val updated = controller.accessCommand("check_ports", next.params(), false)
+                                            check(AwgPorts.read(updated) == next)
+                                            proposal = next to updated
+                                        }
+                                        error = "Данные изменились. Проверьте последствия смены портов ещё раз."
+                                    }
+                                }
                             }) { Text("Изменить") } },
                             dismissButton = { TextButton({ proposal = null }) { Text("Отмена") } })
                     }

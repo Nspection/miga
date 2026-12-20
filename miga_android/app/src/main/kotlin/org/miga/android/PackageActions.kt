@@ -515,12 +515,16 @@ private fun ImportDestination(source: SharedServer, profiles: List<ServerProfile
     Box {
         OutlinedButton(onClick = { expanded = true }, enabled = enabled) { Text(label) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            profiles.forEach { profile ->
+            profiles.filterNot { it.hiddenFromRoutes }.forEach { profile ->
                 DropdownMenuItem(text = { Text("${profile.name} · ${profile.address}") }, onClick = {
                     onChange(ImportTarget.Local(profile.id))
                     expanded = false
                 })
             }
+            if (!source.routesOnly && source.invitation == null) DropdownMenuItem(text = { Text("Пропустить") }, onClick = {
+                onChange(ImportTarget.Skip(source.id))
+                expanded = false
+            })
             DropdownMenuItem(text = { Text(if (source.routesOnly) "Пропустить" else "Добавить сервер") }, onClick = {
                 onChange(if (source.routesOnly) ImportTarget.Skip(source.id) else ImportTarget.New(source.id))
                 expanded = false

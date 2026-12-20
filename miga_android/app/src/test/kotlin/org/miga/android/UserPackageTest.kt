@@ -156,14 +156,15 @@ class UserPackageTest {
         dest.repo.assignPackage("org.example.app", other)
         dest.repo.saveDomainRule(null,localA,"old.example")
         dest.repo.saveIpv4Rule(null,other,"9.0.0.1")
-        val merged = dest.repo.previewPackage(pack, false, false)
+        val targets = mapOf(a to ImportTarget.Local(localA))
+        val merged = dest.repo.previewPackage(pack, false, false, targets)
         assertTrue(merged.changes.any { it.contains("Конфликт") })
         assertEquals(other, merged.after.assignments["org.example.app"])
         assertEquals(2, merged.after.profiles.size)
-        assertThrows(IllegalArgumentException::class.java) { runBlocking { dest.repo.previewPackage(pack,true,false) } }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { dest.repo.previewPackage(pack,true,false,targets) } }
         dest.repo.assignPackage("org.example.app",null)
         val before = dest.repo.load()
-        val replace = dest.repo.previewPackage(pack,true,false)
+        val replace = dest.repo.previewPackage(pack,true,false,targets)
         assertEquals(before, dest.repo.load())
         assertTrue(replace.changes.any { it.contains("Удалить домен old.example") })
         val after = dest.repo.applyPackage(replace)
@@ -306,6 +307,25 @@ class UserPackageTest {
         val outgoing = fixture.repo.load().exportablePackage(ThemeChoice.LIGHT)
         val options = outgoing.select(PackageSelection(settings = true))
         assertEquals(options, decode(UserPackageCodec.encode(options)))
+    }
+
+    @Test fun routingRequiresIdentityEvenForMatchingEntryPorts() = runBlocking {
+        val fixture = Fixture()
+        val id = fixture.add("Finland", "8.8.8.8")
+        val before = fixture.repo.load()
+        for (port in listOf(12000, 12002)) {
+            val row = SharedServer(newId(), "NewYork", "8.8.8.8", port, port, emptyList(),
+                listOf("1.2.3.4"), listOf("via.example"), null, routesOnly = true)
+            val pack = UserPackage(listOf(row), "windows", SharedRouting(row.id, false))
+            assertNull(fixture.repo.suggestPackageTargets(pack)[row.id])
+            val skip = fixture.repo.previewPackage(pack, true, true, mapOf(row.id to ImportTarget.Skip(row.id)))
+            assertEquals(before, skip.after)
+            val mapped = fixture.repo.previewPackage(pack, false, true, mapOf(row.id to ImportTarget.Local(id)))
+            assertEquals(id, mapped.after.full.profileId)
+            assertEquals(id, mapped.after.domainRules.single().profileId)
+            assertEquals(id, mapped.after.ipv4Rules.single().profileId)
+            assertEquals(before, fixture.repo.load())
+        }
     }
 
     @Test fun stagedProfileThemeAndRuleStayInMemoryUntilCommitted() = runBlocking {

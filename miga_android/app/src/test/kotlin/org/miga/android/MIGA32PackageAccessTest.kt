@@ -336,7 +336,8 @@ class MIGA32PackageAccessTest {
         // A routes-only package row for the existing server: no invitation, only network delta.
         val source = SharedServer(UUID.randomUUID().toString(), "A", a.address, a.firstPort, a.lastPort,
             emptyList(), emptyList(), listOf("draft.example"), null, routesOnly = true)
-        val preview = preview(fixture, pack(source, routing = SharedRouting(a.id, split = true)))
+        val preview = preview(fixture, pack(source, routing = SharedRouting(a.id, split = true)),
+            targets = mapOf(source.id to ImportTarget.Local(a.id)))
         assertTrue(preview.secrets.isEmpty())
         val before = fixture.store.value
         fixture.access.applyPackage(fixture.editor, preview)

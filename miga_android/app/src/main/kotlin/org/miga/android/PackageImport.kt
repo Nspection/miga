@@ -47,7 +47,13 @@ private fun autoTargets(old: SavedSettings, pack: UserPackage, invitations: Map<
             else listOf(strong, byEndpoint, byIp)
         val candidates = buckets.firstOrNull { it.isNotEmpty() }.orEmpty()
         val candidate = candidates.singleOrNull()
+        val rulesWithoutIdentity = incoming == null && (row.routesOnly || pack.routing?.primary == row.id ||
+            row.apps.isNotEmpty() || row.domains.isNotEmpty() || row.ipv4.isNotEmpty())
         val target = when {
+            // An entry IP (even with identical UDP ports) may serve several different exits.
+            rulesWithoutIdentity && candidates.isNotEmpty() &&
+                (candidate == null || candidate.id != row.id || candidate.address != row.host ||
+                    candidate.hiddenFromRoutes) -> null
             candidates.isEmpty() && row.routesOnly -> ImportTarget.Skip(row.id)
             candidates.isEmpty() -> ImportTarget.New(row.id)
             candidate == null -> null
@@ -196,7 +202,7 @@ internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: 
         if (strict != full.strict) changes += "Строгий режим: ${if (strict) "включить" else "выключить"}"
         full = full.copy(strict = strict)
     }
-    var active = old.activeProfileId ?: profiles.firstOrNull()?.id
+    var active = old.activeProfileId ?: profiles.firstOrNull()?.id?.takeIf { mapping.isNotEmpty() }
     if (applyRouting && pack.routing?.primary in mapping) {
         checkNotNull(pack.routing)
         active = mapping.getValue(pack.routing.primary)
