@@ -39,7 +39,7 @@ data class ServerTransport(
 class MultiTunnelEngine(
     private val device: PacketDevice,
     private val owner: ConnectionOwnerResolver,
-    private val uidProfiles: Map<Int, String?>,
+    uidProfiles: Map<Int, String?>,
     private val dnsProfileId: String,
     private val clock: Clock,
     private val onStats: (String, Long, TunnelStats) -> Unit,
@@ -48,7 +48,7 @@ class MultiTunnelEngine(
     queueCapacity: Int = 128,
     private val maxFlows: Int = 4096,
     private val flowTtlMillis: Long = 120_000,
-    rules: StaticIpv4RuleSet = StaticIpv4RuleSet(emptyList()),
+    private val rules: StaticIpv4RuleSet = StaticIpv4RuleSet(emptyList()),
     private val allowDirect: Boolean = false,
     domainRules: DomainRuleSet? = null,
     private val auxiliaryDnsTcp: ((DnsRouting.TcpQuery) -> Unit)? = null,
@@ -67,12 +67,18 @@ class MultiTunnelEngine(
         data class Out(val bytes: ByteArray, val receivedAtNanos: Long) : Event
         data class In(val id: String, val generation: Long, val datagram: ReceivedDatagram, val receivedAtNanos: Long) : Event
         data class DirectIn(val generation: Long, val bytes: ByteArray) : Event
+        data class Resolved(val key: FlowKey, val request: Request, val uid: Int) : Event
         data class EchoIn(val bytes: ByteArray) : Event
     }
     private data class Active(val server: ServerTransport, val reader: Thread)
     private data class DirectActive(val stack: DirectPacketStack, val generation: Long)
     private data class AuxiliaryPort(val profileId: String, val generation: Long, var observed: Boolean = false)
-    private data class Pin(val id: String?, val generation: Long, var seen: Long, val actualIp: IpAddress? = null)
+    private data class Pin(val id: String?, val generation: Long, var seen: Long, val uid: Int,
+                           val syn: Long?, var checked: Long, val actualIp: IpAddress? = null)
+    private class Request(val policy: StaticRoutePolicy, val direct: DirectActive?,
+                          val servers: Map<String, ServerTransport>, val started: Long) {
+        val packets = ArrayDeque<Event.Out>()
+    }
     private data class ServerFlow(val id: String, val generation: Long, val wire: FlowKey)
     private sealed interface Target {
         data class Server(val value: ServerTransport) : Target
@@ -80,9 +86,23 @@ class MultiTunnelEngine(
     }
     private val lock = Any()
     private val active = mutableMapOf<String, Active>()
+    private var serverSnapshot = emptyMap<String, ServerTransport>()
     private val deadReaders = mutableSetOf<String>()
     private var direct: DirectActive? = null
-    private val routePolicy = StaticRoutePolicy(uidProfiles.toMap(), rules)
+    @Volatile private var uidProfiles = uidProfiles.toMap()
+    @Volatile private var routePolicy = StaticRoutePolicy(this.uidProfiles, rules)
+
+    fun updateUidProfiles(profiles: Map<Int, String?>) = synchronized(lock) {
+        val previous = uidProfiles
+        if (previous != profiles) {
+            uidProfiles = profiles.toMap()
+            routePolicy = StaticRoutePolicy(uidProfiles, rules)
+            removePins { _, pin -> pin.uid >= 0 &&
+                (previous[pin.uid] != profiles[pin.uid] || (pin.uid in previous) != (pin.uid in profiles)) }
+            dnsRouting.discardChangedOwners(previous, profiles)
+            unknown.clear()
+        }
+    }
     private val dnsRules = domainRules ?: DomainRuleSet(emptyList())
     private val dnsRouting = DnsRouting(clock, dnsRules, dnsProfileId)
     private val pins = LinkedHashMap<FlowKey, Pin>(16, .75f, true)
@@ -91,6 +111,12 @@ class MultiTunnelEngine(
     private val auxiliaryPorts = HashMap<Int, AuxiliaryPort>()
     private val retiredAuxiliaryPorts = LinkedHashMap<Int, Long>()
     private val queue = ArrayBlockingQueue<Event>(queueCapacity)
+    // Only the packet worker owns pending requests and their per-flow FIFO.
+    private val pendingOwners = HashMap<FlowKey, Request>()
+    private var waitingPackets = 0
+    private val ownerWorkers = ThreadPoolExecutor(3, 3, 10, TimeUnit.SECONDS,
+        ArrayBlockingQueue<Runnable>(128)) { task -> Thread(task, "miga-owner") }
+        .apply { allowCoreThreadTimeOut(true) }
     private val echoWorkers = ThreadPoolExecutor(0, 8, 10, TimeUnit.SECONDS, SynchronousQueue()) {
         task -> Thread(task, "miga-direct-echo")
     }
@@ -117,6 +143,9 @@ class MultiTunnelEngine(
         else {
             removePins { key, _ -> key.protocol == 6 && key.sourcePort == port &&
                 key.destinationPort == 53 && key.destinationIp == DNS_ADDRESS }
+            val key = FlowKey(6, IpAddress(VPN_ADDRESS), port, IpAddress(DNS_ADDRESS), 53)
+            unknown.remove(key)
+            dnsRouting.resetTcp(key)
             retiredAuxiliaryPorts.remove(port)
             auxiliaryPorts[port] = AuxiliaryPort(profile, generation)
             true
@@ -125,7 +154,10 @@ class MultiTunnelEngine(
 
     fun unregisterAuxiliaryDnsPort(port: Int, profile: String, generation: Long) = synchronized(lock) {
         if (auxiliaryPorts[port]?.let { it.profileId == profile && it.generation == generation } == true)
-            auxiliaryPorts.remove(port).also { retireAuxiliaryPort(port) }
+            auxiliaryPorts.remove(port).also {
+                removePin(FlowKey(6, IpAddress(VPN_ADDRESS), port, IpAddress(DNS_ADDRESS), 53))
+                retireAuxiliaryPort(port)
+            }
     }
 
     fun auxiliaryDnsPortObserved(port: Int, profile: String, generation: Long): Boolean =
@@ -148,6 +180,7 @@ class MultiTunnelEngine(
         synchronized(lock) {
             check(server.profileId !in active)
             active[server.profileId] = Active(server, reader)
+            serverSnapshot = active.mapValues { it.value.server }
             stats[server.profileId] = TunnelStats()
             deadReaders.remove(server.profileId)
         }
@@ -159,6 +192,7 @@ class MultiTunnelEngine(
             val current = active[id] ?: return
             if (current.server.generation != generation) return
             active.remove(id)
+            serverSnapshot = active.mapValues { it.value.server }
             deadReaders.remove(id)
             auxiliaryPorts.entries.removeIf {
                 if (it.value.profileId == id && it.value.generation == generation) {
@@ -254,6 +288,7 @@ class MultiTunnelEngine(
             if (!running.get()) break
             when (event) {
                 is Event.Out -> outgoing(event)
+                is Event.Resolved -> finishOwner(event)
                 is Event.In -> incoming(event)
                 is Event.DirectIn -> incomingDirect(event)
                 is Event.EchoIn -> {
@@ -310,7 +345,54 @@ class MultiTunnelEngine(
         }
     }
 
-    private fun outgoing(event: Event.Out) {
+    private fun resolveOwner(key: FlowKey, event: Event.Out, now: Long) {
+        val current = pendingOwners[key]
+        if (waitingPackets >= 128 || (current?.packets?.size ?: 0) >= 16) {
+            queueDrops.incrementAndGet()
+            return
+        }
+        if (current != null) {
+            current.packets.addLast(event)
+            waitingPackets++
+            return
+        }
+        val request = synchronized(lock) {
+            Request(routePolicy, direct, serverSnapshot, now)
+        }
+        request.packets.addLast(event)
+        pendingOwners[key] = request
+        waitingPackets++
+        try {
+            ownerWorkers.execute {
+                val uid = try { owner.ownerUid(key) } catch (_: Exception) { -1 }
+                if (running.get()) try {
+                    queue.put(Event.Resolved(key, request, uid))
+                } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            }
+        } catch (_: RejectedExecutionException) {
+            pendingOwners.remove(key)
+            waitingPackets--
+            queueDrops.incrementAndGet()
+        }
+    }
+
+    private fun finishOwner(result: Event.Resolved) {
+        val request = pendingOwners.remove(result.key) ?: return
+        waitingPackets -= request.packets.size
+        if (request !== result.request) return
+        val now = clock.elapsedMillis()
+        // Never replay a stale lookup on a replacement stack or a changed policy.
+        if (request.policy !== routePolicy || now < request.started || now - request.started >= 1000 ||
+            (request.packets.size > 1 && now - request.started >= 50)) {
+            queueDrops.incrementAndGet()
+        } else {
+            outgoing(request.packets.first(), result)
+        }
+        request.packets.removeFirst()
+        for (event in request.packets) outgoing(event)
+    }
+
+    private fun outgoing(event: Event.Out, resolved: Event.Resolved? = null) {
         val bytes = event.bytes
         if (bytes.size > TunnelPacketLimits.MAX_INNER_PACKET) { oversizedOutgoing.incrementAndGet(); return }
         val packet = Ipv4Packet.parseOwned(bytes) ?: return directOther(bytes)
@@ -318,16 +400,50 @@ class MultiTunnelEngine(
         val key = FlowKey.from(packet)
         val now = clock.elapsedMillis()
         if (fullProfileId != null && !PublicRoutes.isPublic(key.destination)) return
+        val syn = if (packet.protocol == 6 && bytes[packet.headerLength + 13].toInt() and 0x12 == 2)
+            (Ipv4Packet.u16(bytes, packet.headerLength + 4).toLong() shl 16) or
+                Ipv4Packet.u16(bytes, packet.headerLength + 6).toLong() else null
+        val serviceDns = key.destinationIp == DNS_ADDRESS && key.destinationPort == 53
+        val auxiliary = serviceDns && key.protocol == 6 && key.sourceIp == VPN_ADDRESS &&
+            synchronized(lock) { key.sourcePort in auxiliaryPorts }
+        if (fullProfileId == null && !auxiliary && resolved == null) {
+            if (key in pendingOwners) return resolveOwner(key, event, now)
+            val needsOwner = synchronized(lock) {
+                val pin = livePin(key, now)
+                if (syn != null && pin != null && pin.syn != syn) {
+                    removePin(key)
+                    if (serviceDns) dnsRouting.resetTcp(key)
+                }
+                if (unknown[key]?.let { now >= it && now - it < 50 } == true) return
+                pin == null || (syn != null && syn != pin.syn) ||
+                    (key.protocol == 17 && (serviceDns || now != pin.checked))
+            }
+            if (needsOwner) return resolveOwner(key, event, now)
+        }
+        val uid = resolved?.uid ?: -1
+        if (resolved != null) synchronized(lock) {
+            if (resolved.request.policy !== routePolicy || auxiliary) return
+            if (uid < 0) {
+                if (!serviceDns || key.protocol != 17) unknownOwner++
+                unknown[key] = now
+                if (unknown.size > 1024) unknown.remove(unknown.keys.first())
+                return
+            }
+            unknown.remove(key)
+            val pin = livePin(key, now)
+            if (pin != null && pin.uid != uid) removePin(key)
+            else if (pin != null) pin.checked = now
+        }
         if (fullProfileId == null && packet.protocol == 17 && key.destinationPort == 53 &&
             key.destinationIp == DNS_ADDRESS) {
             val wire = packet.bytes.copyOfRange(packet.headerLength + 8, packet.bytes.size)
             val message = DnsParser.parse(wire)
             if (message == null || message.response || message.truncated) return
-            val uid = try { owner.ownerUid(key) } catch (_: Exception) { -1 }
             if (uid < 0 || uid in uidProfiles && uidProfiles[uid] == null) return
+            dnsRouting.discardPreviousOwner(key, uid)
             val selected = uidProfiles[uid] ?: dnsRules.profileFor(message.question.name)
             if (selected == null) {
-                val target = choose(key, now)
+                val target = choose(key, now, uid, syn, resolved?.request)
                 if (target is Target.Direct) {
                     val accepted = try { target.value.stack.send(bytes) } catch (_: Exception) { false }
                     synchronized(lock) { directCounts = directCounts.copy(
@@ -342,7 +458,7 @@ class MultiTunnelEngine(
                 if (uidProfiles.isEmpty()) mapOf(selected to (active[selected]?.server?.generation ?: return))
                 else active.mapValues { it.value.server.generation }
             }
-            val sends = dnsRouting.queryParsed(packet, servers, selected, wire, message) ?: emptyList()
+            val sends = dnsRouting.queryParsed(packet, servers, selected, wire, message, uid) ?: emptyList()
             for (send in sends) {
                 val server = synchronized(lock) { active[send.profileId]?.server?.takeIf { it.generation == send.generation } }
                     ?: continue
@@ -358,7 +474,7 @@ class MultiTunnelEngine(
             }
             return
         }
-        val target = choose(key, now) ?: return
+        val target = choose(key, now, uid, syn, resolved?.request) ?: return
         if (target is Target.Direct) {
             val accepted = try { target.value.stack.send(bytes) } catch (_: Exception) { false }
             synchronized(lock) {
@@ -379,7 +495,7 @@ class MultiTunnelEngine(
         if (fullProfileId == null && packet.protocol == 6 && key.destinationPort == 53 && key.destinationIp == DNS_ADDRESS) {
             val generations = synchronized(lock) { active.mapValues { it.value.server.generation } }
             val observation = dnsRouting.observeTcpChecked(packet, true, server.generation,
-                generations, server.profileId, applicationRule = true)
+                if (auxiliary) emptyMap() else generations, server.profileId, applicationRule = true, auxiliary = auxiliary)
             if (observation?.accepted == false) return
             observation?.queries?.forEach {
                 runCatching { auxiliaryDnsTcp?.invoke(it) }
@@ -424,7 +540,7 @@ class MultiTunnelEngine(
         return submittedAt[0] - decodedAt[0]
     }
 
-    private fun choose(key: FlowKey, now: Long): Target? {
+    private fun choose(key: FlowKey, now: Long, uid: Int, syn: Long?, request: Request?): Target? {
         synchronized(lock) {
             livePin(key, now)?.let {
                 it.seen = now
@@ -432,11 +548,10 @@ class MultiTunnelEngine(
             }
             pruneExpiredPins(now)
         }
-        if (key.protocol == 6 && key.sourceIp == VPN_ADDRESS && key.destinationIp == DNS_ADDRESS &&
+        if (syn == null && key.protocol == 6 && key.sourceIp == VPN_ADDRESS && key.destinationIp == DNS_ADDRESS &&
             key.destinationPort == 53 && synchronized(lock) {
                 retiredAuxiliaryPorts[key.sourcePort]?.let { now < it } == true
             }) return null
-        if (synchronized(lock) { unknown[key]?.let { now >= it && now - it < 5_000 } == true }) return null
         var mappedIp: IpAddress? = null
         val auxiliary = if (key.protocol == 6 && key.destinationPort == 53 &&
             key.destinationIp == DNS_ADDRESS && key.sourceIp == VPN_ADDRESS)
@@ -444,7 +559,6 @@ class MultiTunnelEngine(
         val decision = if (fullProfileId != null) RouteDecision.Server(fullProfileId)
             else if (auxiliary != null) RouteDecision.Server(auxiliary.profileId)
             else if (key.destinationPort == 53 && key.destinationIp == DNS_ADDRESS) {
-                val uid = try { owner.ownerUid(key) } catch (_: Exception) { -1 }
                 when {
                     uid < 0 -> RouteDecision.UnknownOwner
                     uid in uidProfiles -> uidProfiles[uid]?.let(RouteDecision::Server)
@@ -455,7 +569,6 @@ class MultiTunnelEngine(
                     else -> RouteDecision.Direct
                 }
             } else {
-            val uid = try { owner.ownerUid(key) } catch (_: Exception) { -1 }
             val basic = routePolicy.decide(uid, key.destination)
             val lookup = when (basic) {
                 is RouteDecision.Server -> if (uid in uidProfiles) dnsRouting?.lookup(key.destination, basic.profileId,
@@ -484,23 +597,24 @@ class MultiTunnelEngine(
                     if (it == null) directCounts = directCounts.copy(unavailable = directCounts.unavailable + 1)
                 } else {
                     unknownOwner++
-                    unknown[key] = now
-                    if (unknown.size > 1024) unknown.remove(unknown.keys.first())
                     null
                 }
                 RouteDecision.UnknownOwner, RouteDecision.AmbiguousOwner, RouteDecision.AmbiguousDns -> {
                     unknownOwner++
                     if (decision == RouteDecision.AmbiguousOwner)
                         directCounts = directCounts.copy(ambiguousOwner = directCounts.ambiguousOwner + 1)
-                    unknown[key] = now
-                    if (unknown.size > 1024) unknown.remove(unknown.keys.first())
                     null
                 }
             }
             if (target != null) {
+                if (request != null && (request.policy !== routePolicy || when (target) {
+                    is Target.Direct -> request.direct !== target.value
+                    is Target.Server -> request.servers[target.value.profileId] !== target.value
+                })) return@synchronized null
+                if (request == null && fullProfileId == null && auxiliary == null) return@synchronized null
                 val pin = when (target) {
-                    is Target.Server -> Pin(target.value.profileId, target.value.generation, now, mappedIp)
-                    is Target.Direct -> Pin(null, target.value.generation, now)
+                    is Target.Server -> Pin(target.value.profileId, target.value.generation, now, uid, syn, now, mappedIp)
+                    is Target.Direct -> Pin(null, target.value.generation, now, uid, syn, now)
                 }
                 val wire = serverFlow(key, pin)
                 if (wire != null) {
@@ -667,11 +781,12 @@ class MultiTunnelEngine(
         val (old, oldDirect) = synchronized(lock) {
             val servers = active.values.toList()
             val stack = direct
-            active.clear(); direct = null; pins.clear(); wireToOriginal.clear(); unknown.clear()
+            active.clear(); serverSnapshot = emptyMap(); direct = null; pins.clear(); wireToOriginal.clear(); unknown.clear()
             auxiliaryPorts.clear(); retiredAuxiliaryPorts.clear()
             dnsRouting?.clear()
             servers to stack
         }
+        ownerWorkers.shutdownNow()
         echoWorkers.shutdownNow()
         val errors = mutableListOf<Throwable>()
         runCatching { check(echoWorkers.awaitTermination(1_000, TimeUnit.MILLISECONDS)) }.onFailure(errors::add)

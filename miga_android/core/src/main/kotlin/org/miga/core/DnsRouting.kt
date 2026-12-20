@@ -26,7 +26,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                                val created: Long, val order: Long, val legs: MutableList<Leg>,
                                var primary: TimedAddresses? = null, var delivered: Boolean = false,
                                val auxiliary: MutableMap<String, TimedAddresses> = mutableMapOf(),
-                               val wire: ByteArray? = null)
+                               val wire: ByteArray? = null, val uid: Int? = null)
     private data class Record(val domain: String, val profile: String, val generation: Long,
                               val exposedIp: IpAddress, val actualIp: IpAddress?, val deadline: Long,
                               val waiting: Boolean = false, val conflictUntil: Long = 0,
@@ -41,7 +41,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                                   var primary: TimedAddresses? = null,
                                   val auxiliary: MutableMap<String, TimedAddresses> = mutableMapOf())
     private data class TcpState(val generation: Long, val primaryProfile: String,
-                                val applicationRule: Boolean, var seen: Long,
+                                val applicationRule: Boolean, var seen: Long, val auxiliary: Boolean,
                                 val outgoing: DnsTcpFramer = DnsTcpFramer(),
                                 val incoming: DnsTcpFramer = DnsTcpFramer(),
                                 var outgoingFinished: Boolean = false,
@@ -76,8 +76,21 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
     }
 
     @Synchronized
+    internal fun discardPreviousOwner(flow: FlowKey, uid: Int) {
+        pending.removeIf { it.key == flow && it.uid != uid }
+    }
+
+    @Synchronized
+    internal fun discardChangedOwners(previous: Map<Int, String?>, current: Map<Int, String?>) {
+        pending.removeIf { request ->
+            val uid = request.uid ?: return@removeIf false
+            (uid in previous) != (uid in current) || previous[uid] != current[uid]
+        }
+    }
+
+    @Synchronized
     internal fun queryParsed(packet: Ipv4Packet, servers: Map<String, Long>, selectedProfile: String?,
-                            wire: ByteArray, dns: DnsMessage?): List<Send>? {
+                            wire: ByteArray, dns: DnsMessage?, uid: Int? = null): List<Send>? {
         if (dns == null || dns.response || dns.truncated) { totals = totals.copy(malformed = totals.malformed + 1); return emptyList() }
         prune()
         if (selectedProfile == null) return null
@@ -103,7 +116,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             if (candidate == null) { totals = totals.copy(limits = totals.limits + 1); return emptyList() }
             legs.add(Leg(id, servers.getValue(id), candidate!!))
         }
-        pending.add(Pending(key, dns.question, dns.id, selectedProfile, now, ++nextOrder, legs, wire = wire))
+        pending.add(Pending(key, dns.question, dns.id, selectedProfile, now, ++nextOrder, legs, wire = wire, uid = uid))
         totals = totals.copy(auxiliary = totals.auxiliary + legs.size - 1)
         return legs.map { leg -> Send(leg.id, leg.generation, PacketRewrite.dnsId(packet, leg.wireId)) }
     }
@@ -262,6 +275,13 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             else { totals = totals.copy(ambiguous = totals.ambiguous + 1); Lookup.Ambiguous }
     }
 
+    @Synchronized
+    internal fun resetTcp(flow: FlowKey) {
+        tcp.remove(flow)
+        rejectedTcp.remove(flow)
+        tcpPending.entries.removeIf { it.value.flow == flow && it.value.primary == null }
+    }
+
     private fun rejectTcp(flow: FlowKey, state: TcpState? = tcp.remove(flow)) {
         tcp.remove(flow)
         // A completed primary answer can still be paired with its auxiliary reply after TCP closes.
@@ -314,7 +334,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
     @Synchronized
     fun observeTcpChecked(packet: Ipv4Packet, outgoing: Boolean, generation: Long,
                           servers: Map<String, Long> = emptyMap(), primary: String = primaryProfile,
-                          applicationRule: Boolean = false): TcpObservation {
+                          applicationRule: Boolean = false, auxiliary: Boolean = false): TcpObservation {
         if (packet.protocol != 6 || (if (outgoing) packet.destinationPort else packet.sourcePort) != 53)
             return TcpObservation(emptyList(), true)
         prune()
@@ -351,7 +371,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                 totals = totals.copy(limits = totals.limits + 1)
                 if (clock.elapsedMillis() < tcpDropUntil) return TcpObservation(emptyList(), false)
             }
-            TcpState(generation, primary, applicationRule, clock.elapsedMillis()).also { tcp[flow] = it }
+            TcpState(generation, primary, applicationRule, clock.elapsedMillis(), auxiliary).also { tcp[flow] = it }
         }
         state.seen = clock.elapsedMillis()
         val stream = if (outgoing) state.outgoing else state.incoming
@@ -401,7 +421,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                 val token = tokens.removeFirst()
                 if (tokens.isEmpty()) state.questions.remove(identity)
                 totals = totals.copy(completed = totals.completed + 1)
-                if (!dns.truncated && dns.rcode == 0) {
+                if (!state.auxiliary && !dns.truncated && dns.rcode == 0) {
                     val selected = rules.profileFor(dns.question.name)
                     if (selected == state.primaryProfile || state.applicationRule) for (address in dns.addresses) {
                         if (!PublicRoutes.isPublic(address.address)) continue
