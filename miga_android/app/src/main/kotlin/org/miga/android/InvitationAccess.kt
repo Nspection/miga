@@ -69,40 +69,30 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
         val attempt = previous ?: JSONObject().put("id", UUID.randomUUID().toString())
             .put("params", fields).put("mirror", mirror?.id).put("days", days)
         val operation = UUID.fromString(attempt.getString("id"))
-        val id = operation.toString().replace("-", "")
         val params = attempt.getJSONObject("params")
         if (params.opt("mirror_ip") != mirror?.address) throw AdministrationError("entry_incompatible")
-        if (previous != null && status.flag("recovery_v1")) {
-            val current = controller.accessCommand("inspect", JSONObject().put("id", id), false)
-            if (current.flag("found") && (current.flag("revoked") || current.flag("issued"))) {
-                withContext(Dispatchers.IO) { journal.clear() }
-                form.attempt = null
-                rememberAttempt(null)
-                throw AdministrationError(if (current.flag("revoked")) "client_revoked" else "access_lost")
-            }
+        val remote = entry?.accessCommand("status", mutation = false)
+        suspend fun clear() {
+            withContext(Dispatchers.IO) { journal.clear() }
+            form.attempt = null
+            rememberAttempt(null)
         }
-        currentCoroutineContext().ensureActive()
-        begin()
-        if (previous == null) withContext(Dispatchers.IO) { journal.save(attempt) }
-        form.attempt = attempt
-        rememberAttempt(attempt)
-        val offer = controller.accessCommand("create", params, operationId = operation)
-        if (entry == null) return offer
-        check(offer.getString("route_id") == id)
-        fun phase(key: String) = UUID.nameUUIDFromBytes("$id/$key".encodeToByteArray())
-        val reserved = entry.accessCommand("reserve", offer, operationId = phase("reserve"))
-        check(reserved.getString("entry_ip") == mirror?.address && reserved.getString("route_id") == id)
-        return controller.accessCommand("commit", reserved, operationId = phase("commit"))
+        return runAccessAttempt(operation, params, previous != null, status, remote,
+            begin = {
+                currentCoroutineContext().ensureActive()
+                begin()
+                if (previous == null) withContext(NonCancellable + Dispatchers.IO) { journal.save(attempt) }
+                form.attempt = attempt
+                rememberAttempt(attempt)
+            },
+            clear = { clear() }
+        ) { peer, op, payload, request ->
+            val side = if (peer) checkNotNull(entry) else controller
+            side.accessCommand(op, payload, mutation = request != null, operationId = request)
+        }
     }
     if (mirror == null) return issue(null)
-    return withEntry(context, model, mirror) { entry ->
-        val remote = entry.accessCommand("status", mutation = false)
-        val limit = fields.getLong("limit").takeIf { it > 0 } ?: status.getLong("max_sessions")
-        checkAccessStatus(remote, limit, true)
-        if (kotlin.math.abs(remote.getLong("server_time") - status.getLong("server_time")) > 300)
-            throw AdministrationError("clock_skew")
-        issue(entry)
-    }
+    return withEntry(context, model, mirror) { entry -> issue(entry) }
 }
 
 internal suspend fun withEntry(context: Context, model: MigaViewModel, mirror: AdministrationCard,

@@ -61,6 +61,7 @@ internal class AdminOperationIds(
 ) {
     private val firstAttemptRejections = setOf(
         "invalid_port", "port_in_use", "port_change_failed", "port_rollback_failed", "mirror_limit",
+        "active_limit_conflict", "mirror_update_required", "awg_network_conflict", "awg_slot_limit",
         "invitation_limit", "server_limit", "already_issued_reissue_required", "device_revoked",
         "invalid_request", "invalid_request_id", "invalid_role", "invalid_expiry", "invalid_limit", "invalid_id",
         "unknown_operation", "unknown_scope", "permission_denied", "server_not_running",
@@ -236,7 +237,12 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "clock_skew" -> "Время серверов расходится. Проверьте синхронизацию времени."
     "router_required" -> "Для перевыпуска выберите роутер."
     "access_incomplete" -> "Выдача не завершена. Повторите с теми же параметрами или отмените настройку в списке."
-    "access_lost" -> "Приглашение уже выдано. Для замены отзовите его в списке. Устройства будут отключены."
+    "access_already_issued" -> "Приглашение уже выдано. Нажмите «Повторить», чтобы получить его. Доступ сохранён."
+    "setup_cancelled" -> "Настройка отменена. Введённые данные сохранены."
+    "mirror_update_required" -> "Обновите MIGA на зеркале. Лимит не изменён."
+    "mirror_limit" -> "На зеркале недостаточно мест. Уменьшите количество или увеличьте лимит зеркала."
+    "active_limit_conflict" -> "Сейчас подключено больше устройств. Отключите лишние устройства или увеличьте лимит."
+    "route_limit" -> "На сервере нет свободных адресов для маршрута. Освободите место и повторите."
     "invalid_invitation_name" -> "Введите имя приглашения длиной до 256 байт."
     "invalid_expiry" -> "Проверьте срок приглашения. Укажите целое положительное число дней."
     "invalid_limit" -> "Проверьте лимит подключений."
@@ -260,7 +266,11 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "port_change_failed" -> "Не удалось изменить порты. Проверьте состояние сервера."
     "port_rollback_failed" -> "Не удалось восстановить прежние порты. Проверьте оба подключения."
     "entry_incompatible" -> "Проверьте права администратора и обновите MIGA на зеркале."
-    "mirror_unavailable", "mirror_limit" -> "Зеркало недоступно или превышен лимит. Проверьте зеркало и повторите."
+    "access_update_pending" -> "Зеркало ещё не подтвердило изменение. Повторите с теми же параметрами для сверки."
+    "mirror_unavailable" -> "Зеркало недоступно. Проверьте связь и повторите."
+    "awg_network_conflict" -> "Подсеть AmneziaWG занята. Проверьте настройки сети на сервере."
+    "awg_slot_limit" -> "Нет свободных мест AmneziaWG. Проверьте лимиты на сервере."
+    "access_unavailable" -> "Не удалось проверить доступ. Восстановите связь и повторите с теми же параметрами."
     "awg_unavailable" -> "AmneziaWG недоступен. Обновите MIGA на сервере."
     "already_issued_reissue_required" -> "Ключ уже выдан. Обновите список устройств и выберите перевыпуск."
     "invitation_limit", "server_limit" -> "Достигнут лимит подключений."
@@ -395,6 +405,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     var issued by state.issued
     var issuedForAdmin by state.issuedForAdmin
     var probe by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var actionLabel by remember { mutableStateOf<String?>(null) }
     var confirmation by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     var controlPorts by state.controlPorts
     var firstPort by state.firstPort
@@ -469,7 +480,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         catch (failure: CancellationException) { throw failure }
         catch (failure: Exception) {
             error = adminMessage(failure)
-            if ((failure as? AdministrationError)?.code in setOf("revision_conflict", "client_revoked", "client_not_found", "access_lost")) {
+            if ((failure as? AdministrationError)?.code in setOf("revision_conflict", "client_revoked", "client_not_found")) {
                 invitationEditor = false
                 selected = null
                 optionalAccess { loadClients() }
@@ -662,13 +673,40 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         if (item.optLong("created") > 0) VpsHint("Создано · " +
                             java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.getLong("created") * 1000)))
                     }
+                    val creatorWarning = if (selected?.optString("role") == "admin" && selected?.isTransit == false &&
+                        usage?.flag("dependencies_v1") == true) {
+                        var dependents by remember(selected) { mutableStateOf<Int?>(null) }
+                        LaunchedEffect(selected, access.route?.initiator) {
+                            val item = selected ?: return@LaunchedEffect
+                            val client = item.opt("client_id") as? String ?: item.getString("id")
+                            dependents = optionalAccess {
+                                controller.accessCommand("dependencies", JSONObject().put("client_id", client), false).getInt("count")
+                            }
+                        }
+                        "При утрате прав администратор потеряет управление. Выданные им приглашения останутся действующими " +
+                            "(количество — " + (dependents?.toString() ?: "нет данных") + "). Владелец сохранит управление."
+                    } else ""
+                    if (creatorWarning.isNotEmpty()) VpsWarning(creatorWarning)
+                    if (selected?.flag("creator_inactive") == true) VpsHint("Создавший администратор потерял права. Владелец сохраняет управление.")
+                    else selected?.optLong("actor_expires_at")?.takeIf { it > 0 }?.let { end ->
+                        VpsHint("Права создавшего администратора истекут " +
+                            java.text.DateFormat.getDateTimeInstance().format(java.util.Date(end * 1000)) +
+                            ". Приглашение продолжит действовать.")
+                    }
                     val revoked = selected?.flag("revoked") == true
                     val incomplete = selected?.let { it.has("issued") && !it.flag("issued") } == true
                     val transit = selected?.isTransit == true
                     val locked = busy || form.attempt != null || revoked || incomplete || transit
                     if (progress.isNotEmpty()) VpsHint(progress)
                     checking?.let { job ->
-                        VpsButton({ job.cancel() }) { Text("Отменить проверку") }
+                        VpsButton({
+                            if (checking === job) {
+                                checking = null
+                                progress = ""
+                                error = "Проверка остановлена. Доступ не создан."
+                                job.cancel()
+                            }
+                        }) { Text("Отменить проверку") }
                     }
                     if (name.isNotEmpty()) invitationNameError(name)?.let { VpsWarning(it) }
                     VpsInput("Имя", name, !locked) { name = it }
@@ -759,7 +797,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             checking = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
                         val status = if (access.accessV1 && (advanced || form.timed))
                             controller.accessCommand("status", mutation = false) else null
-                        if (advanced && row == null) checkAccessStatus(checkNotNull(status), count, form.mirror != null)
+                        if (advanced && row == null && form.attempt == null) checkAccessStatus(checkNotNull(status), count, form.mirror != null)
                         val fields = JSONObject()
                         applyInvitationRole(row, admin, access.adminClaim, fields)
                         if (access.expiry && (row == null || form.changed))
@@ -802,22 +840,26 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             (!admin || selected != null || access.adminClaim)) {
                         Text(if (selected != null) "Сохранить" else if (form.attempt != null) "Повторить" else "Создать")
                     }
-                    if (form.attempt != null && !busy) VpsButton({ run {
-                        val attempt = checkNotNull(form.attempt)
-                        val id = attempt.getString("id").replace("-", "")
-                        val current = controller.accessCommand("inspect", JSONObject().put("id", id), false)
-                        if (current.flag("found") && !current.flag("revoked") && !current.flag("issued")) {
-                            loadClients()
-                            val unfinished = clients.orEmpty().singleOrNull { !it.isTransit && it.opt("id") == id }
-                                ?: throw AdministrationError("access_incomplete")
-                            edit(unfinished)
-                        } else {
+                    if (form.attempt != null && !busy) VpsButton({
+                        actionLabel = "Отменить настройку"
+                        confirmation = "Доступ ещё не выдан. Освободим зарезервированные места." to suspend {
+                            val attempt = checkNotNull(form.attempt)
+                            val id = attempt.getString("id").replace("-", "")
+                            val current = controller.accessCommand("inspect", JSONObject().put("id", id), false)
+                            check(current.opt("found") is Boolean)
+                            if (current.flag("found")) {
+                                check(current.getString("id") == id && current.getString("mode") == "target")
+                                if (current.flag("issued") && !current.flag("revoked"))
+                                    throw AdministrationError("access_already_issued")
+                                controller.stopAccess(current, true)
+                            }
                             withContext(Dispatchers.IO) { journal.clear() }
                             state.savedAttempt = null
                             form.attempt = null
-                            if (current.flag("issued") && !current.flag("revoked")) throw AdministrationError("access_lost")
+                            error = "Настройка отменена. Введённые данные сохранены."
+                            loadClients()
                         }
-                    } }) { Text("Отменить настройку") }
+                    }) { Text("Отменить настройку") }
                     val row = selected
                     if (row != null && !row.isOwnAccess(access.clientId)) {
                         if (revoked) {
@@ -874,8 +916,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             }
                         }, enabled = !busy) { Text("Отключить сеансы") }
                         if (!revoked) VpsButton({
-                            confirmation = (if (extended) row.removalDetail(card.name) else if (incomplete) "Отменить незавершённую настройку?" else if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
-                            else "Отозвать выбранное приглашение?") to suspend {
+                            actionLabel = if (extended) row.removalLabel() else if (pendingClaim) "Отозвать до активации" else "Отозвать доступ"
+                            val detail = if (extended) row.removalDetail(card.name) else if (incomplete) "Отменить незавершённую настройку?" else if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
+                            else "Отозвать выбранное приглашение?"
+                            confirmation = listOf(detail, creatorWarning).filter { it.isNotEmpty() }.joinToString("\n") to suspend {
                                 val fields = JSONObject().put("id", row.getString("id"))
                                 if (row.has("revision")) fields.put("revision", row.getLong("revision"))
                                 if (extended) {
@@ -1145,9 +1189,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     confirmation?.let { (message, action) ->
-        AlertDialog(onDismissRequest = { confirmation = null }, text = { Text(message) },
-            confirmButton = { TextButton({ confirmation = null; run(action) }) { Text("Подтвердить") } },
-            dismissButton = { TextButton({ confirmation = null }) { Text("Отмена") } })
+        val caption = actionLabel
+        fun dismiss() { confirmation = null; actionLabel = null }
+        AlertDialog(onDismissRequest = ::dismiss, title = if (caption == null) null else { { Text("$caption?") } },
+            text = { Text(message, modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton({ dismiss(); run(action) }) { Text(caption ?: "Подтвердить") } },
+            dismissButton = { TextButton(::dismiss) { Text("Отмена") } })
     }
     config?.let { RouterConfig(it) { config = null } }
     issued?.let { invitation ->

@@ -1,0 +1,107 @@
+package org.miga.android
+
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+import java.util.UUID
+
+private val rejectedReservation = setOf("mirror_limit", "port_in_use", "certificate_invalid",
+    "certificate_expired", "clock_skew", "route_cycle", "invalid_limit", "unsupported_protocol",
+    "server_limit", "vpn_paused", "route_limit", "awg_unavailable", "awg_network_conflict", "awg_slot_limit")
+
+internal suspend fun runAccessAttempt(
+    operation: UUID, params: JSONObject, resumed: Boolean, status: JSONObject, remote: JSONObject?,
+    begin: suspend () -> Unit, clear: suspend () -> Unit,
+    call: suspend (peer: Boolean, op: String, payload: JSONObject, request: UUID?) -> JSONObject
+): JSONObject {
+    val id = operation.toString().replace("-", "")
+    val mirror = params.opt("mirror_ip") as? String
+    check((mirror != null) == (remote != null))
+    fun phase(key: String) = UUID.nameUUIDFromBytes("$id/$key".encodeToByteArray())
+    suspend fun inspect(peer: Boolean): JSONObject {
+        val result = call(peer, "inspect", JSONObject().put("id", id), null)
+        check(result.opt("found") is Boolean)
+        if (result.flag("found")) {
+            check(result.getString("id") == id && result.getString("mode") == if (peer) "mirror" else "target")
+            if (mirror != null) check(result.opt("mirror_ip") == mirror)
+        }
+        return result
+    }
+    suspend fun preflight() {
+        val count = params.getLong("limit")
+        checkAccessStatus(status, count, remote != null)
+        if (remote != null && (!remote.flag("preflight_v1") || !status.flag("preflight_v1")))
+            throw AdministrationError("recovery_required")
+        if (!status.flag("preflight_v1")) return // Direct access on a supported earlier server.
+        val query = JSONObject().put("protocol", params.getString("protocol")).put("limit", count)
+        val target = call(false, "preflight", query.put("mirror_ip", mirror), null)
+        check(target.flag("ok"))
+        if (remote == null) return
+        val effective = target.getLong("effective_limit")
+        check(effective > 0 && effective == if (count == 0L) target.getLong("max_sessions") else count)
+        if (effective > remote.getLong("max_sessions")) throw AdministrationError("mirror_limit")
+        checkAccessStatus(remote, effective, true)
+        val entry = call(true, "preflight", JSONObject().put("protocol", params.getString("protocol"))
+            .put("limit", effective).put("transit", true), null)
+        check(entry.flag("ok") && entry.getLong("effective_limit") == effective)
+        if (kotlin.math.abs(entry.getLong("server_time") - target.getLong("server_time")) > 300)
+            throw AdministrationError("clock_skew")
+    }
+    suspend fun cancelPending(peer: Boolean, row: JSONObject) {
+        if (!row.flag("found") || row.flag("revoked")) return
+        check(!row.flag("issued"))
+        val revision = row.getLong("revision")
+        try {
+            call(peer, "cancel", JSONObject().put("id", id).put("revision", revision),
+                phase("cancel/$peer/$revision"))
+        } catch (failure: AdministrationError) {
+            if (failure.code != "mirror_cleanup_pending") throw failure
+        }
+    }
+    suspend fun verify(reject: Boolean): Boolean {
+        val target = inspect(false)
+        val entry = if (remote != null) inspect(true) else null
+        if (target.flag("issued") && !target.flag("revoked")) {
+            if (entry != null && (!entry.flag("found") || entry.flag("revoked")))
+                throw AdministrationError("access_incomplete")
+            return true
+        }
+        if (entry?.flag("issued") == true && !entry.flag("revoked")) throw AdministrationError("access_incomplete")
+        if (target.flag("revoked") || entry?.flag("revoked") == true || reject) {
+            // Cancel the target first using its current revision. A concurrent commit wins.
+            cancelPending(false, target)
+            if (entry != null) cancelPending(true, entry)
+            clear()
+            if (!reject) throw AdministrationError("setup_cancelled")
+            return false
+        }
+        return target.flag("found")
+    }
+
+    val canInspect = status.flag("recovery_v1")
+    if (!resumed || (canInspect && !verify(false))) preflight()
+    begin()
+    var step = "create"
+    suspend fun replay(): JSONObject {
+        step = "create"
+        val offer = call(false, step, params, operation)
+        if (remote == null) return offer
+        check(offer.getString("route_id") == id)
+        step = "reserve"
+        val reserved = call(true, step, offer, phase(step))
+        check(reserved.getString("entry_ip") == mirror && reserved.getString("route_id") == id)
+        step = "commit"
+        return call(false, step, reserved, phase(step))
+    }
+    // At most one automatic replay. The encrypted journal remains until the caller has parsed the result.
+    for (pass in 0..1) {
+        try { return replay() }
+        catch (failure: CancellationException) { throw failure }
+        catch (failure: Exception) {
+            if (!canInspect) throw failure
+            val rejected = step != "commit" && (failure as? AdministrationError)?.code in rejectedReservation
+            val recorded = verify(rejected)
+            if (!recorded || pass == 1) throw failure
+        }
+    }
+    error("Unreachable")
+}
