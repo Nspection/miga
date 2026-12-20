@@ -4,6 +4,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -111,10 +112,23 @@ class MultiTunnelEngine(
     private val auxiliaryPorts = HashMap<Int, AuxiliaryPort>()
     private val retiredAuxiliaryPorts = LinkedHashMap<Int, Long>()
     private val queue = ArrayBlockingQueue<Event>(queueCapacity)
+    // Lookup completions must not evict a TUN packet from a full data queue.
+    private val completedOwners = ArrayBlockingQueue<Event.Resolved>(128)
+    private val available = Semaphore(0)
+
+    private fun offerPacket(event: Event): Boolean {
+        if (!queue.offer(event)) return false
+        available.release()
+        return true
+    }
+
     // Only the packet worker owns pending requests and their per-flow FIFO.
     private val pendingOwners = HashMap<FlowKey, Request>()
     private var waitingPackets = 0
-    private val ownerWorkers = ThreadPoolExecutor(3, 3, 10, TimeUnit.SECONDS,
+    // The OS-filtered single-UID path has just one possible application.
+    // Mixed mode must let other applications progress while a lookup is blocked.
+    private val ownerParallelism = if (!allowDirect && uidProfiles.size == 1) 1 else 3
+    private val ownerWorkers = ThreadPoolExecutor(ownerParallelism, ownerParallelism, 10, TimeUnit.SECONDS,
         ArrayBlockingQueue<Runnable>(128)) { task -> Thread(task, "miga-owner") }
         .apply { allowCoreThreadTimeOut(true) }
     private val echoWorkers = ThreadPoolExecutor(0, 8, 10, TimeUnit.SECONDS, SynchronousQueue()) {
@@ -235,7 +249,7 @@ class MultiTunnelEngine(
                 rejectDirectReply()
                 return
             }
-            if (!queue.offer(Event.DirectIn(generation, bytes))) {
+            if (!offerPacket(Event.DirectIn(generation, bytes))) {
                 queueDrops.incrementAndGet()
                 directCounts = directCounts.copy(queueDrops = directCounts.queueDrops + 1)
             }
@@ -250,7 +264,7 @@ class MultiTunnelEngine(
                 val bytes = device.read(receivedAt)
                 if (bytes == null) { if (running.get()) onFatal(); break }
                 val arrived = receivedAt[0].takeUnless { it == Long.MIN_VALUE } ?: packetClockNanos()
-                if (!queue.offer(Event.Out(bytes, arrived))) queueDrops.incrementAndGet()
+                if (!offerPacket(Event.Out(bytes, arrived))) queueDrops.incrementAndGet()
             }
         } catch (_: Exception) { if (running.get()) onFatal() }
     }
@@ -266,7 +280,7 @@ class MultiTunnelEngine(
                     val arrived = received.receivedAtNanos ?: packetClockNanos()
                     synchronized(lock) {
                         if (active[server.profileId]?.server !== server) return
-                        if (!queue.offer(Event.In(server.profileId, server.generation, received, arrived)))
+                        if (!offerPacket(Event.In(server.profileId, server.generation, received, arrived)))
                             queueDrops.incrementAndGet()
                     }
                 } catch (_: Exception) {
@@ -296,7 +310,9 @@ class MultiTunnelEngine(
 
     private fun process() {
         while (running.get()) {
-            val event = try { queue.take() } catch (_: InterruptedException) { break }
+            try { available.acquire() } catch (_: InterruptedException) { break }
+            // Detach may have removed the event since the wakeup.
+            val event = completedOwners.poll() ?: queue.poll() ?: continue
             if (!running.get()) break
             when (event) {
                 is Event.Out -> outgoing(event)
@@ -349,7 +365,7 @@ class MultiTunnelEngine(
                 }
                 val reply = echo.restore(response)
                 if (reply == null) rejectDirectReply()
-                else if (!queue.offer(Event.EchoIn(reply))) queueDrops.incrementAndGet()
+                else if (!offerPacket(Event.EchoIn(reply))) queueDrops.incrementAndGet()
             }
             synchronized(lock) { directCounts = directCounts.copy(sent = directCounts.sent + 1) }
         } catch (_: RejectedExecutionException) {
@@ -378,7 +394,8 @@ class MultiTunnelEngine(
             ownerWorkers.execute {
                 val uid = try { owner.ownerUid(key) } catch (_: Exception) { -1 }
                 if (running.get()) try {
-                    queue.put(Event.Resolved(key, request, uid))
+                    completedOwners.put(Event.Resolved(key, request, uid))
+                    available.release()
                 } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             }
         } catch (_: RejectedExecutionException) {
@@ -813,6 +830,7 @@ class MultiTunnelEngine(
             }.onFailure(errors::add)
         }
         queue.clear()
+        completedOwners.clear()
         if (errors.isNotEmpty()) throw IOException("Multi-server tunnel cleanup failed").also { failure ->
             errors.forEach(failure::addSuppressed)
         }
