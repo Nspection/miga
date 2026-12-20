@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionControllerTest {
+    @Test fun recreatedControllerIgnoresFailureFromPreviousRegistration() {
+        var closed = 0
+        val controller = ConnectionController<String>(Scheduler(), { 0 }, { 0 },
+            { _, _ -> Closeable { closed++ } }, { _, _ -> }, initialToken = 7)
+        controller.available("wifi", 0)
+        assertTrue(controller.token > 7)
+        controller.failed(7)
+        assertEquals(0, closed)
+        controller.close()
+    }
+
     @Test fun preferenceChangeAndDataPathRecoveryUseDistinctActions() {
         val moves = mutableListOf<String>()
         val controller = ConnectionController(Scheduler(), { 0 }, { it: String -> it.hashCode().toLong() },

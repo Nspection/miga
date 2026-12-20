@@ -12,6 +12,7 @@ class ConnectionController<N : Any>(
     private val rebind: ((N, Long) -> Boolean)? = null,
     private val recover: ((N, Long) -> Boolean)? = rebind,
     private val networkLossGraceMillis: Long = 0,
+    initialToken: Long = 0L,
 ) : Closeable {
     private val candidates = linkedMapOf<N, Int>()
     private var selected: N? = null
@@ -19,7 +20,7 @@ class ConnectionController<N : Any>(
     private var pending: Closeable? = null
     private var retrySerial = 0L
     private var attempt = 0
-    private var generation = 0L
+    private var generation = initialToken
     private var stopped = false
     private var opening = false
 
