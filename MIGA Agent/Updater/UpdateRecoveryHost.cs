@@ -681,11 +681,15 @@ if ($marker.was_service_running -and -not $reboot) {
 }
 # The installer process has exited, including rollback. Only remove our
 # disposable pipe copy next to the marker. Never trust a path from JSON.
-if (!$reboot -and $marker.package -and $marker.package_sha256) {
+# 3010 and 1641 also reached a signalled process handle. Reboot recovery
+# consumes the marker and installed hashes; retries use the user cache.
+# Finish cleanup before publishing recovery_complete to the GUI.
+if ($marker.package -and $marker.package_sha256) {
   try {
     $name = [IO.Path]::GetFileName([string]$marker.package)
     $copy = [IO.Path]::Combine([IO.Path]::GetDirectoryName($markerPath), $name)
-    if ($name -cmatch '^miga-install-[0-9a-f]{64}\.ms[ip]$' -and $copy -eq $marker.package -and
+    if ($name -cmatch '^miga-install-([0-9a-f]{64})\.ms[ip]$' -and $Matches[1] -ceq $marker.package_sha256 -and
+        $copy -eq $marker.package -and
         !([IO.File]::GetAttributes($copy) -band [IO.FileAttributes]::ReparsePoint) -and
         (Get-FileHash -LiteralPath $copy -Algorithm SHA256 -ErrorAction Stop).Hash -eq $marker.package_sha256) {
       for ($attempt = 0; $attempt -lt 4; $attempt++) {

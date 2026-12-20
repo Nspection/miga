@@ -163,10 +163,10 @@ while ([DateTime]::UtcNow -lt $limit) {
         if (UpdateRecovery.ServiceStartBlockReason(options) != null) return 1;
         var installed = coordinator.Installed;
         var candidate = coordinator.Verifier.Verify(envelope, installed, origin);
-        if (!coordinator.Preflight.CheckFreeSpace(candidate).Ok) return 1;
         var artifact = candidate.Artifact;
         if (artifact.Kind is not ("msi" or "msp") || artifact.Size <= 0) return 1;
         PackageMaintenance.CleanMachineStaging(options);
+        if (!coordinator.Preflight.CheckFreeSpace(candidate).Ok) return 1;
         string path = Path.Combine(options.UpdatesRoot, "miga-install-" + artifact.Sha256 + "." + artifact.Kind);
         bool launched = false;
         string? owned = null;
@@ -196,11 +196,9 @@ while ([DateTime]::UtcNow -lt $limit) {
             if (gui.HasExited || OperatorSid(gui) != sid) return 1;
             coordinator.Installer.OperatorSid = sid;
             var result = coordinator.Installer.Install(package, candidate, installed);
-            if (result.Outcome != InstallLaunchOutcome.Handshake)
-            {
-                launched = result.ExitCode is 3010 or 1641;
-                return 1;
-            }
+            // Early exits (including 3010/1641) have no recovery host. The
+            // verified user cache, not this private pipe copy, supplies retries.
+            if (result.Outcome != InstallLaunchOutcome.Handshake) return 1;
             launched = true;
             bool accepted = false;
             try
@@ -226,7 +224,13 @@ while ([DateTime]::UtcNow -lt $limit) {
         {
             if (!launched && owned != null)
             {
-                try { File.Delete(owned); }
+                try
+                {
+                    if (owned != path || UpdatePackageCache.IsUsable(path, candidate))
+                        File.Delete(owned);
+                    else
+                        UpdateLog.Warn("machine package changed; cleanup skipped");
+                }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
                     UpdateLog.Warn("machine package cleanup deferred: " + error.Message);

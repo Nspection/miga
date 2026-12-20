@@ -560,6 +560,61 @@ class MirrorTestCase(unittest.TestCase):
         self.assertTrue((releases / "1.3.30/old.msi").exists())
         self.assertTrue((releases / RELEASE).is_dir())
 
+    @unittest.skipUnless(hasattr(os, "fork"), "Linux process interruption")
+    def test_gc_waits_for_portal_after_commit_interruption(self):
+        import miga_portal as portal
+        service = self.root / "service"
+        service.mkdir()
+        (service / "portal-host").write_text("vps.miga.test")
+        config = service / "config.php"
+        config.touch()
+        current = self.root / "portal"
+        current.symlink_to(service)
+        args = self.arguments((mirror.op_gc, dict(keep=2, min_age_days=30, service_dir=service)))
+        sql_rows = []
+
+        def update(directory, script, data):
+            self.assertEqual(portal.PORTAL_LINKS, script)
+            sql_rows[:] = json.loads(data)["rows"]
+            return "updated"
+
+        with mock.patch.object(portal, "CURRENT", current), mock.patch.object(portal, "portal_php", update):
+            self.deploy(service_dir=service)
+            old = [self.site_root / row["url"].removeprefix(ORIGIN + "/") for row in sql_rows]
+            self.assertEqual(2, len(old))
+            with mock.patch.dict(globals(), RELEASE="1.3.41", SEQUENCE=SEQUENCE + 1):
+                fixture = build_release(datetime.now(timezone.utc))
+            self.keyring.write_text(json.dumps(fixture["keyring"]))
+            for relative, raw in fixture["staging"].items():
+                target = self.staging / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    with mock.patch.object(mirror, "refresh_portal_links", side_effect=lambda *_: os._exit(77)):
+                        self.deploy(service_dir=service)
+                finally:
+                    os._exit(1)
+            self.assertEqual(77, os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+            state = mirror.load_state(self.state_dir)
+            self.assertEqual("1.3.41", state["release"])
+            self.assertEqual("portal_links_pending", state["portal_links_error"])
+            config.unlink()  # Missing configuration is not confirmation of a successful SQL commit.
+            with self.assertRaises(mirror.MirrorError):
+                mirror.op_gc(args)
+            config.touch()
+            with mock.patch.object(portal, "portal_php", return_value="portal_links_failed"):
+                with self.assertRaises(mirror.MirrorError):
+                    mirror.op_gc(args)
+            self.assertTrue(all(path.is_file() for path in old))
+            self.assertEqual({"1.3.40"}, {row["release"] for row in sql_rows})
+            self.assertTrue(mirror.op_gc(args)["ok"])
+            self.assertCountEqual([item["url"] for item in state["installers"]], [row["url"] for row in sql_rows])
+            self.assertFalse(any(path.exists() for path in old))
+            self.assertNotIn("portal_links_error", mirror.load_state(self.state_dir))
+            self.assertNotIn("cleanup_error", mirror.load_state(self.state_dir))
+
     def test_registered_gc_keeps_aliases_and_retention(self):
         self.deploy()
         state = mirror.load_state(self.state_dir)

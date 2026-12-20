@@ -34,7 +34,42 @@ internal static class UpdaterTests
     {
         using var fixture = new Fixture();
         await DownloaderTestsAsync(fixture);
+        TestRebootStaging(fixture);
         Console.WriteLine("MIGA-23 package cache passed");
+    }
+
+    private static void TestRebootStaging(Fixture fixture)
+    {
+        foreach (var (code, kind, changed) in new[] { (3010, "msi", false), (1641, "msp", false), (3010, "msi", true) })
+        {
+            var root = fixture.NewRoot();
+            var options = fixture.Options(root);
+            Directory.CreateDirectory(options.InstallDirectory);
+            Directory.CreateDirectory(options.UpdatesRoot);
+            var cache = Path.Combine(root, "user." + kind);
+            File.WriteAllText(cache, "verified fixture");
+            var hash = InstalledRelease.HashFile(cache)!;
+            var copy = Path.Combine(options.UpdatesRoot, $"miga-install-{hash}.{kind}");
+            File.Copy(cache, copy);
+            if (changed) File.AppendAllText(copy, "changed");
+            using var installer = Process.Start(new ProcessStartInfo(options.RecoveryHostPath,
+                $"-NoProfile -NonInteractive -Command \"exit {code}\"")
+            {
+                UseShellExecute = false, CreateNoWindow = true
+            }) ?? throw new Exception("fixture did not start");
+            var marker = new UpdateMarker { From = "1.3.35", To = "1.3.36", Package = copy, PackageSha256 = hash };
+            var plan = UpdateRecoveryHost.CreatePlan(options, marker, installer.Id, 1, hardenDirectory: false);
+            var info = UpdateRecoveryHost.CreateStartInfo(plan);
+            info.Environment["ProgramData"] = root;
+            using var recovery = Process.Start(info) ?? throw new Exception("recovery did not start");
+            if (!recovery.WaitForExit(30000)) throw new Exception("recovery timed out");
+            if (File.Exists(plan.ErrorPath)) throw new Exception(File.ReadAllText(plan.ErrorPath));
+            var state = UpdateMarkerStore.Read(options)!;
+            if (!state.RecoveryComplete || !state.RebootRequired || state.InstallerExitCode != code ||
+                File.Exists(copy) != changed || InstalledRelease.HashFile(cache) != hash)
+                throw new Exception($"reboot staging failed {code}, changed={changed}, exit={recovery.ExitCode}");
+            Console.WriteLine($"PASS recovery {code} {kind} changed={changed} user cache retained");
+        }
     }
 
     public static async Task RunAsync()

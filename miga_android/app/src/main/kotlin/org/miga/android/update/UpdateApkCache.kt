@@ -17,6 +17,8 @@ internal class UpdateApkCache(
     private val directory: File,
     private val ownsLegacy: (File) -> Boolean,
     private val warn: (String) -> Unit,
+    private val verifiedHash: () -> String? = { null },
+    private val rememberHash: (String) -> Unit = {},
 ) {
     private companion object {
         val lock = Mutex()
@@ -33,11 +35,22 @@ internal class UpdateApkCache(
 
     fun candidate(release: AndroidRelease): File {
         val old = File(directory, "MIGA-${release.versionName}.apk")
-        return if (legacy.matches(old.name) && regular(old) && !regular(current)) old else current
+        if (!legacy.matches(old.name) || !regular(old)) return current
+        // A damaged slot must not mask a matching legacy package.
+        return if (regular(current) && UpdateCachedArtifact.matches(
+                current, release.size, release.sha256, UpdateNetwork::hashFile
+            )) current else old
     }
 
-    /** Legacy pending records contain absolute paths. Keep their path stable until
-     * superseded. An interrupted first promotion leaves both files; verified.apk wins. */
+    // Only a digest recorded after successful manifest and APK identity checks
+    // authorizes eviction. A crash before that record is durable preserves the fallback.
+    private fun validCurrent(): Boolean {
+        if (!regular(current) || current.length() == 0L) return false
+        val expected = verifiedHash() ?: return false
+        return UpdateNetwork.hashFile(current) == expected && ownsLegacy(current)
+    }
+
+    /** Legacy pending records contain absolute paths. Keep their path stable. */
     private fun sweep(pending: File? = null) {
         if (!safeDirectory()) return
         val files = directory.listFiles() ?: return warn("Cannot enumerate APK cache")
@@ -49,9 +62,10 @@ internal class UpdateApkCache(
                 false
             }
         }
+        if (old.isEmpty()) return
         val keep = when {
             pending in old -> pending
-            regular(current) -> current
+            validCurrent() -> current
             else -> old.maxByOrNull { it.lastModified() }
         }
         old.filterNot { it == keep }.forEach(::remove)
@@ -61,7 +75,7 @@ internal class UpdateApkCache(
         if (regular(file) && !file.delete()) warn("Deferred APK cache cleanup: ${file.name}")
     }
 
-    inner class Transaction {
+    inner class Transaction(private val pending: () -> File?) {
         private var temporary: File? = null
 
         suspend fun stage(): File = withContext(Dispatchers.IO) {
@@ -72,8 +86,14 @@ internal class UpdateApkCache(
         }
 
         /** Called only after signed manifest, bytes and APK identity have passed. */
-        fun promote(file: File): File {
-            if (file != temporary) return file
+        fun promote(file: File, manifestHash: String): File {
+            if (file != temporary) {
+                if (file == current) rememberHash(manifestHash)
+                return file
+            }
+            if (pending() == current && regular(current)) {
+                updateFailure(UpdateCodes.INSTALL_BUSY, "saved APK is pending installation")
+            }
             if (!regular(file) || (Files.exists(current.toPath(), NOFOLLOW_LINKS) && !regular(current))) {
                 updateFailure(UpdateCodes.STORAGE, "unsafe APK path")
             }
@@ -83,6 +103,7 @@ internal class UpdateApkCache(
                 updateFailure(UpdateCodes.STORAGE, error.message ?: "cannot store APK")
             }
             temporary = null
+            rememberHash(manifestHash)
             return current
         }
 
@@ -90,7 +111,7 @@ internal class UpdateApkCache(
     }
 
     suspend fun <T> serialized(pending: () -> File?, block: suspend Transaction.() -> T): T = lock.withLock {
-        val transaction = Transaction()
+        val transaction = Transaction(pending)
         try {
             transaction.block()
         } finally {

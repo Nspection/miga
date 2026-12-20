@@ -230,12 +230,17 @@ internal class UpdateCoordinator(
     private var activeSessionId: Int? = null
     private val installFlight = SingleFlight()
     private val pending = UpdatePending(context)
+    private val cacheState = context.getSharedPreferences("update_cache", Context.MODE_PRIVATE)
     private val cache = UpdateApkCache(File(context.cacheDir, "update"), { file ->
         val apk = inspector.inspect(file)
         val installed = installedApp()
         apk.packageName == installed.packageName && apk.packageName == UpdateDefaults.PACKAGE_NAME &&
-            apk.signerSha256 == listOf(installed.signerSha256) && file.name == "MIGA-${apk.versionName}.apk"
-    }, { Log.w(TAG, it) })
+            apk.signerSha256 == listOf(installed.signerSha256) &&
+            (file.name == "verified.apk" || file.name == "MIGA-${apk.versionName}.apk")
+    }, { Log.w(TAG, it) },
+        verifiedHash = { cacheState.getString("verified_sha256", null) },
+        rememberHash = { cacheState.edit().putString("verified_sha256", it).apply() },
+    )
 
     private fun cacheJob(block: suspend UpdateApkCache.Transaction.() -> Unit) = scope.launch {
         cache.serialized(pending::artifactPath, block)
@@ -835,7 +840,7 @@ internal class UpdateCoordinator(
                         return@cacheJob
                     }
                 } else {
-                    val cached = cache.candidate(release)
+                    val cached = withContext(Dispatchers.IO) { cache.candidate(release) }
                     UpdateCachedArtifact.resolve(
                         artifact, cached, release.size, release.sha256, UpdateNetwork::hashFile,
                         consent, expectedOfferKey, ::currentKey,
@@ -889,7 +894,7 @@ internal class UpdateCoordinator(
                     gate.payload.revokedReleases.toSet(),
                 )
                 currentCoroutineContext().ensureActive()
-                val file = promote(candidate)
+                val file = promote(candidate, gate.release.sha256)
                 verified = gate
                 artifact = file
                 handoff.arm(gate, gate.release.sha256)
@@ -1133,7 +1138,7 @@ internal class UpdateCoordinator(
                 accepted.payload.revokedReleases.toSet(),
             )
             currentCoroutineContext().ensureActive()
-            artifact = promote(staged)
+            artifact = promote(staged, gate.release.sha256)
             publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
         } catch (exception: CancellationException) {
             throw exception

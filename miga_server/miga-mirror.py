@@ -489,6 +489,10 @@ def publish_release(state_dir: Path, site_root: Path, state: dict, manifest_byte
     state.update(mode=mode, updated_at=iso(now_utc()), installers=full_pair(page_installers),
                  manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest())
     state["publications"] = publications(state)
+    # Commit the cleanup barrier WITH the new links. The portal database is
+    # separate and may still point to the old pair after a crash or failed save.
+    if state.get("full_portal") or previous.get("portal_links_error"):
+        state["portal_links_error"] = "portal_links_pending"
     remember_files(state, previous)
     token = os.urandom(16).hex()
     plan = dict(token=token, root=str(site_root.absolute()), channel=state["channel"],
@@ -2066,6 +2070,8 @@ def publication_lock(args, cleanup=True):
         try:
             recover_publication(args.state_dir, args.site_root)
             recover_sync(args.state_dir)
+            if cleanup and load_state(args.state_dir).get("portal_links_error"):
+                refresh_portal_links(args, sys.modules[__name__])
             yield
             if cleanup:
                 args.cleanup_error = None
@@ -2089,6 +2095,8 @@ def recover_sync(private):
 
 def op_gc(arguments) -> dict:
     with publication_lock(arguments, cleanup=False):
+        if load_state(arguments.state_dir).get("portal_links_error"):
+            refresh_portal_links(arguments, sys.modules[__name__])
         removed = retry_cleanup(arguments, collect=True)
         if removed:
             journal(arguments.state_dir, "gc", "removed=" + ",".join(removed))

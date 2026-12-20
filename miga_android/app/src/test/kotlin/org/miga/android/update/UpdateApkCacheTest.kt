@@ -16,7 +16,10 @@ import org.junit.rules.TemporaryFolder
 class UpdateApkCacheTest {
     @get:Rule val temp = TemporaryFolder()
     private val root by lazy { temp.newFolder("update") }
-    private fun cache() = UpdateApkCache(root, { it.readText().startsWith("signed") }, { fail(it) })
+    private var digest: String? = null
+    private fun cache() = UpdateApkCache(root, { it.readText().startsWith("signed") }, { fail(it) },
+        verifiedHash = { digest }, rememberHash = { digest = it })
+    private fun UpdateApkCache.Transaction.promote(file: File) = promote(file, UpdateNetwork.hashFile(file))
     private fun file(name: String, value: String) = File(root, name).apply { writeText(value) }
 
     private fun inventory(expected: String) {
@@ -37,6 +40,27 @@ class UpdateApkCacheTest {
         cache().serialized({ pending }) {}
         assertEquals((keep + pending.name).sorted(), root.list()!!.sorted())
         keep.forEach { assertEquals("foreign", File(root, it).readText()) }
+    }
+
+    @Test fun emptyForeignOrDamagedCurrentCannotEvictOrHideVerifiedLegacy() = runBlocking {
+        val previous = file("MIGA-1.4.11.apk", "signed previous")
+        val release = AndroidRelease(11, "1.4.11", "", previous.length(), UpdateNetwork.hashFile(previous), 29, 1, "", "")
+        for (bytes in listOf("", "foreign", "signed damaged")) {
+            val current = file("verified.apk", bytes)
+            digest = if (bytes == "signed damaged") release.sha256 else UpdateNetwork.hashFile(current)
+            cache().serialized({ null }) {}
+            assertEquals("signed previous", previous.readText())
+            assertEquals(previous, cache().candidate(release))
+        }
+    }
+
+    @Test fun pendingCurrentCannotBeReplacedByConcurrentImport() = runBlocking {
+        val current = cache().serialized({ null }) { promote(stage().apply { writeText("signed pending") }) }
+        val failure = runCatching {
+            cache().serialized({ current }) { promote(stage().apply { writeText("signed next") }) }
+        }.exceptionOrNull()
+        assertEquals(UpdateCodes.INSTALL_BUSY, (failure as UpdateException).code)
+        inventory("signed pending")
     }
 
     @Test fun threeUpdatesRepeatRestartAndInterruptedMigration() = runBlocking {
